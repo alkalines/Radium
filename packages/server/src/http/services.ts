@@ -1,0 +1,42 @@
+import { type Auth, createAuth } from "../auth/auth";
+import { readEnv, type ServerEnv } from "../env";
+import { getPorts } from "../ports";
+import type { Ports } from "../ports/types";
+import { loadSecretKeyring } from "../secrets/keys";
+import { SecretStore } from "../secrets/store";
+
+/** Everything a request handler needs, created once per process. */
+export interface Services {
+  env: ServerEnv;
+  ports: Ports;
+  auth: Auth;
+  secrets: SecretStore;
+}
+
+/**
+ * Builds the services over existing ports. Fails when the OPAQUE server setup or
+ * `SECRET_STORE_KEYS` is invalid, so a misconfigured server refuses traffic instead of failing
+ * every password flow or credential read later. Tests call this with `testEnv` and their own ports.
+ */
+export async function createServices(env: ServerEnv, ports: Ports): Promise<Services> {
+  const auth = createAuth({ env, db: ports.db, kv: ports.kv });
+  const [keyring] = await Promise.all([
+    loadSecretKeyring(env.SECRET_STORE_KEYS),
+    auth.api.validateOpaqueSetup(),
+  ]);
+  return { env, ports, auth, secrets: new SecretStore(keyring) };
+}
+
+let shared: Promise<Services> | undefined;
+
+/**
+ * The process-wide services, created from the environment and the shared ports on first use. A
+ * failed start (database down, invalid setup) is retried on the next call.
+ */
+export function getServices(): Promise<Services> {
+  shared ??= (async () => createServices(readEnv(), await getPorts()))().catch((error: unknown) => {
+    shared = undefined;
+    throw error;
+  });
+  return shared;
+}

@@ -814,7 +814,6 @@ const BuiltInSessionScreen = memo(function BuiltInSessionScreen({
           reasoningEffort: selectedEffort,
           reasoningBudget: selectedBudget,
         },
-        headers: getConvexAuthHeaders,
         // Approval continuations and retries carry no per-call body: fall back to the model and
         // provider recorded on the latest assistant turn.
         async prepareSendMessagesRequest({
@@ -2311,14 +2310,13 @@ async function toComposerFile(
   });
 }
 
-/** Chatroom's AI SDK endpoint lives on the Convex site origin, not the web origin. */
+/**
+ * Chatroom's AI SDK endpoint lives on the Convex site origin, not the web origin. It no longer
+ * receives a Convex bearer token (Convex has no auth after the Better Auth cutover), so chats fail
+ * with 401 until the Chatroom moves to packages/server (T6).
+ */
 function getAiSdkChatApi() {
   const siteUrl = import.meta.env.VITE_CONVEX_SITE_URL;
   return siteUrl ? `${siteUrl.replace(/\/$/, "")}/api/aisdk/chat` : "/api/aisdk/chat";
 }
 
-/** Bearer header for the Convex HTTP action; resolved per request so tokens stay fresh. */
-async function getConvexAuthHeaders(): Promise<Record<string, string>> {
-  const { data } = await authClient.convex.token({ fetchOptions: { throw: false } });
-  return data?.token ? { Authorization: `Bearer ${data.token}` } : {};
-}

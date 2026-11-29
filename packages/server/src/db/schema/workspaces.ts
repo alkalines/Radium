@@ -1,0 +1,115 @@
+import type { SystemPromptSettings } from "contracts/chatroom/system-prompt";
+import type { LimitSettings } from "contracts/limits/settings";
+import type { RoutingSettings } from "contracts/routing/settings";
+import type { TelemetrySettings } from "contracts/telemetry/settings";
+import type { ChatWorkerTool } from "contracts/worker/chat-tools";
+import { sql } from "drizzle-orm";
+import {
+  boolean,
+  index,
+  integer,
+  jsonb,
+  pgTable,
+  text,
+  timestamp,
+  uniqueIndex,
+} from "drizzle-orm/pg-core";
+
+import { user } from "./auth";
+
+/*
+ * Workspace tables. Timestamps are `timestamptz` (`mode: "date"`); procedure outputs convert them
+ * to epoch ms. Imported rows keep their Convex `_id` (invariant 1); `_creationTime` → `created_at`.
+ */
+
+/**
+ * The ownership and credential boundary for Gateway, Chatroom and Worker resources. Owners are
+ * Better Auth users (Convex `ownerType: "user"` was the only owner kind and is not a column);
+ * deleting the owner account deletes the workspace and everything hanging off it.
+ */
+export const workspaces = pgTable(
+  "workspaces",
+  {
+    id: text("id").primaryKey(),
+    ownerId: text("owner_id")
+      .notNull()
+      .references(() => user.id, { onDelete: "cascade" }),
+    /** Display name; may be sealed ciphertext (sealed names service). */
+    name: text("name").notNull(),
+    icon: text("icon"),
+    /** Tile color name; unknown names resolve to the default on the client. */
+    color: text("color"),
+    /** Set while archived; an archived workspace is invisible to every procedure, owner included. */
+    archivedAt: timestamp("archived_at", { withTimezone: true, mode: "date" }),
+    /** Current workspace key epoch (E2EE); `null` until the owner creates keys. */
+    keyEpoch: integer("key_epoch"),
+    createdAt: timestamp("created_at", { withTimezone: true, mode: "date" }).notNull().defaultNow(),
+  },
+  (table) => [index("workspaces_owner_id_idx").on(table.ownerId)],
+);
+
+/**
+ * Explicit, direct workspace access for an existing Better Auth user (no invitation step).
+ * Convex `role: "member"` was the only role and is implied by the row; the owner is never a row.
+ * Better Auth organizations grant nothing.
+ */
+export const workspaceMembers = pgTable(
+  "workspace_members",
+  {
+    id: text("id").primaryKey(),
+    workspaceId: text("workspace_id")
+      .notNull()
+      .references(() => workspaces.id, { onDelete: "cascade" }),
+    userId: text("user_id")
+      .notNull()
+      .references(() => user.id, { onDelete: "cascade" }),
+    createdAt: timestamp("created_at", { withTimezone: true, mode: "date" }).notNull().defaultNow(),
+  },
+  (table) => [
+    // Also serves per-workspace member listing through its leading column.
+    uniqueIndex("workspace_members_workspace_id_user_id_idx").on(table.workspaceId, table.userId),
+    index("workspace_members_user_id_idx").on(table.userId),
+  ],
+);
+
+/**
+ * Owner-set workspace defaults, at most one row per workspace (`workspace_id` is the key). A
+ * missing row and every `null` column mean the documented default; `effectiveWorkspaceSettings()` in
+ * `src/workspaces/access.ts` is the one place resolving them. Nested documents are typed `jsonb`
+ * validated by the `contracts` schemas on write.
+ *
+ * `mcp_server_ids` holds `mcp_servers` ids without a foreign key: that table arrives with T6.3,
+ * which must replace this column by a `workspace_default_mcp_servers (workspace_id, mcp_server_id)`
+ * join table with `ON DELETE CASCADE` on both sides, so deleting a server drops it from defaults.
+ */
+export const workspaceSettings = pgTable("workspace_settings", {
+  workspaceId: text("workspace_id")
+    .primaryKey()
+    .references(() => workspaces.id, { onDelete: "cascade" }),
+  defaultModel: text("default_model"),
+  titleModel: text("title_model"),
+  /** `null` means on. */
+  enableChainOfThought: boolean("enable_chain_of_thought"),
+  telemetry: jsonb("telemetry").$type<TelemetrySettings>(),
+  builtinToolSets: text("builtin_tool_sets")
+    .array()
+    .notNull()
+    .default(sql`'{}'::text[]`),
+  disabledBuiltinToolSets: text("disabled_builtin_tool_sets")
+    .array()
+    .notNull()
+    .default(sql`'{}'::text[]`),
+  mcpServerIds: text("mcp_server_ids")
+    .array()
+    .notNull()
+    .default(sql`'{}'::text[]`),
+  workerTools: text("worker_tools")
+    .$type<ChatWorkerTool>()
+    .array()
+    .notNull()
+    .default(sql`'{}'::text[]`),
+  routing: jsonb("routing").$type<RoutingSettings>(),
+  limits: jsonb("limits").$type<LimitSettings>(),
+  systemPrompt: jsonb("system_prompt").$type<SystemPromptSettings>(),
+  createdAt: timestamp("created_at", { withTimezone: true, mode: "date" }).notNull().defaultNow(),
+});

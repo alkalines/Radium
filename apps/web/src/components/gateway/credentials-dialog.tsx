@@ -64,7 +64,6 @@ import {
   type LimitSettings,
 } from "./limit-meters";
 import { ProviderLogo } from "./provider-logo";
-import { authClient } from "@/lib/auth-client";
 
 export type CredentialsTarget = {
   slug: string;
@@ -328,10 +327,9 @@ function ChatGPTDeviceFlow({ workspaceId, onConnected }: OAuthFlowProps) {
         window.location.origin,
       );
       url.searchParams.set("workspace", workspaceId);
-      const { data } = await authClient.convex.token({ fetchOptions: { throw: false } });
-      const headers = new Headers(init?.headers);
-      if (data?.token) headers.set("Authorization", `Bearer ${data.token}`);
-      return fetch(url, { ...init, headers, credentials: "include" });
+      // No Convex bearer token exists after the auth cutover; the Gateway moves to packages/server
+      // (T5), which authenticates this request by the session cookie.
+      return fetch(url, { ...init, credentials: "include" });
     },
     [workspaceId],
   );

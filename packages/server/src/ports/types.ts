@@ -1,5 +1,6 @@
 import type { PgAsyncDatabase, PgQueryResultHKT } from "drizzle-orm/pg-core";
 
+import type { Blobs } from "./blobs";
 import type { Bus } from "./bus";
 import type { Kv } from "./kv";
 
@@ -25,6 +26,8 @@ export interface Ports {
   db: Database;
   kv: Kv;
   bus: Bus;
+  /** Blob storage (`fs` or `s3`); see {@link Blobs}. */
+  blobs: Blobs;
   /** Closes every connection. The ports are unusable afterwards. */
   close(): Promise<void>;
 }

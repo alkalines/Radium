@@ -1,8 +1,7 @@
 import { Link, useNavigate } from "@tanstack/react-router";
 import { useSession } from "@better-auth-ui/react";
-import { ConvexBetterAuthProvider } from "@convex-dev/better-auth/react";
-import { useQueryClient } from "@tanstack/react-query";
-import { useConvexAuth, useQuery as useConvexQuery, type ConvexReactClient } from "convex/react";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { ConvexProvider, type ConvexReactClient } from "convex/react";
 import { ConvexQueryCacheProvider } from "convex-helpers/react/cache";
 import { ConvexQueryCacheContext } from "convex-helpers/react/cache/provider";
 import { ThemeProvider, useTheme } from "next-themes";
@@ -10,7 +9,8 @@ import { useContext, useEffect, useRef, useState, type ReactNode } from "react";
 
 import { authClient } from "@/lib/auth-client";
 import { useFrontendLogger } from "@/lib/logging";
-import { api } from "backend/convex/_generated/api";
+import type { TRPC } from "@/lib/trpc";
+import { useSignedIn } from "@/lib/use-signed-in";
 import { keyManager } from "@/lib/crypto/key-manager";
 import { useKeyStatus } from "@/lib/crypto/use-key-status";
 import { MotionProvider } from "@/lib/motion";
@@ -20,23 +20,24 @@ import { WorkspaceProvider } from "./workspaces/workspace-provider";
 import { WorkspaceKeySync } from "./workspaces/workspace-key-sync";
 import { TooltipProvider } from "./ui/tooltip";
 
+/**
+ * App-wide providers. Convex stays unauthenticated: its data moves to packages/server domain by
+ * domain, and until then Convex functions that need an identity answer "Unauthenticated". The
+ * identity itself is the Better Auth session cookie, read through `authClient` and `trpc`.
+ */
 export function Providers({
   children,
   convexClient,
-  initialToken,
+  trpc,
 }: {
   children: ReactNode;
   convexClient: ConvexReactClient;
-  initialToken?: string | null;
+  trpc: TRPC;
 }) {
   const navigate = useNavigate();
 
   return (
-    <ConvexBetterAuthProvider
-      client={convexClient}
-      authClient={authClient}
-      initialToken={initialToken}
-    >
+    <ConvexProvider client={convexClient}>
       <ThemeProvider attribute="class" defaultTheme="system" enableSystem>
         <AuthProvider
           authClient={authClient}
@@ -45,7 +46,7 @@ export function Providers({
           plugins={[themePlugin({ useTheme })]}
           Link={Link}
         >
-          <ConvexAuthQueryCache>
+          <IdentityQueryCache trpc={trpc}>
             <OperationalLogging>
               <WorkspaceProvider>
                 <MotionProvider>
@@ -56,16 +57,16 @@ export function Providers({
                 </MotionProvider>
               </WorkspaceProvider>
             </OperationalLogging>
-          </ConvexAuthQueryCache>
+          </IdentityQueryCache>
         </AuthProvider>
       </ThemeProvider>
-    </ConvexBetterAuthProvider>
+    </ConvexProvider>
   );
 }
 
 function OperationalLogging({ children }: { children: ReactNode }) {
   const log = useFrontendLogger();
-  const { isAuthenticated, isLoading } = useConvexAuth();
+  const { isAuthenticated, isLoading } = useSignedIn();
   const hasLoggedAppLoad = useRef(false);
 
   useEffect(() => {
@@ -78,13 +79,13 @@ function OperationalLogging({ children }: { children: ReactNode }) {
 }
 
 /**
- * Convex query keys do not include the Better Auth identity, so discard the
- * client cache before a different user can reuse the previous user's data. The
+ * Query keys do not include the Better Auth identity, so discard the client cache (Convex and
+ * tRPC data alike) before a different user can reuse the previous user's data. The
  * convex-helpers subscription cache (Home's paginated lists) stays mounted with
  * its descendants hidden, and `ReleaseCachedQueries` ends the subscriptions they
  * left idle at once instead of after the cache's expiration.
  */
-function ConvexAuthQueryCache({ children }: { children: ReactNode }) {
+function IdentityQueryCache({ children, trpc }: { children: ReactNode; trpc: TRPC }) {
   const queryClient = useQueryClient();
   const { data: session, isPending } = useSession(authClient);
   const userId = session?.user.id;
@@ -110,6 +111,7 @@ function ConvexAuthQueryCache({ children }: { children: ReactNode }) {
 
     // Hide descendants until the previous user's identity-scoped data is gone.
     queryClient.removeQueries({ queryKey: ["convexQuery"] });
+    queryClient.removeQueries({ queryKey: trpc.pathKey() });
     setCacheIdentity({ initialized: true, userId });
   }, [
     cacheIdentity.initialized,
@@ -117,34 +119,40 @@ function ConvexAuthQueryCache({ children }: { children: ReactNode }) {
     identityChanged,
     isPending,
     queryClient,
-    userId,
+    trpc,
   ]);
 
   // Unmounted subscriptions stay open five minutes, so a quick return to Home reuses its pages.
   return (
     <ConvexQueryCacheProvider expiration={5 * 60_000}>
       {identityChanged ? <ReleaseCachedQueries /> : children}
-      <EncryptionKeysLifecycle userId={userId} isSessionPending={isPending} />
+      {/* Absent while the previous user's cached key status is being purged. */}
+      {identityChanged ? null : (
+        <EncryptionKeysLifecycle trpc={trpc} userId={userId} isSessionPending={isPending} />
+      )}
     </ConvexQueryCacheProvider>
   );
 }
 
 /**
- * Binds the key manager to the signed-in user. Whether the account has keys comes from
- * `e2ee:myKeyStatus`; a `null` answer means Convex auth has not caught up with the Better Auth
- * session yet, so nothing is decided then (treating it as "no keys" would delete freshly
- * unlocked keys right after sign-in). A server-side identity that differs from the unlocked one
- * (reset with new keys on another device) locks this tab.
+ * Binds the key manager to the signed-in user. Whether the account has keys comes from tRPC
+ * `e2ee.myKeyStatus`; no answer yet (loading, or the session ended between renders) decides
+ * nothing, because treating it as "no keys" would delete freshly unlocked keys right after
+ * sign-in. A server-side identity that differs from the unlocked one (reset with new keys on
+ * another device) locks this tab.
  */
 function EncryptionKeysLifecycle({
+  trpc,
   userId,
   isSessionPending,
 }: {
+  trpc: TRPC;
   userId: string | undefined;
   isSessionPending: boolean;
 }) {
-  const { isAuthenticated } = useConvexAuth();
-  const serverKeys = useConvexQuery(api.e2ee.myKeyStatus, isAuthenticated && userId ? {} : "skip");
+  const { data: serverKeys } = useQuery(
+    trpc.e2ee.myKeyStatus.queryOptions(undefined, { enabled: userId !== undefined }),
+  );
   const keyStatus = useKeyStatus();
 
   useEffect(() => {

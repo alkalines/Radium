@@ -1,6 +1,7 @@
-import { useConvexAuth, useMutation } from "convex/react";
+import { useMutation } from "convex/react";
 
 import { api } from "backend/convex/_generated/api";
+import { useSignedIn } from "@/lib/use-signed-in";
 import {
   createLoggingEnvelope,
   isLoggingEnvelopeWithinLimits,
@@ -19,7 +20,7 @@ export type FrontendLogInput = Omit<LoggingEventInput, "product" | "source">;
  */
 export function useFrontendLogger(): (input: FrontendLogInput) => void {
   const ingest = useMutation(api.observability.events.ingest);
-  const { isAuthenticated } = useConvexAuth();
+  const { isAuthenticated } = useSignedIn();
 
   return (input) => {
     if (!isAuthenticated) return;

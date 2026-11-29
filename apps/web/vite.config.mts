@@ -33,7 +33,4 @@ export default defineConfig({
       routes: { "/api/ws": "./src/server/api-ws.ts" },
     }),
   ],
-  ssr: {
-    noExternal: ["@convex-dev/better-auth"],
-  },
 });

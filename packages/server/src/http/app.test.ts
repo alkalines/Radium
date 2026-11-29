@@ -1,25 +1,25 @@
 import { afterAll, beforeAll, expect, test } from "bun:test";
 import { createTRPCClient, httpBatchLink } from "@trpc/client";
 
-import { createBunPorts } from "../ports/bun";
 import type { Ports } from "../ports/types";
-import { testEnv } from "../test/services";
+import { getTestServices } from "../test/auth";
+import { serveForTests } from "../test/http";
 import type { AppRouter } from "../trpc/router";
 import { createApp } from "./app";
+import type { Services } from "./services";
 
-let ports: Ports;
+let services: Services;
 let app: ReturnType<typeof createApp>;
 let server: ReturnType<typeof Bun.serve>;
 
 beforeAll(async () => {
-  ports = await createBunPorts(testEnv);
-  app = createApp(async () => ports);
-  server = Bun.serve({ port: 0, fetch: app.fetch });
+  services = await getTestServices();
+  app = createApp(async () => services);
+  server = serveForTests(app.fetch);
 });
 
 afterAll(async () => {
   await server.stop(true);
-  await ports.close();
 });
 
 test("GET /api/health reports both dependencies", async () => {
@@ -30,11 +30,14 @@ test("GET /api/health reports both dependencies", async () => {
 });
 
 test("GET /api/health returns 503 when a dependency is down", async () => {
+  const { ports } = services;
   const broken: Ports = {
     ...ports,
     kv: { ...ports.kv, command: () => Promise.reject(new Error("connection refused")) },
   };
-  const response = await createApp(async () => broken).request("/api/health");
+  const response = await createApp(async () => ({ ...services, ports: broken })).request(
+    "/api/health",
+  );
 
   expect(response.status).toBe(503);
   expect(await response.json()).toEqual({ status: "degraded", postgres: true, valkey: false });

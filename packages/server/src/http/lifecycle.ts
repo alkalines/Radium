@@ -1,11 +1,14 @@
 import { definePlugin } from "nitro";
 
 import { readEnv } from "../env";
+import { startJobWorker } from "../jobs/worker";
 import { closePorts, getPorts } from "../ports";
 
 /**
  * Validates configuration at boot, so a misconfigured server exits instead of failing its first
- * request, and closes the database and Valkey connections when Nitro shuts down.
+ * request, starts the in-process jobs worker, and on shutdown stops the worker before closing the
+ * database and Valkey connections it uses. Edge presets have no process to poll from and replace
+ * the worker with a scheduled drain (T13).
  */
 export default definePlugin((nitroApp) => {
   readEnv();
@@ -15,5 +18,10 @@ export default definePlugin((nitroApp) => {
     console.error("[server] could not connect to Postgres/Valkey", error);
   });
 
-  nitroApp.hooks?.hook("close", closePorts);
+  const jobs = startJobWorker(getPorts);
+
+  nitroApp.hooks?.hook("close", async () => {
+    await jobs.stop();
+    await closePorts();
+  });
 });

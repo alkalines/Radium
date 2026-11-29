@@ -17,7 +17,10 @@ export default defineWebSocketHandler(
       return target;
     },
     // The proxy forwards no request headers by itself. The server authenticates the socket from the
-    // session cookie and checks the browser's Origin against X-Forwarded-Host.
+    // session cookie, checks the browser's Origin against X-Forwarded-Host and, with
+    // AUTH_PROXY_SECRET, attributes the socket to the client address named next to the secret, as
+    // `proxyToServer` does for HTTP (`src/lib/server-proxy.ts`). The relay sends no client copy
+    // of those headers.
     headers: (peer) => {
       const incoming = peer.request.headers;
       const url = new URL(peer.request.url);
@@ -29,8 +32,27 @@ export default defineWebSocketHandler(
         const value = incoming.get(name);
         if (value) headers[name] = value;
       }
-      if (peer.remoteAddress) headers["x-forwarded-for"] = peer.remoteAddress;
+
+      const proxySecret = process.env.AUTH_PROXY_SECRET;
+      const clientIp = relayClientAddress(incoming, peer.remoteAddress);
+      if (proxySecret && clientIp) {
+        headers["x-radium-proxy-secret"] = proxySecret;
+        headers["x-radium-proxy-client-ip"] = clientIp;
+      }
       return headers;
     },
   }),
 );
+
+/**
+ * The socket peer, or the first `X-Forwarded-For` entry when `AUTH_TRUST_X_FORWARDED_FOR=true`
+ * (only correct behind a reverse proxy that overwrites it), matching `getRequestIP` in
+ * `proxyToServer`.
+ */
+function relayClientAddress(headers: Headers, peerAddress: string | undefined): string | null {
+  if (process.env.AUTH_TRUST_X_FORWARDED_FOR === "true") {
+    const forwarded = headers.get("x-forwarded-for")?.split(",", 1)[0]?.trim();
+    if (forwarded) return forwarded;
+  }
+  return peerAddress || null;
+}

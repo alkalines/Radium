@@ -2,9 +2,10 @@ import { useEffect, useLayoutEffect, useRef } from "react";
 import { convexQuery } from "@convex-dev/react-query";
 import { useQuery } from "@tanstack/react-query";
 import { useNavigate } from "@tanstack/react-router";
-import { useConvexAuth, useMutation } from "convex/react";
+import { useMutation } from "convex/react";
 import type { FunctionReturnType } from "convex/server";
 
+import { useSignedIn } from "@/lib/use-signed-in";
 import { api } from "backend/convex/_generated/api";
 import type { Id } from "backend/convex/_generated/dataModel";
 import { keyManager } from "@/lib/crypto/key-manager";
@@ -53,7 +54,7 @@ function isViewing(notification: NotificationView, activeChatId: string | undefi
  */
 export function NotificationCenter({ activeChatId }: { activeChatId?: string }) {
   const keyStatus = useKeyStatus();
-  const { isAuthenticated } = useConvexAuth();
+  const { isAuthenticated } = useSignedIn();
   const navigate = useNavigate();
   const { setWorkspace, workspaces } = useWorkspace();
   const { data: notifications } = useQuery(

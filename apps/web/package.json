@@ -17,12 +17,11 @@
   },
   "dependencies": {
     "@ai-sdk/react": "4.0.169",
-    "@alkalines/better-auth-opaque": "0.2.0",
+    "@alkalines/better-auth-opaque": "0.2.2",
     "@base-ui/react": "^1.9.0",
     "@better-auth-ui/core": "^1.7.33",
     "@better-auth-ui/react": "^1.7.33",
     "@better-auth/core": "1.7.18",
-    "@convex-dev/better-auth": "0.13.0",
     "@convex-dev/react-query": "^0.1.0",
     "@fontsource-variable/inter": "^5.3.0",
     "@fontsource-variable/jetbrains-mono": "^5.3.0",

@@ -57,8 +57,11 @@ export async function proxyRequest(
  * page's origin (no CORS, first-party cookies) whether or not a reverse proxy sits in front.
  *
  * The server sees the public host and scheme in `X-Forwarded-Host`/`-Proto` (its WebSocket Origin
- * check and, later, Better Auth rely on them) and the client address in `X-Forwarded-For`.
- * Client-sent copies are always replaced. The address is the socket peer unless
+ * check relies on them). With `AUTH_PROXY_SECRET` set, it also names the client address in
+ * `X-Radium-Proxy-Client-Ip` next to the secret in `X-Radium-Proxy-Secret`; the server trusts the
+ * address only with that secret and otherwise counts every user under this web server's address
+ * (`packages/server/src/http/client-address.ts`). Client-sent copies of all these headers are
+ * always replaced or removed. The address is the socket peer unless
  * `AUTH_TRUST_X_FORWARDED_FOR=true`, which is only correct behind a proxy that overwrites it.
  */
 export function proxyToServer(request: Request): Promise<Response> {
@@ -69,10 +72,17 @@ export function proxyToServer(request: Request): Promise<Response> {
   headers.set("x-forwarded-host", source.host);
   headers.set("x-forwarded-proto", source.protocol.slice(0, -1));
   headers.delete("x-forwarded-for");
+  headers.delete("x-radium-proxy-secret");
+  headers.delete("x-radium-proxy-client-ip");
+
+  const proxySecret = process.env.AUTH_PROXY_SECRET;
   const clientIp = getRequestIP({
     xForwardedFor: process.env.AUTH_TRUST_X_FORWARDED_FOR === "true",
   });
-  if (clientIp) headers.set("x-forwarded-for", clientIp);
+  if (proxySecret && clientIp) {
+    headers.set("x-radium-proxy-secret", proxySecret);
+    headers.set("x-radium-proxy-client-ip", clientIp);
+  }
 
   return proxyRequest(request, target, headers);
 }

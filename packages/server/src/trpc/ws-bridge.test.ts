@@ -3,12 +3,12 @@ import { createTRPCClient, createWSClient, wsLink } from "@trpc/client";
 import crossws from "crossws/adapters/bun";
 import { z } from "zod";
 
-import { createBunPorts } from "../ports/bun";
-import type { Ports } from "../ports/types";
+import type { Services } from "../http/services";
 import { systemRouter } from "../system/router";
-import { testEnv } from "../test/services";
+import { createTestUser, getTestServices } from "../test/auth";
 import { createContext } from "./context";
 import { publicProcedure, router } from "./init";
+import { sessionProcedure } from "./procedures";
 import { createTRPCWebSocketHooks } from "./ws-bridge";
 
 // Probes the production router does not need: the context the socket built, and a subscription
@@ -17,6 +17,7 @@ const released: string[] = [];
 const testRouter = router({
   system: systemRouter,
   whoami: publicProcedure.query(({ ctx }) => ({ token: ctx.connectionParams?.token ?? null })),
+  me: sessionProcedure.query(({ ctx }) => ctx.identity.id),
   forever: publicProcedure.input(z.object({ name: z.string() })).subscription(async function* ({
     input,
     signal,
@@ -32,16 +33,16 @@ const testRouter = router({
   }),
 });
 
-let ports: Ports;
+let services: Services;
 let server: ReturnType<typeof Bun.serve>;
 let socketUrl: string;
 
 beforeAll(async () => {
-  ports = await createBunPorts(testEnv);
+  services = await getTestServices();
   const { hooks } = createTRPCWebSocketHooks({
     router: testRouter,
     createContext: ({ request, connectionParams }) =>
-      createContext(ports, { headers: request.headers, connectionParams }),
+      createContext(services, { request, connectionParams }),
   });
   const ws = crossws({ hooks });
 
@@ -55,11 +56,21 @@ beforeAll(async () => {
 
 afterAll(async () => {
   await server.stop(true);
-  await ports.close();
 });
 
-function connect(connectionParams?: Record<string, string>) {
-  const socket = createWSClient({ url: socketUrl, connectionParams, retryDelayMs: () => 50 });
+function connect(connectionParams?: Record<string, string>, headers?: Record<string, string>) {
+  // Bun's WebSocket accepts upgrade headers (a cookie here), as a browser sends its own.
+  class WebSocketWithHeaders extends WebSocket {
+    constructor(url: string | URL) {
+      super(url, { headers } as unknown as string[]);
+    }
+  }
+  const socket = createWSClient({
+    url: socketUrl,
+    connectionParams,
+    retryDelayMs: () => 50,
+    WebSocket: WebSocketWithHeaders,
+  });
   const client = createTRPCClient<typeof testRouter>({ links: [wsLink({ client: socket })] });
   return { socket, client };
 }
@@ -106,6 +117,16 @@ test("connectionParams reach the context", async () => {
 
   expect(await client.whoami.query()).toEqual({ token: "worker-jwt" });
   await socket.close();
+});
+
+test("session procedures authenticate from the upgrade request's cookie", async () => {
+  const user = await createTestUser();
+  const signedIn = connect(undefined, { cookie: user.headers.get("cookie") ?? "" });
+  const signedOut = connect();
+
+  expect(await signedIn.client.me.query()).toBe(user.id);
+  await expect(signedOut.client.me.query()).rejects.toThrow("Not signed in.");
+  await Promise.all([signedIn.socket.close(), signedOut.socket.close()]);
 });
 
 test("closing the socket aborts its server-side subscriptions", async () => {

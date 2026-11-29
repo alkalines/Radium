@@ -1,4 +1,4 @@
 import { createApp } from "./src/http/app";
-import { getPorts } from "./src/ports";
+import { getServices } from "./src/http/services";
 
-export default createApp(getPorts);
+export default createApp(getServices);

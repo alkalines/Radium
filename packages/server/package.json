@@ -16,22 +16,34 @@
     "smoke": "bun scripts/smoke.ts",
     "db:generate": "drizzle-kit generate",
     "db:migrate": "drizzle-kit migrate",
+    "auth:schema": "bun scripts/generate-auth-schema.ts",
+    "auth:reset-link": "bun scripts/issue-password-reset-link.ts",
+    "secrets:rotate": "bun scripts/rotate-secret-keys.ts",
     "test": "bun test",
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {
+    "@alkalines/better-auth-opaque": "0.2.2",
+    "@better-auth/core": "1.7.18",
     "@trpc/server": "^11.32.2",
+    "aws4fetch": "^1.0.20",
+    "better-auth": "1.7.18",
+    "contracts": "workspace:*",
     "crossws": "^0.4.17",
     "drizzle-orm": "1.0.0-rc.6",
     "hono": "^4.13.23",
     "ioredis": "^6.1.0",
     "nitro": "3.0.261103-rc",
     "postgres": "^4.1.1",
+    "radium-crypto": "workspace:*",
+    "unstorage": "2.0.0-beta.0",
+    "uuid": "^14.0.3",
     "zod": "^4.6.7"
   },
   "devDependencies": {
     "@trpc/client": "^11.32.2",
     "@types/bun": "^1.4.5",
+    "auth": "1.7.18",
     "drizzle-kit": "1.0.0-rc.6",
     "typescript": "^7.0.2"
   }

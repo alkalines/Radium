@@ -1,6 +1,7 @@
-import { convexQuery, useConvexAuth } from "@convex-dev/react-query";
+import { convexQuery } from "@convex-dev/react-query";
 import { useQuery } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
+import { useSignedIn } from "@/lib/use-signed-in";
 import { useMutation, usePaginatedQuery } from "convex/react";
 import type { Id } from "backend/convex/_generated/dataModel";
 import {
@@ -123,7 +124,7 @@ export function TelemetryPanel() {
   const [model, setModel] = useState("all");
   const [saving, setSaving] = useState(false);
   const isHydrated = useIsHydrated();
-  const { isAuthenticated } = useConvexAuth();
+  const { isAuthenticated } = useSignedIn();
   const { workspaceId } = useWorkspace();
   const ready = isHydrated && isAuthenticated && workspaceId !== undefined;
   const { data: settings } = useQuery(

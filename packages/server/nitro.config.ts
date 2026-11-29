@@ -14,4 +14,14 @@ export default defineConfig({
     "/api/ws": "./src/http/ws.ts",
   },
   plugins: ["./src/http/lifecycle.ts"],
+  // Tasks are the unit of scheduled work: `tasks/<group>/<name>.ts` is the task `<group>:<name>`
+  // (`defineTask` from `nitro/task`), and `scheduledTasks` maps cron expressions to task names.
+  // Nitro only scans `tasks/` below a scan dir, and this app has no `serverDir`, hence `.`.
+  // A later cron is one file plus one entry here. Cloudflare/Vercel presets turn the same entries
+  // into Cron Triggers / Vercel Cron; the bun and node presets run them in-process.
+  scanDirs: ["."],
+  experimental: { tasks: true },
+  scheduledTasks: {
+    "17 * * * *": ["jobs:prune"],
+  },
 });

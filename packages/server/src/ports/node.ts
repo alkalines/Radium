@@ -3,6 +3,7 @@ import { Redis } from "ioredis";
 import postgres from "postgres";
 
 import type { ServerEnv } from "../env";
+import { createBlobs } from "./blobs";
 import { createBus, type BusListener } from "./bus";
 import { createKv } from "./kv";
 import type { Ports } from "./types";
@@ -20,6 +21,8 @@ export async function createNodePorts(env: ServerEnv): Promise<Ports> {
     deliveries.get(channel)?.(message);
   });
 
+  const blobs = createBlobs(env);
+
   return {
     db: drizzle({ client: sql }),
     kv: createKv((command, args) => redis.call(command, ...args)),
@@ -34,9 +37,10 @@ export async function createNodePorts(env: ServerEnv): Promise<Ports> {
         return subscriber.unsubscribe(channel);
       },
     }),
+    blobs,
 
     async close() {
-      await Promise.all([subscriber.quit(), redis.quit(), sql.end()]);
+      await Promise.all([subscriber.quit(), redis.quit(), sql.end(), blobs.dispose()]);
     },
   };
 }

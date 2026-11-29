@@ -7,6 +7,8 @@ import {
   wsLink,
   type TRPCLink,
 } from "@trpc/client";
+import { createServerOnlyFn } from "@tanstack/react-start";
+import { getRequestHeaders } from "@tanstack/react-start/server";
 import { createTRPCOptionsProxy } from "@trpc/tanstack-react-query";
 import type { AppRouter } from "server/trpc";
 
@@ -30,11 +32,23 @@ function getTabSocket() {
   return tabSocket;
 }
 
+/** The visitor's `cookie` header for the SSR request being rendered; absent in the browser bundle. */
+const visitorCookie = createServerOnlyFn(() => getRequestHeaders().get("cookie"));
+
 function createLinks(): TRPCLink<AppRouter>[] {
   if (typeof window === "undefined") {
     // SSR runs next to the server, so it calls it directly instead of through the public origin.
-    // Forwarding the visitor's session cookie arrives with Better Auth (T2).
-    return [httpBatchLink({ url: `${serverOrigin()}/api/trpc` })];
+    // The visitor's session cookie is forwarded so session procedures resolve during SSR; it is
+    // read per batch because one process renders many visitors.
+    return [
+      httpBatchLink({
+        url: `${serverOrigin()}/api/trpc`,
+        headers: () => {
+          const cookie = visitorCookie();
+          return cookie ? { cookie } : {};
+        },
+      }),
+    ];
   }
 
   return [
