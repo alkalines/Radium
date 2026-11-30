@@ -32,6 +32,16 @@ function getTabSocket() {
   return tabSocket;
 }
 
+/**
+ * Drops the Tab's socket after an identity change. The server authenticates a socket from the
+ * cookie of its upgrade request, so a socket opened as another user (or signed out) must be
+ * replaced; `wsLink` reopens it for the subscriptions still running, resuming them from their
+ * last event ID, and lazily for the next one otherwise.
+ */
+export function reconnectTabSocket() {
+  tabSocket?.connection?.ws.close();
+}
+
 /** The visitor's `cookie` header for the SSR request being rendered; absent in the browser bundle. */
 const visitorCookie = createServerOnlyFn(() => getRequestHeaders().get("cookie"));
 

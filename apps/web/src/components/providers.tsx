@@ -9,13 +9,14 @@ import { useContext, useEffect, useRef, useState, type ReactNode } from "react";
 
 import { authClient } from "@/lib/auth-client";
 import { useFrontendLogger } from "@/lib/logging";
-import type { TRPC } from "@/lib/trpc";
+import { reconnectTabSocket, type TRPC } from "@/lib/trpc";
 import { useSignedIn } from "@/lib/use-signed-in";
 import { keyManager } from "@/lib/crypto/key-manager";
 import { useKeyStatus } from "@/lib/crypto/use-key-status";
 import { MotionProvider } from "@/lib/motion";
 import { themePlugin } from "@/lib/auth/theme-plugin";
 import { AuthProvider } from "./auth/auth-provider";
+import { LiveInvalidations } from "./live-invalidations";
 import { WorkspaceProvider } from "./workspaces/workspace-provider";
 import { WorkspaceKeySync } from "./workspaces/workspace-key-sync";
 import { TooltipProvider } from "./ui/tooltip";
@@ -80,14 +81,15 @@ function OperationalLogging({ children }: { children: ReactNode }) {
 
 /**
  * Query keys do not include the Better Auth identity, so discard the client cache (Convex and
- * tRPC data alike) before a different user can reuse the previous user's data. The
+ * tRPC data alike) before a different user can reuse the previous user's data, and replace the
+ * Tab's socket, which carries the previous identity's cookie. The
  * convex-helpers subscription cache (Home's paginated lists) stays mounted with
  * its descendants hidden, and `ReleaseCachedQueries` ends the subscriptions they
  * left idle at once instead of after the cache's expiration.
  */
 function IdentityQueryCache({ children, trpc }: { children: ReactNode; trpc: TRPC }) {
   const queryClient = useQueryClient();
-  const { data: session, isPending } = useSession(authClient);
+  const { data: session, isPending, refetch: refetchSession } = useSession(authClient);
   const userId = session?.user.id;
   const [cacheIdentity, setCacheIdentity] = useState<{
     initialized: boolean;
@@ -112,6 +114,7 @@ function IdentityQueryCache({ children, trpc }: { children: ReactNode; trpc: TRP
     // Hide descendants until the previous user's identity-scoped data is gone.
     queryClient.removeQueries({ queryKey: ["convexQuery"] });
     queryClient.removeQueries({ queryKey: trpc.pathKey() });
+    reconnectTabSocket();
     setCacheIdentity({ initialized: true, userId });
   }, [
     cacheIdentity.initialized,
@@ -129,6 +132,9 @@ function IdentityQueryCache({ children, trpc }: { children: ReactNode; trpc: TRP
       {/* Absent while the previous user's cached key status is being purged. */}
       {identityChanged ? null : (
         <EncryptionKeysLifecycle trpc={trpc} userId={userId} isSessionPending={isPending} />
+      )}
+      {identityChanged || !userId ? null : (
+        <LiveInvalidations trpc={trpc} onSessionEnded={() => void refetchSession()} />
       )}
     </ConvexQueryCacheProvider>
   );

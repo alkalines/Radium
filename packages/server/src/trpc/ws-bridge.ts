@@ -27,6 +27,11 @@ class PeerSocket implements WSClient {
     this.#peer = peer;
   }
 
+  /** The upgrade request (headers carry the browser's session cookie). */
+  get request(): Request {
+    return this.#peer.request;
+  }
+
   on(event: "message", listener: MessageListener): this;
   on(event: "close" | "error", listener: CloseOrErrorListener): this;
   on(event: "message" | "close" | "error", listener: MessageListener | CloseOrErrorListener): this {
@@ -102,12 +107,26 @@ class PeerSocketServer implements WSServer<PeerSocket> {
   }
 }
 
+/** The socket a context is built for, for lifecycle tracking. */
+export interface OpenSocket {
+  /** The upgrade request. */
+  readonly request: Request;
+  /** Closes the socket; its subscriptions end and `wsLink` reconnects with a fresh upgrade. */
+  close(code?: number, reason?: string): void;
+  once(event: "close", listener: () => void): unknown;
+}
+
 export interface TRPCWebSocketOptions<TRouter extends AnyRouter> {
   router: TRouter;
-  /** Builds the context once per socket, after the client's `connectionParams` (if any) arrived. */
+  /**
+   * Builds the context once per socket, after the client's `connectionParams` (if any) arrived.
+   * tRPC serves none of the socket's calls before it resolves, so work awaited here (registering
+   * the socket for session lifecycle) happens before any subscription starts.
+   */
   createContext(source: {
     request: Request;
     connectionParams: Record<string, string | undefined> | null;
+    socket: OpenSocket;
   }): inferRouterContext<TRouter> | Promise<inferRouterContext<TRouter>>;
   onError?(info: { error: TRPCError; path?: string }): void;
 }
@@ -140,7 +159,11 @@ export function createTRPCWebSocketHooks<TRouter extends AnyRouter>(
         wss: server,
         router: options.router,
         createContext: ({ info }) =>
-          options.createContext({ request: peer.request, connectionParams: info.connectionParams }),
+          options.createContext({
+            request: peer.request,
+            connectionParams: info.connectionParams,
+            socket,
+          }),
         onError: options.onError,
         // Server pings find half-open sockets (sleeping laptops, dropped NAT entries) so their
         // subscriptions are released instead of leaking until the TCP timeout.

@@ -8,6 +8,8 @@ import { newId } from "../db/id";
 import * as schema from "../db/schema/auth";
 import { createOpaqueHooks } from "../e2ee/hooks";
 import type { ServerEnv } from "../env";
+import { SESSION_ENDED_CHANNEL } from "../live/sockets";
+import type { Bus } from "../ports/bus";
 import { defineScript, type Kv } from "../ports/kv";
 import type { Database } from "../ports/types";
 import { takeRateLimit } from "../rate-limit/limits";
@@ -66,6 +68,8 @@ export interface AuthDependencies {
   env: Pick<ServerEnv, "SITE_URL" | "BETTER_AUTH_SECRET" | "OPAQUE_SERVER_SETUP">;
   db: Database;
   kv: Kv;
+  /** Announces ended sessions so every process closes their sockets (`src/live/sockets.ts`). */
+  bus: Bus;
 }
 
 /**
@@ -109,10 +113,13 @@ const accountKeyIndex = {
  *   {@link CLIENT_IP_HEADER}, which only the ingress sets (`./ingress.ts`); OPAQUE password
  *   attempts also take from a per-account budget (`passwordAttempt`).
  * - Reset links put the token in the URL fragment so it never reaches server logs or `Referer`.
+ * - Ended sessions (sign-out, revocation, password reset, user deletion, expiry cleanup) are
+ *   announced on the bus after their delete commits, so sockets opened with them close at once
+ *   instead of serving subscriptions that started while the session was valid.
  *
  * The OPAQUE plugin throws without a server setup, so a misconfigured server fails at start.
  */
-export function createAuthOptions({ env, db, kv }: AuthDependencies) {
+export function createAuthOptions({ env, db, kv, bus }: AuthDependencies) {
   return {
     baseURL: env.SITE_URL,
     secret: env.BETTER_AUTH_SECRET,
@@ -124,6 +131,22 @@ export function createAuthOptions({ env, db, kv }: AuthDependencies) {
     secondaryStorage: valkeySecondaryStorage(kv),
     session: {
       storeSessionInDatabase: true,
+    },
+    databaseHooks: {
+      session: {
+        delete: {
+          // Runs after the deleting transaction commits, once per deleted row, on every path
+          // (`deleteSession`, `deleteSessions`, `deleteUserSessions`). A failed publish must not
+          // fail the sign-out itself; the socket's next session check still refuses calls.
+          async after(session) {
+            try {
+              await bus.publish(SESSION_ENDED_CHANNEL, session.id);
+            } catch (error) {
+              console.error("[auth] could not announce an ended session", error);
+            }
+          },
+        },
+      },
     },
     // Reset tokens and the plugin's revocation markers must survive a Valkey flush or eviction:
     // a lost marker alone would revive links that `revokePrevious` invalidated.

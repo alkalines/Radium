@@ -1,12 +1,4 @@
-import {
-  memo,
-  useCallback,
-  useEffect,
-  useMemo,
-  useRef,
-  useState,
-  useSyncExternalStore,
-} from "react";
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { UIMessage } from "ai";
 import { convexQuery } from "@convex-dev/react-query";
 import { useQuery } from "@tanstack/react-query";
@@ -60,14 +52,8 @@ import { openHistoricalChat } from "@/lib/crypto/legacy-chat";
 import { changeChatScope, ensureChatKeys } from "@/lib/crypto/chat-keys";
 import { useKeyStatus } from "@/lib/crypto/use-key-status";
 import { authClient } from "@/lib/auth-client";
+import { usePageVisible } from "@/lib/use-page-visible";
 
-function subscribeVisibility(onChange: () => void) {
-  document.addEventListener("visibilitychange", onChange);
-  return () => document.removeEventListener("visibilitychange", onChange);
-}
-function browserVisible() {
-  return document.visibilityState === "visible";
-}
 function copyMessage(message: UIMessage) {
   const text = getMessageText(message);
   if (text) void navigator.clipboard?.writeText(text);
@@ -89,7 +75,7 @@ export const AcpSessionScreen = memo(function AcpSessionScreen({
   onTabHint: (tabId: string, hint: SessionTabHint) => void;
   onUnavailable: (tabId: string) => void;
 }) {
-  const pageVisible = useSyncExternalStore(subscribeVisibility, browserVisible, () => false);
+  const pageVisible = usePageVisible();
   const isVisible = isActive && pageVisible;
   const acp = useAcpSession({ chatId, isVisible });
   const { session, timeline, messages, runState } = acp;
@@ -188,7 +174,8 @@ export const AcpSessionScreen = memo(function AcpSessionScreen({
   // A migrated Session's former plaintext title lives in the chat sidecar. It is read only while
   // the chat has no sealed or plaintext title of its own, and never written back.
   const [historicalTitle, setHistoricalTitle] = useState<string>();
-  const historicalSource = chat && !chat.sealedTitle && !chat.title ? chat.legacyContent : undefined;
+  const historicalSource =
+    chat && !chat.sealedTitle && !chat.title ? chat.legacyContent : undefined;
   const historicalWorkspace = chat?.workspace;
   useEffect(() => {
     if (!historicalSource || !historicalWorkspace) {

@@ -1,5 +1,7 @@
 import { type Auth, createAuth } from "../auth/auth";
 import { readEnv, type ServerEnv } from "../env";
+import { type ChatStreams, createChatStreams } from "../live/chat-streams";
+import { createSocketSessions, type SocketSessions } from "../live/sockets";
 import { getPorts } from "../ports";
 import type { Ports } from "../ports/types";
 import { loadSecretKeyring } from "../secrets/keys";
@@ -11,6 +13,10 @@ export interface Services {
   ports: Ports;
   auth: Auth;
   secrets: SecretStore;
+  /** Closes browser sockets whose session ended (`/api/ws`). */
+  sockets: SocketSessions;
+  /** Resumable chat generation streams (T6.4). */
+  chatStreams: ChatStreams;
 }
 
 /**
@@ -19,12 +25,19 @@ export interface Services {
  * every password flow or credential read later. Tests call this with `testEnv` and their own ports.
  */
 export async function createServices(env: ServerEnv, ports: Ports): Promise<Services> {
-  const auth = createAuth({ env, db: ports.db, kv: ports.kv });
+  const auth = createAuth({ env, db: ports.db, kv: ports.kv, bus: ports.bus });
   const [keyring] = await Promise.all([
     loadSecretKeyring(env.SECRET_STORE_KEYS),
     auth.api.validateOpaqueSetup(),
   ]);
-  return { env, ports, auth, secrets: new SecretStore(keyring) };
+  return {
+    env,
+    ports,
+    auth,
+    secrets: new SecretStore(keyring),
+    sockets: createSocketSessions({ auth, bus: ports.bus }),
+    chatStreams: createChatStreams(ports),
+  };
 }
 
 let shared: Promise<Services> | undefined;

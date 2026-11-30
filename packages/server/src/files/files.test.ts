@@ -14,7 +14,7 @@ import { createApp } from "../http/app";
 import type { ServerEnv } from "../env";
 import { createBunPorts } from "../ports/bun";
 import type { Ports } from "../ports/types";
-import { createTestContext, createTestUser } from "../test/auth";
+import { createTestUser, getTestServices } from "../test/auth";
 import { migrateTestDatabase } from "../test/database";
 import { testEnv } from "../test/services";
 import type { AppRouter } from "../trpc/router";
@@ -139,7 +139,7 @@ for (const variant of variants) {
         createTestUser(),
         createTestUser(),
       ]);
-      const { auth, secrets } = await createTestContext();
+      const services = await getTestServices();
 
       workspace = newId();
       await ports.db.insert(workspaces).values({ id: workspace, ownerId: owner.id, name: "Files" });
@@ -147,7 +147,7 @@ for (const variant of variants) {
         .insert(workspaceMembers)
         .values({ id: newId(), workspaceId: workspace, userId: member.id });
 
-      const app = createApp(async () => ({ env, ports, auth, secrets }));
+      const app = createApp(async () => ({ ...services, env, ports }));
       server = Bun.serve({ port: 0, fetch: app.fetch });
       origin = `http://localhost:${server.port}`;
     });

@@ -12,6 +12,13 @@ const isDev = process.env.NODE_ENV !== "production";
  */
 const t = initTRPC.context<Context>().create({
   isDev,
+  // Subscriptions over SSE (`httpSubscriptionLink`, edge presets): pings keep an idle stream
+  // under Bun's 10 s socket idle timeout and proxies' read timeouts, and let the client notice a
+  // dead stream and reconnect with its `lastEventId`. WebSocket subscriptions are unaffected.
+  sse: {
+    ping: { enabled: true, intervalMs: 5_000 },
+    client: { reconnectAfterInactivityMs: 15_000 },
+  },
   errorFormatter({ shape, error }) {
     // Unexpected throws surface as INTERNAL_SERVER_ERROR carrying the original message (SQL, driver
     // errors). Production clients get a generic message; procedures that mean to tell the user

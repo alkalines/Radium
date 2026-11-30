@@ -1,5 +1,6 @@
 import { betterAuth } from "better-auth/minimal";
 
+import type { Bus } from "../ports/bus";
 import type { Kv } from "../ports/kv";
 import type { Database } from "../ports/types";
 import { createAuthOptions } from "./auth";
@@ -20,5 +21,6 @@ export const auth = betterAuth(
     },
     db: {} as Database,
     kv: {} as Kv,
+    bus: {} as Bus,
   }),
 );
