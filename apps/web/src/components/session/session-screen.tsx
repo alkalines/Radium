@@ -26,8 +26,8 @@ import type { AcpCommandPayload, AcpDraftConfig } from "backend/src/acp/contract
 import type { ChatInterruption } from "backend/src/chatroom/interruption";
 import type { ToolSelection } from "backend/src/chatroom/tools";
 import type { ChatWorkerSelection } from "backend/src/worker/chat-config";
+import type { ProjectSummary as ProjectRow } from "contracts/projects/project";
 import type { WorkerApprovalSignature } from "backend/src/worker/chat-tools";
-import { isWorkerOnline } from "backend/src/worker/presence";
 import type { RunState } from "@/components/agentic/agent-status";
 import { RadiumWordmark } from "@/components/agentic/radium-wordmark";
 import { SessionAmbient } from "@/components/agentic/session-ambient";
@@ -54,6 +54,8 @@ import { Button } from "@/components/ui/button";
 import { Spinner } from "@/components/ui/spinner";
 import type { TabProjectHint } from "@/components/window/window-tabs";
 import { useWorkspace } from "@/components/workspaces/workspace-provider";
+import { useTRPC } from "@/lib/use-trpc";
+import { useSignedIn } from "@/lib/use-signed-in";
 import { authClient } from "@/lib/auth-client";
 import { variants } from "@/lib/motion";
 import { cn } from "@/lib/utils";
@@ -83,7 +85,6 @@ import {
 import { ModelPicker, validReasoningEffort } from "./model-picker";
 import { SessionContext, SessionWorkerControl } from "./session-context";
 import { patchTabState, readTabState, type DraftTabSnapshot } from "./tab-state";
-import { workerToolsFor } from "@/components/chatroom/tool-catalog";
 import { ToolsDialog } from "./tools-dialog";
 import { AcpSessionScreen } from "./acp/acp-session-screen";
 import { AcpConfigControls, applyAcpDraft } from "./acp/config-controls";
@@ -134,7 +135,7 @@ import {
 import { keyedWorkspaceClaim, workspaceKnownKeyed } from "@/lib/crypto/workspace-keys";
 
 // A stable identity while the Projects list loads, so the name decryption effect does not restart.
-const NO_PROJECTS: never[] = [];
+const NO_PROJECTS: ProjectRow[] = [];
 
 /**
  * A user turn the Session reverted to: the messages as they were before (restorable until the next
@@ -315,10 +316,13 @@ const BuiltInSessionScreen = memo(function BuiltInSessionScreen({
 
   // An existing chat's settings belong to its own workspace; a draft uses the current one.
   const settingsWorkspaceId = chat?.workspace ?? workspaceId;
+  const trpc = useTRPC();
   const isOwner = workspaces.some(
-    (candidate) => candidate._id === settingsWorkspaceId && candidate.role === "owner",
+    (candidate) => candidate.id === settingsWorkspaceId && candidate.role === "owner",
   );
   const signedIn = userInfo !== undefined && typeof userInfo !== "string";
+  // The Better Auth session, which packages/server reads; `signedIn` above is still Convex's view.
+  const { isAuthenticated } = useSignedIn();
   const { data: workspaceKeyState } = useQuery(
     convexQuery(
       api.e2ee.workspaceKeyState,
@@ -465,16 +469,18 @@ const BuiltInSessionScreen = memo(function BuiltInSessionScreen({
       signedIn && settingsWorkspaceId ? { workspace: settingsWorkspaceId } : "skip",
     ),
   );
-  const { data: chainOfThoughtEnabled = true } = useQuery(
-    convexQuery(
-      api.chatroom.getChainOfThoughtEnabled,
-      signedIn && settingsWorkspaceId ? { workspace: settingsWorkspaceId } : "skip",
+  const { data: workspaceDefaults } = useQuery(
+    trpc.workspaces.settings.queryOptions(
+      { workspace: settingsWorkspaceId ?? "" },
+      { enabled: isAuthenticated && settingsWorkspaceId !== undefined },
     ),
   );
+  const chainOfThoughtEnabled = workspaceDefaults?.enableChainOfThought ?? true;
+  const workerToolDefaults = workspaceDefaults?.workerTools;
   const { data: projectsData } = useQuery(
-    convexQuery(
-      api.projects.list,
-      signedIn && settingsWorkspaceId ? { workspace: settingsWorkspaceId } : "skip",
+    trpc.projects.list.queryOptions(
+      { workspace: settingsWorkspaceId ?? "" },
+      { enabled: isAuthenticated && settingsWorkspaceId !== undefined },
     ),
   );
   // Every use below sees decrypted names; `undefined` still means the list is loading.
@@ -484,12 +490,6 @@ const BuiltInSessionScreen = memo(function BuiltInSessionScreen({
     settingsWorkspaceId,
   );
   const projects = projectsData ? decryptedProjects : undefined;
-  const { data: workerToolDefaults } = useQuery(
-    convexQuery(
-      api.chatroom.getWorkerToolDefaults,
-      signedIn && settingsWorkspaceId ? { workspace: settingsWorkspaceId } : "skip",
-    ),
-  );
   // Owner-only; the same query the Session context uses, so it is fetched once.
   const { data: workers, error: workersError } = useQuery(
     convexQuery(
@@ -674,69 +674,28 @@ const BuiltInSessionScreen = memo(function BuiltInSessionScreen({
   // Saved chats read their Project from Convex; a draft's Project must exist in its workspace.
   let projectId: string | null = chat?.project ?? null;
   if (usesDraftChoices) projectId = choicesAreStale ? null : draftProject;
-  const selectedProject = projects?.find((candidate) => candidate._id === projectId) ?? null;
+  const selectedProject = projects?.find((candidate) => candidate.id === projectId) ?? null;
 
   // A draft's Project can disappear (deleted, or never in this workspace after a restore).
   useEffect(() => {
     if (chatId || !draftProject || !projects || choicesAreStale) return;
-    if (projects.some((candidate) => candidate._id === draftProject)) return;
+    if (projects.some((candidate) => candidate.id === draftProject)) return;
     setDraftProject(null);
   }, [chatId, choicesAreStale, draftProject, projects]);
 
-  /**
-   * Puts the draft in a Project. For owners, the Project also picks the draft's Worker: its only
-   * Worker folder, else its default Worker, and only while that Worker is online; otherwise the
-   * draft runs on no Worker. Tools already chosen are kept and merged with the Worker tool
-   * defaults. `No project` leaves the Worker as it is.
-   */
-  const selectDraftProject = useCallback(
-    (project: SessionProject | null) => {
-      setDraftProject(project?._id ?? null);
-      if (!project || !isOwner) return;
+  /** Puts the draft in a Project (`null`: No project). */
+  const selectDraftProject = useCallback((project: SessionProject | null) => {
+    setDraftProject(project?.id ?? null);
+  }, []);
 
-      const folders = project.folders ?? [];
-      const candidateId = folders.length === 1 ? folders[0]?.workerId : project.defaultWorkerId;
-      const candidate = workers?.find(
-        (worker) => worker.workerId === candidateId && worker.status === "active",
-      );
-      const isOnline = candidate !== undefined && isWorkerOnline(candidate.lastSeenAt, Date.now());
-
-      setDraftWorker((current) => {
-        const chosenTools = current?.tools ?? [];
-        if (candidate && isOnline) {
-          return {
-            workerId: candidate.workerId,
-            tools: workerToolsFor(workerToolDefaults ?? [], chosenTools),
-          };
-        }
-        // No Worker: keep the tools chosen so far as a Worker-less selection.
-        return chosenTools.length > 0 ? { tools: chosenTools } : null;
-      });
-    },
-    [isOwner, workerToolDefaults, workers],
-  );
-
-  // Apply a `/chat?project=` request once the Projects (and, for owners, the Workers and Worker
-  // tool defaults the automatic Worker needs) have loaded for the draft's workspace.
+  // Apply a `/chat?project=` request once the Projects have loaded for the draft's workspace.
   useEffect(() => {
     const requested = seedProjectId.current;
     if (!requested || chatId || !isTabStateRestored || choicesAreStale || !projects) return;
-    if (isOwner && workerToolDefaults === undefined) return;
-    if (isOwner && workers === undefined && !workersError) return;
     seedProjectId.current = undefined;
-    const project = projects.find((candidate) => candidate._id === requested);
+    const project = projects.find((candidate) => candidate.id === requested);
     if (project) selectDraftProject(project);
-  }, [
-    chatId,
-    choicesAreStale,
-    isOwner,
-    isTabStateRestored,
-    projects,
-    selectDraftProject,
-    workerToolDefaults,
-    workers,
-    workersError,
-  ]);
+  }, [chatId, choicesAreStale, isTabStateRestored, projects, selectDraftProject]);
 
   // A draft's explicit model can disappear from the refreshed list (e.g. provider disabled).
   useEffect(() => {
@@ -1255,7 +1214,11 @@ const BuiltInSessionScreen = memo(function BuiltInSessionScreen({
   const projectHint = useMemo((): TabProjectHint | null | undefined => {
     if (!isProjectKnown) return undefined;
     if (!selectedProject) return null;
-    return { name: selectedProject.name, color: selectedProject.color, icon: selectedProject.icon };
+    return {
+      name: selectedProject.name,
+      color: selectedProject.color ?? undefined,
+      icon: selectedProject.icon,
+    };
   }, [isProjectKnown, selectedProject]);
   useEffect(() => {
     onTabHint(tabId, {
@@ -1333,7 +1296,7 @@ const BuiltInSessionScreen = memo(function BuiltInSessionScreen({
           workspace: settingsWorkspaceId,
           scope: keyed ? draftScope : draftScope === "workspace" ? "workspace" : "personal",
           ...(keyed && draftScope === "shared" ? { members } : {}),
-          project: selectedProject?._id,
+          project: selectedProject?.id as Id<"projects"> | undefined,
           worker: draftWorker.workerId,
           agentId: agent.agentId,
           profile: agent.profile,
@@ -1450,7 +1413,7 @@ const BuiltInSessionScreen = memo(function BuiltInSessionScreen({
         scope: draftScope,
         members: draftScope === "shared" ? sharedMembers : undefined,
         ...(workerSelection ? { worker: workerSelection } : {}),
-        ...(selectedProject ? { project: selectedProject._id } : {}),
+        ...(selectedProject ? { project: selectedProject.id as Id<"projects"> } : {}),
         // Only a draft whose tools were changed carries an override; otherwise the chat follows
         // the workspace defaults. MCP server ids round-trip as strings and Convex narrows them.
         ...(toolOverride

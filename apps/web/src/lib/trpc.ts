@@ -5,6 +5,7 @@ import {
   httpBatchLink,
   splitLink,
   wsLink,
+  type TRPCClient,
   type TRPCLink,
 } from "@trpc/client";
 import { createServerOnlyFn } from "@tanstack/react-start";
@@ -70,13 +71,18 @@ function createLinks(): TRPCLink<AppRouter>[] {
   ];
 }
 
+/** The vanilla client for packages/server: queries and mutations over batched HTTP, subscriptions over the Tab's WebSocket. */
+export function createServerClient() {
+  return createTRPCClient<AppRouter>({ links: createLinks() });
+}
+
+export type ServerClient = TRPCClient<AppRouter>;
+
 /**
  * TanStack Query options for every packages/server procedure (`trpc.system.health.queryOptions()`),
- * bound to the router's query client. Queries and mutations go over batched HTTP, subscriptions
- * over the Tab's WebSocket.
+ * bound to the router's query client and `client`.
  */
-export function createTRPC(queryClient: QueryClient) {
-  const client = createTRPCClient<AppRouter>({ links: createLinks() });
+export function createTRPC(client: ServerClient, queryClient: QueryClient) {
   return createTRPCOptionsProxy<AppRouter>({ client, queryClient });
 }
 

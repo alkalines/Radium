@@ -56,6 +56,10 @@ import { formatRelativeTime } from "@/components/home/recency";
 import { useWorkerPresenceClock } from "@/components/workspaces/worker-presence";
 import { DataSection } from "./data-section";
 import { formatCurrency } from "./telemetry-utils";
+import { useTRPC } from "@/lib/use-trpc";
+import type { ProjectSummary } from "contracts/projects/project";
+
+const NO_PROJECTS: ProjectSummary[] = [];
 
 type Activity = FunctionReturnType<typeof api.observability.usage.getActivity>;
 
@@ -149,12 +153,17 @@ export function ActivityPanel({
   useEffect(() => setSources(readSources()), []);
   const since = useMemo(() => Date.now() - Number(range) * DAY, [range]);
   const { workspaceId } = useWorkspace();
+  const trpc = useTRPC();
   const { data: projectsData } = useQuery(
-    convexQuery(api.projects.list, workspaceId ? { workspace: workspaceId } : "skip"),
+    trpc.projects.list.queryOptions(
+      { workspace: workspaceId ?? "" },
+      { enabled: workspaceId !== undefined },
+    ),
   );
-  const projects = useDecryptedNames(projectsData ?? [], "projects", workspaceId);
+  const projects = useDecryptedNames(projectsData ?? NO_PROJECTS, "projects", workspaceId);
+  // Usage is still on Convex, which types Project IDs as `Id<"projects">`.
   const projectFilter =
-    project === "none" || projects?.some((candidate) => candidate._id === project)
+    project === "none" || projects.some((candidate) => candidate.id === project)
       ? (project as Id<"projects"> | "none")
       : undefined;
   const { data: activity } = useQuery(
@@ -244,7 +253,7 @@ export function ActivityPanel({
               <SelectSeparator />
               <SelectGroup>
                 {projects.map((candidate) => (
-                  <SelectItem key={candidate._id} value={candidate._id}>
+                  <SelectItem key={candidate.id} value={candidate.id}>
                     {candidate.name}
                   </SelectItem>
                 ))}

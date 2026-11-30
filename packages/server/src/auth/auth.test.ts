@@ -170,6 +170,10 @@ test(
 
     const status = await first.trpc.e2ee.myKeyStatus.query();
     expect(status).toMatchObject({ state: "ready", keyId: keys.identity.keyId });
+    // Sign-up created the personal workspace in the same transaction.
+    expect(await first.trpc.workspaces.list.query()).toMatchObject([
+      { role: "owner", sealedName: null, keyEpoch: null },
+    ]);
 
     const second = browser();
     const signIn = await second.auth.signIn.opaque({

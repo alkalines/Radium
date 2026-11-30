@@ -10,6 +10,7 @@ import { toast } from "sonner";
 import { api } from "backend/convex/_generated/api";
 import type { Id } from "backend/convex/_generated/dataModel";
 import type { AcpInteractionAnswer } from "backend/src/acp/contract";
+import type { ProjectSummary } from "contracts/projects/project";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import {
@@ -53,6 +54,9 @@ import { changeChatScope, ensureChatKeys } from "@/lib/crypto/chat-keys";
 import { useKeyStatus } from "@/lib/crypto/use-key-status";
 import { authClient } from "@/lib/auth-client";
 import { usePageVisible } from "@/lib/use-page-visible";
+import { useTRPC } from "@/lib/use-trpc";
+
+const NO_PROJECTS: ProjectSummary[] = [];
 
 function copyMessage(message: UIMessage) {
   const text = getMessageText(message);
@@ -81,6 +85,7 @@ export const AcpSessionScreen = memo(function AcpSessionScreen({
   const { session, timeline, messages, runState } = acp;
   const navigate = useNavigate();
   const { workspaces } = useWorkspace();
+  const trpc = useTRPC();
   const { data: chatResult, error: chatError } = useQuery(
     convexQuery(api.aisdk.GetChat, { chatId }),
   );
@@ -107,23 +112,26 @@ export const AcpSessionScreen = memo(function AcpSessionScreen({
   }, [chatId, isVisible, keyStatus, needsBinding, legacyNeedsImport]);
   const unavailable = Boolean(chatError || acp.sessionError) || typeof chatResult === "string";
   const { data: projectsData } = useQuery(
-    convexQuery(api.projects.list, chat ? { workspace: chat.workspace } : "skip"),
+    trpc.projects.list.queryOptions(
+      { workspace: chat?.workspace ?? "" },
+      { enabled: chat !== undefined },
+    ),
   );
   // The React Query cache keeps ciphertext; only these local rows carry decrypted names. A stable
   // array keeps the hook from re-opening names on every render.
-  const projectRows = useMemo(() => projectsData ?? [], [projectsData]);
-  const projects = useDecryptedNames(projectRows, "projects", chat?.workspace);
+  const projects = useDecryptedNames(projectsData ?? NO_PROJECTS, "projects", chat?.workspace);
   // Radium's estimate of the recorded turns; subscribed only while the Session is on screen.
   const { data: estimate } = useQuery(
     convexQuery(api.agent_usage.GetChatCost, isVisible ? { chat: chatId } : "skip"),
   );
   // Same workspace preference as built-in Sessions, so both threads render steps alike.
-  const { data: chainOfThoughtEnabled = true } = useQuery(
-    convexQuery(
-      api.chatroom.getChainOfThoughtEnabled,
-      chat ? { workspace: chat.workspace } : "skip",
+  const { data: workspaceDefaults } = useQuery(
+    trpc.workspaces.settings.queryOptions(
+      { workspace: chat?.workspace ?? "" },
+      { enabled: chat !== undefined },
     ),
   );
+  const chainOfThoughtEnabled = workspaceDefaults?.enableChainOfThought ?? true;
   const setChatScope = useMutation(api.aisdk.SetChatScope);
   const { data: keyState } = useQuery(convexQuery(api.e2ee.chatKeys, { chatId }));
   const { data: workspaceKeyState } = useQuery(
@@ -148,12 +156,16 @@ export const AcpSessionScreen = memo(function AcpSessionScreen({
     onUnavailable(tabId);
   }, [onUnavailable, tabId, unavailable]);
 
-  const selectedProject = projects.find((project) => project._id === chat?.project);
+  const selectedProject = projects.find((project) => project.id === chat?.project);
   const projectKnown = chat !== undefined && (!chat.project || projectsData !== undefined);
   const projectHint = useMemo((): TabProjectHint | null | undefined => {
     if (!projectKnown) return undefined;
     if (!selectedProject) return null;
-    return { name: selectedProject.name, color: selectedProject.color, icon: selectedProject.icon };
+    return {
+      name: selectedProject.name,
+      color: selectedProject.color ?? undefined,
+      icon: selectedProject.icon,
+    };
   }, [projectKnown, selectedProject]);
   // Keyed Sessions carry a sealed title (like built-in chats); legacy ones a plaintext title.
   const [openedTitle, setOpenedTitle] = useState<{ box: ArrayBuffer; title: string }>();
@@ -286,7 +298,7 @@ export const AcpSessionScreen = memo(function AcpSessionScreen({
   const gatewayAccess = session?.gateway?.access;
   const gatewayBlocked = gatewayAccess !== undefined && gatewayAccess !== "active";
   const isOwner = workspaces.some(
-    (candidate) => candidate._id === chat?.workspace && candidate.role === "owner",
+    (candidate) => candidate.id === chat?.workspace && candidate.role === "owner",
   );
   const canSend =
     acp.workerOnline &&

@@ -3,13 +3,11 @@ import { DEFAULT_LIMIT_SETTINGS } from "contracts/limits/settings";
 import { DEFAULT_ROUTING_SETTINGS } from "contracts/routing/settings";
 import { DEFAULT_TELEMETRY_SETTINGS } from "contracts/telemetry/settings";
 import type { WorkspaceSettings } from "contracts/workspaces/settings";
+import type { WorkspaceRole } from "contracts/workspaces/workspace";
 import { and, eq, exists, isNull, or, sql } from "drizzle-orm";
 
 import { workspaceMembers, workspaces, workspaceSettings } from "../db/schema/workspaces";
 import type { Database } from "../ports/types";
-
-/** How the caller reaches a workspace: implicit ownership or an explicit membership row. */
-export type WorkspaceRole = "owner" | "member";
 
 /**
  * An active workspace the caller may use, with its effective settings, as loaded once per request.
@@ -18,8 +16,6 @@ export type WorkspaceRole = "owner" | "member";
 export type WorkspaceContext = {
   id: string;
   ownerId: string;
-  name: string;
-  icon: string | null;
   color: string | null;
   keyEpoch: number | null;
   createdAt: Date;
@@ -74,7 +70,14 @@ export async function loadWorkspaceAccess(
     );
 
   const [found] = await db
-    .select({ workspace: workspaces, settings: workspaceSettings })
+    .select({
+      id: workspaces.id,
+      ownerId: workspaces.ownerId,
+      color: workspaces.color,
+      keyEpoch: workspaces.keyEpoch,
+      createdAt: workspaces.createdAt,
+      settings: workspaceSettings,
+    })
     .from(workspaces)
     .leftJoin(workspaceSettings, eq(workspaceSettings.workspaceId, workspaces.id))
     .where(
@@ -88,17 +91,26 @@ export async function loadWorkspaceAccess(
 
   if (!found) return null;
 
-  const { workspace, settings } = found;
+  const { settings, ...workspace } = found;
 
   return {
-    id: workspace.id,
-    ownerId: workspace.ownerId,
-    name: workspace.name,
-    icon: workspace.icon,
-    color: workspace.color,
-    keyEpoch: workspace.keyEpoch,
-    createdAt: workspace.createdAt,
+    ...workspace,
     role: workspace.ownerId === input.userId ? "owner" : "member",
     settings: effectiveWorkspaceSettings(settings),
   };
+}
+
+/**
+ * Everyone who can access the workspace (owner and explicit members), for invalidations after a
+ * change all of them see.
+ */
+export async function workspaceAudience(
+  db: Database,
+  workspace: { id: string; ownerId: string },
+): Promise<string[]> {
+  const members = await db
+    .select({ userId: workspaceMembers.userId })
+    .from(workspaceMembers)
+    .where(eq(workspaceMembers.workspaceId, workspace.id));
+  return [workspace.ownerId, ...members.map((member) => member.userId)];
 }

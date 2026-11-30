@@ -1,6 +1,13 @@
-import { beforeAll, describe, expect, mock, test } from "bun:test";
+import { afterAll, beforeAll, describe, expect, spyOn, test } from "bun:test";
 import { generateEncryptionKeyPair, openBox, sealBox, utf8 } from "radium-crypto";
 import { legacyAad } from "backend/src/e2ee/legacy-contract";
+import * as legacyContentModule from "./legacy-content";
+import {
+  isHistoricalFrame,
+  openHistoricalAcpFrames,
+  openHistoricalAgentTitle,
+  openHistoricalAcpSession,
+} from "./legacy-relay";
 
 type Request = { table: string; record: string; workspace?: string; chatId?: string };
 
@@ -8,23 +15,22 @@ let seed: Uint8Array;
 let publicKey: Uint8Array;
 
 // Opens real ciphertext under the same AAD the backend seals with, so a reader that names the wrong
-// table, record or workspace fails here exactly as it would against a migrated deployment.
-mock.module("./legacy-content", () => ({
-  openLegacyContent: async (sealed: { box: ArrayBuffer }, request: Request) => {
-    const plaintext = await openBox({
-      seed,
-      box: new Uint8Array(sealed.box),
-      aad: legacyAad(request.table, request.record, request.workspace),
-      pad: "content",
-    });
-    return JSON.parse(new TextDecoder().decode(plaintext));
-  },
-}));
-mock.module("./runtime", () => ({ cryptoClient: () => ({ query: async () => null }) }));
-
-// Static imports are hoisted above `mock.module`, so the module under test loads after the mocks.
-const { isHistoricalFrame, openHistoricalAcpFrames, openHistoricalAgentTitle, openHistoricalAcpSession } =
-  await import("./legacy-relay");
+// table, record or workspace fails here exactly as it would against a migrated deployment. A spy
+// rather than `mock.module`: module mocks outlive their file and would replace the real modules for
+// every test file that runs after this one.
+const opener = spyOn(legacyContentModule, "openLegacyContent").mockImplementation((async (
+  sealed: { box: ArrayBuffer },
+  request: Request,
+) => {
+  const plaintext = await openBox({
+    seed,
+    box: new Uint8Array(sealed.box),
+    aad: legacyAad(request.table, request.record, request.workspace),
+    pad: "content",
+  });
+  return JSON.parse(new TextDecoder().decode(plaintext));
+}) as typeof legacyContentModule.openLegacyContent);
+afterAll(() => opener.mockRestore());
 
 const context = { workspace: "ws" as never, chatId: "chat" as never };
 

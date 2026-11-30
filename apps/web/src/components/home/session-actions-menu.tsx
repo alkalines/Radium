@@ -110,9 +110,7 @@ export function SessionActionsMenu({
     convexQuery(api.acp.GetSession, isDeleteOpen && session.agent ? { chat: session.id } : "skip"),
   );
   // The target outlives the open state so the dialog keeps its text while it animates closed.
-  const [moveTarget, setMoveTarget] = useState<{ id: Id<"projects"> | null; name: string } | null>(
-    null,
-  );
+  const [moveTarget, setMoveTarget] = useState<{ id: string | null; name: string } | null>(null);
   const [isMoveOpen, setIsMoveOpen] = useState(false);
   const [title, setTitle] = useState(session.title?.trim() ?? "");
   const [pendingAction, setPendingAction] = useState<string | null>(null);
@@ -136,7 +134,7 @@ export function SessionActionsMenu({
 
   const isBusy = pendingAction !== null;
   const displayTitle = session.title?.trim() || "Untitled session";
-  const currentProject = projects.find((project) => project._id === session.project);
+  const currentProject = projects.find((project) => project.id === session.project);
 
   /** Runs one mutation; a string result is a backend refusal, a throw is a failure. */
   async function run(action: string, mutate: () => Promise<unknown>) {
@@ -199,15 +197,16 @@ export function SessionActionsMenu({
   /** Picking a Project only stages the move; `confirmMove` applies it. */
   function requestMove(value: string) {
     if (value === (session.project ?? noProject)) return;
-    const target = projects.find((project) => project._id === value) ?? null;
-    setMoveTarget({ id: target?._id ?? null, name: target?.name ?? "No project" });
+    const target = projects.find((project) => project.id === value) ?? null;
+    setMoveTarget({ id: target?.id ?? null, name: target?.name ?? "No project" });
     setIsMoveOpen(true);
   }
 
   async function confirmMove() {
     if (!moveTarget) return;
+    // The chat is still in Convex, which types Project IDs as `Id<"projects">`.
     const succeeded = await run("move", () =>
-      setChatProject({ chatId: session.id, project: moveTarget.id }),
+      setChatProject({ chatId: session.id, project: moveTarget.id as Id<"projects"> | null }),
     );
     if (!succeeded) return;
     if (moveTarget.id) {
@@ -335,7 +334,7 @@ export function SessionActionsMenu({
                     </DropdownMenuRadioItem>
                     {projects.length > 0 ? <DropdownMenuSeparator /> : null}
                     {projects.map((project) => (
-                      <DropdownMenuRadioItem key={project._id} value={project._id}>
+                      <DropdownMenuRadioItem key={project.id} value={project.id}>
                         <ProjectGlyph project={project} />
                         <span className="truncate">{project.name}</span>
                       </DropdownMenuRadioItem>

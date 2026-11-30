@@ -43,7 +43,8 @@ export function WorkspaceKeySync() {
       <IdentityTrustSurface />
       {status.state === "unlocked"
         ? workspaces.map((workspace) => (
-            <WorkspaceSync key={workspace._id} workspaceId={workspace._id} />
+            // Workspace keys still live in Convex, which types workspace IDs as `Id<"workspaces">`.
+            <WorkspaceSync key={workspace.id} workspaceId={workspace.id as Id<"workspaces">} />
           ))
         : null}
     </>

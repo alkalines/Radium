@@ -5,7 +5,10 @@ import type { TelemetrySettings } from "contracts/telemetry/settings";
 import type { ChatWorkerTool } from "contracts/worker/chat-tools";
 import { sql } from "drizzle-orm";
 import {
+  type AnyPgColumn,
   boolean,
+  bytea,
+  check,
   index,
   integer,
   jsonb,
@@ -23,6 +26,32 @@ import { user } from "./auth";
  */
 
 /**
+ * A name and icon sealed to the workspace member key (`contracts/workspaces/names`): the box
+ * bytes, the key id and epoch it was sealed to. All three are set or all are `null` (default name
+ * and icon). There is no plaintext name column: Convex stopped writing plaintext names at the
+ * E2EE cutover, and the importer only takes post-cutover data. Fresh builders per call, so
+ * several tables can use them.
+ */
+export function sealedNameColumns() {
+  return {
+    nameBox: bytea("name_box"),
+    nameKeyId: text("name_key_id"),
+    nameEpoch: integer("name_epoch"),
+  };
+}
+
+/** CHECK keeping {@link sealedNameColumns} all set or all `null`. */
+export function sealedNameCheck(
+  name: string,
+  table: { nameBox: AnyPgColumn; nameKeyId: AnyPgColumn; nameEpoch: AnyPgColumn },
+) {
+  return check(
+    name,
+    sql`(${table.nameBox} is null) = (${table.nameKeyId} is null) and (${table.nameBox} is null) = (${table.nameEpoch} is null)`,
+  );
+}
+
+/**
  * The ownership and credential boundary for Gateway, Chatroom and Worker resources. Owners are
  * Better Auth users (Convex `ownerType: "user"` was the only owner kind and is not a column);
  * deleting the owner account deletes the workspace and everything hanging off it.
@@ -34,9 +63,7 @@ export const workspaces = pgTable(
     ownerId: text("owner_id")
       .notNull()
       .references(() => user.id, { onDelete: "cascade" }),
-    /** Display name; may be sealed ciphertext (sealed names service). */
-    name: text("name").notNull(),
-    icon: text("icon"),
+    ...sealedNameColumns(),
     /** Tile color name; unknown names resolve to the default on the client. */
     color: text("color"),
     /** Set while archived; an archived workspace is invisible to every procedure, owner included. */
@@ -45,7 +72,10 @@ export const workspaces = pgTable(
     keyEpoch: integer("key_epoch"),
     createdAt: timestamp("created_at", { withTimezone: true, mode: "date" }).notNull().defaultNow(),
   },
-  (table) => [index("workspaces_owner_id_idx").on(table.ownerId)],
+  (table) => [
+    index("workspaces_owner_id_idx").on(table.ownerId),
+    sealedNameCheck("workspaces_sealed_name_check", table),
+  ],
 );
 
 /**

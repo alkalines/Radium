@@ -1,3 +1,4 @@
+import type { ServerClient } from "@/lib/trpc";
 import { setEncryptedName } from "./names";
 import { api } from "backend/convex/_generated/api";
 import type { Doc, Id } from "backend/convex/_generated/dataModel";
@@ -603,12 +604,7 @@ async function wireRoster(roster: Omit<WorkspaceRoster, "v">) {
     return { ...signed, body: buffer(signed.body), signature: buffer(signed.signature) };
   });
 }
-async function createEpoch(
-  workspaceId: Id<"workspaces">,
-  epoch: number,
-  previous?: VerifiedState,
-  excludedUserId?: string,
-) {
+async function createEpoch(workspaceId: Id<"workspaces">, epoch: number, previous?: VerifiedState) {
   const generation = secretGeneration();
   const own = await ownIdentity();
   const member = await generateEncryptionKeyPair();
@@ -629,7 +625,7 @@ async function createEpoch(
     const members: RosterMember[] = [];
     if (previous)
       for (const entry of previous.members) {
-        if (entry.userId === own.userId || entry.userId === excludedUserId) continue;
+        if (entry.userId === own.userId) continue;
         const identity = previous.identities.get(entry.userId);
         if (!identity) continue;
         const pin = await trust.check(identity.userId, identity);
@@ -682,34 +678,28 @@ export async function bootstrapWorkspace(workspaceId: Id<"workspaces">): Promise
     ...keys,
   });
 }
-/** Creates a workspace then bootstraps keys as soon as its Convex ID is available. */
-export async function createKeyedWorkspace(name: string): Promise<Id<"workspaces">> {
+/**
+ * Creates a workspace on the server, then bootstraps its keys and seals its name. The workspace
+ * exists with the default name even when the key steps fail.
+ */
+export async function createKeyedWorkspace(
+  client: ServerClient,
+  name: string,
+): Promise<Id<"workspaces">> {
   if (keyManager.getSnapshot().state !== "unlocked") throw new KeysLockedError();
-  const workspace = await cryptoClient().mutation(api.workspaces.create, { name: "Workspace" });
+  const { id } = await client.workspaces.create.mutate();
+  // The key steps still talk to Convex, which types workspace IDs as `Id<"workspaces">`.
+  const workspace = id as Id<"workspaces">;
   await bootstrapWorkspace(workspace);
-  await setEncryptedName({ target: workspace, workspace, table: "workspaces", name });
-  return workspace;
-}
-/** Removes a member and rotates both workspace keys, grants and roster in one backend mutation. */
-export async function removeMemberWithRotation(
-  workspaceId: Id<"workspaces">,
-  email: string,
-  userId: string,
-): Promise<void> {
-  const raw = await cryptoClient().query(api.e2ee.workspaceKeyState, { workspace: workspaceId });
-  const rotation = raw.keyEpoch
-    ? await createEpoch(
-        workspaceId,
-        raw.keyEpoch + 1,
-        await verifyWorkspaceState(workspaceId),
-        userId,
-      )
-    : undefined;
-  await cryptoClient().mutation(api.workspaces.removeMember, {
-    workspace: workspaceId,
-    email,
-    rotation,
+  await setEncryptedName({
+    client,
+    target: id,
+    workspace: id,
+    table: "workspaces",
+    current: null,
+    name,
   });
+  return workspace;
 }
 /** Starts a new workspace epoch after loss of the sole owner's historical owner key. */
 export async function rotateWorkspace(workspaceId: Id<"workspaces">): Promise<void> {

@@ -57,9 +57,9 @@ beforeAll(async () => {
   configured = newId();
 
   await db.insert(workspaces).values([
-    { id: active, ownerId: ownerUser.id, name: "Active" },
-    { id: archived, ownerId: ownerUser.id, name: "Archived", archivedAt: new Date() },
-    { id: configured, ownerId: ownerUser.id, name: "Configured" },
+    { id: active, ownerId: ownerUser.id },
+    { id: archived, ownerId: ownerUser.id, archivedAt: new Date() },
+    { id: configured, ownerId: ownerUser.id },
   ]);
   await db.insert(workspaceMembers).values([
     { id: newId(), workspaceId: active, userId: memberUser.id },

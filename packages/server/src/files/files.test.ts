@@ -142,7 +142,7 @@ for (const variant of variants) {
       const services = await getTestServices();
 
       workspace = newId();
-      await ports.db.insert(workspaces).values({ id: workspace, ownerId: owner.id, name: "Files" });
+      await ports.db.insert(workspaces).values({ id: workspace, ownerId: owner.id });
       await ports.db
         .insert(workspaceMembers)
         .values({ id: newId(), workspaceId: workspace, userId: member.id });

@@ -61,7 +61,7 @@ export function SessionProjectTile({
   project,
   className,
 }: {
-  project: { color?: string; icon?: string };
+  project: { color?: string | null; icon?: string | null };
   className?: string;
 }) {
   return (
@@ -369,7 +369,6 @@ export function RunTargetPicker({
           open={isProjectDialogOpen}
           onOpenChange={setIsProjectDialogOpen}
           workspaceId={projectChoice.workspaceId}
-          isOwner
           onCreated={selectProjectWhenListed}
         />
       ) : null}
@@ -384,7 +383,6 @@ export function RunTargetPicker({
  */
 export function ProjectPicker({
   workspaceId,
-  isOwner,
   projects,
   project,
   disabled,
@@ -392,7 +390,6 @@ export function ProjectPicker({
 }: {
   /** Workspace new Projects are created in; without it `+ Add project` is hidden. */
   workspaceId: Id<"workspaces"> | undefined;
-  isOwner: boolean;
   /** Projects of the Session's workspace; `undefined` while loading. */
   projects: SessionProject[] | undefined;
   project: SessionProject | null;
@@ -461,7 +458,6 @@ export function ProjectPicker({
           open={isProjectDialogOpen}
           onOpenChange={setIsProjectDialogOpen}
           workspaceId={workspaceId}
-          isOwner={isOwner}
           onCreated={selectProjectWhenListed}
         />
       ) : null}
@@ -478,21 +474,21 @@ function usePendingProjectSelection(
   projects: SessionProject[] | undefined,
   onProjectChange: (project: SessionProject | null) => void,
 ) {
-  const pendingId = useRef<Id<"projects">>(undefined);
+  const pendingId = useRef<string>(undefined);
   const latestOnProjectChange = useRef(onProjectChange);
   useLayoutEffect(() => {
     latestOnProjectChange.current = onProjectChange;
   });
 
   useEffect(() => {
-    const created = projects?.find((candidate) => candidate._id === pendingId.current);
+    const created = projects?.find((candidate) => candidate.id === pendingId.current);
     if (!created) return;
     pendingId.current = undefined;
     latestOnProjectChange.current(created);
   }, [projects]);
 
-  return (projectId: Id<"projects">) => {
-    const listed = projects?.find((candidate) => candidate._id === projectId);
+  return (projectId: string) => {
+    const listed = projects?.find((candidate) => candidate.id === projectId);
     if (listed) {
       onProjectChange(listed);
       return;
@@ -529,10 +525,10 @@ function ProjectOptions({
         <CommandGroup heading="Projects">
           {projects.map((candidate) => (
             <CommandItem
-              key={candidate._id}
-              value={candidate._id}
+              key={candidate.id}
+              value={candidate.id}
               keywords={[candidate.name]}
-              data-checked={candidate._id === project?._id}
+              data-checked={candidate.id === project?.id}
               onSelect={() => onSelect(candidate)}
             >
               <SessionProjectTile project={candidate} />

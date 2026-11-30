@@ -6,6 +6,7 @@ import { betterAuth, type BetterAuthOptions } from "better-auth/minimal";
 
 import { newId } from "../db/id";
 import * as schema from "../db/schema/auth";
+import { workspaces } from "../db/schema/workspaces";
 import { createOpaqueHooks } from "../e2ee/hooks";
 import type { ServerEnv } from "../env";
 import { SESSION_ENDED_CHANNEL } from "../live/sockets";
@@ -14,7 +15,7 @@ import { defineScript, type Kv } from "../ports/kv";
 import type { Database } from "../ports/types";
 import { takeRateLimit } from "../rate-limit/limits";
 import { CLIENT_IP_HEADER } from "./ingress";
-import { shareAuthTransactions } from "./transaction";
+import { authDatabase, shareAuthTransactions } from "./transaction";
 
 /** Password reset links stay valid for one hour. */
 const PASSWORD_RESET_TTL_SECONDS = 3600;
@@ -112,6 +113,7 @@ const accountKeyIndex = {
  * - Rate limits: Better Auth's per-address limits are stored in Valkey, keyed by
  *   {@link CLIENT_IP_HEADER}, which only the ingress sets (`./ingress.ts`); OPAQUE password
  *   attempts also take from a per-account budget (`passwordAttempt`).
+ * - OPAQUE sign-up also creates the account's personal workspace in its transaction.
  * - Reset links put the token in the URL fragment so it never reaches server logs or `Referer`.
  * - Ended sessions (sign-out, revocation, password reset, user deletion, expiry cleanup) are
  *   announced on the bus after their delete commits, so sockets opened with them close at once
@@ -120,6 +122,8 @@ const accountKeyIndex = {
  * The OPAQUE plugin throws without a server setup, so a misconfigured server fails at start.
  */
 export function createAuthOptions({ env, db, kv, bus }: AuthDependencies) {
+  const opaqueHooks = createOpaqueHooks(db);
+
   return {
     baseURL: env.SITE_URL,
     secret: env.BETTER_AUTH_SECRET,
@@ -176,7 +180,21 @@ export function createAuthOptions({ env, db, kv, bus }: AuthDependencies) {
         keyStretching: "rfc-recommended",
         disableSignUp: false,
         absentUserId: ABSENT_USER_ID,
-        hooks: createOpaqueHooks(db),
+        hooks: {
+          ...opaqueHooks,
+          // Every account starts with one personal workspace, created in the sign-up transaction
+          // (the user row is not committed yet, so it must be the same connection) and rolled back
+          // with a failed sign-up. A future directory sign-in (OIDC, LDAP) that places users in
+          // company workspaces should skip this.
+          commitPayload: async (input, endpoint) => {
+            await opaqueHooks.commitPayload?.(input, endpoint);
+            if (input.flow === "sign-up") {
+              await authDatabase(db)
+                .insert(workspaces)
+                .values({ id: newId(), ownerId: input.userId });
+            }
+          },
+        },
         accountRateLimit: async ({ key }) => {
           const taken = await takeRateLimit(kv, "passwordAttempt", key);
           return taken.ok;

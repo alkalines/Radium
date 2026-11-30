@@ -2,7 +2,10 @@ import { e2eeRouter } from "../e2ee/router";
 import { filesRouter } from "../files/router";
 import { liveRouter } from "../live/router";
 import { loggingRouter } from "../logging/router";
+import { preferencesRouter } from "../preferences/router";
+import { projectsRouter } from "../projects/router";
 import { systemRouter } from "../system/router";
+import { workspacesRouter } from "../workspaces/router";
 import { router } from "./init";
 
 /**
@@ -14,7 +17,10 @@ export const appRouter = router({
   files: filesRouter,
   live: liveRouter,
   logging: loggingRouter,
+  preferences: preferencesRouter,
+  projects: projectsRouter,
   system: systemRouter,
+  workspaces: workspacesRouter,
 });
 
 export type AppRouter = typeof appRouter;

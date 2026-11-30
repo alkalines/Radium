@@ -40,3 +40,37 @@ export const workspaceSettingsSchema = z.object({
 });
 
 export type WorkspaceSettings = z.infer<typeof workspaceSettingsSchema>;
+
+/**
+ * The defaults every member reads for new chats (`workspaces.settings`). Routing, limits and
+ * telemetry are owner configuration and are read through their own domains' owner procedures.
+ */
+export const workspaceDefaultsSchema = workspaceSettingsSchema.pick({
+  defaultModel: true,
+  titleModel: true,
+  enableChainOfThought: true,
+  builtinToolSets: true,
+  disabledBuiltinToolSets: true,
+  mcpServers: true,
+  workerTools: true,
+  systemPrompt: true,
+});
+
+export type WorkspaceDefaults = z.infer<typeof workspaceDefaultsSchema>;
+
+/**
+ * What `workspaces.updateSettings` (owner) changes; omitted fields are kept. Settings validated
+ * against another domain's tables (models, MCP servers, routing, limits, telemetry) have their
+ * own writers in that domain.
+ */
+export const workspaceSettingsUpdateSchema = z
+  .object({
+    enableChainOfThought: z.boolean(),
+    systemPrompt: systemPromptSettingsSchema,
+    workerTools: z
+      .array(chatWorkerToolSchema)
+      .refine((tools) => new Set(tools).size === tools.length, "Worker tools must be unique."),
+  })
+  .partial();
+
+export type WorkspaceSettingsUpdate = z.infer<typeof workspaceSettingsUpdateSchema>;

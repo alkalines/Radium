@@ -108,7 +108,6 @@ export function SessionContext({
       projectPart = (
         <ProjectPicker
           workspaceId={workspaceId}
-          isOwner={isOwner}
           projects={projects}
           project={project}
           disabled={isSaving}

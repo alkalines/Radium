@@ -5,7 +5,7 @@ import { sessionProcedure } from "../trpc/procedures";
 import { loadWorkspaceAccess, type WorkspaceContext } from "./access";
 
 /** Workspace ids are Convex `_id`s (imported) or UUIDv7 strings; both fit well under the cap. */
-const workspaceInput = z.object({ workspace: z.string().min(1).max(64) });
+export const workspaceInput = z.object({ workspace: z.string().min(1).max(64) });
 
 /**
  * A signed-in owner or explicit member of an active workspace. Adds `ctx.workspace` (row, caller

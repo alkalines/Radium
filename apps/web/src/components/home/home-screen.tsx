@@ -20,6 +20,7 @@ import { toast } from "sonner";
 
 import { api } from "backend/convex/_generated/api";
 import type { Id } from "backend/convex/_generated/dataModel";
+import type { ProjectSummary as ProjectRow } from "contracts/projects/project";
 import { isWorkerOnline } from "backend/src/worker/presence";
 import { AgentStatus } from "@/components/agentic/agent-status";
 import { ProjectActionsMenu } from "@/components/projects/project-actions-menu";
@@ -53,6 +54,7 @@ import { useWorkspace } from "@/components/workspaces/workspace-provider";
 import { newTabId } from "@/components/window/window-tabs";
 import { useFrontendLogger } from "@/lib/logging";
 import { useDecryptedNames } from "@/lib/crypto/use-decrypted-names";
+import { useTRPC } from "@/lib/use-trpc";
 import { SessionActionsMenu } from "./session-actions-menu";
 import {
   AgentSessions,
@@ -96,7 +98,9 @@ const minute = 60_000;
  * A Home session filter, remembered with the workspace it was picked in. `project: null` is the
  * `No project` filter (sessions outside every Project).
  */
-type ProjectSelection = { workspace: Id<"workspaces">; project: Id<"projects"> | null };
+type ProjectSelection = { workspace: Id<"workspaces">; project: string | null };
+
+const NO_PROJECTS: ProjectRow[] = [];
 
 /**
  * Home (`docs/Interface_Design.md` §5.1): a side column with `New session`, a small search, and
@@ -107,14 +111,8 @@ type ProjectSelection = { workspace: Id<"workspaces">; project: Id<"projects"> |
  */
 export function HomeScreen() {
   const navigate = useNavigate();
-  const {
-    workspace,
-    workspaceId,
-    isLoading: isWorkspaceLoading,
-    isProvisioning,
-    provisionError,
-    retryProvisioning,
-  } = useWorkspace();
+  const { workspace, workspaceId, isLoading: isWorkspaceLoading } = useWorkspace();
+  const trpc = useTRPC();
   const [query, setQuery] = useState("");
   const [projectSelection, setProjectSelection] = useState<ProjectSelection | null>(null);
   const [agentSelection, setAgentSelection] = useState<{
@@ -148,19 +146,22 @@ export function HomeScreen() {
       : undefined;
 
   const { data: projectsData, error: projectsError } = useQuery(
-    convexQuery(api.projects.list, workspaceId ? { workspace: workspaceId } : "skip"),
+    trpc.projects.list.queryOptions(
+      { workspace: workspaceId ?? "" },
+      { enabled: workspaceId !== undefined },
+    ),
   );
-  const projects = useDecryptedNames(Array.isArray(projectsData) ? projectsData : [], "projects", workspaceId);
+  const projects = useDecryptedNames(projectsData ?? NO_PROJECTS, "projects", workspaceId);
   // A selection made in another workspace, or of a Project deleted since, shows all sessions.
   const isSelectionCurrent =
     projectSelection !== null && projectSelection.workspace === workspaceId;
   const isNoProjectSelected = isSelectionCurrent && projectSelection.project === null;
   let selectedProject: ProjectSummary | undefined;
   if (isSelectionCurrent) {
-    selectedProject = projects.find((project) => project._id === projectSelection.project);
+    selectedProject = projects.find((project) => project.id === projectSelection.project);
   }
   // `undefined` lists every session; `null` lists sessions without a Project.
-  let projectFilter: Id<"projects"> | null | undefined = selectedProject?._id;
+  let projectFilter: string | null | undefined = selectedProject?.id;
   if (isNoProjectSelected) projectFilter = null;
 
   // Refreshes the agents' session indexes whenever the owner looks at a session list, as opening
@@ -193,12 +194,12 @@ export function HomeScreen() {
   const workspaceName = workspace?.name ?? "workspace";
 
   /** Starts a draft Tab; with `project`, the Session screen seeds the draft's Project from it. */
-  function openNewSession(project?: Id<"projects">) {
+  function openNewSession(project?: string) {
     void navigate({ to: "/chat", search: { draft: newTabId(), project } });
   }
 
   /** Selects a Project (or `null`, No project); selecting the current filter again clears it. */
-  function toggleProject(project: Id<"projects"> | null) {
+  function toggleProject(project: string | null) {
     setAgentSelection(null);
     if (!workspaceId || (projectFilter !== undefined && projectFilter === project)) {
       setProjectSelection(null);
@@ -253,20 +254,7 @@ export function HomeScreen() {
   }
 
   let content;
-  if (provisionError) {
-    content = (
-      <Alert variant="destructive">
-        <AlertTitle>Workspace setup failed</AlertTitle>
-        <AlertDescription>{provisionError.message}</AlertDescription>
-        <AlertAction>
-          <Button variant="outline" size="sm" onClick={retryProvisioning}>
-            <RotateCcwIcon data-icon="inline-start" />
-            Retry
-          </Button>
-        </AlertAction>
-      </Alert>
-    );
-  } else if (isWorkspaceLoading || isProvisioning || !workspaceId) {
+  if (isWorkspaceLoading || !workspaceId) {
     content = <SessionListSkeleton />;
   } else {
     // Keyed by filter: a new filter starts over at one page.
@@ -298,7 +286,7 @@ export function HomeScreen() {
   }
 
   let projectList;
-  if (projectsError || typeof projectsData === "string") {
+  if (projectsError) {
     projectList = <p className="px-3 text-sm text-muted-foreground">Projects unavailable</p>;
   } else if (projectsData !== undefined && projects.length === 0) {
     projectList = (
@@ -336,10 +324,10 @@ export function HomeScreen() {
         </SideColumnItem>
         {projects.map((project) => (
           <SideColumnItem
-            key={project._id}
-            isActive={project._id === selectedProject?._id}
+            key={project.id}
+            isActive={project.id === selectedProject?.id}
             title={project.name}
-            onClick={() => toggleProject(project._id)}
+            onClick={() => toggleProject(project.id)}
           >
             <ProjectGlyph project={project} />
             <span className="truncate">{project.name}</span>
@@ -414,7 +402,6 @@ export function HomeScreen() {
               open={isCreateProjectOpen}
               onOpenChange={setIsCreateProjectOpen}
               workspaceId={workspaceId}
-              isOwner={isOwner}
               onCreated={(project) => {
                 setAgentSelection(null);
                 setProjectSelection({ workspace: workspaceId, project });
@@ -435,18 +422,14 @@ export function HomeScreen() {
             {selectedProject.name}
           </h1>
           {isOwner ? (
-            <ProjectUsageButton workspaceId={workspaceId} project={selectedProject._id} />
+            <ProjectUsageButton workspaceId={workspaceId} project={selectedProject.id as Id<"projects">} />
           ) : null}
-          <Button variant="ghost" size="sm" onClick={() => openNewSession(selectedProject._id)}>
+          <Button variant="ghost" size="sm" onClick={() => openNewSession(selectedProject.id)}>
             <SquarePenIcon data-icon="inline-start" />
             New session
           </Button>
           {selectedProject.canManage ? (
-            <ProjectActionsMenu
-              project={selectedProject}
-              workspaceId={workspaceId}
-              isOwner={isOwner}
-            />
+            <ProjectActionsMenu project={selectedProject} workspaceId={workspaceId} />
           ) : null}
         </header>
       ) : null}
@@ -557,7 +540,7 @@ function SessionList({
 }: {
   workspaceId: Id<"workspaces">;
   /** `undefined` lists every session; `null` lists sessions without a Project. */
-  projectFilter: Id<"projects"> | null | undefined;
+  projectFilter: string | null | undefined;
   isOwner: boolean;
   query: string;
   now: number;
@@ -567,7 +550,8 @@ function SessionList({
   workers: SessionWorker[] | undefined;
   empty: ReactNode;
 }) {
-  const filter = { workspace: workspaceId, project: projectFilter };
+  // Chats still live in Convex, which types Project IDs as `Id<"projects">`.
+  const filter = { workspace: workspaceId, project: projectFilter as Id<"projects"> | null | undefined };
   const { data: pinned, error: pinnedError } = useQuery({
     ...convexQuery(api.aisdk.ListPinnedChats, filter),
     gcTime: 5 * minute,
@@ -709,7 +693,7 @@ function SessionList({
     (row) => row.at,
     (row) => row.kind === "chat" && Boolean(row.session.pinnedAt),
   );
-  const projectsById = new Map(projects.map((project) => [project._id, project]));
+  const projectsById = new Map(projects.map((project) => [project.id, project]));
 
   return (
     <>

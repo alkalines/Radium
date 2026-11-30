@@ -1,14 +1,13 @@
 import { useEffect, useRef, useState, type FormEvent } from "react";
-import { convexQuery } from "@convex-dev/react-query";
-import { useQuery } from "@tanstack/react-query";
-import { useMutation } from "convex/react";
-import type { FunctionReturnType } from "convex/server";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { ArchiveIcon, PlusIcon, RotateCcwIcon, UsersIcon, XIcon } from "lucide-react";
 import { toast } from "sonner";
 
-import { api } from "backend/convex/_generated/api";
-import type { TileColorName } from "backend/src/workspaces/colors";
-import type { WorkspaceIconName } from "backend/src/workspaces/icons";
+import type { TileColorName, WorkspaceIconName } from "contracts/workspaces/appearance";
+import type {
+  WorkspaceMember,
+  WorkspaceSummary as WorkspaceRow,
+} from "contracts/workspaces/workspace";
 import { GroupList, Row, RowBlock } from "@/components/harness/group-list";
 import { ProjectTile } from "@/components/harness/project-tile";
 import { TileAppearanceFields } from "@/components/harness/tile-appearance-fields";
@@ -38,15 +37,13 @@ import { Spinner } from "@/components/ui/spinner";
 import { WorkspaceIcon } from "./workspace-icon";
 import { useWorkspace, type WorkspaceSummary } from "./workspace-provider";
 import { WorkspaceKeys } from "./workspace-keys";
-import { createKeyedWorkspace, removeMemberWithRotation } from "@/lib/crypto/workspace-keys";
+import { createKeyedWorkspace } from "@/lib/crypto/workspace-keys";
 import { setEncryptedName } from "@/lib/crypto/names";
 import { useDecryptedNames } from "@/lib/crypto/use-decrypted-names";
+import { useTRPC, useTRPCClient } from "@/lib/use-trpc";
 
-type WorkspaceMemberList = Exclude<FunctionReturnType<typeof api.workspaces.listMembers>, string>;
-type ArchivedWorkspaceList = Exclude<
-  FunctionReturnType<typeof api.workspaces.listArchived>,
-  string
->;
+const NO_WORKSPACES: WorkspaceRow[] = [];
+const NO_MEMBERS: WorkspaceMember[] = [];
 
 /**
  * General settings of the current workspace (`docs/Interface_Design.md` §5.2): its name, its
@@ -56,26 +53,32 @@ type ArchivedWorkspaceList = Exclude<
  * controls.
  */
 export function WorkspaceManagement() {
-  const { workspaces, workspace, workspaceId, isLoading, error, isProvisioning, setWorkspace } =
-    useWorkspace();
-  const setWorkspaceColor = useMutation(api.workspaces.setColor);
-  const archiveWorkspace = useMutation(api.workspaces.archive);
-  const restoreWorkspace = useMutation(api.workspaces.restore);
-  const addMember = useMutation(api.workspaces.addMember);
+  const { workspaces, workspace, workspaceId, isLoading, error, setWorkspace } = useWorkspace();
+  const trpc = useTRPC();
+  const client = useTRPCClient();
+  const queryClient = useQueryClient();
+  // The server also announces every change on the live feed; refreshing here makes the page's own edits land at once.
+  const refreshWorkspaces = () => queryClient.invalidateQueries(trpc.workspaces.pathFilter());
+  const mutation = { onSuccess: refreshWorkspaces };
+  const setWorkspaceColor = useMutation(trpc.workspaces.setColor.mutationOptions(mutation));
+  const archiveWorkspace = useMutation(trpc.workspaces.archive.mutationOptions(mutation));
+  const restoreWorkspace = useMutation(trpc.workspaces.restore.mutationOptions(mutation));
+  const addMember = useMutation(trpc.workspaces.addMember.mutationOptions(mutation));
+  const removeMember = useMutation(trpc.workspaces.removeMember.mutationOptions(mutation));
   const ownedWorkspaceCount = workspaces.filter((item) => item.role === "owner").length;
   const isOwner = workspace?.role === "owner";
 
   const { data: archivedData, error: archivedError } = useQuery(
-    convexQuery(api.workspaces.listArchived, {}),
+    trpc.workspaces.listArchived.queryOptions(),
   );
   const { data: membersData, error: membersError } = useQuery(
-    convexQuery(
-      api.workspaces.listMembers,
-      isOwner && workspaceId ? { workspace: workspaceId } : "skip",
+    trpc.workspaces.members.queryOptions(
+      { workspace: workspaceId ?? "" },
+      { enabled: isOwner && workspaceId !== undefined },
     ),
   );
-  const archived = useDecryptedNames(Array.isArray(archivedData) ? archivedData : ([] as ArchivedWorkspaceList), "workspaces");
-  const members = Array.isArray(membersData) ? membersData : ([] as WorkspaceMemberList);
+  const archived = useDecryptedNames(archivedData ?? NO_WORKSPACES, "workspaces");
+  const members = membersData ?? NO_MEMBERS;
 
   const [nameDialog, setNameDialog] = useState<"create" | "rename" | null>(null);
   const [renameTarget, setRenameTarget] = useState<WorkspaceSummary | null>(null);
@@ -112,11 +115,20 @@ export function WorkspaceManagement() {
     setPendingAction("name");
     try {
       if (nameDialog === "create") {
-        const created = await createKeyedWorkspace(trimmed);
+        const created = await createKeyedWorkspace(client, trimmed);
+        await refreshWorkspaces();
         setWorkspace(created);
         toast.success("Workspace created.");
       } else if (renameTarget) {
-        await setEncryptedName({ target: renameTarget._id, workspace: renameTarget._id, table: "workspaces", name: trimmed === renameTarget.name ? undefined : trimmed });
+        await setEncryptedName({
+          client,
+          target: renameTarget.id,
+          workspace: renameTarget.id,
+          table: "workspaces",
+          current: renameTarget.sealedName,
+          name: trimmed === renameTarget.name ? undefined : trimmed,
+        });
+        await refreshWorkspaces();
         toast.success("Workspace renamed.");
       }
       setNameDialog(null);
@@ -131,7 +143,7 @@ export function WorkspaceManagement() {
     if (!archiveTarget || pendingAction) return;
     setPendingAction("archive");
     try {
-      await archiveWorkspace({ workspace: archiveTarget._id });
+      await archiveWorkspace.mutateAsync({ workspace: archiveTarget.id });
       setArchiveTarget(null);
       toast.success("Workspace archived.");
     } catch (error) {
@@ -148,9 +160,17 @@ export function WorkspaceManagement() {
     setPendingAction("appearance");
     try {
       if ("icon" in change) {
-        await setEncryptedName({ target: workspace._id, workspace: workspace._id, table: "workspaces", icon: change.icon });
+        await setEncryptedName({
+          client,
+          target: workspace.id,
+          workspace: workspace.id,
+          table: "workspaces",
+          current: workspace.sealedName,
+          icon: change.icon,
+        });
+        await refreshWorkspaces();
       } else {
-        await setWorkspaceColor({ workspace: workspace._id, color: change.color });
+        await setWorkspaceColor.mutateAsync({ workspace: workspace.id, color: change.color });
       }
     } catch (error) {
       toast.error(
@@ -161,13 +181,13 @@ export function WorkspaceManagement() {
     }
   }
 
-  async function restore(target: ArchivedWorkspaceList[number]) {
+  async function restore(target: WorkspaceSummary) {
     if (pendingAction) return;
     const workspaceAtStart = workspaceId;
-    setPendingAction(target._id);
+    setPendingAction(target.id);
     try {
-      await restoreWorkspace({ workspace: target._id });
-      if (workspaceIdRef.current === workspaceAtStart) setWorkspace(target._id);
+      await restoreWorkspace.mutateAsync({ workspace: target.id });
+      if (workspaceIdRef.current === workspaceAtStart) setWorkspace(target.id);
       toast.success("Workspace restored.");
     } catch (error) {
       toast.error(error instanceof Error ? error.message : "Failed to restore workspace.");
@@ -182,7 +202,7 @@ export function WorkspaceManagement() {
     if (!workspaceId || !isOwner || !email || pendingAction) return;
     setPendingAction("add-member");
     try {
-      await addMember({ workspace: workspaceId, email });
+      await addMember.mutateAsync({ workspace: workspaceId, email });
       setMemberEmail("");
       toast.success("Member added.");
     } catch (error) {
@@ -192,13 +212,11 @@ export function WorkspaceManagement() {
     }
   }
 
-  async function removeWorkspaceMember(email: string) {
+  async function removeWorkspaceMember(userId: string) {
     if (!workspaceId || !isOwner || pendingAction) return;
-    setPendingAction(email);
+    setPendingAction(userId);
     try {
-      const member = members.find((item) => item.email === email);
-      if (!member) throw new Error("Member unavailable");
-      await removeMemberWithRotation(workspaceId, email, member.userId);
+      await removeMember.mutateAsync({ workspace: workspaceId, userId });
       toast.success("Member removed.");
     } catch (error) {
       toast.error(error instanceof Error ? error.message : "Failed to remove member.");
@@ -207,9 +225,8 @@ export function WorkspaceManagement() {
     }
   }
 
-  const isListLoading = isLoading || isProvisioning;
   const canCreate =
-    !isListLoading && workspaces.length > 0 && error === null && pendingAction === null;
+    !isLoading && workspaces.length > 0 && error === null && pendingAction === null;
 
   return (
     <>
@@ -345,7 +362,7 @@ export function WorkspaceManagement() {
                 isLoading={membersData === undefined}
                 hasError={Boolean(membersError)}
                 pendingAction={pendingAction}
-                onRemove={(email) => void removeWorkspaceMember(email)}
+                onRemove={(userId) => void removeWorkspaceMember(userId)}
               />
             </>
           ) : (
@@ -496,11 +513,11 @@ function MemberRows({
   pendingAction,
   onRemove,
 }: {
-  members: WorkspaceMemberList;
+  members: WorkspaceMember[];
   isLoading: boolean;
   hasError: boolean;
   pendingAction: string | null;
-  onRemove: (email: string) => void;
+  onRemove: (userId: string) => void;
 }) {
   if (hasError) {
     return (
@@ -534,10 +551,10 @@ function MemberRows({
           size="icon-sm"
           className="text-muted-foreground hover:text-destructive"
           disabled={pendingAction !== null}
-          onClick={() => onRemove(member.email)}
+          onClick={() => onRemove(member.userId)}
           aria-label={`Remove ${member.email}`}
         >
-          {pendingAction === member.email ? <Spinner /> : <XIcon />}
+          {pendingAction === member.userId ? <Spinner /> : <XIcon />}
         </Button>
       ) : null}
     </Row>
@@ -551,11 +568,11 @@ function ArchivedRows({
   pendingAction,
   onRestore,
 }: {
-  archived: ArchivedWorkspaceList;
+  archived: WorkspaceSummary[];
   isLoading: boolean;
   hasError: boolean;
   pendingAction: string | null;
-  onRestore: (target: ArchivedWorkspaceList[number]) => void;
+  onRestore: (target: WorkspaceSummary) => void;
 }) {
   if (hasError) {
     return (
@@ -573,7 +590,7 @@ function ArchivedRows({
 
   return archived.map((item) => (
     <Row
-      key={item._id}
+      key={item.id}
       leading={<WorkspaceIcon name={item.icon} className="size-4 shrink-0 text-muted-foreground" />}
       title={item.name}
     >
@@ -583,7 +600,7 @@ function ArchivedRows({
         disabled={pendingAction !== null}
         onClick={() => onRestore(item)}
       >
-        {pendingAction === item._id ? (
+        {pendingAction === item.id ? (
           <Spinner data-icon="inline-start" />
         ) : (
           <RotateCcwIcon data-icon="inline-start" />

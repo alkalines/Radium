@@ -14,7 +14,7 @@ import { type ReactNode, useEffect } from "react";
 import { Providers } from "@/components/providers";
 import { HarnessWindow } from "@/components/window/harness-window";
 import { Toaster } from "@/components/ui/sonner";
-import type { TRPC } from "@/lib/trpc";
+import type { ServerClient, TRPC } from "@/lib/trpc";
 import appCss from "@/styles/app.css?url";
 
 const isDev = import.meta.env.DEV;
@@ -32,6 +32,7 @@ export const Route = createRootRouteWithContext<{
   queryClient: QueryClient;
   convexQueryClient: ConvexQueryClient;
   trpc: TRPC;
+  trpcClient: ServerClient;
 }>()({
   head: () => ({
     meta: [

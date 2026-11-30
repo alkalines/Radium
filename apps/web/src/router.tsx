@@ -2,7 +2,7 @@ import { createRouter } from "@tanstack/react-router";
 import { QueryClient } from "@tanstack/react-query";
 import { setupRouterSsrQueryIntegration } from "@tanstack/react-router-ssr-query";
 import { ConvexQueryClient } from "@convex-dev/react-query";
-import { createTRPC } from "./lib/trpc";
+import { createServerClient, createTRPC } from "./lib/trpc";
 import { routeTree } from "./routeTree.gen";
 
 /** Creates the app router with a Convex-backed query client and the packages/server tRPC options for this render. */
@@ -26,12 +26,13 @@ export function getRouter() {
     },
   });
   convexQueryClient.connect(queryClient);
-  const trpc = createTRPC(queryClient);
+  const trpcClient = createServerClient();
+  const trpc = createTRPC(trpcClient, queryClient);
 
   const router = createRouter({
     routeTree,
     defaultPreload: "intent",
-    context: { queryClient, convexQueryClient, trpc },
+    context: { queryClient, convexQueryClient, trpc, trpcClient },
     scrollRestoration: true,
   });
   setupRouterSsrQueryIntegration({ router, queryClient });

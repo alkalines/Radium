@@ -19,7 +19,7 @@ import {
   WORKSPACE_ICON_NAMES,
   resolveWorkspaceIconName,
   type WorkspaceIconName,
-} from "backend/src/workspaces/icons";
+} from "contracts/workspaces/appearance";
 
 const iconComponents: Record<WorkspaceIconName, LucideIcon> = {
   boxes: BoxesIcon,
@@ -42,7 +42,10 @@ export const workspaceIconOptions = WORKSPACE_ICON_NAMES.map((name) => ({
   icon: iconComponents[name],
 }));
 
-export function WorkspaceIcon({ name, ...props }: { name?: string } & ComponentProps<"svg">) {
+export function WorkspaceIcon({
+  name,
+  ...props
+}: { name?: string | null } & Omit<ComponentProps<"svg">, "name">) {
   const Icon = iconComponents[resolveWorkspaceIconName(name)];
   return <Icon {...props} />;
 }

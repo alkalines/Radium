@@ -84,14 +84,14 @@ function bytesField(byteLength: number) {
     });
 }
 
-/** Zod schema of a key id: validated as 16 bytes but kept as its canonical text. */
-const keyIdField = z
+/** Zod schema of a key id (account or workspace key): validated as 16 bytes but kept as its canonical text. */
+export const keyIdSchema = z
   .string()
   .max(encodedLength(KEY_ID_BYTES))
   .refine((text) => decodeExactBytes(text, KEY_ID_BYTES) !== null, "expected a 16-byte key id");
 
 const identityRecordSchema = z.strictObject({
-  keyId: keyIdField,
+  keyId: keyIdSchema,
   suite: z.literal(SUITE_1),
   encryptionPublicKey: bytesField(ENCRYPTION_PUBLIC_KEY_BYTES),
   signingPublicKey: bytesField(SIGNING_PUBLIC_KEY_BYTES),
@@ -111,7 +111,7 @@ const rewrapPayloadSchema = z.strictObject({
   v: z.literal(1),
   kind: z.literal("rewrap"),
   passwordWrapper: bytesField(AMK_WRAPPER_BYTES),
-  keyId: keyIdField,
+  keyId: keyIdSchema,
 });
 
 const anyRegistrationPayloadSchema = z.discriminatedUnion("kind", [

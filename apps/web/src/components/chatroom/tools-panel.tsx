@@ -1,6 +1,6 @@
 import { Fragment, useEffect, useState } from "react";
 import { convexQuery } from "@convex-dev/react-query";
-import { useQuery } from "@tanstack/react-query";
+import { useMutation as useQueryMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useMutation } from "convex/react";
 import { MoreHorizontalIcon, PencilIcon, PlusIcon, ServerIcon, Trash2Icon } from "lucide-react";
 import { toast } from "sonner";
@@ -45,6 +45,8 @@ import {
   type WorkerToolOption,
 } from "./tool-catalog";
 import { useWorkspace } from "@/components/workspaces/workspace-provider";
+import { useSignedIn } from "@/lib/use-signed-in";
+import { useTRPC } from "@/lib/use-trpc";
 
 /**
  * Chatroom → Tools settings: the workspace *defaults* a new Session starts with (built-in tool
@@ -57,6 +59,10 @@ export function ToolsPanel() {
   const isOwner = workspace?.role === "owner";
   const { data: userInfo } = useQuery(convexQuery(api.auth.userInfo, {}));
   const signedIn = userInfo !== undefined && typeof userInfo !== "string";
+  // The Better Auth session, which packages/server reads; `signedIn` is still Convex's view.
+  const { isAuthenticated } = useSignedIn();
+  const trpc = useTRPC();
+  const queryClient = useQueryClient();
   const { data: servers } = useQuery(
     convexQuery(
       api.aisdk_tools.listMcpServers,
@@ -70,22 +76,31 @@ export function ToolsPanel() {
     ),
   );
   const setToolDefaults = useMutation(api.chatroom.setToolDefaults);
-  const { data: workerToolDefaults } = useQuery(
-    convexQuery(
-      api.chatroom.getWorkerToolDefaults,
-      signedIn && workspaceId ? { workspace: workspaceId } : "skip",
+  const { data: workspaceDefaults } = useQuery(
+    trpc.workspaces.settings.queryOptions(
+      { workspace: workspaceId ?? "" },
+      { enabled: isAuthenticated && workspaceId !== undefined },
     ),
   );
+  const workerToolDefaults = workspaceDefaults?.workerTools;
   // Optimistic so a quick second toggle builds on the first instead of the stale server list.
-  const setWorkerToolDefaults = useMutation(
-    api.chatroom.setWorkerToolDefaults,
-  ).withOptimisticUpdate((localStore, args) => {
-    localStore.setQuery(
-      api.chatroom.getWorkerToolDefaults,
-      { workspace: args.workspace },
-      args.tools,
-    );
-  });
+  const updateSettings = useQueryMutation(
+    trpc.workspaces.updateSettings.mutationOptions({
+      onMutate: async ({ workspace, workerTools }) => {
+        const queryKey = trpc.workspaces.settings.queryKey({ workspace });
+        await queryClient.cancelQueries({ queryKey });
+        const previous = queryClient.getQueryData(queryKey);
+        if (previous && workerTools)
+          queryClient.setQueryData(queryKey, { ...previous, workerTools });
+        return { queryKey, previous };
+      },
+      onError: (_error, _input, context) => {
+        if (context) queryClient.setQueryData(context.queryKey, context.previous);
+      },
+      onSettled: (_data, _error, { workspace }) =>
+        queryClient.invalidateQueries(trpc.workspaces.settings.queryFilter({ workspace })),
+    }),
+  );
 
   const [dialogOpen, setDialogOpen] = useState(false);
   const [editTarget, setEditTarget] = useState<McpServerEditTarget>(null);
@@ -127,9 +142,9 @@ export function ToolsPanel() {
   async function toggleWorkerTool(option: WorkerToolOption, enabled: boolean) {
     if (!workspaceId || !isOwner || workerToolDefaults === undefined) return;
 
-    const tools = withWorkerToolOption(workerToolDefaults, option, enabled);
+    const workerTools = withWorkerToolOption(workerToolDefaults, option, enabled);
     try {
-      await setWorkerToolDefaults({ workspace: workspaceId, tools });
+      await updateSettings.mutateAsync({ workspace: workspaceId, workerTools });
     } catch (error) {
       toast.error(
         error instanceof Error ? error.message : "Failed to update default Worker tools.",

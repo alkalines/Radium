@@ -255,16 +255,29 @@ T5 and T7 can run in parallel sessions after T4, one owner per domain; T8–T9 a
 
 ### T4 Workspaces
 
-- [ ] **T4.1 Schema.** `workspaces`, `workspace_members`, `workspace_settings`, `projects`, `user_preferences`.
-- [ ] **T4.2 Policy.** Ownership/privacy rules ported from `src/workspaces/policy.ts`.
-- [ ] **T4.3 Routers.** Workspace CRUD, members, archive/restore, settings, projects, preferences, sealed names.
-- [ ] **T4.4 Web.** Workspace provider, switcher, settings screens and Home projects on tRPC.
+- [x] **T4.1 Schema.** `workspaces`, `workspace_members`, `workspace_settings`, `projects`, `user_preferences`.
+- [x] **T4.2 Policy.** Ownership/privacy rules ported from `src/workspaces/policy.ts`.
+- [x] **T4.3 Routers.** Workspace CRUD, members, archive/restore, settings, projects, preferences, sealed names.
+- [x] **T4.4 Web.** Workspace provider, switcher, settings screens and Home projects on tRPC.
 
 **Done when:** owner/member/non-member matrix tests pass against real Postgres and the web workspace screens work in the browser.
 
+**T4 notes (implemented):**
+
+- Layout: `src/workspaces/` (`router.ts` lifecycle + appearance, `members.ts`, `settings.ts` with `writeWorkspaceSettings()` for other domains' settings writers, `names.ts` sealed-name checks, `access.ts` + `workspaceAudience()`), `src/projects/` (`router.ts`, `policy.ts` `canManageProject`), `src/preferences/router.ts`, `src/db/schema/{projects,preferences}.ts`, migration `drizzle/*_workspaces`. Contracts: `contracts/workspaces/{appearance,names,workspace,settings}`, `contracts/projects/project`, `contracts/preferences/models`. Chat visibility predicates (`canAccessChat`, `canManageChat`) land with their only callers in T6.2.
+- Names: no plaintext name/icon columns. Convex stopped writing plaintext names at the E2EE cutover, so a name and icon exist only as a box sealed to the workspace member key (`name_box`, `name_key_id`, `name_epoch`, all set or all `null` = default "Workspace"/"Project"). `setName` (workspace owner; Project creator or owner) is a compare-and-set against the box the client opened and requires the box's epoch to be the workspace's current `key_epoch` in the same `UPDATE`; the server checks capsule + envelope shape and the 16 KiB cap. The AAD is Convex's `legacyAad` byte for byte (`sealedNameAad`). Colors stay plaintext.
+- Personal workspace: created by the OPAQUE `commitPayload` hook on `sign-up`, inside Better Auth's sign-up transaction (Better Auth's `user.create.after` runs after commit, so it could leave an account without a workspace). The web has no provisioning step any more. A future directory sign-in (OIDC/LDAP) should skip it (comment in `src/auth/auth.ts`).
+- Serialization Convex got from OCC: workspace cap and "keep one active workspace" lock the owner's `user` row; member and Project caps lock the workspace row; `removeMember` reads `key_epoch` under the workspace row lock. Caps: 100 owned workspaces (archived included), 200 members, 200 Projects, 200 pinned/hidden models; limits answer `PRECONDITION_FAILED`.
+- Differences from Convex: `removeMember` takes `userId` (the owner's member list has it) instead of an email; `workspaces.list` returns at most 200 rows; members still learn nothing about archived workspaces (`NOT_FOUND`). `workspaces.settings` returns only the Chatroom defaults members need; routing, limits and telemetry are read by their owner procedures (T5.3, T5.4, T10). `updateSettings` writes only Chain of Thought, system prompt and Worker tools.
+- Not ported here, owned by later tasks: archive refusing workspaces with chats and chat detachment on member removal (T6.1), key rotation on member removal and the `keyId` check of sealed names (T7.2; until then removing a member from a keyed workspace is refused), Project Worker folders (T8.1), default/title model writers and catalogue validation of `defaultModel` on read (T5.1), tool-set/MCP default writers (T6.3), notification preferences (T10.4).
+- Invalidations: workspace changes go to the whole audience (`workspaces.list`, `workspaces.settings`, `projects.list` by input); archive/restore/removal invalidate the `workspaces` prefix; member list changes go to the owner; preferences to the user.
+- Web: `WorkspaceProvider` reads `workspaces.list` (no provisioning state); settings General (members, color, archive/restore), Chat defaults (Chain of Thought, system prompt), Tools (Worker tool defaults), Home/Projects and model pin/hide preferences are on tRPC. The vanilla client reaches `lib/crypto/*` through the router context (`useTRPCClient()`). Sealed names open and seal in `lib/crypto/names.ts` / `use-decrypted-names.ts`; `workspaceId` stays typed `Id<"workspaces">` for the Convex domains that have not moved. Default/title model, built-in/MCP tool defaults, `WorkspaceKeys` and key bootstrap still call Convex.
+- Known gap until T7: creating a workspace or Project succeeds on the server with the default name, but the dialog then waits on Convex (key bootstrap, member key for sealing the name) and stays pending while Convex is not running; reload to dismiss. Renaming and icons need T7.2 keys.
+- Verified: `bun run --cwd packages/server typecheck`, `bun run --cwd packages/contracts typecheck`, `bun run --cwd packages/server test` (175 pass, 10 skip: the `s3` variant), including the owner/member/non-member/anonymous matrix for every new procedure, caps, compare-and-set names, keyed-workspace refusal, settings privacy, creator deletion and sign-up provisioning; web `tsc` errors only in the 11 pre-existing files; `bun test src/lib` in apps/web (72 pass). Browser (Tern, `vite dev` on `:3000` + server dev on `:3001`): OPAQUE sign-up lands on Home with the personal workspace; General lists the owner, adds (case-insensitive email) and removes a member; a member added from another client appears through the invalidation feed without reload; archive moves the selection and lists the workspace under Archived, restore brings it back; color pick saves; Chain of Thought, model identity and Bash default toggles persist per workspace across reloads; a Project created from Home is listed with its color and disappears from Home when removed. Not driven in the browser: dropdown menus (workspace switcher, Project actions) did not open under Tern's input, so Project removal ran through the API.
+
 ### T5 Gateway
 
-- [ ] **T5.1 Catalogue.** `providers`, `models`, `authors`; workspace configurations and credential metadata.
+- [ ] **T5.1 Catalogue.** `providers`, `models`, `authors`; workspace configurations and credential metadata. From T4: default/title model writers (owner, validated against the routable catalogue) and `workspaces.settings` dropping a default that is no longer routable.
 - [ ] **T5.2 API keys.** Hashed keys, create/list/rename/revoke, key auth for Hono routes.
 - [ ] **T5.3 Routing.** Cursors, session affinity and cooldowns in Valkey; atomic pick and report via Lua or row locks.
 - [ ] **T5.4 Limits.** `credential_limits`, `limit_events`, provider adapters, polling task.
@@ -277,9 +290,9 @@ T5 and T7 can run in parallel sessions after T4, one owner per domain; T8–T9 a
 
 ### T6 Chatroom
 
-- [ ] **T6.1 Schema.** Chats, messages, members, files with `active_stream_id`.
+- [ ] **T6.1 Schema.** Chats, messages, members, files with `active_stream_id`. From T4: `chats.project_id` → `projects` `ON DELETE SET NULL`; `workspaces.archive` must refuse workspaces with chats; removing a member must drop their `chat_members` rows and flag those chats and their `shared` chats for rekey (Convex `revokeMemberChats`), set-based.
 - [ ] **T6.2 Chat routers.** Create/fork/list/pin/scope/rename/delete, keyset pagination for lists.
-- [ ] **T6.3 Tools.** Tool settings, MCP servers, Exa key, Code Mode interactions (Valkey TTL).
+- [ ] **T6.3 Tools.** Tool settings, MCP servers, Exa key, Code Mode interactions (Valkey TTL). From T4: tool-set/MCP default writers through `writeWorkspaceSettings()`; `workspace_settings.mcp_server_ids` → join table.
 - [ ] **T6.4 Chat streams.** `POST /api/chat`, `GET /api/chat/:id/stream`, `chat.stop`, single active stream per chat, following [Chat streams](#chat-streams).
 - [ ] **T6.5 Reaper and titles.** Heartbeat reaper task; title generation as an outbox job.
 - [ ] **T6.6 Files.** Chat attachments on blobs with reference-counted deletion.
@@ -290,7 +303,7 @@ T5 and T7 can run in parallel sessions after T4, one owner per domain; T8–T9 a
 ### T7 E2EE
 
 - [ ] **T7.1 Identities.** Identities, key bundles, device recovery, trust stores.
-- [ ] **T7.2 Workspace keys.** Epochs, grants, rosters, invites, phrases, join requests.
+- [ ] **T7.2 Workspace keys.** Epochs, grants, rosters, invites, phrases, join requests. From T4: `workspaces.removeMember` with rotation (today it refuses keyed workspaces), sealed names' `keyId` checked against the epoch's member key in `storedSealedName()`, key bootstrap setting `workspaces.key_epoch`.
 - [ ] **T7.3 Chat keys.** Chat keys, wraps, capsules; sealed chat content paths.
 - [ ] **T7.4 Worker keys.** Worker keys and pairings.
 - [ ] **T7.5 Web crypto client.** `lib/crypto/*` moves from `cryptoClient()` to tRPC.
@@ -301,7 +314,7 @@ Cutover machinery (`e2ee_migration_*`, legacy custody) is not ported.
 
 ### T8 Worker
 
-- [ ] **T8.1 Identity.** Enrollment, worker and key tables (from `packages/worker-component`).
+- [ ] **T8.1 Identity.** Enrollment, worker and key tables (from `packages/worker-component`). From T4: Project Worker folders and default Worker as `project_folders (project_id, worker_id, directory, is_default)` with foreign keys to both, owner-only writes, folder UI in `project-dialog.tsx` and the Worker preselection in `session-screen.tsx`.
 - [ ] **T8.2 Auth.** Challenge/complete as tRPC public procedures, ES256 JWT, `workerProcedure` re-checking revocation on every call.
 - [ ] **T8.3 Presence and Gateway access.** Presence heartbeat, Worker Gateway keys.
 - [ ] **T8.4 Tasks.** `worker_tasks` and `worker_chat_calls` with unique request IDs and revision-checked transitions.
@@ -326,7 +339,7 @@ Cutover machinery (`e2ee_migration_*`, legacy custody) is not ported.
 - [ ] **T10.1 Capture.** Telemetry capture/ingest as one transaction per request.
 - [ ] **T10.2 Retention and GC.** Set-based retention and garbage collection.
 - [ ] **T10.3 Export.** OTLP/webhook destinations and delivery jobs.
-- [ ] **T10.4 Notifications.** Inbox, sealing, Web Push, device subscriptions.
+- [ ] **T10.4 Notifications.** Inbox, sealing, Web Push, device subscriptions. From T4: notification preferences as a column of `user_preferences`.
 - [ ] **T10.5 Usage reads.** Activity and usage reads, operational logs screen.
 - [ ] **T10.6 Web.** Telemetry, notifications and activity screens on tRPC.
 
@@ -335,7 +348,7 @@ Cutover machinery (`e2ee_migration_*`, legacy custody) is not ported.
 ### T11 Importer
 
 - [ ] **T11.1 Preconditions.** Read a `convex export` ZIP and refuse unless the ownership backfill (`migrations.ts runAll` + every `verify*`) and the E2EE cutover (`e2ee_migration_state.cutoverComplete`) are complete and no rows need `legacyContent` custody; point to the Convex runbook otherwise.
-- [ ] **T11.2 Rows.** Copy table rows with IDs verbatim (invariant 1), Better Auth and OPAQUE records verbatim.
+- [ ] **T11.2 Rows.** Copy table rows with IDs verbatim (invariant 1), Better Auth and OPAQUE records verbatim. From T4: `workspaces`/`projects` `legacyContent` of kind `workspace_member` → `name_box`/`name_key_id`/`name_epoch`; plaintext `name`/`icon` are dropped, so refuse rows with a non-default plaintext name and no sealed box; `projects.userId` of a missing user → `null`; `projects.folders` → T8.1 table.
 - [ ] **T11.3 Secrets.** Copy Secret Store rows verbatim with the same namespaces and key versions.
 - [ ] **T11.4 Files.** Copy `_storage` files into blobs.
 - [ ] **T11.5 Verification.** Per-table counts and cross-table edge checks.

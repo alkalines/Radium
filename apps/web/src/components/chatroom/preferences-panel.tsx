@@ -1,6 +1,6 @@
 import { useCallback, useState } from "react";
 import { convexQuery } from "@convex-dev/react-query";
-import { useQuery } from "@tanstack/react-query";
+import { useMutation as useQueryMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useMutation } from "convex/react";
 import { ChevronDownIcon } from "lucide-react";
 import { toast } from "sonner";
@@ -14,7 +14,10 @@ import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover
 import { Skeleton } from "@/components/ui/skeleton";
 import { Switch } from "@/components/ui/switch";
 import { api } from "backend/convex/_generated/api";
+import type { WorkspaceSettingsUpdate } from "contracts/workspaces/settings";
 import { useWorkspace } from "@/components/workspaces/workspace-provider";
+import { useSignedIn } from "@/lib/use-signed-in";
+import { useTRPC } from "@/lib/use-trpc";
 
 /**
  * Chat defaults of the current workspace (owner-only; the route gates members): the model new
@@ -23,6 +26,10 @@ import { useWorkspace } from "@/components/workspaces/workspace-provider";
  */
 export function PreferencesPanel() {
   const { workspaceId } = useWorkspace();
+  const trpc = useTRPC();
+  const queryClient = useQueryClient();
+  // The Better Auth session, which packages/server reads; `signedIn` below is still Convex's view.
+  const { isAuthenticated } = useSignedIn();
   const { data: userInfo } = useQuery(convexQuery(api.auth.userInfo, {}));
   const signedIn = userInfo !== undefined && typeof userInfo !== "string";
   const { data: models } = useQuery(
@@ -40,22 +47,23 @@ export function PreferencesPanel() {
       signedIn && workspaceId ? { workspace: workspaceId } : "skip",
     ),
   );
-  const { data: chainOfThoughtEnabled } = useQuery(
-    convexQuery(
-      api.chatroom.getChainOfThoughtEnabled,
-      signedIn && workspaceId ? { workspace: workspaceId } : "skip",
+  const { data: workspaceDefaults } = useQuery(
+    trpc.workspaces.settings.queryOptions(
+      { workspace: workspaceId ?? "" },
+      { enabled: isAuthenticated && workspaceId !== undefined },
     ),
   );
-  const { data: systemPrompt } = useQuery(
-    convexQuery(
-      api.chatroom.getSystemPromptSettings,
-      signedIn && workspaceId ? { workspace: workspaceId } : "skip",
-    ),
-  );
+  const chainOfThoughtEnabled = workspaceDefaults?.enableChainOfThought;
+  const systemPrompt = workspaceDefaults?.systemPrompt;
   const setModelDefault = useMutation(api.chatroom.setModelDefault);
   const setTitleModelDefault = useMutation(api.chatroom.setTitleModelDefault);
-  const setChainOfThoughtEnabled = useMutation(api.chatroom.setChainOfThoughtEnabled);
-  const setSystemPromptSettings = useMutation(api.chatroom.setSystemPromptSettings);
+  const updateSettings = useQueryMutation(
+    trpc.workspaces.updateSettings.mutationOptions({
+      // The server also announces the change on the live feed; refreshing here makes the switch follow at once.
+      onSuccess: (_data, { workspace }) =>
+        queryClient.invalidateQueries(trpc.workspaces.settings.queryFilter({ workspace })),
+    }),
+  );
 
   const [open, setOpen] = useState(false);
   const [titleOpen, setTitleOpen] = useState(false);
@@ -95,40 +103,22 @@ export function PreferencesPanel() {
     [signedIn, setTitleModelDefault, workspaceId],
   );
 
-  const persistChainOfThought = useCallback(
-    async (enabled: boolean) => {
-      if (!signedIn) return;
+  const persistSettings = useCallback(
+    async (update: WorkspaceSettingsUpdate, failure: string) => {
+      if (!isAuthenticated || !workspaceId) return;
       try {
-        if (!workspaceId) return;
-        await setChainOfThoughtEnabled({ workspace: workspaceId, enabled });
+        await updateSettings.mutateAsync({ workspace: workspaceId, ...update });
       } catch (error) {
-        toast.error(
-          error instanceof Error ? error.message : "Failed to update Chain of Thought setting.",
-        );
+        toast.error(error instanceof Error ? error.message : failure);
       }
     },
-    [signedIn, setChainOfThoughtEnabled, workspaceId],
-  );
-
-  const persistSystemPrompt = useCallback(
-    async (settings: { enabled: boolean; modelIdentity: boolean }) => {
-      if (!signedIn) return;
-      try {
-        if (!workspaceId) return;
-        await setSystemPromptSettings({ workspace: workspaceId, ...settings });
-      } catch (error) {
-        toast.error(
-          error instanceof Error ? error.message : "Failed to update system prompt setting.",
-        );
-      }
-    },
-    [signedIn, setSystemPromptSettings, workspaceId],
+    [isAuthenticated, updateSettings, workspaceId],
   );
 
   const signInRequired = userInfo !== undefined && typeof userInfo === "string";
   const modelsLoading = userInfo === undefined || models === undefined;
-  const chainOfThoughtLoading = userInfo === undefined || chainOfThoughtEnabled === undefined;
-  const systemPromptLoading = userInfo === undefined || systemPrompt === undefined;
+  const chainOfThoughtLoading = chainOfThoughtEnabled === undefined;
+  const systemPromptLoading = systemPrompt === undefined;
 
   return (
     <>
@@ -189,8 +179,13 @@ export function PreferencesPanel() {
             <Switch
               aria-label="Enable Chain of Thought"
               checked={chainOfThoughtEnabled}
-              disabled={!signedIn}
-              onCheckedChange={(checked) => void persistChainOfThought(checked)}
+              disabled={!isAuthenticated}
+              onCheckedChange={(enableChainOfThought) =>
+                void persistSettings(
+                  { enableChainOfThought },
+                  "Failed to update Chain of Thought setting.",
+                )
+              }
             />
           )}
         </Row>
@@ -207,8 +202,13 @@ export function PreferencesPanel() {
             <Switch
               aria-label="Send the system prompt"
               checked={systemPrompt.enabled}
-              disabled={!signedIn}
-              onCheckedChange={(enabled) => void persistSystemPrompt({ ...systemPrompt, enabled })}
+              disabled={!isAuthenticated}
+              onCheckedChange={(enabled) =>
+                void persistSettings(
+                  { systemPrompt: { ...systemPrompt, enabled } },
+                  "Failed to update system prompt setting.",
+                )
+              }
             />
           )}
         </Row>
@@ -222,9 +222,12 @@ export function PreferencesPanel() {
             <Switch
               aria-label="Include the model identity"
               checked={systemPrompt.enabled && systemPrompt.modelIdentity}
-              disabled={!signedIn || !systemPrompt.enabled}
+              disabled={!isAuthenticated || !systemPrompt.enabled}
               onCheckedChange={(modelIdentity) =>
-                void persistSystemPrompt({ ...systemPrompt, modelIdentity })
+                void persistSettings(
+                  { systemPrompt: { ...systemPrompt, modelIdentity } },
+                  "Failed to update system prompt setting.",
+                )
               }
             />
           )}
