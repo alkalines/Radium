@@ -1,0 +1,141 @@
+import { generateText, type LanguageModel } from "ai";
+import { and, asc, eq, sql } from "drizzle-orm";
+import { z } from "zod";
+
+import { models } from "../db/schema/gateway";
+import { routableModelSlugs } from "../gateway/routable";
+import type { Database } from "../ports/types";
+
+/*
+ * Chat titles. Chats are end-to-end encrypted, so a title can only be generated where the first
+ * prompt exists in plaintext: in memory during the chat's first turn, or from a prompt the client
+ * sends with `chats.regenerateTitle`. It is never queued (an outbox job would have to store the
+ * prompt) and the result is sealed to the chat's key before it is stored.
+ */
+
+// Provider-facing constraints stay in descriptions: OpenAI strict JSON Schema rejects
+// `format: "emoji"`; `sanitizeTitle` enforces length and fallbacks after generation.
+const titleSchema = z.object({
+  emoji: z.string().describe("Exactly one emoji that represents the user's first message."),
+  title: z
+    .string()
+    .describe("A concise chat title, no emoji, 2 to 5 words, at most 32 characters."),
+});
+
+export type ChatTitle = z.infer<typeof titleSchema>;
+
+/** Longest first prompt sent to the title model. */
+export const MAX_TITLE_PROMPT_CHARS = 8000;
+
+const TITLE_SYSTEM_PROMPT = [
+  "Generate a compact chat title from the user's initial message only.",
+  "Return JSON only with keys emoji and title.",
+  "The emoji value must contain exactly one emoji. The title value must contain one short title.",
+  "The title must be 2 to 5 words, at most 32 characters, and fit in a narrow sidebar.",
+  "Do not mention assistant responses, because none exist yet.",
+].join(" ");
+
+/** Normalizes a generated pair and supplies stable defaults when either part is empty. */
+export function sanitizeTitle(title: ChatTitle): ChatTitle {
+  const normalized = title.title.replace(/\s+/g, " ").trim().slice(0, 32);
+  return {
+    emoji: Array.from(title.emoji.trim())[0] ?? "💬",
+    title: normalized || "New chat",
+  };
+}
+
+/**
+ * Reads a model's title answer: JSON (bare or in a code fence) with `emoji` and `title`, else
+ * plain text with an optional leading emoji.
+ */
+export function titleFromText(text: string): ChatTitle {
+  const trimmed = text
+    .trim()
+    .replace(/^```(?:json)?\s*/i, "")
+    .replace(/\s*```$/, "");
+  try {
+    const parsed = titleSchema.safeParse(JSON.parse(trimmed));
+    if (parsed.success) return sanitizeTitle(parsed.data);
+  } catch {
+    // Not JSON: plain text.
+  }
+  const [first = "", ...rest] = Array.from(trimmed);
+  if (/\p{Extended_Pictographic}/u.test(first)) {
+    return sanitizeTitle({ emoji: first, title: rest.join("").replace(/^[\s:.-]+/, "") });
+  }
+  return sanitizeTitle({ emoji: "💬", title: trimmed });
+}
+
+/**
+ * Generates a title from the first prompt. The model is asked for JSON in the prompt rather than
+ * through a response format, which not every routed provider supports; unparsable text still
+ * yields a best-effort title. Failures propagate (their messages can echo the prompt, so callers
+ * must not forward them).
+ */
+export async function generateChatTitle(model: LanguageModel, prompt: string): Promise<ChatTitle> {
+  const result = await generateText({
+    model,
+    instructions: TITLE_SYSTEM_PROMPT,
+    prompt: prompt.slice(0, MAX_TITLE_PROMPT_CHARS),
+    temperature: 0.2,
+    maxOutputTokens: 80,
+  });
+  return titleFromText(result.text);
+}
+
+/** Text of the first user message of a UI message history, for the title prompt. */
+export function firstUserMessageText(
+  messages: ReadonlyArray<{ role: string; parts: readonly unknown[] }>,
+): string {
+  const first = messages.find((message) => message.role === "user");
+  if (!first) return "";
+  return first.parts
+    .flatMap((part) =>
+      part && typeof part === "object" && "type" in part && part.type === "text" && "text" in part
+        ? [String(part.text).trim()]
+        : [],
+    )
+    .filter(Boolean)
+    .join(" ")
+    .trim();
+}
+
+/** Catalogue models that read and write text: the ones able to produce a title. */
+const textToText = and(
+  eq(models.type, "chat"),
+  sql`${models.architecture}->'input_modalities' ? 'text'`,
+  sql`${models.architecture}->'output_modalities' ? 'text'`,
+);
+
+/**
+ * The model titles use: the workspace's title model, else its default model, when routable and
+ * text-to-text; else the first such routable model by slug; `null` when there is none.
+ */
+export async function titleModelFor(
+  db: Database,
+  workspace: { id: string; settings: { titleModel: string | null; defaultModel: string | null } },
+): Promise<string | null> {
+  const preferred = workspace.settings.titleModel ?? workspace.settings.defaultModel;
+  if (preferred) {
+    const [model] = await db
+      .select({ slug: models.slug })
+      .from(models)
+      .where(and(eq(models.slug, preferred), textToText));
+    if (model && (await routableModelSlugs(db, workspace.id, [preferred])).has(preferred)) {
+      return preferred;
+    }
+  }
+  const candidates = await db
+    .select({ slug: models.slug })
+    .from(models)
+    .where(textToText)
+    .orderBy(asc(models.slug))
+    .limit(500);
+  const routable = await routableModelSlugs(
+    db,
+    workspace.id,
+    candidates.map((model) => model.slug),
+  );
+  return candidates.find((model) => routable.has(model.slug))?.slug ?? null;
+}
+

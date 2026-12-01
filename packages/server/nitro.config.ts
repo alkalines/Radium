@@ -24,8 +24,9 @@ export default defineConfig({
   scheduledTasks: {
     "17 * * * *": ["jobs:prune"],
     // Usage polls and budget rollovers every minute (adapters set their own pace through
-    // `next_poll_at`); expired ChatGPT sessions and old limit events are pruned hourly.
-    "* * * * *": ["limits:poll"],
-    "23 * * * *": ["limits:prune", "subscriptions:prune"],
+    // `next_poll_at`); chats whose generation process died are reaped every minute. Expired
+    // ChatGPT sessions, old limit events, expired invites and unreferenced files are pruned hourly.
+    "* * * * *": ["limits:poll", "chats:reap"],
+    "23 * * * *": ["limits:prune", "subscriptions:prune", "files:sweep", "e2ee:prune"],
   },
 });

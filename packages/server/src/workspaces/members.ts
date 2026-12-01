@@ -1,4 +1,5 @@
 import { TRPCError } from "@trpc/server";
+import { workspaceKeysInputSchema } from "contracts/e2ee/keys";
 import { MAX_WORKSPACE_MEMBERS, workspaceMemberSchema } from "contracts/workspaces/workspace";
 import { and, asc, count, eq } from "drizzle-orm";
 import { z } from "zod";
@@ -6,7 +7,15 @@ import { z } from "zod";
 import { user } from "../db/schema/auth";
 import { newId } from "../db/id";
 import { workspaceMembers, workspaces } from "../db/schema/workspaces";
+import { revokeMemberChats } from "../chats/audience";
+import { invalidKeys, lockWorkspace } from "../e2ee/policy";
+import {
+  announceKeyChange,
+  clearWorkspaceJoins,
+  insertWorkspaceEpoch,
+} from "../e2ee/workspace-keys";
 import { invalidate } from "../live/invalidations";
+import { workspaceAudience } from "./access";
 import { ownedWorkspaceProcedure } from "./procedures";
 
 /** Better Auth stores emails lowercased; lookups use the same form. */
@@ -88,44 +97,45 @@ export const memberProcedures = {
     }),
 
   /**
-   * Revokes a member's access; a non-member is a no-op. Refused while the workspace has keys:
-   * removal must rotate the workspace key so the removed member cannot read later content, and
-   * rotation arrives with workspace keys (T7.2). The key epoch is read under the workspace row
-   * lock, so keys created concurrently (an `UPDATE` of that row) cannot slip past the check.
+   * Revokes a member's access; a non-member is a no-op. A workspace with keys must rotate them in
+   * the same transaction (`rotation`: the next epoch, the owner's grants and a roster without the
+   * member), so the removed member cannot read later content; a keyless one must not send one.
+   * Open invites and join proofs of the old epoch are dropped either way.
    */
   removeMember: ownedWorkspaceProcedure
-    .input(z.object({ userId: z.string().min(1).max(64) }))
+    .input(
+      z.object({ userId: z.string().min(1).max(64), rotation: workspaceKeysInputSchema.optional() }),
+    )
     .mutation(async ({ ctx, input }) => {
       if (input.userId === ctx.workspace.ownerId) {
         throw new TRPCError({ code: "BAD_REQUEST", message: "The workspace owner is implicit." });
       }
 
       await ctx.db.transaction(async (tx) => {
-        const [locked] = await tx
-          .select({ keyEpoch: workspaces.keyEpoch })
-          .from(workspaces)
-          .where(eq(workspaces.id, ctx.workspace.id))
-          .for("update");
-        if (locked?.keyEpoch != null) {
-          throw new TRPCError({
-            code: "PRECONDITION_FAILED",
-            message:
-              "Removing a member from an encrypted workspace needs a key rotation, which this server does not support yet.",
-          });
-        }
+        const workspace = await lockWorkspace(tx, ctx.workspace.id);
+        if ((workspace.keyEpoch === null) !== (input.rotation === undefined)) invalidKeys();
         await tx
           .delete(workspaceMembers)
           .where(
             and(
-              eq(workspaceMembers.workspaceId, ctx.workspace.id),
+              eq(workspaceMembers.workspaceId, workspace.id),
               eq(workspaceMembers.userId, input.userId),
             ),
           );
+        await revokeMemberChats(tx, workspace.id, input.userId);
+        await clearWorkspaceJoins(tx, workspace.id);
+        if (input.rotation) await insertWorkspaceEpoch(tx, workspace, input.rotation);
       });
 
       await Promise.all([
         invalidate(ctx.kv, [input.userId], [{ path: ["workspaces"] }]),
         invalidate(ctx.kv, [ctx.identity.id], [membersKey(ctx.workspace.id)]),
+        announceKeyChange(ctx.db, ctx.kv, ctx.workspace, input.rotation !== undefined),
+        // Shared chats they were in now ask for a rekey.
+        invalidate(ctx.kv, await workspaceAudience(ctx.db, ctx.workspace), [
+          { path: ["chats"] },
+          { path: ["e2ee", "chatKeys"] },
+        ]),
       ]);
     }),
 };

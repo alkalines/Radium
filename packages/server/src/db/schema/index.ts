@@ -13,3 +13,5 @@ export * from "./jobs";
 export * from "./files";
 export * from "./logging";
 export * from "./gateway";
+export * from "./chats";
+export * from "./tools";

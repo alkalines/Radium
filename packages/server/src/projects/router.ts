@@ -143,7 +143,7 @@ export const projectsRouter = router({
     .input(projectInput.extend({ name: sealedNameSchema, expected: sealedNameSchema.nullable() }))
     .mutation(async ({ ctx, input }) => {
       await requireManageableProject(ctx, input.project);
-      const stored = storedSealedName(input.name, ctx.workspace.keyEpoch);
+      const stored = await storedSealedName(ctx.db, ctx.workspace, input.name);
       const currentEpoch = ctx.db
         .select({ id: workspaces.id })
         .from(workspaces)

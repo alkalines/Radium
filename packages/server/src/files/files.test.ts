@@ -1,7 +1,7 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { createTRPCClient, httpLink } from "@trpc/client";
 import { AwsClient } from "aws4fetch";
-import { MAX_FILE_BYTES } from "contracts/files";
+import { MAX_ENCRYPTED_FILE_BYTES } from "contracts/files";
 import { randomBytes } from "node:crypto";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -9,6 +9,7 @@ import { join } from "node:path";
 import { eq } from "drizzle-orm";
 
 import { newId } from "../db/id";
+import { files } from "../db/schema/files";
 import { workspaceMembers, workspaces } from "../db/schema/workspaces";
 import { createApp } from "../http/app";
 import type { ServerEnv } from "../env";
@@ -18,6 +19,8 @@ import { createTestUser, getTestServices } from "../test/auth";
 import { migrateTestDatabase } from "../test/database";
 import { testEnv } from "../test/services";
 import type { AppRouter } from "../trpc/router";
+import { insertChatRow, sealFile, type SealedFile } from "./fixtures";
+import { linkChatFiles } from "./chat-files";
 
 /*
  * One suite, run once per blob driver. `fs` always runs. `s3` needs an S3-compatible endpoint
@@ -110,17 +113,36 @@ for (const variant of variants) {
         links: [httpLink({ url: `${origin}/api/trpc`, headers: () => user.headers })],
       });
 
-    function upload(
+    /** Uploads sealed bytes; `override` replaces form fields (`null` removes one). */
+    async function upload(
       user: TestUser,
-      bytes: Uint8Array,
-      type = "application/octet-stream",
-      workspaceId = workspace,
+      options: {
+        bytes?: Uint8Array;
+        workspaceId?: string;
+        contentType?: string;
+        override?: Record<string, string | null>;
+      } = {},
     ) {
+      const workspaceId = options.workspaceId ?? workspace;
+      const sealed: SealedFile = await sealFile(workspaceId, new Uint8Array([1, 2, 3, 4]), {
+        contentType: options.contentType,
+      });
+      const bytes = options.bytes ?? sealed.envelope;
       const form = new FormData();
       form.set("workspace", workspaceId);
-      form.set("file", new File([bytes], "upload.bin", { type }));
-      form.set("contentType", type);
-      return clientFor(user).files.upload.mutate(form);
+      form.set("file", new File([bytes], "upload.bin"));
+      const fields: Record<string, string> = {
+        fileId: sealed.fields.fileId,
+        e2eeParent: sealed.fields.e2eeParent,
+        capsule: sealed.fields.capsule,
+        chatEpoch: String(sealed.fields.chatEpoch),
+        contentType: sealed.fields.contentType,
+      };
+      for (const [name, value] of Object.entries({ ...fields, ...options.override })) {
+        if (value !== null) form.set(name, value);
+      }
+      const uploaded = await clientFor(user).files.upload.mutate(form);
+      return { uploaded, bytes, sealed };
     }
 
     const download = (id: string, user?: TestUser, headers?: Record<string, string>) => {
@@ -158,64 +180,77 @@ for (const variant of variants) {
       if (env.BLOBS_DRIVER === "fs") await rm(env.BLOBS_DIR, { recursive: true, force: true });
     });
 
-    test("an upload round-trips every byte value exactly", async () => {
-      const bytes = new Uint8Array(randomBytes(300_000));
-      bytes.set(Array.from({ length: 256 }, (_, value) => value));
-
-      const uploaded = await upload(member, bytes);
+    test("an upload stores the sealed bytes and E2EE metadata, and downloads are hardened", async () => {
+      const { uploaded, bytes, sealed } = await upload(member, {
+        contentType: "Image/PNG",
+        bytes: new Uint8Array(randomBytes(300_000)),
+      });
       expect(uploaded).toMatchObject({
         size: bytes.byteLength,
-        contentType: "application/octet-stream",
+        contentType: "image/png",
         sha256: new Bun.CryptoHasher("sha256").update(bytes).digest("hex"),
       });
 
+      const [row] = await ports.db.select().from(files).where(eq(files.id, uploaded.id));
+      expect(row).toMatchObject({
+        uploaderId: member.id,
+        workspaceId: workspace,
+        e2eeFileId: sealed.fields.fileId,
+        e2eeParent: sealed.fields.e2eeParent,
+        chatEpoch: 1,
+      });
+      expect(row!.capsule.byteLength).toBeGreaterThan(0);
+
       const response = await download(uploaded.id, member);
       expect(response.status).toBe(200);
-      expect(response.headers.get("content-length")).toBe(String(bytes.byteLength));
+      expect(response.headers.get("content-type")).toBe("application/octet-stream");
+      expect(response.headers.get("content-disposition")).toBe("attachment");
+      expect(response.headers.get("x-content-type-options")).toBe("nosniff");
+      expect(response.headers.get("cache-control")).toContain("private");
       expect(Buffer.from(await response.arrayBuffer()).equals(bytes)).toBe(true);
     });
 
-    test("downloads are hardened: nosniff, private, attachment outside the image allow-list", async () => {
-      const png = await upload(owner, new Uint8Array([1, 2, 3]), "image/png");
-      const html = await upload(owner, new Uint8Array([4]), "Text/HTML; charset=utf-8");
-      const svg = await upload(owner, new Uint8Array([5]), "image/svg+xml");
-      const junk = await upload(owner, new Uint8Array([6]), "not a media type\r\nX-Evil: 1");
-
-      const inline = await download(png.id, owner);
-      expect(inline.headers.get("content-type")).toBe("image/png");
-      expect(inline.headers.get("content-disposition")).toBeNull();
-      expect(inline.headers.get("x-content-type-options")).toBe("nosniff");
-      expect(inline.headers.get("cache-control")).toContain("private");
-
-      expect(html.contentType).toBe("text/html");
-      expect((await download(html.id, owner)).headers.get("content-disposition")).toBe(
-        "attachment",
-      );
-      expect((await download(svg.id, owner)).headers.get("content-disposition")).toBe("attachment");
-      expect(junk.contentType).toBe("application/octet-stream");
+    test("uploads without well-formed E2EE metadata are refused", async () => {
+      const bad: Record<string, string | null>[] = [
+        { fileId: null },
+        { fileId: "short" },
+        { e2eeParent: "AAAA" },
+        { capsule: "AAAA" },
+        { chatEpoch: "0" },
+        { chatEpoch: "1.5" },
+        { chatEpoch: null },
+        { contentType: "not a media type\r\nX-Evil: 1" },
+        { contentType: "text/html; charset=utf-8" },
+        { contentType: null },
+      ];
+      for (const override of bad) {
+        await expect(upload(owner, { override })).rejects.toMatchObject({
+          data: { code: "BAD_REQUEST" },
+        });
+      }
     });
 
     test("a matching ETag answers 304 only to a caller who may read the file", async () => {
-      const uploaded = await upload(owner, new Uint8Array([9, 9]));
+      const { uploaded } = await upload(owner);
       const etag = `"${uploaded.sha256}"`;
 
       expect((await download(uploaded.id, owner, { "if-none-match": etag })).status).toBe(304);
       expect((await download(uploaded.id, stranger, { "if-none-match": etag })).status).toBe(404);
     });
 
-    test("the size cap is exact and enforced before the whole body is read", async () => {
-      const atCap = await upload(owner, new Uint8Array(MAX_FILE_BYTES).fill(7));
-      expect(atCap.size).toBe(MAX_FILE_BYTES);
+    test("the size cap covers the envelope overhead, is exact and enforced before the body is read", async () => {
+      const atCap = await upload(owner, { bytes: new Uint8Array(MAX_ENCRYPTED_FILE_BYTES).fill(7) });
+      expect(atCap.uploaded.size).toBe(MAX_ENCRYPTED_FILE_BYTES);
 
       // One byte over reaches the procedure, which refuses it.
-      await expect(upload(owner, new Uint8Array(MAX_FILE_BYTES + 1))).rejects.toMatchObject({
-        data: { code: "PAYLOAD_TOO_LARGE" },
-      });
+      await expect(
+        upload(owner, { bytes: new Uint8Array(MAX_ENCRYPTED_FILE_BYTES + 1) }),
+      ).rejects.toMatchObject({ data: { code: "PAYLOAD_TOO_LARGE" } });
 
       // Far over the cap: refused from `Content-Length` alone, before tRPC buffers anything.
       const form = new FormData();
       form.set("workspace", workspace);
-      form.set("file", new File([new Uint8Array(MAX_FILE_BYTES + 256 * 1024)], "big.bin"));
+      form.set("file", new File([new Uint8Array(MAX_ENCRYPTED_FILE_BYTES + 256 * 1024)], "big.bin"));
       const response = await fetch(`${origin}/api/trpc/files.upload`, {
         method: "POST",
         headers: owner.headers,
@@ -224,9 +259,8 @@ for (const variant of variants) {
       expect(response.status).toBe(413);
     });
 
-    test("only the uploader can read a file, and only while they still have workspace access", async () => {
-      const uploaded = await upload(member, new Uint8Array([1, 2, 3, 4]));
-
+    test("a pending upload is the uploader's alone; a referencing chat opens it to the chat's readers only", async () => {
+      const { uploaded } = await upload(member);
       expect((await download(uploaded.id, member)).status).toBe(200);
       // Owner and stranger: not the uploader. No existence leak, same answer as a missing id.
       const missing = await download(newId(), member);
@@ -237,20 +271,61 @@ for (const variant of variants) {
       }
       expect((await download(uploaded.id)).status).toBe(401);
 
-      // Losing membership revokes the uploader's own access.
-      await ports.db.delete(workspaceMembers).where(eq(workspaceMembers.userId, member.id));
-      expect((await download(uploaded.id, member)).status).toBe(404);
+      // A personal chat stays private from the workspace owner, even though it references the file.
+      const personal = await insertChatRow(ports.db, {
+        workspaceId: workspace,
+        userId: member.id,
+        scope: "personal",
+      });
+      await ports.db.transaction((tx) =>
+        linkChatFiles(tx, {
+          chatId: personal.id,
+          workspaceId: workspace,
+          userId: member.id,
+          fileIds: [uploaded.id],
+        }),
+      );
+      expect((await download(uploaded.id, owner)).status).toBe(404);
+      expect((await download(uploaded.id, stranger)).status).toBe(404);
+
+      // A shared chat picks the owner: they may read it, so they may read its files.
+      const shared = await insertChatRow(ports.db, {
+        workspaceId: workspace,
+        userId: member.id,
+        scope: "shared",
+        members: [owner.id],
+      });
+      await ports.db.transaction((tx) =>
+        linkChatFiles(tx, {
+          chatId: shared.id,
+          workspaceId: workspace,
+          userId: member.id,
+          fileIds: [uploaded.id],
+        }),
+      );
+      expect((await download(uploaded.id, owner)).status).toBe(200);
+      expect((await download(uploaded.id, stranger)).status).toBe(404);
+    });
+
+    test("workspace access gates everything: a removed member loses their own uploads", async () => {
+      const leaver = await createTestUser();
+      await ports.db
+        .insert(workspaceMembers)
+        .values({ id: newId(), workspaceId: workspace, userId: leaver.id });
+      const { uploaded } = await upload(leaver);
+      expect((await download(uploaded.id, leaver)).status).toBe(200);
+
+      await ports.db.delete(workspaceMembers).where(eq(workspaceMembers.userId, leaver.id));
+      expect((await download(uploaded.id, leaver)).status).toBe(404);
     });
 
     test("uploading needs access to the workspace; unknown ids are 404", async () => {
-      await expect(upload(stranger, new Uint8Array([1]))).rejects.toMatchObject({
+      await expect(upload(stranger)).rejects.toMatchObject({
         data: { code: "NOT_FOUND" },
       });
-      await expect(upload(owner, new Uint8Array([1]), "text/plain", newId())).rejects.toMatchObject(
-        {
-          data: { code: "NOT_FOUND" },
-        },
-      );
+      await expect(upload(owner, { workspaceId: newId() })).rejects.toMatchObject({
+        data: { code: "NOT_FOUND" },
+      });
 
       const response = await download(newId(), owner);
       expect(response.status).toBe(404);

@@ -8,6 +8,7 @@ import { projects } from "../db/schema/projects";
 import { workspaces } from "../db/schema/workspaces";
 import type { Database } from "../ports/types";
 import { createTestContext, createTestUser } from "../test/auth";
+import { useKeyEpoch } from "../test/e2ee";
 import { sealName } from "../test/sealed-name";
 import { appRouter } from "../trpc/router";
 
@@ -130,7 +131,7 @@ describe("projects", () => {
       creator.caller.projects.setName({ workspace, project, name: first, expected: null }),
     ).rejects.toMatchObject({ code: "PRECONDITION_FAILED" });
 
-    await db.update(workspaces).set({ keyEpoch: 1 }).where(eq(workspaces.id, workspace));
+    await useKeyEpoch(db, workspace, 1);
     await creator.caller.projects.setName({ workspace, project, name: first, expected: null });
     expect(await other.caller.projects.list({ workspace })).toMatchObject([{ sealedName: first }]);
 
@@ -142,7 +143,7 @@ describe("projects", () => {
       other.caller.projects.setName({ workspace, project, name: second, expected: first }),
     ).rejects.toMatchObject({ code: "FORBIDDEN" });
 
-    await db.update(workspaces).set({ keyEpoch: 2 }).where(eq(workspaces.id, workspace));
+    await useKeyEpoch(db, workspace, 2);
     await expect(
       owner.caller.projects.setName({ workspace, project, name: second, expected: first }),
     ).rejects.toMatchObject({ code: "CONFLICT" });

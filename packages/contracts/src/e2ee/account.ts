@@ -36,6 +36,12 @@ export type IdentityStatus = (typeof IDENTITY_STATUSES)[number];
  */
 export const MAX_CREDENTIAL_VERSION_LENGTH = 128;
 
+/** How long an offered device-recovery slot stays takeable. */
+export const DEVICE_RECOVERY_TTL_MS = 15 * 60 * 1000;
+
+/** Decoded size of a device-recovery slot id (`hkdf(secret, deviceRecoveryId, 32)`). */
+export const DEVICE_RECOVERY_SLOT_BYTES = 32;
+
 /** Thrown for any malformed bundle; the message never echoes payload content. */
 export class InvalidKeyBundleError extends Error {
   constructor() {
@@ -45,7 +51,7 @@ export class InvalidKeyBundleError extends Error {
 }
 
 /** Unpadded base64url length of `byteLength` bytes. */
-function encodedLength(byteLength: number) {
+export function encodedLength(byteLength: number) {
   return Math.ceil((byteLength * 4) / 3);
 }
 
@@ -70,7 +76,7 @@ export function decodeExactBytes(text: string, byteLength: number): Uint8Array |
 }
 
 /** Zod schema of a base64url field decoding to exactly `byteLength` bytes, parsed to bytes. */
-function bytesField(byteLength: number) {
+export function bytesField(byteLength: number) {
   return z
     .string()
     .max(encodedLength(byteLength))

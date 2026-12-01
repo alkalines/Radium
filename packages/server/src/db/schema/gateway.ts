@@ -23,6 +23,7 @@ import {
 } from "drizzle-orm/pg-core";
 
 import { user } from "./auth";
+import { chats } from "./chats";
 import { workspaces } from "./workspaces";
 
 /*
@@ -285,11 +286,8 @@ export const chatCompletions = pgTable(
       .references(() => workspaces.id, { onDelete: "cascade" }),
     /** Gateway key of a direct call; keys are revoked, not deleted, so this normally survives. */
     apiKeyId: text("api_key_id").references(() => apiKeys.id, { onDelete: "set null" }),
-    /**
-     * Chatroom chat that generated it. No foreign key yet: chats arrive with T6.1, which must add
-     * it (`ON DELETE SET NULL`, or cascade if chat deletion should drop usage).
-     */
-    chatId: text("chat_id"),
+    /** Chatroom chat that generated it; usage outlives the chat (activity and budgets). */
+    chatId: text("chat_id").references(() => chats.id, { onDelete: "set null" }),
     /** Chat member who sent the turn (set with `chat_id`). */
     userId: text("user_id").references(() => user.id, { onDelete: "set null" }),
     /** Direct calls only: the client's own session id, joining calls of one agent session. */

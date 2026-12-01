@@ -10,6 +10,9 @@ import {
   toBase64Url,
 } from "radium-crypto";
 
+import { e2eeWorkspaceEpochs } from "../db/schema/e2ee";
+import type { Database } from "../ports/types";
+
 /** The stored form of a sealed name (`sealedNameColumns()` in `src/db/schema/workspaces.ts`). */
 export type StoredSealedName = {
   nameBox: Uint8Array | null;
@@ -40,11 +43,15 @@ function decodeBox(text: string): Buffer {
 /**
  * Checks a sealed name a client wants to store and returns its columns. The server cannot open
  * it; it checks what it can: the box is a capsule plus an envelope of one suite within the size
- * cap, sealed to the workspace's current epoch (`keyEpoch`, a request-scoped read; the `UPDATE`
- * re-checks it atomically). Matching `keyId` against that epoch's member key needs the epoch rows,
- * which arrive with workspace keys (T7.2).
+ * cap, sealed to the member key of the workspace's current epoch (`keyEpoch`, a request-scoped
+ * read; the `UPDATE` re-checks the epoch atomically, and epoch rows never change).
  */
-export function storedSealedName(name: SealedName, keyEpoch: number | null) {
+export async function storedSealedName(
+  db: Database,
+  workspace: { id: string; keyEpoch: number | null },
+  name: SealedName,
+) {
+  const keyEpoch = workspace.keyEpoch;
   if (keyEpoch === null) {
     throw new TRPCError({
       code: "PRECONDITION_FAILED",
@@ -68,6 +75,22 @@ export function storedSealedName(name: SealedName, keyEpoch: number | null) {
     if (capsule.suite !== envelope.suite) throw invalidName();
   } catch {
     throw invalidName();
+  }
+
+  const [epoch] = await db
+    .select({ memberKeyId: e2eeWorkspaceEpochs.memberKeyId })
+    .from(e2eeWorkspaceEpochs)
+    .where(
+      and(
+        eq(e2eeWorkspaceEpochs.workspaceId, workspace.id),
+        eq(e2eeWorkspaceEpochs.epoch, keyEpoch),
+      ),
+    );
+  if (epoch?.memberKeyId !== name.keyId) {
+    throw new TRPCError({
+      code: "CONFLICT",
+      message: "Encrypted name requires the current workspace member key.",
+    });
   }
 
   return { nameBox: box, nameKeyId: name.keyId, nameEpoch: name.epoch };

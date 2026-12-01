@@ -1,0 +1,578 @@
+import { TRPCError } from "@trpc/server";
+import { chatInterruptionSchema, chatScopeSchema, MAX_CHAT_MEMBERS } from "contracts/chatroom/chat";
+import { keyIdSchema } from "contracts/e2ee/account";
+import {
+  chatCapsuleSchema,
+  chatKeyInputSchema,
+  chatKeysSetupSchema,
+  chatWrapRowSchema,
+  MAX_CHAT_WRAPS,
+  MAX_MESSAGE_ENVELOPE_BYTES,
+  MAX_SEALED_QUEUE_BYTES,
+  MAX_SEALED_TITLE_BYTES,
+  sealedBoxSchema,
+  wrapInputSchema,
+} from "contracts/e2ee/chat-keys";
+import { boxField, userIdSchema } from "contracts/e2ee/keys";
+import { MAX_CHAT_FILES } from "contracts/files";
+import { and, asc, desc, eq, exists, isNotNull, isNull, lt, or, sql, type SQL } from "drizzle-orm";
+import { toBase64Url } from "radium-crypto";
+import { z } from "zod";
+
+import { toBuffer } from "../db/bytes";
+import { newId } from "../db/id";
+import {
+  chatMembers,
+  chatMessages,
+  type ChatRow,
+  chats,
+  e2eeCapsules,
+  e2eeChatKeyWraps,
+  type E2eeChatKeyWrapRow,
+} from "../db/schema/chats";
+import { projects } from "../db/schema/projects";
+import { activeIdentity, lockWorkspace } from "../e2ee/policy";
+import { linkChatFiles } from "../files/chat-files";
+import type { Database } from "../ports/types";
+import { router } from "../trpc/init";
+import { workspaceProcedure } from "../workspaces/procedures";
+import {
+  canManageChat,
+  chatProcedure,
+  type ChatWorkspace,
+  managedChatProcedure,
+  setChatMembers,
+} from "./access";
+import { announceChatChange, chatAudience } from "./audience";
+import { generationProcedures } from "./generation-procedures";
+import { changeChatScope, insertChatKeysSetup, lockChat, wrapOutput } from "./keys";
+import {
+  invalidSealedContent,
+  validateChatBox,
+  validateChatCapsule,
+  validateMessageEnvelope,
+} from "./sealing";
+
+/** Messages a fork may seed. */
+const MAX_FORK_MESSAGES = 5_000;
+/** Home rows per page. */
+const MAX_PAGE = 100;
+/** Pinned chats read per Home view. */
+const MAX_PINNED = 100;
+
+const projectIdSchema = z.string().min(1).max(64);
+
+const sealedBoxOutput = z.object({ epoch: z.number(), box: z.string() });
+
+function boxOutput(box: Buffer | null, epoch: number | null) {
+  return box && epoch !== null ? { epoch, box: toBase64Url(box) } : null;
+}
+
+/** A Project of the same workspace, or `NOT_FOUND`. Filing never changes visibility. */
+async function requireWorkspaceProject(db: Database, workspaceId: string, projectId: string) {
+  const [project] = await db
+    .select({ id: projects.id })
+    .from(projects)
+    .where(and(eq(projects.id, projectId), eq(projects.workspaceId, workspaceId)));
+  if (!project) throw new TRPCError({ code: "NOT_FOUND", message: "Project not found." });
+}
+
+const createInput = z.object({
+  scope: chatScopeSchema,
+  /** Picked members of a `shared` chat; only allowed for that scope. */
+  members: z.array(userIdSchema).max(MAX_CHAT_MEMBERS).optional(),
+  keys: chatKeysSetupSchema,
+  project: projectIdSchema.optional(),
+  /** Pending uploads (or files of chats the caller reads) to attach; see `linkChatFiles`. */
+  files: z.array(z.string().min(1).max(64)).max(MAX_CHAT_FILES).default([]),
+});
+
+/**
+ * Inserts a new chat with its first key epoch and members in the caller's transaction; validation
+ * of keys and members rolls the insert back.
+ */
+async function insertChat(
+  tx: Database,
+  input: z.output<typeof createInput> & {
+    sealedQueue?: { epoch: number; box: Uint8Array };
+  },
+  workspace: ChatWorkspace,
+  userId: string,
+): Promise<ChatRow> {
+  const members = input.members ?? [];
+  if (input.scope !== "shared" && input.members !== undefined) invalidSealedContent();
+  if (input.sealedQueue) validateChatBox(input.sealedQueue, 1);
+  if (input.project) await requireWorkspaceProject(tx, workspace.id, input.project);
+
+  const [chat] = await tx
+    .insert(chats)
+    .values({
+      id: newId(),
+      workspaceId: workspace.id,
+      userId,
+      scope: input.scope,
+      projectId: input.project ?? null,
+      e2eeId: input.keys.e2eeId,
+      keyEpoch: 1,
+      sealedQueue: input.sealedQueue ? toBuffer(input.sealedQueue.box) : null,
+      sealedQueueEpoch: input.sealedQueue?.epoch ?? null,
+    })
+    .returning();
+  if (!chat) throw new Error("Chat insert returned nothing");
+  await setChatMembers(tx, chat, workspace, members);
+  await insertChatKeysSetup(tx, { chat, workspace, members, keys: input.keys });
+  await linkChatFiles(tx, {
+    chatId: chat.id,
+    workspaceId: workspace.id,
+    userId,
+    fileIds: input.files,
+  });
+  return chat;
+}
+
+/** Rows of `chats` the caller sees in a workspace (`personal` only their own). */
+function visibleIn(workspaceId: string, userId: string): SQL | undefined {
+  const picked = sql`(select 1 from ${chatMembers} where ${chatMembers.chatId} = ${chats.id} and ${chatMembers.userId} = ${userId})`;
+  return and(
+    eq(chats.workspaceId, workspaceId),
+    or(
+      eq(chats.userId, userId),
+      eq(chats.scope, "workspace"),
+      and(eq(chats.scope, "shared"), exists(picked)),
+    ),
+  );
+}
+
+function projectFilter(project: string | null | undefined): SQL | undefined {
+  if (project === undefined) return undefined;
+  return project === null ? isNull(chats.projectId) : eq(chats.projectId, project);
+}
+
+const chatRowSchema = z.object({
+  id: z.string(),
+  scope: chatScopeSchema,
+  e2eeId: z.string(),
+  sealedTitle: sealedBoxOutput.nullable(),
+  /** The one wrap opening the title's epoch for the caller, when they have one. */
+  wrap: chatWrapRowSchema.nullable(),
+  pinnedAt: z.number().nullable(),
+  lastInteractionAt: z.number(),
+  activeStream: z.boolean(),
+  canManage: z.boolean(),
+  project: z.string().nullable(),
+});
+
+/**
+ * Home rows with the single wrap each needs to open its title: the caller's identity wrap of the
+ * title's epoch, else (workspace chats) the newest workspace wrap of it. One extra statement.
+ */
+async function chatRows(
+  db: Database,
+  workspace: ChatWorkspace,
+  userId: string,
+  rows: ChatRow[],
+): Promise<z.infer<typeof chatRowSchema>[]> {
+  const identity = rows.length > 0 ? await activeIdentity(db, userId) : undefined;
+  const titleEpoch = (chat: ChatRow) => chat.sealedTitleEpoch ?? chat.keyEpoch;
+  const wraps =
+    rows.length === 0
+      ? []
+      : await db
+          .select()
+          .from(e2eeChatKeyWraps)
+          .where(
+            and(
+              or(
+                ...rows.map((chat) =>
+                  and(
+                    eq(e2eeChatKeyWraps.chatId, chat.id),
+                    eq(e2eeChatKeyWraps.chatEpoch, titleEpoch(chat)),
+                  ),
+                ),
+              ),
+              or(
+                eq(e2eeChatKeyWraps.recipient, "workspace"),
+                and(
+                  eq(e2eeChatKeyWraps.userId, userId),
+                  eq(e2eeChatKeyWraps.recipientKeyId, identity?.keyId ?? ""),
+                ),
+              ),
+            ),
+          );
+  const byChat = new Map<string, E2eeChatKeyWrapRow>();
+  for (const wrap of wraps) {
+    const current = byChat.get(wrap.chatId);
+    const better =
+      !current ||
+      (wrap.recipient === "identity" && current.recipient !== "identity") ||
+      (wrap.recipient === current.recipient &&
+        (wrap.workspaceEpoch ?? 0) > (current.workspaceEpoch ?? 0));
+    if (better) byChat.set(wrap.chatId, wrap);
+  }
+  return rows.map((chat) => {
+    const wrap = byChat.get(chat.id);
+    const usable = wrap && (wrap.recipient === "identity" || chat.scope === "workspace");
+    return {
+      id: chat.id,
+      scope: chat.scope,
+      e2eeId: chat.e2eeId,
+      sealedTitle: boxOutput(chat.sealedTitle, chat.sealedTitleEpoch),
+      wrap: usable ? wrapOutput(wrap) : null,
+      pinnedAt: chat.pinnedAt?.getTime() ?? null,
+      lastInteractionAt: chat.lastInteractionAt.getTime(),
+      activeStream: chat.activeStreamId !== null,
+      canManage: canManageChat(chat, workspace, userId),
+      project: chat.projectId,
+    };
+  });
+}
+
+const cursorSchema = z.object({ at: z.number(), id: z.string().max(64) });
+
+export const chatsRouter = router({
+  /**
+   * Creates a chat with its keys and the sealed first prompt, which the first turn consumes.
+   * `workspace` chats need workspace keys (their wraps go to the workspace member key); other
+   * scopes need the creator's identity (and each picked member's) to be wrapped to.
+   */
+  create: workspaceProcedure
+    .input(createInput.extend({ sealedQueue: sealedBoxSchema(MAX_SEALED_QUEUE_BYTES) }))
+    .output(z.object({ id: z.string() }))
+    .mutation(async ({ ctx, input }) => {
+      const chat = await ctx.db.transaction(async (tx) =>
+        insertChat(tx, input, ctx.workspace, ctx.identity.id),
+      );
+      await announceChatChange(ctx.kv, await chatAudience(ctx.db, chat, ctx.workspace), {
+        id: chat.id,
+        workspaceId: chat.workspaceId,
+      });
+      return { id: chat.id };
+    }),
+
+  /**
+   * Creates a chat seeded with an existing history, re-sealed by the client to the new chat's key
+   * (capsules of epoch 1 and one envelope per message), optionally with a queued prompt.
+   */
+  fork: workspaceProcedure
+    .input(
+      createInput.extend({
+        capsules: z.array(chatCapsuleSchema).max(MAX_FORK_MESSAGES),
+        messages: z
+          .array(
+            z.object({
+              messageId: z.string().min(1).max(128),
+              capsuleId: keyIdSchema,
+              envelope: boxField(MAX_MESSAGE_ENVELOPE_BYTES),
+            }),
+          )
+          .max(MAX_FORK_MESSAGES),
+        sealedQueue: sealedBoxSchema(MAX_SEALED_QUEUE_BYTES).optional(),
+      }),
+    )
+    .output(z.object({ id: z.string() }))
+    .mutation(async ({ ctx, input }) => {
+      const capsuleIds = new Set<string>();
+      for (const capsule of input.capsules) {
+        validateChatCapsule(capsule);
+        if (capsule.chatEpoch !== 1 || capsuleIds.has(capsule.capsuleId)) invalidSealedContent();
+        capsuleIds.add(capsule.capsuleId);
+      }
+      const messageIds = new Set<string>();
+      for (const message of input.messages) {
+        if (messageIds.has(message.messageId) || !capsuleIds.has(message.capsuleId)) {
+          invalidSealedContent();
+        }
+        validateMessageEnvelope(message.envelope, message.capsuleId);
+        messageIds.add(message.messageId);
+      }
+
+      const chat = await ctx.db.transaction(async (tx) => {
+        const created = await insertChat(tx, input, ctx.workspace, ctx.identity.id);
+        if (input.capsules.length > 0) {
+          await tx.insert(e2eeCapsules).values(
+            input.capsules.map((capsule) => ({
+              id: newId(),
+              chatId: created.id,
+              capsuleId: capsule.capsuleId,
+              chatEpoch: capsule.chatEpoch,
+              capsule: toBuffer(capsule.capsule),
+            })),
+          );
+        }
+        if (input.messages.length > 0) {
+          await tx.insert(chatMessages).values(
+            input.messages.map((message, position) => ({
+              id: newId(),
+              chatId: created.id,
+              position,
+              messageId: message.messageId,
+              revision: 1,
+              capsuleId: message.capsuleId,
+              envelope: toBuffer(message.envelope),
+            })),
+          );
+        }
+        return created;
+      });
+      await announceChatChange(ctx.kv, await chatAudience(ctx.db, chat, ctx.workspace), {
+        id: chat.id,
+        workspaceId: chat.workspaceId,
+      });
+      return { id: chat.id };
+    }),
+
+  /** Chat metadata for an open Session, without history (that is `messages`). */
+  get: chatProcedure
+    .output(
+      z.object({
+        id: z.string(),
+        workspace: z.string(),
+        scope: chatScopeSchema,
+        creatorId: z.string(),
+        canManage: z.boolean(),
+        canManageScope: z.boolean(),
+        e2eeId: z.string(),
+        keyEpoch: z.number(),
+        rekey: z.boolean(),
+        sealedTitle: sealedBoxOutput.nullable(),
+        sealedQueue: sealedBoxOutput.nullable(),
+        activeStream: z.boolean(),
+        interruption: chatInterruptionSchema.nullable(),
+        project: z.string().nullable(),
+      }),
+    )
+    .query(({ ctx }) => {
+      const { chat, workspace } = ctx;
+      return {
+        id: chat.id,
+        workspace: workspace.id,
+        scope: chat.scope,
+        creatorId: chat.userId,
+        canManage: canManageChat(chat, workspace, ctx.identity.id),
+        canManageScope: chat.userId === ctx.identity.id,
+        e2eeId: chat.e2eeId,
+        keyEpoch: chat.keyEpoch,
+        rekey: chat.rekey,
+        sealedTitle: boxOutput(chat.sealedTitle, chat.sealedTitleEpoch),
+        sealedQueue: boxOutput(chat.sealedQueue, chat.sealedQueueEpoch),
+        activeStream: chat.activeStreamId !== null,
+        interruption: chat.interruption,
+        project: chat.projectId,
+      };
+    }),
+
+  /**
+   * The full sealed history of an open Session with the capsules it needs, and whether a
+   * generation was running when it was read.
+   */
+  messages: chatProcedure
+    .output(
+      z.object({
+        entries: z.array(
+          z.object({
+            position: z.number(),
+            messageId: z.string(),
+            revision: z.number(),
+            capsuleId: z.string(),
+            envelope: z.string(),
+          }),
+        ),
+        capsules: z.array(
+          z.object({ capsuleId: z.string(), chatEpoch: z.number(), capsule: z.string() }),
+        ),
+        activeStream: z.boolean(),
+      }),
+    )
+    .query(async ({ ctx }) => {
+      const [entries, capsules] = await Promise.all([
+        ctx.db
+          .select()
+          .from(chatMessages)
+          .where(eq(chatMessages.chatId, ctx.chat.id))
+          .orderBy(asc(chatMessages.position)),
+        ctx.db.select().from(e2eeCapsules).where(eq(e2eeCapsules.chatId, ctx.chat.id)),
+      ]);
+      return {
+        entries: entries.map((row) => ({
+          position: row.position,
+          messageId: row.messageId,
+          revision: row.revision,
+          capsuleId: row.capsuleId,
+          envelope: toBase64Url(row.envelope),
+        })),
+        capsules: capsules.map((row) => ({
+          capsuleId: row.capsuleId,
+          chatEpoch: row.chatEpoch,
+          capsule: toBase64Url(row.capsule),
+        })),
+        activeStream: ctx.chat.activeStreamId !== null,
+      };
+    }),
+
+  /**
+   * One page of the caller's visible, unpinned chats of a workspace, newest first, keyset on
+   * `(lastInteractionAt, id)`. `project: null` lists chats without a Project. Pinned chats come
+   * from `listPinned`.
+   */
+  list: workspaceProcedure
+    .input(
+      z.object({
+        project: projectIdSchema.nullable().optional(),
+        cursor: cursorSchema.nullable().optional(),
+        limit: z.number().int().min(1).max(MAX_PAGE).default(30),
+      }),
+    )
+    .output(z.object({ page: z.array(chatRowSchema), continueCursor: cursorSchema.nullable() }))
+    .query(async ({ ctx, input }) => {
+      const { cursor } = input;
+      const rows = await ctx.db
+        .select()
+        .from(chats)
+        .where(
+          and(
+            visibleIn(ctx.workspace.id, ctx.identity.id),
+            isNull(chats.pinnedAt),
+            projectFilter(input.project),
+            cursor
+              ? or(
+                  lt(chats.lastInteractionAt, new Date(cursor.at)),
+                  and(eq(chats.lastInteractionAt, new Date(cursor.at)), lt(chats.id, cursor.id)),
+                )
+              : undefined,
+          ),
+        )
+        .orderBy(desc(chats.lastInteractionAt), desc(chats.id))
+        .limit(input.limit + 1);
+      const page = rows.slice(0, input.limit);
+      const last = page.at(-1);
+      return {
+        page: await chatRows(ctx.db, ctx.workspace, ctx.identity.id, page),
+        continueCursor:
+          rows.length > input.limit && last
+            ? { at: last.lastInteractionAt.getTime(), id: last.id }
+            : null,
+      };
+    }),
+
+  /** Every visible pinned chat (bounded) under the same filters as `list`, newest pin first. */
+  listPinned: workspaceProcedure
+    .input(z.object({ project: projectIdSchema.nullable().optional() }))
+    .output(z.array(chatRowSchema))
+    .query(async ({ ctx, input }) => {
+      const rows = await ctx.db
+        .select()
+        .from(chats)
+        .where(
+          and(
+            visibleIn(ctx.workspace.id, ctx.identity.id),
+            isNotNull(chats.pinnedAt),
+            projectFilter(input.project),
+          ),
+        )
+        .orderBy(desc(chats.pinnedAt), desc(chats.id))
+        .limit(MAX_PINNED);
+      return chatRows(ctx.db, ctx.workspace, ctx.identity.id, rows);
+    }),
+
+  /** Files a chat under a Project of its workspace, or unfiles it (`null`). Managers only. */
+  setProject: managedChatProcedure
+    .input(z.object({ project: projectIdSchema.nullable() }))
+    .mutation(async ({ ctx, input }) => {
+      if (input.project) await requireWorkspaceProject(ctx.db, ctx.workspace.id, input.project);
+      await ctx.db.update(chats).set({ projectId: input.project }).where(eq(chats.id, ctx.chat.id));
+      await announceChatChange(ctx.kv, await chatAudience(ctx.db, ctx.chat, ctx.workspace), {
+        id: ctx.chat.id,
+        workspaceId: ctx.workspace.id,
+      });
+    }),
+
+  /**
+   * Changes who sees the chat. Creator only. Every audience change comes with the next key epoch
+   * bound to the new audience (`keys.rotate`); widening also wraps every older epoch to the added
+   * readers (`keys.wraps`).
+   */
+  setScope: chatProcedure
+    .input(
+      z.object({
+        scope: chatScopeSchema,
+        members: z.array(userIdSchema).max(MAX_CHAT_MEMBERS).optional(),
+        keys: z
+          .object({
+            rotate: chatKeyInputSchema.optional(),
+            wraps: z.array(wrapInputSchema).max(MAX_CHAT_WRAPS),
+          })
+          .optional(),
+      }),
+    )
+    .mutation(async ({ ctx, input }) => {
+      const before = await chatAudience(ctx.db, ctx.chat, ctx.workspace);
+      const chat = await ctx.db.transaction(async (tx) => {
+        const workspace = await lockWorkspace(tx, ctx.workspace.id);
+        const locked = await lockChat(tx, ctx.chat.id);
+        await changeChatScope(tx, locked, workspace, ctx.identity.id, input);
+        return { ...locked, scope: input.scope };
+      });
+      const after = await chatAudience(ctx.db, chat, ctx.workspace);
+      await announceChatChange(ctx.kv, [...before, ...after], {
+        id: chat.id,
+        workspaceId: ctx.workspace.id,
+      });
+    }),
+
+  /** Replaces the sealed title (sealed to the current, non-stale epoch). Managers only. */
+  rename: managedChatProcedure
+    .input(z.object({ sealedTitle: sealedBoxSchema(MAX_SEALED_TITLE_BYTES) }))
+    .mutation(async ({ ctx, input }) => {
+      validateChatBox(input.sealedTitle, ctx.chat.keyEpoch);
+      const updated = await ctx.db
+        .update(chats)
+        .set({
+          sealedTitle: toBuffer(input.sealedTitle.box),
+          sealedTitleEpoch: input.sealedTitle.epoch,
+        })
+        .where(
+          and(
+            eq(chats.id, ctx.chat.id),
+            eq(chats.keyEpoch, input.sealedTitle.epoch),
+            eq(chats.rekey, false),
+          ),
+        )
+        .returning({ id: chats.id });
+      // A rotation or revocation since the client sealed it.
+      if (updated.length === 0) invalidSealedContent();
+      await announceChatChange(ctx.kv, await chatAudience(ctx.db, ctx.chat, ctx.workspace), {
+        id: ctx.chat.id,
+        workspaceId: ctx.workspace.id,
+      });
+    }),
+
+  /** Pins or unpins the chat for everyone who sees it. Managers only. */
+  setPinned: managedChatProcedure
+    .input(z.object({ pinned: z.boolean() }))
+    .mutation(async ({ ctx, input }) => {
+      await ctx.db
+        .update(chats)
+        .set({ pinnedAt: input.pinned ? new Date() : null })
+        .where(eq(chats.id, ctx.chat.id));
+      await announceChatChange(ctx.kv, await chatAudience(ctx.db, ctx.chat, ctx.workspace), {
+        id: ctx.chat.id,
+        workspaceId: ctx.workspace.id,
+      });
+    }),
+
+  /**
+   * Deletes the chat with everything hanging off it (messages, capsules, keys, wraps, members) in
+   * one statement. Managers only.
+   */
+  delete: managedChatProcedure.mutation(async ({ ctx }) => {
+    const audience = await chatAudience(ctx.db, ctx.chat, ctx.workspace);
+    await ctx.db.delete(chats).where(eq(chats.id, ctx.chat.id));
+    await announceChatChange(ctx.kv, audience, {
+      id: ctx.chat.id,
+      workspaceId: ctx.workspace.id,
+    });
+  }),
+
+  ...generationProcedures,
+});
+

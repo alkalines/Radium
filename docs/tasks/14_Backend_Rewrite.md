@@ -305,30 +305,51 @@ T5 and T7 can run in parallel sessions after T4, one owner per domain; T8–T9 a
 
 ### T6 Chatroom
 
-- [ ] **T6.1 Schema.** Chats, messages, members, files with `active_stream_id`. From T4: `chats.project_id` → `projects` `ON DELETE SET NULL`; `workspaces.archive` must refuse workspaces with chats; removing a member must drop their `chat_members` rows and flag those chats and their `shared` chats for rekey (Convex `revokeMemberChats`), set-based.
-- [ ] **T6.2 Chat routers.** Create/fork/list/pin/scope/rename/delete, keyset pagination for lists.
-- [ ] **T6.3 Tools.** Tool settings, MCP servers, Exa key, Code Mode interactions (Valkey TTL). From T4: tool-set/MCP default writers through `writeWorkspaceSettings()`; `workspace_settings.mcp_server_ids` → join table.
-- [ ] **T6.4 Chat streams.** `POST /api/chat`, `GET /api/chat/:id/stream`, `chat.stop`, single active stream per chat, following [Chat streams](#chat-streams).
-- [ ] **T6.5 Reaper and titles.** Heartbeat reaper task; title generation as an outbox job.
-- [ ] **T6.6 Files.** Chat attachments on blobs with reference-counted deletion.
+- [x] **T6.1 Schema.** Chats, messages, members, files with `active_stream_id`. From T4: `chats.project_id` → `projects` `ON DELETE SET NULL`; `workspaces.archive` must refuse workspaces with chats; removing a member must drop their `chat_members` rows and flag those chats and their `shared` chats for rekey (Convex `revokeMemberChats`), set-based.
+- [x] **T6.2 Chat routers.** Create/fork/list/pin/scope/rename/delete, keyset pagination for lists.
+- [x] **T6.3 Tools.** Tool settings, MCP servers, Exa key, Code Mode interactions (Valkey TTL). From T4: tool-set/MCP default writers through `writeWorkspaceSettings()`; `workspace_settings.mcp_server_ids` → join table.
+- [x] **T6.4 Chat streams.** `POST /api/chat`, `GET /api/chat/:id/stream`, `chat.stop`, single active stream per chat, following [Chat streams](#chat-streams).
+- [x] **T6.5 Reaper and titles.** Heartbeat reaper task; title generation as an outbox job.
+- [x] **T6.6 Files.** Chat attachments on blobs with reference-counted deletion.
 - [ ] **T6.7 Web.** Session screen on `useChat({ resume: true })`, `DefaultChatTransport` with the `204` refetch, Home lists on tRPC.
 
 **Done when:** two Tabs see the same in-flight reply; reload resumes; closing the sender Tab does not stop the run; resuming after the run finished gets `204` and shows the saved reply; killing the server mid-run leaves the chat `Interrupted`, not stuck streaming; a personal chat stays invisible to the workspace owner.
 
+**T6 notes (server implemented; T6.7 web open):**
+
+- Layout: `src/db/schema/chats.ts` (`chats`, `chat_members`, `chat_messages`, `e2ee_capsules`, `e2ee_chat_keys`, `e2ee_chat_key_wraps`), `src/db/schema/tools.ts`, migration `drizzle/*_chatroom`; `src/chats/` (`access.ts` one-statement `authorizeChat` + `chatProcedure`/`managedChatProcedure`, `router.ts` `chats.*`, `keys.ts` chat key authority + `e2ee.chatKeys`/`rotateChatKey`/`addChatKeyWraps`/`signChatKey`/`staleWorkspaceWraps`/`replaceWorkspaceWraps`, `sealing.ts`, `messages.ts`, `turn.ts` + `http.ts` chat protocol, `generation.ts` lease/stop/reaper, `titles.ts`, `system-prompt.ts`, `audience.ts`); `src/tools/` (`tools.*` router, MCP servers, Exa key, defaults and chat overrides, Valkey interactions, `runtime.ts` `buildChatTools`); `src/files/chat-files.ts`, `sweep.ts`; tasks `chats:reap` (every minute), `files:sweep`, `e2ee:prune` (hourly).
+- Every chat is end-to-end encrypted (the importer only takes post-cutover data): no plaintext title, queue or message columns; `e2ee_id` and `key_epoch` are `NOT NULL`. Chat creation cannot carry a binding (the id is unknown), so clients rotate to a bound epoch 2 right after `chats.create`, as Convex's first write did. AAD table names stay the Convex ones (`aisdk_chats`, `chat_messages`, `e2ee_capsules`, `chat_files`).
+- Visibility is one SQL statement (`authorizeChat`, `visibleIn` for lists): `personal` only the creator, never the workspace owner; `shared` creator + `chat_members`; `workspace` everyone. Lists are keyset-paginated on `(last_interaction_at, id)` with one extra statement for the title wraps. Deleting a chat is one `DELETE` (everything cascades; `chat_completions.chat_id` is set null).
+- Chat streams: a Valkey lease `chat:generation:{chat}` (`SET NX`, refreshed every 10 s, 30 s TTL) is the one-generation lock and the liveness signal. The resumable stream's sentinel is created before `active_stream_id` names it, so a resumer that sees the id always finds the stream. The incoming history is sealed and saved when the turn starts (other Tabs see the user message at once); the reply is sealed and `active_stream_id` cleared in one transaction before the stream ends, then readers are invalidated. Generations run on a server-side abort signal; `chats.stop` (sender or chat manager) publishes the abort on the bus. `POST /api/chat` requires `Content-Length` (16 MiB cap) and the client's `recipientKey`; turns are sealed only to that exact key.
+- Titles are **not** an outbox job: the first prompt exists in plaintext only in the turn's memory (or in `chats.regenerateTitle`'s input), and a job would have to store it. The title is generated in-process from the first turn and stored sealed once ready, without holding the stream. The model is asked for JSON in the prompt (not a response format, which openai-compatible providers refuse).
+- Tools: Worker tools are out until T8 (one comment where they plug in). Members see MCP server names, not URLs. Code Mode interactions are one Valkey hash per prompt (180 s + 60 s grace), answered once by the user whose turn opened it.
+- Files: uploads are encrypted-only (`files` gains the four E2EE columns `NOT NULL`; pre-existing T2 uploads are deleted by the migration). Attachment URLs are `/api/files/<id>#rf1.<fileId>.<e2eeParent>.<objectKey>`; `chat_files (chat_id, file_id)` references; readers of any referencing chat may download; `files:sweep` deletes unreferenced files older than 24 h. Downloads are always `attachment`, `application/octet-stream`.
+- Not ported here: notifications on turn end (T10.4), telemetry capture for chat turns (T10.1), Worker chat tools and the chat Worker selection (T8), ACP fields (T9).
+- Verified: `bun run --cwd packages/server typecheck`, `bun run --cwd packages/contracts typecheck`, `bun run --cwd packages/server test` on a freshly migrated `radium_test` (365 pass, 11 skip: the `s3` variant), `bun run --cwd packages/server build`. Covered: visibility matrix per scope (personal chat invisible to the owner), wrap coverage on create, manager-only actions, keyset pages, archive refusal, rotation authority, sealable-key rules, widening scope, member removal rekey, departed signer lookup; streams against a gated fake upstream: a second Tab attaches mid-run, `409` for a concurrent turn, the reply survives the sender leaving, `stop` saves `interrupted`, `204` after the reply is saved; the reaper interrupting a chat whose lease lapsed. Not verified: browser flows (T6.7 not done).
+
 ### T7 E2EE
 
-- [ ] **T7.1 Identities.** Identities, key bundles, device recovery, trust stores.
-- [ ] **T7.2 Workspace keys.** Epochs, grants, rosters, invites, phrases, join requests. From T4: `workspaces.removeMember` with rotation (today it refuses keyed workspaces), sealed names' `keyId` checked against the epoch's member key in `storedSealedName()`, key bootstrap setting `workspaces.key_epoch`.
-- [ ] **T7.3 Chat keys.** Chat keys, wraps, capsules; sealed chat content paths.
-- [ ] **T7.4 Worker keys.** Worker keys and pairings.
+- [x] **T7.1 Identities.** Identities, key bundles, device recovery, trust stores.
+- [x] **T7.2 Workspace keys.** Epochs, grants, rosters, invites, phrases, join requests. From T4: `workspaces.removeMember` with rotation (today it refuses keyed workspaces), sealed names' `keyId` checked against the epoch's member key in `storedSealedName()`, key bootstrap setting `workspaces.key_epoch`.
+- [x] **T7.3 Chat keys.** Chat keys, wraps, capsules; sealed chat content paths.
+- [ ] **T7.4 Worker keys.** Moved into T8 (needs Worker identity and auth): worker keys and pairings, and rosters certifying Workers.
 - [ ] **T7.5 Web crypto client.** `lib/crypto/*` moves from `cryptoClient()` to tRPC.
 
 Cutover machinery (`e2ee_migration_*`, legacy custody) is not ported.
+
+**T7 notes (server implemented; T7.5 web open):**
+
+- Layout: `src/db/schema/e2ee.ts` (+ `e2ee_trust_stores`, `e2ee_workspace_epochs`, `e2ee_workspace_grants`, `e2ee_rosters`, `e2ee_invites`, `e2ee_phrases`, `e2ee_join_requests`), migration `drizzle/*_e2ee_keys`; `src/e2ee/` (`account.ts`, `directory.ts`, `workspace-keys.ts`, `invites.ts`, `policy.ts`), one flat `e2ee.*` router with the Convex procedure names; contracts `contracts/e2ee/keys`, `contracts/e2ee/chat-keys`.
+- Wire changes for T7.5: bytes are base64url strings both ways; rows have no `_id` (join requests carry `id`); timestamps are epoch ms; errors are `TRPCError` codes instead of `ConvexError` data (`E2EE_KEYS_INVALID` → `BAD_REQUEST` "Invalid encryption keys.", `TRUST_STORE_CONFLICT` → `CONFLICT`); `staleWorkspaceWraps` pages by `cursor` (wrap id) instead of Convex pagination; `workspaces.removeMember` takes `rotation`.
+- Every key write locks the workspace row (`lockWorkspace`), and chat key writes also the chat row, serializing what Convex got from OCC. Grants are unique per `(workspace, user, epoch, purpose)`; the "owner replaces junk" rule is an `ON CONFLICT … DO UPDATE … WHERE`. Rosters may not certify Workers (`workers` must be empty) until T8.
+- Device recovery offers live in Valkey (`GETDEL` take, offer TTL as key TTL) instead of a table and a prune cron.
+- Verified: covered by `src/e2ee/keys.test.ts` and `src/chats/chats.test.ts` (trust store CAS, recovery wrapper signature and replay, device recovery single use, directory limits, bootstrap/forged material/roster rules/re-grants/requests/invites/phrases/rotation on removal/archived epochs/sealed name key ids). Not verified: web crypto tests and browser (T7.5 not done).
 
 **Done when:** existing `radium-crypto` and web crypto tests pass; a new device joins and decrypts a chat created before the switch (imported fixture).
 
 ### T8 Worker
 
+- [ ] **T8.0 Worker keys (from T7.4).** `e2ee_worker_keys`, `e2ee_worker_pairings`, `createWorkerPairing`/`workerPairings`/`workerKeys` (owner/member), Worker-authenticated `publishWorkerKeys`/`workerTrustState`/`workerIdentities`, and rosters certifying active Workers (`storeRoster` refuses a non-empty `workers` list until then).
 - [ ] **T8.1 Identity.** Enrollment, worker and key tables (from `packages/worker-component`). From T4: Project Worker folders and default Worker as `project_folders (project_id, worker_id, directory, is_default)` with foreign keys to both, owner-only writes, folder UI in `project-dialog.tsx` and the Worker preselection in `session-screen.tsx`.
 - [ ] **T8.2 Auth.** Challenge/complete as tRPC public procedures, ES256 JWT, `workerProcedure` re-checking revocation on every call.
 - [ ] **T8.3 Presence and Gateway access.** Presence heartbeat, Worker Gateway keys.

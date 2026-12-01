@@ -6,6 +6,7 @@ import type { WorkspaceSettings } from "contracts/workspaces/settings";
 import type { WorkspaceRole } from "contracts/workspaces/workspace";
 import { and, eq, exists, isNull, or, sql } from "drizzle-orm";
 
+import { workspaceDefaultMcpServers } from "../db/schema/tools";
 import { workspaceMembers, workspaces, workspaceSettings } from "../db/schema/workspaces";
 import type { Database } from "../ports/types";
 
@@ -29,7 +30,10 @@ type WorkspaceSettingsRow = typeof workspaceSettings.$inferSelect;
  * Resolve a stored settings row (or its absence) to effective settings. The one place where
  * "unset" becomes a default; there is no fallback to pre-workspace user settings.
  */
-export function effectiveWorkspaceSettings(row: WorkspaceSettingsRow | null): WorkspaceSettings {
+export function effectiveWorkspaceSettings(
+  row: WorkspaceSettingsRow | null,
+  mcpServers: string[],
+): WorkspaceSettings {
   return {
     defaultModel: row?.defaultModel ?? null,
     titleModel: row?.titleModel ?? null,
@@ -37,7 +41,7 @@ export function effectiveWorkspaceSettings(row: WorkspaceSettingsRow | null): Wo
     telemetry: row?.telemetry ?? DEFAULT_TELEMETRY_SETTINGS,
     builtinToolSets: row?.builtinToolSets ?? [],
     disabledBuiltinToolSets: row?.disabledBuiltinToolSets ?? [],
-    mcpServers: row?.mcpServerIds ?? [],
+    mcpServers,
     workerTools: row?.workerTools ?? [],
     routing: row?.routing ?? DEFAULT_ROUTING_SETTINGS,
     limits: row?.limits ?? DEFAULT_LIMIT_SETTINGS,
@@ -69,6 +73,13 @@ export async function loadWorkspaceAccess(
       ),
     );
 
+  const defaultServers = db
+    .select({
+      ids: sql<string[]>`coalesce(array_agg(${workspaceDefaultMcpServers.mcpServerId} order by ${workspaceDefaultMcpServers.mcpServerId}), '{}')`,
+    })
+    .from(workspaceDefaultMcpServers)
+    .where(eq(workspaceDefaultMcpServers.workspaceId, workspaces.id));
+
   const [found] = await db
     .select({
       id: workspaces.id,
@@ -77,6 +88,7 @@ export async function loadWorkspaceAccess(
       keyEpoch: workspaces.keyEpoch,
       createdAt: workspaces.createdAt,
       settings: workspaceSettings,
+      mcpServers: sql<string[]>`(${defaultServers})`,
     })
     .from(workspaces)
     .leftJoin(workspaceSettings, eq(workspaceSettings.workspaceId, workspaces.id))
@@ -91,12 +103,12 @@ export async function loadWorkspaceAccess(
 
   if (!found) return null;
 
-  const { settings, ...workspace } = found;
+  const { settings, mcpServers, ...workspace } = found;
 
   return {
     ...workspace,
     role: workspace.ownerId === input.userId ? "owner" : "member",
-    settings: effectiveWorkspaceSettings(settings),
+    settings: effectiveWorkspaceSettings(settings, mcpServers),
   };
 }
 

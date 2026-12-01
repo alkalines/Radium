@@ -1,4 +1,4 @@
-import { MAX_FILE_BYTES } from "contracts/files";
+import { MAX_ENCRYPTED_FILE_BYTES } from "contracts/files";
 import { eq } from "drizzle-orm";
 import { Hono, type MiddlewareHandler } from "hono";
 
@@ -8,21 +8,8 @@ import type { Services } from "../http/services";
 import { canReadFile } from "./policy";
 import { readFileBytes } from "./store";
 
-/** Room for the multipart framing and the `workspace` field around a maximum-size file. */
-const MAX_UPLOAD_REQUEST_BYTES = MAX_FILE_BYTES + 64 * 1024;
-
-/**
- * Types a browser renders harmlessly inline. Everything else, notably `text/html`,
- * `image/svg+xml` and `application/pdf`, is forced to `attachment` because it can run script in
- * the app's origin.
- */
-const INLINE_CONTENT_TYPES: Record<string, true> = {
-  "image/png": true,
-  "image/jpeg": true,
-  "image/gif": true,
-  "image/webp": true,
-  "image/avif": true,
-};
+/** Room for the multipart framing and the form fields around a maximum-size file. */
+const MAX_UPLOAD_REQUEST_BYTES = MAX_ENCRYPTED_FILE_BYTES + 64 * 1024;
 
 /**
  * Bounds `multipart/form-data` requests before tRPC buffers them: the fetch adapter calls
@@ -86,13 +73,12 @@ export function filesRoutes(services: () => Promise<Services>) {
       return c.json({ error: "Not found" }, 404);
     }
 
-    headers.set("Content-Type", file.contentType);
+    // Attachments are sealed envelopes: whatever media type the uploader declared, the bytes are
+    // opaque and never rendered by the browser (clients decrypt and render them themselves).
+    headers.set("Content-Type", "application/octet-stream");
     headers.set("Content-Length", String(bytes.byteLength));
-    // The sandbox keeps an inline image from running anything even if a browser mis-sniffs it.
     headers.set("Content-Security-Policy", "default-src 'none'; sandbox");
-    if (!Object.hasOwn(INLINE_CONTENT_TYPES, file.contentType)) {
-      headers.set("Content-Disposition", "attachment");
-    }
+    headers.set("Content-Disposition", "attachment");
 
     return new Response(bytes as Uint8Array<ArrayBuffer>, { status: 200, headers });
   });

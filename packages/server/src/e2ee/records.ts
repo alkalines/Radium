@@ -12,6 +12,7 @@ import {
 import { and, eq, ne } from "drizzle-orm";
 import { equalBytes, toBase64Url } from "radium-crypto";
 
+import { toBuffer } from "../db/bytes";
 import { newId } from "../db/id";
 import { user } from "../db/schema/auth";
 import {
@@ -34,11 +35,6 @@ import type { Database } from "../ports/types";
  * one user are serialized (Convex got this from OCC), while other users are unaffected. The lock
  * is `FOR NO KEY UPDATE`, which still lets foreign-key checks on the user proceed.
  */
-
-/** Bytes as Drizzle's `bytea` column type (Node `Buffer`), without copying. */
-function toBuffer(bytes: Uint8Array): Buffer {
-  return Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength);
-}
 
 async function lockUser(tx: Database, userId: string) {
   const locked = await tx

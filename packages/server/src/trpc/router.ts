@@ -1,3 +1,4 @@
+import { chatsRouter } from "../chats/router";
 import { e2eeRouter } from "../e2ee/router";
 import { filesRouter } from "../files/router";
 import { gatewayRouter } from "../gateway/router";
@@ -6,6 +7,7 @@ import { loggingRouter } from "../logging/router";
 import { preferencesRouter } from "../preferences/router";
 import { projectsRouter } from "../projects/router";
 import { systemRouter } from "../system/router";
+import { toolsRouter } from "../tools/router";
 import { workspacesRouter } from "../workspaces/router";
 import { router } from "./init";
 
@@ -14,6 +16,7 @@ import { router } from "./init";
  * `AppRouter` from `server/trpc` with `import type` only.
  */
 export const appRouter = router({
+  chats: chatsRouter,
   e2ee: e2eeRouter,
   files: filesRouter,
   gateway: gatewayRouter,
@@ -22,6 +25,7 @@ export const appRouter = router({
   preferences: preferencesRouter,
   projects: projectsRouter,
   system: systemRouter,
+  tools: toolsRouter,
   workspaces: workspacesRouter,
 });
 

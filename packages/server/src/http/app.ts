@@ -2,6 +2,7 @@ import { fetchRequestHandler } from "@trpc/server/adapters/fetch";
 import { Hono } from "hono";
 
 import { prepareAuthRequest } from "../auth/ingress";
+import { chatRoutes } from "../chats/http";
 import { filesRoutes, limitUploadBody } from "../files/routes";
 import { gatewayRoutes } from "../gateway/http";
 import { subscriptionRoutes } from "../subscriptions/routes";
@@ -39,6 +40,7 @@ export function createApp(services: () => Promise<Services>) {
     return auth.handler(prepared);
   });
 
+  app.route("/", chatRoutes(services));
   app.route("/", filesRoutes(services));
   app.route("/", subscriptionRoutes(services));
   app.route("/", gatewayRoutes(services));

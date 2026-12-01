@@ -6,6 +6,7 @@ import { and, asc, count, eq, inArray, isNotNull, isNull } from "drizzle-orm";
 import { z } from "zod";
 
 import { user } from "../db/schema/auth";
+import { chats } from "../db/schema/chats";
 import { newId } from "../db/id";
 import { workspaceMembers, workspaces } from "../db/schema/workspaces";
 import { invalidate } from "../live/invalidations";
@@ -146,7 +147,7 @@ export const workspacesRouter = router({
   setName: ownedWorkspaceProcedure
     .input(z.object({ name: sealedNameSchema, expected: sealedNameSchema.nullable() }))
     .mutation(async ({ ctx, input }) => {
-      const stored = storedSealedName(input.name, ctx.workspace.keyEpoch);
+      const stored = await storedSealedName(ctx.db, ctx.workspace, input.name);
       const updated = await ctx.db
         .update(workspaces)
         .set(stored)
@@ -166,8 +167,8 @@ export const workspacesRouter = router({
 
   /**
    * Hides the workspace from everyone, owner included, until restored; nothing is deleted. The
-   * owner keeps at least one active workspace. (Convex also refused workspaces that still hold
-   * chats; chats arrive with T6.1, which adds that check here.)
+   * owner keeps at least one active workspace, and a workspace that still holds chats is refused
+   * (delete or move them first), as in Convex.
    */
   archive: ownedWorkspaceProcedure.mutation(async ({ ctx }) => {
     await ctx.db.transaction(async (tx) => {
@@ -180,6 +181,17 @@ export const workspacesRouter = router({
         throw new TRPCError({
           code: "PRECONDITION_FAILED",
           message: "Keep at least one active workspace.",
+        });
+      }
+      const [chat] = await tx
+        .select({ id: chats.id })
+        .from(chats)
+        .where(eq(chats.workspaceId, ctx.workspace.id))
+        .limit(1);
+      if (chat) {
+        throw new TRPCError({
+          code: "PRECONDITION_FAILED",
+          message: "Delete or move this workspace's chats first.",
         });
       }
       await tx

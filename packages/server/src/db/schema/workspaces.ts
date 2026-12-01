@@ -108,9 +108,8 @@ export const workspaceMembers = pgTable(
  * `src/workspaces/access.ts` is the one place resolving them. Nested documents are typed `jsonb`
  * validated by the `contracts` schemas on write.
  *
- * `mcp_server_ids` holds `mcp_servers` ids without a foreign key: that table arrives with T6.3,
- * which must replace this column by a `workspace_default_mcp_servers (workspace_id, mcp_server_id)`
- * join table with `ON DELETE CASCADE` on both sides, so deleting a server drops it from defaults.
+ * Default MCP servers are the `workspace_default_mcp_servers` join table (`src/db/schema/tools.ts`),
+ * so deleting a server drops it from defaults.
  */
 export const workspaceSettings = pgTable("workspace_settings", {
   workspaceId: text("workspace_id")
@@ -126,10 +125,6 @@ export const workspaceSettings = pgTable("workspace_settings", {
     .notNull()
     .default(sql`'{}'::text[]`),
   disabledBuiltinToolSets: text("disabled_builtin_tool_sets")
-    .array()
-    .notNull()
-    .default(sql`'{}'::text[]`),
-  mcpServerIds: text("mcp_server_ids")
     .array()
     .notNull()
     .default(sql`'{}'::text[]`),

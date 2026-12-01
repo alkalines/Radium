@@ -7,6 +7,7 @@ import { newId } from "../db/id";
 import { workspaces } from "../db/schema/workspaces";
 import type { Database } from "../ports/types";
 import { createTestContext, createTestUser } from "../test/auth";
+import { useKeyEpoch } from "../test/e2ee";
 import { sealName } from "../test/sealed-name";
 import { appRouter } from "../trpc/router";
 
@@ -135,7 +136,7 @@ describe("appearance", () => {
       owner.caller.workspaces.setName({ workspace: shared, name, expected: null }),
     ).rejects.toMatchObject({ code: "PRECONDITION_FAILED" });
 
-    await db.update(workspaces).set({ keyEpoch: 2 }).where(eq(workspaces.id, shared));
+    await useKeyEpoch(db, shared, 2);
     await expect(
       owner.caller.workspaces.setName({ workspace: shared, name, expected: null }),
     ).rejects.toMatchObject({ code: "CONFLICT" });
@@ -143,7 +144,7 @@ describe("appearance", () => {
 
   test("sealed names are a compare-and-set that members cannot write", async () => {
     const { owner, member, shared } = await team();
-    await db.update(workspaces).set({ keyEpoch: 1 }).where(eq(workspaces.id, shared));
+    await useKeyEpoch(db, shared, 1);
     const seal = (text: string) =>
       sealName({ table: "workspaces", record: shared, workspace: shared, epoch: 1, name: text });
     const first = await seal("Research");
@@ -166,7 +167,7 @@ describe("appearance", () => {
 
   test("a box that is not a capsule plus envelope is refused", async () => {
     const { owner, shared } = await team();
-    await db.update(workspaces).set({ keyEpoch: 1 }).where(eq(workspaces.id, shared));
+    await useKeyEpoch(db, shared, 1);
     const name = await sealName({
       table: "workspaces",
       record: shared,
@@ -237,11 +238,11 @@ describe("members", () => {
 
   test("members of an encrypted workspace cannot be removed without key rotation", async () => {
     const { owner, member, shared } = await team();
-    await db.update(workspaces).set({ keyEpoch: 1 }).where(eq(workspaces.id, shared));
+    await useKeyEpoch(db, shared, 1);
 
     await expect(
       owner.caller.workspaces.removeMember({ workspace: shared, userId: member.id }),
-    ).rejects.toMatchObject({ code: "PRECONDITION_FAILED" });
+    ).rejects.toMatchObject({ code: "BAD_REQUEST" });
     expect(await member.caller.workspaces.list()).toMatchObject([{ id: shared }]);
   });
 });
