@@ -23,5 +23,9 @@ export default defineConfig({
   experimental: { tasks: true },
   scheduledTasks: {
     "17 * * * *": ["jobs:prune"],
+    // Usage polls and budget rollovers every minute (adapters set their own pace through
+    // `next_poll_at`); expired ChatGPT sessions and old limit events are pruned hourly.
+    "* * * * *": ["limits:poll"],
+    "23 * * * *": ["limits:prune", "subscriptions:prune"],
   },
 });

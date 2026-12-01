@@ -1,0 +1,137 @@
+import type { LimitEventKind, Meter } from "contracts/limits/meters";
+import type { LimitSettings } from "contracts/limits/settings";
+import { lt } from "drizzle-orm";
+
+import { newId } from "../db/id";
+import { limitEvents } from "../db/schema/gateway";
+import type { Database } from "../ports/types";
+import { meterFraction } from "./meters";
+
+/** Everything a limit event carries; stored whole so delivery channels need no other reads. */
+export type LimitEvent = {
+  workspaceId: string;
+  kind: LimitEventKind;
+  provider: { slug: string; name: string };
+  credential: { id: string; name: string };
+  /** Meter after the change (threshold and reset events). */
+  meter?: Meter;
+  /** Meter before the change. */
+  previous?: Meter;
+  /** Percent points, or USD for balance meters. */
+  threshold?: number;
+  /** Upstream HTTP status (credential and poll events). */
+  status?: number;
+  /** Bounded upstream error message (credential and poll events); part of the message only. */
+  detail?: string;
+  /** The credential's full snapshot when the event fired. */
+  snapshot: { meters: Meter[]; plan?: string };
+  settings: LimitSettings;
+  /** Epoch ms. */
+  occurredAt: number;
+};
+
+/**
+ * Record one limit event with its complete payload. This is the single trigger point for limit
+ * events: threshold crossings, resets, credential expiry and restoration, and poll failures all
+ * come through here, so notification delivery attaches in one place. T10.4 adds the owner's
+ * notification (`notify(db, …)` with this event's id, skipped for archived workspaces) right
+ * after the insert, in the caller's transaction; limits and credentials are owner-managed, so
+ * only the owner is told.
+ */
+export async function recordLimitEvent(db: Database, event: LimitEvent): Promise<string> {
+  const id = newId();
+  await db.insert(limitEvents).values({
+    id,
+    workspaceId: event.workspaceId,
+    kind: event.kind,
+    provider: event.provider.slug,
+    providerName: event.provider.name,
+    credentialId: event.credential.id,
+    credentialName: event.credential.name,
+    meter: event.meter ?? null,
+    previous: event.previous ?? null,
+    threshold: event.threshold ?? null,
+    status: event.status ?? null,
+    message: limitEventMessage(event),
+    snapshot: event.snapshot,
+    settings: event.settings,
+    occurredAt: new Date(event.occurredAt),
+  });
+  return id;
+}
+
+function formatDuration(ms: number) {
+  const minutes = Math.max(1, Math.round(ms / 60_000));
+  if (minutes < 60) return `${minutes}m`;
+  const hours = Math.round(minutes / 60);
+  if (hours < 48) return `${hours}h`;
+  return `${Math.round(hours / 24)}d`;
+}
+
+function formatAmount(meter: Meter, value: number) {
+  if (meter.unit === "usd") return `$${value.toFixed(2)}`;
+  if (meter.unit === "credits") return `${Number(value.toFixed(2))} credits`;
+  if (meter.unit === "requests") return `${Math.round(value)} requests`;
+  return `${Math.round(value)}%`;
+}
+
+/** Current level: `82%` for limited meters, the remaining amount for balances. */
+function meterLevel(meter: Meter) {
+  const fraction = meterFraction(meter);
+  if (fraction !== undefined) return `${Math.round(fraction * 100)}%`;
+  if (meter.remaining !== undefined) return formatAmount(meter, meter.remaining);
+  return undefined;
+}
+
+function resetSuffix(meter: Meter, now: number) {
+  return meter.resetsAt !== undefined && meter.resetsAt > now
+    ? ` (resets in ${formatDuration(meter.resetsAt - now)})`
+    : "";
+}
+
+/** Human sentence for an event, e.g. "Work account: Weekly limit at 82% (resets in 3d)". */
+export function limitEventMessage(event: LimitEvent) {
+  const name = event.credential.name;
+  const meter = event.meter;
+  const status = event.status !== undefined ? ` (${event.status})` : "";
+  const detail = event.detail ? `: ${event.detail}` : "";
+
+  switch (event.kind) {
+    case "credential_expired":
+      return `${name}: ${event.provider.name} rejected the credential${status}; reconnect or replace it${detail}`;
+    case "credential_restored":
+      return `${name}: ${event.provider.name} accepts the credential again`;
+    case "poll_failed":
+      return `${name}: usage check failed${status}${detail}`;
+  }
+
+  if (!meter) return `${name}: usage limit changed`;
+  const reset = resetSuffix(meter, event.occurredAt);
+  // Window meters ("Weekly") read as limits; named meters ("Key limit", "Budget (month)") as is.
+  const label =
+    meter.unit === "percent" && !meter.label.toLowerCase().endsWith("limit")
+      ? `${meter.label} limit`
+      : meter.label;
+  const level = meterLevel(meter);
+  const balance = meterFraction(meter) === undefined;
+
+  if (event.kind === "limit_reset") {
+    return `${name}: ${label} ${balance ? "recovered" : "reset"}${level ? `, now ${level}` : ""}`;
+  }
+  if (event.kind === "limit_exhausted") {
+    return `${name}: ${label} ${balance ? "exhausted" : "reached"}${reset}`;
+  }
+  return `${name}: ${label} ${balance ? "down to" : "at"} ${level ?? "threshold"}${reset}`;
+}
+
+/** How long limit events are kept. */
+const EVENT_RETENTION_MS = 30 * 24 * 60 * 60 * 1000;
+
+/** Delete limit events older than 30 days; returns how many. */
+export async function pruneLimitEvents(db: Database, now = Date.now()): Promise<number> {
+  const deleted = await db
+    .delete(limitEvents)
+    .where(lt(limitEvents.occurredAt, new Date(now - EVENT_RETENTION_MS)))
+    .returning({ id: limitEvents.id });
+  return deleted.length;
+}

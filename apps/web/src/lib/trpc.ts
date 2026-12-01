@@ -11,6 +11,7 @@ import {
 import { createServerOnlyFn } from "@tanstack/react-start";
 import { getRequestHeaders } from "@tanstack/react-start/server";
 import { createTRPCOptionsProxy } from "@trpc/tanstack-react-query";
+import type { inferRouterOutputs } from "@trpc/server";
 import type { AppRouter } from "server/trpc";
 
 import { serverOrigin } from "./server-origin";
@@ -87,3 +88,6 @@ export function createTRPC(client: ServerClient, queryClient: QueryClient) {
 }
 
 export type TRPC = ReturnType<typeof createTRPC>;
+
+/** Output types of every packages/server procedure (`RouterOutputs["gateway"]["keys"]["list"]`). */
+export type RouterOutputs = inferRouterOutputs<AppRouter>;

@@ -29,14 +29,15 @@ import {
 import { Skeleton } from "@/components/ui/skeleton";
 import { Spinner } from "@/components/ui/spinner";
 import { Switch } from "@/components/ui/switch";
+import { useTRPC } from "@/lib/use-trpc";
 import { api } from "backend/convex/_generated/api";
 import type { Id } from "backend/convex/_generated/dataModel";
 
 type Destination = FunctionReturnType<
   typeof api.observability.telemetryExport.listDestinations
 >[number];
-type ListedKey = FunctionReturnType<typeof api.keys.listKeys>[number];
-type WorkspaceKey = Extract<ListedKey, { source: "workspace" }>;
+// Destinations stay on Convex until T10; their key filters hold `gateway.keys.list` ids.
+type KeyId = Id<"api_keys">;
 type Kind = Destination["kind"];
 type HeaderRow = { name: string; value: string };
 
@@ -196,12 +197,9 @@ function DestinationDialog({
   const fieldId = useId();
   const createDestination = useMutation(api.observability.telemetryExport.createDestination);
   const updateDestination = useMutation(api.observability.telemetryExport.updateDestination);
-  const { data: keys } = useQuery(convexQuery(api.keys.listKeys, { workspace: workspaceId }));
-  // Legacy keys are not Gateway API key rows and cannot be targeted by a destination.
-  const apiKeys = useMemo(
-    () => keys?.filter((key): key is WorkspaceKey => key.source === "workspace") ?? [],
-    [keys],
-  );
+  const trpc = useTRPC();
+  const { data: keys } = useQuery(trpc.gateway.keys.list.queryOptions({ workspace: workspaceId }));
+  const apiKeys = keys ?? [];
 
   const [kind, setKind] = useState<Kind>(existing?.kind ?? "otlp");
   const [name, setName] = useState(existing?.name ?? "");
@@ -209,8 +207,8 @@ function DestinationDialog({
   const [enabled, setEnabled] = useState(existing?.enabled ?? true);
   const [privacyMode, setPrivacyMode] = useState(existing?.privacyMode ?? true);
   const [sampling, setSampling] = useState(String(Math.round((existing?.samplingRate ?? 1) * 100)));
-  const [include, setInclude] = useState<Id<"api_keys">[]>(existing?.includeApiKeys ?? []);
-  const [exclude, setExclude] = useState<Id<"api_keys">[]>(existing?.excludeApiKeys ?? []);
+  const [include, setInclude] = useState<KeyId[]>(existing?.includeApiKeys ?? []);
+  const [exclude, setExclude] = useState<KeyId[]>(existing?.excludeApiKeys ?? []);
   const [replaceHeaders, setReplaceHeaders] = useState(!existing?.hasHeaders);
   const [headers, setHeaders] = useState<HeaderRow[]>([]);
   const [submitting, setSubmitting] = useState(false);
@@ -223,7 +221,7 @@ function DestinationDialog({
     samplingPercent <= 100;
   const canSubmit = name.trim() !== "" && endpoint.trim() !== "" && samplingValid;
 
-  function toggleKey(list: "include" | "exclude", id: Id<"api_keys">, checked: boolean) {
+  function toggleKey(list: "include" | "exclude", id: KeyId, checked: boolean) {
     const [setThis, setOther] =
       list === "include" ? [setInclude, setExclude] : [setExclude, setInclude];
     setThis((current) => (checked ? [...current, id] : current.filter((item) => item !== id)));
@@ -285,7 +283,8 @@ function DestinationDialog({
             <DialogDescription>
               Metadata-only exports run on the scheduled delivery path. Turning metadata-only off
               sends captured plaintext content to this destination inside the capturing request,
-              after the response finishes. Content delivery is best-effort, with no scheduled replay.
+              after the response finishes. Content delivery is best-effort, with no scheduled
+              replay.
             </DialogDescription>
           </DialogHeader>
 
@@ -468,32 +467,35 @@ function DestinationDialog({
                       <span className="w-14 text-center">Only</span>
                       <span className="w-14 text-center">Skip</span>
                     </li>
-                    {apiKeys.map((key) => (
-                      <li
-                        key={key._id}
-                        className="flex items-center gap-3 border-b py-2 last:border-b-0"
-                      >
-                        <span className="min-w-0 flex-1 truncate text-sm">{key.name}</span>
-                        <span className="flex w-14 justify-center">
-                          <Checkbox
-                            aria-label={`Only export requests from ${key.name}`}
-                            checked={include.includes(key._id)}
-                            onCheckedChange={(checked) =>
-                              toggleKey("include", key._id, checked === true)
-                            }
-                          />
-                        </span>
-                        <span className="flex w-14 justify-center">
-                          <Checkbox
-                            aria-label={`Skip requests from ${key.name}`}
-                            checked={exclude.includes(key._id)}
-                            onCheckedChange={(checked) =>
-                              toggleKey("exclude", key._id, checked === true)
-                            }
-                          />
-                        </span>
-                      </li>
-                    ))}
+                    {apiKeys.map((key) => {
+                      const keyId = key.id as KeyId;
+                      return (
+                        <li
+                          key={key.id}
+                          className="flex items-center gap-3 border-b py-2 last:border-b-0"
+                        >
+                          <span className="min-w-0 flex-1 truncate text-sm">{key.name}</span>
+                          <span className="flex w-14 justify-center">
+                            <Checkbox
+                              aria-label={`Only export requests from ${key.name}`}
+                              checked={include.includes(keyId)}
+                              onCheckedChange={(checked) =>
+                                toggleKey("include", keyId, checked === true)
+                              }
+                            />
+                          </span>
+                          <span className="flex w-14 justify-center">
+                            <Checkbox
+                              aria-label={`Skip requests from ${key.name}`}
+                              checked={exclude.includes(keyId)}
+                              onCheckedChange={(checked) =>
+                                toggleKey("exclude", keyId, checked === true)
+                              }
+                            />
+                          </span>
+                        </li>
+                      );
+                    })}
                   </ul>
                   <FieldDescription>
                     With no key marked Only, every key is exported. Skipped keys are never exported.

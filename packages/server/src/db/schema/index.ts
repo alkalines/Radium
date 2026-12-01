@@ -12,3 +12,4 @@ export * from "./secrets";
 export * from "./jobs";
 export * from "./files";
 export * from "./logging";
+export * from "./gateway";

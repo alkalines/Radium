@@ -1,4 +1,5 @@
 import type { Auth } from "../auth/auth";
+import type { ServerEnv } from "../env";
 import { clientAddress } from "../http/client-address";
 import type { Services } from "../http/services";
 import type { Blobs } from "../ports/blobs";
@@ -12,6 +13,8 @@ import type { Database } from "../ports/types";
  * verified identity on top; nothing here is authenticated yet.
  */
 export type Context = {
+  /** Validated server configuration (secrets included: never return it to clients). */
+  env: ServerEnv;
   db: Database;
   kv: Kv;
   bus: Bus;
@@ -41,6 +44,7 @@ export interface ContextSource {
 export async function createContext(services: Services, source: ContextSource): Promise<Context> {
   const { ports } = services;
   return {
+    env: services.env,
     db: ports.db,
     kv: ports.kv,
     bus: ports.bus,

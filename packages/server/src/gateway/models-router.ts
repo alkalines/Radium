@@ -1,0 +1,107 @@
+import { TRPCError } from "@trpc/server";
+import {
+  modelArchitectureSchema,
+  modelDefaultParametersSchema,
+  modelFeaturesSchema,
+  modelTypeSchema,
+} from "contracts/gateway/models";
+import { providerModelSchema } from "contracts/gateway/provider";
+import { z } from "zod";
+
+import { invalidate } from "../live/invalidations";
+import type { Kv } from "../ports/kv";
+import type { Database } from "../ports/types";
+import { router } from "../trpc/init";
+import { workspaceAudience } from "../workspaces/access";
+import { ownedWorkspaceProcedure, workspaceProcedure } from "../workspaces/procedures";
+import { settingsKey, writeWorkspaceSettings } from "../workspaces/settings";
+import { listRoutableModels, routableModelSlugs } from "./routable";
+
+const availableModelSchema = z.object({
+  slug: z.string(),
+  name: z.string(),
+  type: modelTypeSchema,
+  description: z.string(),
+  warning: z.string().nullable(),
+  modelWeights: z.string().nullable(),
+  /** Epoch ms. */
+  launchDate: z.number(),
+  reasoning: z.boolean(),
+  features: modelFeaturesSchema,
+  architecture: modelArchitectureSchema,
+  defaultParameters: modelDefaultParametersSchema.nullable(),
+  author: z.object({ slug: z.string(), name: z.string() }),
+  /** Routable providers offering it, in configuration order, with their offer of the model. */
+  providers: z.array(
+    providerModelSchema.extend({
+      /** Provider slug. */
+      id: z.string(),
+      name: z.string(),
+      /** models.dev provider id for the logo. */
+      logo: z.string(),
+    }),
+  ),
+});
+
+/** `null` clears the setting. */
+const modelChoiceInput = z.object({ model: z.string().min(1).max(256).nullable() });
+
+/**
+ * Store the default or title model after checking the workspace can route it now. A model that
+ * later stops being routable is kept in storage and read as unset (`workspaces.settings`).
+ */
+async function writeModelSetting(
+  ctx: { db: Database; kv: Kv },
+  workspace: { id: string; ownerId: string },
+  column: "defaultModel" | "titleModel",
+  model: string | null,
+) {
+  if (model !== null && !(await routableModelSlugs(ctx.db, workspace.id, [model])).has(model)) {
+    throw new TRPCError({
+      code: "BAD_REQUEST",
+      message: `Model ${model} is not available in this workspace.`,
+    });
+  }
+  await writeWorkspaceSettings(ctx.db, workspace.id, { [column]: model });
+  await invalidate(ctx.kv, await workspaceAudience(ctx.db, workspace), [settingsKey(workspace.id)]);
+}
+
+export const modelsRouter = router({
+  /**
+   * Models the workspace can route now (an enabled provider with an enabled credential offers
+   * them), with their author and per-provider offers. Owner and members: the model picker.
+   */
+  available: workspaceProcedure.output(z.array(availableModelSchema)).query(async ({ ctx }) => {
+    const routable = await listRoutableModels(ctx.db, ctx.workspace.id);
+    return routable.map(({ model, author, providers }) => ({
+      slug: model.slug,
+      name: model.name,
+      type: model.type,
+      description: model.description,
+      warning: model.warning,
+      modelWeights: model.modelWeights,
+      launchDate: model.launchDate.getTime(),
+      reasoning: model.reasoning,
+      features: model.features,
+      architecture: model.architecture,
+      defaultParameters: model.defaultParameters,
+      author,
+      providers: providers.map((provider) => ({
+        ...provider.offer,
+        id: provider.slug,
+        name: provider.name,
+        logo: provider.logo,
+      })),
+    }));
+  }),
+
+  /** Model preselected for new chats; must be routable. Owner only. */
+  setDefaultModel: ownedWorkspaceProcedure.input(modelChoiceInput).mutation(async ({ ctx, input }) => {
+    await writeModelSetting(ctx, ctx.workspace, "defaultModel", input.model);
+  }),
+
+  /** Model used for chat titles; must be routable. Owner only. */
+  setTitleModel: ownedWorkspaceProcedure.input(modelChoiceInput).mutation(async ({ ctx, input }) => {
+    await writeModelSetting(ctx, ctx.workspace, "titleModel", input.model);
+  }),
+});

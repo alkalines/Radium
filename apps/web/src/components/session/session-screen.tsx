@@ -322,7 +322,7 @@ const BuiltInSessionScreen = memo(function BuiltInSessionScreen({
   );
   const signedIn = userInfo !== undefined && typeof userInfo !== "string";
   // The Better Auth session, which packages/server reads; `signedIn` above is still Convex's view.
-  const { isAuthenticated } = useSignedIn();
+  const { isAuthenticated, isLoading: isSessionLoading } = useSignedIn();
   const { data: workspaceKeyState } = useQuery(
     convexQuery(
       api.e2ee.workspaceKeyState,
@@ -453,35 +453,22 @@ const BuiltInSessionScreen = memo(function BuiltInSessionScreen({
     chatId !== undefined && chatId === createdChatId && chat === undefined && !isChatUnavailable;
   const usesDraftChoices = chatId === undefined || isLoadingCreatedChat;
 
+  const settingsInput = { workspace: settingsWorkspaceId ?? "" };
+  const hasSettingsWorkspace = isAuthenticated && settingsWorkspaceId !== undefined;
   const {
     data: models,
     error: modelsError,
     isFetching: modelsFetching,
   } = useQuery(
-    convexQuery(
-      api.models.availableModels,
-      settingsWorkspaceId ? { workspace: settingsWorkspaceId } : "skip",
-    ),
-  );
-  const defaultModelQuery = useQuery(
-    convexQuery(
-      api.chatroom.getModelDefault,
-      signedIn && settingsWorkspaceId ? { workspace: settingsWorkspaceId } : "skip",
-    ),
+    trpc.gateway.models.available.queryOptions(settingsInput, { enabled: hasSettingsWorkspace }),
   );
   const { data: workspaceDefaults } = useQuery(
-    trpc.workspaces.settings.queryOptions(
-      { workspace: settingsWorkspaceId ?? "" },
-      { enabled: isAuthenticated && settingsWorkspaceId !== undefined },
-    ),
+    trpc.workspaces.settings.queryOptions(settingsInput, { enabled: hasSettingsWorkspace }),
   );
   const chainOfThoughtEnabled = workspaceDefaults?.enableChainOfThought ?? true;
   const workerToolDefaults = workspaceDefaults?.workerTools;
   const { data: projectsData } = useQuery(
-    trpc.projects.list.queryOptions(
-      { workspace: settingsWorkspaceId ?? "" },
-      { enabled: isAuthenticated && settingsWorkspaceId !== undefined },
-    ),
+    trpc.projects.list.queryOptions(settingsInput, { enabled: hasSettingsWorkspace }),
   );
   // Every use below sees decrypted names; `undefined` still means the list is loading.
   const decryptedProjects = useDecryptedNames(
@@ -724,11 +711,11 @@ const BuiltInSessionScreen = memo(function BuiltInSessionScreen({
       (isContentEnabled && (isChatContentPending || persistedMessages === undefined)));
   const isWaitingForDefault =
     !(chatModel || queuedModel) &&
-    (userInfo === undefined || (signedIn && defaultModelQuery.isPending));
+    (isSessionLoading || (hasSettingsWorkspace && workspaceDefaults === undefined));
   const isModelLoading =
     isModelListLoading ||
     (hasModels && !explicitModel && (isWaitingForChat || isWaitingForDefault));
-  const defaultModel = defaultModelQuery.data;
+  const defaultModel = workspaceDefaults?.defaultModel;
   const availableDefaultModel = models?.some((candidate) => candidate.slug === defaultModel)
     ? defaultModel
     : undefined;
@@ -1204,9 +1191,10 @@ const BuiltInSessionScreen = memo(function BuiltInSessionScreen({
   const submittedTitle = pendingPrompt?.split("\n")[0]?.trim() || undefined;
   // Encrypted titles exist only after decryption; an unlocked chat without one is simply untitled.
   const encryptedFallback = keyStatus.state === "unlocked" ? "Encrypted session" : "Locked";
-  const title = chat?.e2eeId || chat?.legacyContent
-    ? (openedTitle ?? submittedTitle ?? encryptedFallback)
-    : (chat?.title ?? submittedTitle);
+  const title =
+    chat?.e2eeId || chat?.legacyContent
+      ? (openedTitle ?? submittedTitle ?? encryptedFallback)
+      : (chat?.title ?? submittedTitle);
 
   // `undefined` while a saved chat or the Projects list is still loading, so the Tab keeps its hint.
   const isProjectKnown =
@@ -1541,9 +1529,7 @@ const BuiltInSessionScreen = memo(function BuiltInSessionScreen({
     if (!revertChatId || !revertWorkspaceId) return;
 
     const files = await Promise.all(
-      getMessageFiles(message).map((part) =>
-        toComposerFile(part, revertWorkspaceId, revertChatId),
-      ),
+      getMessageFiles(message).map((part) => toComposerFile(part, revertWorkspaceId, revertChatId)),
     );
     const replacedDraft = composerRef.current?.swapDraft({
       text: getMessageText(message),
@@ -1625,10 +1611,9 @@ const BuiltInSessionScreen = memo(function BuiltInSessionScreen({
               keys: keys.keys,
               ...(await sealMessagesForFork(forkHistory, forkKey)),
               sealedQueue: queuedFork ? await sealQueue(queuedFork, forkKey) : undefined,
-              fileUrls: [
-                ...forkHistory.flatMap(getMessageFiles),
-                ...(queuedFork?.files ?? []),
-              ].map((file) => file.url),
+              fileUrls: [...forkHistory.flatMap(getMessageFiles), ...(queuedFork?.files ?? [])].map(
+                (file) => file.url,
+              ),
             },
           }
         : { messages: forkHistory, messages_queue: queuedFork }),
@@ -2017,7 +2002,9 @@ const BuiltInSessionScreen = memo(function BuiltInSessionScreen({
                     part={currentApproval}
                     total={nativeApprovals.length}
                     shortcutsEnabled={isActive}
-                    onApprovalResponse={(response) => void answerApproval(currentApproval, response)}
+                    onApprovalResponse={(response) =>
+                      void answerApproval(currentApproval, response)
+                    }
                   />
                 </m.div>
               ) : null}
@@ -2282,4 +2269,3 @@ function getAiSdkChatApi() {
   const siteUrl = import.meta.env.VITE_CONVEX_SITE_URL;
   return siteUrl ? `${siteUrl.replace(/\/$/, "")}/api/aisdk/chat` : "/api/aisdk/chat";
 }
-

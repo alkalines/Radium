@@ -4,6 +4,7 @@ import {
 } from "contracts/workspaces/settings";
 
 import { workspaceSettings } from "../db/schema/workspaces";
+import { routableModelSlugs } from "../gateway/routable";
 import { invalidate } from "../live/invalidations";
 import type { Database } from "../ports/types";
 import { workspaceAudience } from "./access";
@@ -40,9 +41,21 @@ export function settingsKey(workspace: string) {
 }
 
 export const settingsProcedures = {
-  /** The workspace's effective Chatroom defaults, for the owner and every member. */
-  settings: workspaceProcedure.output(workspaceDefaultsSchema).query(({ ctx }) => {
-    return workspaceDefaultsSchema.parse(ctx.workspace.settings);
+  /**
+   * The workspace's effective Chatroom defaults, for the owner and every member. A default or
+   * title model the workspace can no longer route (provider removed, disabled, no credential)
+   * reads as `null`; the stored choice comes back once it is routable again.
+   */
+  settings: workspaceProcedure.output(workspaceDefaultsSchema).query(async ({ ctx }) => {
+    const { defaultModel, titleModel } = ctx.workspace.settings;
+    const chosen = [defaultModel, titleModel].filter((model) => model !== null);
+    const routable = await routableModelSlugs(ctx.db, ctx.workspace.id, chosen);
+
+    return workspaceDefaultsSchema.parse({
+      ...ctx.workspace.settings,
+      defaultModel: defaultModel !== null && routable.has(defaultModel) ? defaultModel : null,
+      titleModel: titleModel !== null && routable.has(titleModel) ? titleModel : null,
+    });
   }),
 
   /** Changes the defaults validated here (Chain of Thought, system prompt, Worker tools). Owner. */

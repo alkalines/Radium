@@ -1,5 +1,6 @@
 import { e2eeRouter } from "../e2ee/router";
 import { filesRouter } from "../files/router";
+import { gatewayRouter } from "../gateway/router";
 import { liveRouter } from "../live/router";
 import { loggingRouter } from "../logging/router";
 import { preferencesRouter } from "../preferences/router";
@@ -15,6 +16,7 @@ import { router } from "./init";
 export const appRouter = router({
   e2ee: e2eeRouter,
   files: filesRouter,
+  gateway: gatewayRouter,
   live: liveRouter,
   logging: loggingRouter,
   preferences: preferencesRouter,

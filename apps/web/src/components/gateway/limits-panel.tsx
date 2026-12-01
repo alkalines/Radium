@@ -1,8 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
-import { convexQuery } from "@convex-dev/react-query";
-import { useQuery } from "@tanstack/react-query";
+import { useMutation, useQuery } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
-import { useAction, useMutation } from "convex/react";
 import { GaugeIcon, RefreshCwIcon } from "lucide-react";
 import { toast } from "sonner";
 
@@ -27,9 +25,8 @@ import {
 import { Skeleton } from "@/components/ui/skeleton";
 import { Spinner } from "@/components/ui/spinner";
 import { useWorkspace } from "@/components/workspaces/workspace-provider";
+import { useTRPC } from "@/lib/use-trpc";
 import { cn } from "@/lib/utils";
-import { api } from "backend/convex/_generated/api";
-import type { Id } from "backend/convex/_generated/dataModel";
 import {
   MeterBar,
   RelativeTime,
@@ -49,6 +46,7 @@ import {
   type LimitSettings,
 } from "./limit-meters";
 import { ProviderLogo } from "./provider-logo";
+import { useGatewayRefresh } from "./use-gateway-refresh";
 
 type ProviderGroup = { slug: string; name: string; credentials: CredentialLimits[] };
 
@@ -79,12 +77,16 @@ const budgetPeriodLabels: Record<BudgetPeriod, string> = {
  */
 export function LimitsPanel() {
   const { workspaceId } = useWorkspace();
-  const args = workspaceId ? { workspace: workspaceId } : "skip";
-  const { data: limits, error } = useQuery(convexQuery(api.limits.list, args));
+  const trpc = useTRPC();
+  const input = { workspace: workspaceId ?? "" };
+  const options = { enabled: workspaceId !== undefined };
+  const { data: limits, error } = useQuery(trpc.gateway.limits.list.queryOptions(input, options));
   const { data: settings, error: settingsError } = useQuery(
-    convexQuery(api.limits.getSettings, args),
+    trpc.gateway.limits.settings.queryOptions(input, options),
   );
-  const { data: events } = useQuery(convexQuery(api.limits.listEvents, args));
+  const { data: eventsPage } = useQuery(
+    trpc.gateway.limits.listEvents.queryOptions(input, options),
+  );
 
   // `limits.list` is in provider order, then creation order; grouping keeps both.
   const groups = useMemo(() => {
@@ -169,7 +171,7 @@ export function LimitsPanel() {
 
           <ThresholdsForm key={workspaceId} workspaceId={workspaceId} settings={settings} />
 
-          <EventList events={events} />
+          <EventList events={eventsPage?.events} />
         </>
       )}
     </>
@@ -182,7 +184,7 @@ function CredentialLimitsBlock({
   limits,
   settings,
 }: {
-  workspaceId: Id<"workspaces">;
+  workspaceId: string;
   limits: CredentialLimits;
   settings: LimitSettings;
 }) {
@@ -247,26 +249,19 @@ function PollStatus({ limits }: { limits: CredentialLimits }) {
 }
 
 /** Polls the credential now. Providers without a usage endpoint keep the button disabled. */
-function RefreshButton({
-  workspaceId,
-  limits,
-}: {
-  workspaceId: Id<"workspaces">;
-  limits: CredentialLimits;
-}) {
-  const refresh = useAction(api.limits.refresh);
-  const [pending, setPending] = useState(false);
+function RefreshButton({ workspaceId, limits }: { workspaceId: string; limits: CredentialLimits }) {
+  const trpc = useTRPC();
+  const refresh = useMutation(trpc.gateway.limits.refresh.mutationOptions(useGatewayRefresh()));
 
-  async function run() {
-    setPending(true);
-    try {
-      await refresh({ workspace: workspaceId, credential: limits.credential });
-    } catch (error) {
-      toast.error(error instanceof Error ? error.message : "Failed to refresh limits.");
-    } finally {
-      setPending(false);
-    }
+  function run() {
+    refresh.mutate(
+      { workspace: workspaceId, credential: limits.credential },
+      {
+        onError: (error) => toast.error(error.message || "Failed to refresh limits."),
+      },
+    );
   }
+  const pending = refresh.isPending;
 
   return (
     <Button
@@ -275,7 +270,7 @@ function RefreshButton({
       disabled={!limits.pollable || pending}
       title={limits.pollable ? undefined : "This provider has no usage endpoint to poll."}
       aria-label={`Refresh limits for ${limits.credentialName}`}
-      onClick={() => void run()}
+      onClick={run}
     >
       {pending ? <Spinner data-icon="inline-start" /> : <RefreshCwIcon data-icon="inline-start" />}
       Refresh
@@ -332,15 +327,18 @@ function ThresholdsForm({
   workspaceId,
   settings,
 }: {
-  workspaceId: Id<"workspaces">;
+  workspaceId: string;
   settings: LimitSettings;
 }) {
-  const saveSettings = useMutation(api.limits.setSettings);
+  const trpc = useTRPC();
+  const saveSettings = useMutation(
+    trpc.gateway.limits.setSettings.mutationOptions(useGatewayRefresh()),
+  );
 
   async function update(patch: Partial<LimitSettings>) {
     const next = { ...settings, ...patch };
     try {
-      await saveSettings({
+      await saveSettings.mutateAsync({
         workspace: workspaceId,
         settings: {
           warnPercent: next.warnPercent,
@@ -488,7 +486,7 @@ function EventList({ events }: { events: LimitEvent[] | undefined }) {
           const kind = eventKinds[event.kind];
           return (
             <Row
-              key={event._id}
+              key={event.id}
               leading={<ProviderLogo slug={event.provider} className="size-8" />}
               title={<span title={event.message}>{event.message}</span>}
               description={

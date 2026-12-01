@@ -3,6 +3,8 @@ import { Hono } from "hono";
 
 import { prepareAuthRequest } from "../auth/ingress";
 import { filesRoutes, limitUploadBody } from "../files/routes";
+import { gatewayRoutes } from "../gateway/http";
+import { subscriptionRoutes } from "../subscriptions/routes";
 import { checkHealth } from "../system/health";
 import { createContext } from "../trpc/context";
 import { logTRPCError } from "../trpc/init";
@@ -38,6 +40,8 @@ export function createApp(services: () => Promise<Services>) {
   });
 
   app.route("/", filesRoutes(services));
+  app.route("/", subscriptionRoutes(services));
+  app.route("/", gatewayRoutes(services));
 
   app.use(`${TRPC_ENDPOINT}/*`, limitUploadBody);
   app.all(`${TRPC_ENDPOINT}/*`, async (c) => {

@@ -1,0 +1,314 @@
+import { beforeAll, describe, expect, test } from "bun:test";
+import type { ImportModel } from "contracts/gateway/models";
+import { and, eq } from "drizzle-orm";
+
+import { secrets } from "../db/schema/secrets";
+import { workspaceProviders } from "../db/schema/gateway";
+import type { Database } from "../ports/types";
+import { workspaceProviderSecretNamespace } from "../secrets/namespaces";
+import { createTestContext, createTestUser, getTestServices } from "../test/auth";
+import { appRouter } from "../trpc/router";
+import { authenticateGatewayKey } from "./keys";
+import { resolveRoutableProviders } from "./routable";
+
+type Caller = ReturnType<typeof appRouter.createCaller>;
+type User = { id: string; email: string; caller: Caller };
+
+let db: Database;
+let anonymous: Caller;
+
+async function signedIn(): Promise<User> {
+  const created = await createTestUser();
+  const context = await createTestContext(created.headers);
+  return { id: created.id, email: created.email, caller: appRouter.createCaller(context) };
+}
+
+async function team() {
+  const [owner, member, stranger] = await Promise.all([signedIn(), signedIn(), signedIn()]);
+  const { id: workspace } = await owner.caller.workspaces.create();
+  await owner.caller.workspaces.addMember({ workspace, email: member.email });
+  return { owner, member, stranger, workspace };
+}
+
+/** A model entry whose global slug is unique to this test run. */
+function model(slug: string, input = "0.000001"): ImportModel {
+  return {
+    global: {
+      name: slug,
+      slug,
+      launch_date: Date.UTC(2026, 0, 1),
+      type: "chat",
+      description: "Test model",
+      reasoning: false,
+      features: {},
+      architecture: { input_modalities: ["text"], output_modalities: ["text"], tokenizer: "GPT" },
+      author: { name: "Test Author", slug: "test-author" },
+    },
+    provider: {
+      model: slug,
+      context: 128_000,
+      max_output: 4096,
+      pricing: { input, output: "0.000002" },
+      supported_parameters: ["tools"],
+      moderated: false,
+    },
+  };
+}
+
+function provider(slug: string) {
+  return {
+    slug,
+    name: `Provider ${slug}`,
+    npm: "@ai-sdk/openai-compatible" as const,
+    env: ["API_KEY"],
+    api: "http://127.0.0.1:9/v1",
+  };
+}
+
+beforeAll(async () => {
+  db = (await getTestServices()).ports.db;
+  anonymous = appRouter.createCaller(await createTestContext());
+});
+
+describe("providers", () => {
+  test("owner-only configuration: member FORBIDDEN, stranger NOT_FOUND, anonymous UNAUTHORIZED", async () => {
+    const { owner, member, stranger, workspace } = await team();
+    const slug = `m-${crypto.randomUUID()}`;
+    const input = { workspace, provider: provider("acme"), models: [model(slug)] };
+
+    await expect(member.caller.gateway.providers.import(input)).rejects.toMatchObject({ code: "FORBIDDEN" });
+    await expect(stranger.caller.gateway.providers.import(input)).rejects.toMatchObject({ code: "NOT_FOUND" });
+    await expect(anonymous.gateway.providers.import(input)).rejects.toMatchObject({ code: "UNAUTHORIZED" });
+    await owner.caller.gateway.providers.import(input);
+
+    const listed = await owner.caller.gateway.providers.list({ workspace });
+    expect(listed).toMatchObject([{ slug: "acme", enabled: true, models: [{ model: slug }] }]);
+    // Stored snapshots always carry a normalized default tier.
+    expect(listed[0]!.models[0]!.service_tiers).toEqual([
+      { id: "default", source: "base", pricing: { input: "0.000001", output: "0.000002" } },
+    ]);
+    await expect(member.caller.gateway.providers.list({ workspace })).rejects.toMatchObject({ code: "FORBIDDEN" });
+    await expect(member.caller.gateway.credentials.list({ workspace })).rejects.toMatchObject({ code: "FORBIDDEN" });
+    await expect(stranger.caller.gateway.models.available({ workspace })).rejects.toMatchObject({ code: "NOT_FOUND" });
+  });
+
+  test("global model rows are created once and never replaced by another workspace", async () => {
+    const first = await team();
+    const second = await team();
+    const slug = `m-${crypto.randomUUID()}`;
+    await first.owner.caller.gateway.providers.import({
+      workspace: first.workspace,
+      provider: provider("a"),
+      models: [model(slug)],
+    });
+    const renamed = model(slug);
+    renamed.global.name = "Hijacked";
+    renamed.global.description = "Rewritten";
+    await second.owner.caller.gateway.providers.import({
+      workspace: second.workspace,
+      provider: provider("b"),
+      models: [renamed],
+    });
+
+    await first.owner.caller.gateway.credentials.create({
+      workspace: first.workspace,
+      provider: "a",
+      values: { API_KEY: "sk-first-0001" },
+    });
+    const [available] = await first.member.caller.gateway.models.available({ workspace: first.workspace });
+    expect(available).toMatchObject({ slug, name: slug, description: "Test model", author: { slug: "test-author" } });
+  });
+
+  test("model edits: add, service tiers, remove", async () => {
+    const { owner, workspace } = await team();
+    const [one, two] = [`m-${crypto.randomUUID()}`, `m-${crypto.randomUUID()}`];
+    await owner.caller.gateway.providers.import({ workspace, provider: provider("p"), models: [model(one)] });
+    await owner.caller.gateway.providers.addModels({ workspace, slug: "p", models: [model(two)] });
+    await owner.caller.gateway.providers.setModelServiceTiers({
+      workspace,
+      slug: "p",
+      model: one,
+      serviceTiers: [
+        { id: "default", pricing: { input: "0.000003", output: "0.000004" } },
+        { id: "flex", pricing: { input: "0.000001", output: "0.000001" } },
+      ],
+    });
+    await owner.caller.gateway.providers.removeModel({ workspace, slug: "p", model: two });
+
+    const [listed] = await owner.caller.gateway.providers.list({ workspace });
+    expect(listed!.models.map((entry) => entry.model)).toEqual([one]);
+    expect(listed!.models[0]).toMatchObject({
+      pricing: { input: "0.000003", output: "0.000004" },
+      service_tiers: [{ id: "default", source: "base" }, { id: "flex" }],
+    });
+    await expect(
+      owner.caller.gateway.providers.setModelServiceTiers({ workspace, slug: "p", model: two, serviceTiers: [] }),
+    ).rejects.toMatchObject({ code: "NOT_FOUND" });
+  });
+
+  test("OpenAI-compatible providers need a base URL", async () => {
+    const { owner, workspace } = await team();
+    const { api: _api, ...withoutApi } = provider("x");
+    await expect(
+      owner.caller.gateway.providers.import({ workspace, provider: withoutApi, models: [] }),
+    ).rejects.toMatchObject({ code: "BAD_REQUEST" });
+  });
+});
+
+describe("credentials and routability", () => {
+  test("values are write-only; routing sees enabled credentials of enabled providers only", async () => {
+    const { owner, member, workspace } = await team();
+    const slug = `m-${crypto.randomUUID()}`;
+    await owner.caller.gateway.providers.import({ workspace, provider: provider("p"), models: [model(slug)] });
+
+    await expect(resolveRoutableProviders(db, workspace, slug)).rejects.toThrow("No BYOK credentials");
+    await expect(
+      owner.caller.gateway.credentials.create({ workspace, provider: "p", values: {} }),
+    ).rejects.toMatchObject({ code: "BAD_REQUEST" });
+    await expect(
+      member.caller.gateway.credentials.create({ workspace, provider: "p", values: { API_KEY: "x" } }),
+    ).rejects.toMatchObject({ code: "FORBIDDEN" });
+
+    const { id } = await owner.caller.gateway.credentials.create({
+      workspace,
+      provider: "p",
+      label: "  Work  ",
+      priority: 2,
+      values: { API_KEY: "sk-secret-value-1234" },
+    });
+    const listed = await owner.caller.gateway.credentials.list({ workspace });
+    expect(listed).toMatchObject([
+      { id, name: "Work", label: "Work", preview: { API_KEY: "****1234" }, enabled: true, priority: 2, weight: 1 },
+    ]);
+    expect(JSON.stringify(listed)).not.toContain("sk-secret");
+
+    const [routable] = await resolveRoutableProviders(db, workspace, slug);
+    expect(routable).toMatchObject({ slug: "p", modelId: slug, credentials: [{ id, priority: 2, weight: 1 }] });
+    expect(await member.caller.gateway.models.available({ workspace })).toMatchObject([
+      { slug, providers: [{ id: "p", model: slug }] },
+    ]);
+
+    await owner.caller.gateway.credentials.update({ workspace, credential: id, enabled: false, label: "" });
+    await expect(resolveRoutableProviders(db, workspace, slug)).rejects.toThrow("No BYOK credentials");
+    expect(await member.caller.gateway.models.available({ workspace })).toEqual([]);
+    expect(await owner.caller.gateway.credentials.list({ workspace })).toMatchObject([
+      { label: null, name: "****1234", enabled: false },
+    ]);
+
+    await owner.caller.gateway.credentials.update({ workspace, credential: id, enabled: true });
+    await owner.caller.gateway.providers.setEnabled({ workspace, slug: "p", enabled: false });
+    await expect(resolveRoutableProviders(db, workspace, slug)).rejects.toThrow("no configured providers");
+  });
+
+  test("removing a provider tombstones it, deletes credentials and secrets, and stops routing", async () => {
+    const { owner, member, workspace } = await team();
+    const slug = `m-${crypto.randomUUID()}`;
+    await owner.caller.gateway.providers.import({ workspace, provider: provider("p"), models: [model(slug)] });
+    await owner.caller.gateway.credentials.create({ workspace, provider: "p", values: { API_KEY: "k-1" } });
+    const namespace = workspaceProviderSecretNamespace(workspace, "p");
+
+    await owner.caller.gateway.providers.remove({ workspace, slug: "p" });
+
+    const [row] = await db
+      .select()
+      .from(workspaceProviders)
+      .where(and(eq(workspaceProviders.workspaceId, workspace), eq(workspaceProviders.slug, "p")));
+    expect(row).toMatchObject({ enabled: false });
+    expect(row!.deletedAt).toBeInstanceOf(Date);
+    expect(await db.select().from(secrets).where(eq(secrets.namespace, namespace))).toEqual([]);
+    expect(await owner.caller.gateway.providers.list({ workspace })).toEqual([]);
+    expect(await owner.caller.gateway.credentials.list({ workspace })).toEqual([]);
+    expect(await member.caller.gateway.models.available({ workspace })).toEqual([]);
+    await expect(resolveRoutableProviders(db, workspace, slug)).rejects.toThrow("no configured providers");
+    await expect(
+      owner.caller.gateway.credentials.create({ workspace, provider: "p", values: { API_KEY: "k" } }),
+    ).rejects.toMatchObject({ code: "NOT_FOUND" });
+
+    // Importing again configures it afresh, without the removed credentials.
+    await owner.caller.gateway.providers.import({ workspace, provider: provider("p"), models: [model(slug)] });
+    expect(await owner.caller.gateway.providers.list({ workspace })).toMatchObject([{ slug: "p", enabled: true }]);
+    expect(await owner.caller.gateway.credentials.list({ workspace })).toEqual([]);
+  });
+});
+
+describe("default and title models", () => {
+  test("only routable models are accepted, and a default that stops being routable reads as unset", async () => {
+    const { owner, member, workspace } = await team();
+    const slug = `m-${crypto.randomUUID()}`;
+    await owner.caller.gateway.providers.import({ workspace, provider: provider("p"), models: [model(slug)] });
+
+    await expect(owner.caller.gateway.models.setDefaultModel({ workspace, model: slug })).rejects.toMatchObject({
+      code: "BAD_REQUEST",
+    });
+    await owner.caller.gateway.credentials.create({ workspace, provider: "p", values: { API_KEY: "k-1" } });
+    await expect(member.caller.gateway.models.setDefaultModel({ workspace, model: slug })).rejects.toMatchObject({
+      code: "FORBIDDEN",
+    });
+    await owner.caller.gateway.models.setDefaultModel({ workspace, model: slug });
+    await owner.caller.gateway.models.setTitleModel({ workspace, model: slug });
+    expect(await member.caller.workspaces.settings({ workspace })).toMatchObject({
+      defaultModel: slug,
+      titleModel: slug,
+    });
+
+    await owner.caller.gateway.providers.setEnabled({ workspace, slug: "p", enabled: false });
+    expect(await member.caller.workspaces.settings({ workspace })).toMatchObject({
+      defaultModel: null,
+      titleModel: null,
+    });
+    await owner.caller.gateway.providers.setEnabled({ workspace, slug: "p", enabled: true });
+    expect(await member.caller.workspaces.settings({ workspace })).toMatchObject({ defaultModel: slug });
+
+    await owner.caller.gateway.models.setDefaultModel({ workspace, model: null });
+    expect(await member.caller.workspaces.settings({ workspace })).toMatchObject({ defaultModel: null });
+  });
+});
+
+describe("API keys", () => {
+  test("owner creates, lists, renames and revokes; revocation takes effect on the next call", async () => {
+    const { owner, member, stranger, workspace } = await team();
+    await expect(member.caller.gateway.keys.create({ workspace, name: "k" })).rejects.toMatchObject({
+      code: "FORBIDDEN",
+    });
+    await expect(stranger.caller.gateway.keys.list({ workspace })).rejects.toMatchObject({ code: "NOT_FOUND" });
+    await expect(anonymous.gateway.keys.list({ workspace })).rejects.toMatchObject({ code: "UNAUTHORIZED" });
+
+    const created = await owner.caller.gateway.keys.create({ workspace, name: " CI " });
+    expect(created.key).toStartWith("rad-sk-");
+    expect(created.preview).toBe(`rad-sk-…${created.key.slice(-4)}`);
+    expect(await owner.caller.gateway.keys.list({ workspace })).toMatchObject([
+      { id: created.id, name: "CI", preview: created.preview, telemetry: "workspace", workerId: null },
+    ]);
+    expect(JSON.stringify(await owner.caller.gateway.keys.list({ workspace }))).not.toContain(created.key);
+
+    const authenticated = await authenticateGatewayKey(db, created.key);
+    expect(authenticated).toMatchObject({ ok: true, identity: { apiKeyId: created.id, workspaceId: workspace, ownerId: owner.id } });
+    expect(await authenticateGatewayKey(db, `${created.key}x`)).toEqual({ ok: false, reason: "invalid" });
+
+    await owner.caller.gateway.keys.rename({ workspace, key: created.id, name: "Deploy" });
+    await owner.caller.gateway.keys.setTelemetry({ workspace, key: created.id, telemetry: "off" });
+    expect(await owner.caller.gateway.keys.list({ workspace })).toMatchObject([{ name: "Deploy", telemetry: "off" }]);
+
+    await owner.caller.gateway.keys.revoke({ workspace, key: created.id });
+    expect(await authenticateGatewayKey(db, created.key)).toEqual({ ok: false, reason: "invalid" });
+    expect(await owner.caller.gateway.keys.list({ workspace })).toEqual([]);
+    await expect(owner.caller.gateway.keys.rename({ workspace, key: created.id, name: "x" })).rejects.toMatchObject({
+      code: "NOT_FOUND",
+    });
+  });
+
+  test("keys of an archived workspace stop authenticating; keys are scoped to their workspace", async () => {
+    const { owner, workspace } = await team();
+    const other = await team();
+    await owner.caller.workspaces.create();
+    const created = await owner.caller.gateway.keys.create({ workspace, name: "k" });
+
+    await expect(
+      other.owner.caller.gateway.keys.revoke({ workspace: other.workspace, key: created.id }),
+    ).resolves.toBeUndefined();
+    expect((await authenticateGatewayKey(db, created.key)).ok).toBe(true);
+
+    await owner.caller.workspaces.archive({ workspace });
+    expect(await authenticateGatewayKey(db, created.key)).toEqual({ ok: false, reason: "invalid" });
+  });
+});

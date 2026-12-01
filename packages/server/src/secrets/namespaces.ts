@@ -14,6 +14,7 @@ export type SecretNamespace =
   | `workspace:${string}:tools`
   | `workspace:${string}:mcp:${string}`
   | `workspace:${string}:telemetry:${string}`
+  | `subscription:${string}`
   | typeof E2EE_CUSTODY_NAMESPACE;
 
 /**
@@ -21,11 +22,16 @@ export type SecretNamespace =
  * credentials never return their value to clients).
  */
 export type SecretMetadata = {
-  kind: "provider" | "exa" | "mcp" | "e2ee";
+  kind: "provider" | "exa" | "mcp" | "e2ee" | "subscription";
   preview?: Record<string, string>;
   provider?: string;
   workspace?: string;
   mcpServer?: string;
+  /**
+   * Subscription sessions only: epoch ms after which the session reads as absent; the prune task
+   * deletes expired rows.
+   */
+  expiresAt?: number;
 };
 
 /** The kinds of audit events the store records. */
@@ -66,4 +72,12 @@ export function workspaceTelemetrySecretNamespace(
   destination: string,
 ): SecretNamespace {
   return `workspace:${workspace}:telemetry:${destination}`;
+}
+
+/**
+ * Login-flow session state of a subscription provider (ChatGPT tokens), one secret per library
+ * session id. New in the Postgres server (Convex kept it in plaintext `subscription_state` rows).
+ */
+export function subscriptionSecretNamespace(provider: string): SecretNamespace {
+  return `subscription:${provider}`;
 }

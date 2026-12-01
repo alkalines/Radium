@@ -7,10 +7,7 @@ import {
   type FormEvent,
   type ReactNode,
 } from "react";
-import { convexQuery } from "@convex-dev/react-query";
-import { useQuery } from "@tanstack/react-query";
-import { useMutation } from "convex/react";
-import type { FunctionReturnType } from "convex/server";
+import { useMutation, useQuery } from "@tanstack/react-query";
 import {
   CheckIcon,
   CopyIcon,
@@ -54,8 +51,8 @@ import {
 import { Spinner } from "@/components/ui/spinner";
 import { Switch } from "@/components/ui/switch";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
-import { api } from "backend/convex/_generated/api";
-import type { Id } from "backend/convex/_generated/dataModel";
+import type { RouterOutputs } from "@/lib/trpc";
+import { useTRPC } from "@/lib/use-trpc";
 import {
   CompactCredentialMeters,
   formatPlan,
@@ -64,6 +61,7 @@ import {
   type LimitSettings,
 } from "./limit-meters";
 import { ProviderLogo } from "./provider-logo";
+import { useGatewayRefresh } from "./use-gateway-refresh";
 
 export type CredentialsTarget = {
   slug: string;
@@ -73,13 +71,10 @@ export type CredentialsTarget = {
   oauth_flow?: string;
 };
 
-/**
- * One pooled credential from `api.providers.listCredentials`. Values are masked previews only;
- * `_id` is absent for a legacy credential that has not been migrated to its own row yet.
- */
-export type ProviderCredential = FunctionReturnType<typeof api.providers.listCredentials>[number];
+/** One pooled credential from `gateway.credentials.list`. Values are masked previews only. */
+export type ProviderCredential = RouterOutputs["gateway"]["credentials"]["list"][number];
 
-const CHATGPT_BASE_PATH = "/api/backend/subscription/chatgpt-subscription";
+const CHATGPT_BASE_PATH = "/api/subscription/chatgpt-subscription";
 
 function errorMessage(error: unknown, fallback: string) {
   return error instanceof Error ? error.message : fallback;
@@ -98,7 +93,7 @@ export function CredentialsDialog({
   onOpenChange,
 }: {
   target: CredentialsTarget | null;
-  workspaceId: Id<"workspaces"> | undefined;
+  workspaceId: string | undefined;
   /** This provider's credentials only. */
   credentials: ProviderCredential[];
   onOpenChange: (open: boolean) => void;
@@ -155,10 +150,13 @@ function ApiKeyPool({
   credentials,
 }: {
   target: CredentialsTarget;
-  workspaceId: Id<"workspaces">;
+  workspaceId: string;
   credentials: ProviderCredential[];
 }) {
-  const createCredential = useMutation(api.providers.createCredential);
+  const trpc = useTRPC();
+  const createCredential = useMutation(
+    trpc.gateway.credentials.create.mutationOptions(useGatewayRefresh()),
+  );
   const fieldId = useId();
   const [adding, setAdding] = useState(credentials.length === 0);
   const [label, setLabel] = useState("");
@@ -173,11 +171,11 @@ function ApiKeyPool({
 
     setSubmitting(true);
     try {
-      await createCredential({
+      await createCredential.mutateAsync({
         workspace: workspaceId,
         provider: target.slug,
         label: label.trim() || undefined,
-        credentials: values,
+        values,
       });
       toast.success(`Added a ${target.name} key.`);
       setLabel("");
@@ -260,11 +258,11 @@ function ApiKeyPool({
 
 /**
  * Contract for one OAuth sign-in flow. A flow adds one account to the provider's pool on the
- * server; it never lists or removes accounts (the Convex query and `deleteCredential` own that).
+ * server; it never lists or removes accounts (`gateway.credentials.*` owns that).
  * `onConnected` fires once per completed sign-in.
  */
 type OAuthFlowProps = {
-  workspaceId: Id<"workspaces">;
+  workspaceId: string;
   providerName: string;
   onConnected: () => void;
 };
@@ -281,7 +279,7 @@ function OAuthAccountPool({
   credentials,
 }: {
   target: CredentialsTarget;
-  workspaceId: Id<"workspaces">;
+  workspaceId: string;
   credentials: ProviderCredential[];
 }) {
   const Flow = target.oauth_flow ? oauthFlows[target.oauth_flow] : undefined;
@@ -315,8 +313,8 @@ function OAuthAccountPool({
 
 /**
  * ChatGPT device-code sign-in. Every completed login adds an account on the server
- * (re-authorizing a connected account replaces its session), so the Convex query refreshes the
- * account list on its own.
+ * (re-authorizing a connected account replaces its session), and the server announces the new
+ * credential on the live feed, so the account list refreshes on its own.
  */
 function ChatGPTDeviceFlow({ workspaceId, onConnected }: OAuthFlowProps) {
   const oauthFetch = useCallback(
@@ -327,8 +325,7 @@ function ChatGPTDeviceFlow({ workspaceId, onConnected }: OAuthFlowProps) {
         window.location.origin,
       );
       url.searchParams.set("workspace", workspaceId);
-      // No Convex bearer token exists after the auth cutover; the Gateway moves to packages/server
-      // (T5), which authenticates this request by the session cookie.
+      // packages/server authenticates this request by the session cookie.
       return fetch(url, { ...init, credentials: "include" });
     },
     [workspaceId],
@@ -455,7 +452,7 @@ function ChatGPTLogin({ state }: { state: UseLoginWithChatGPTResult }) {
  * The provider's credentials in fill-first order. Every credential with a row can be relabeled.
  * Passing `env` marks them as API keys: previews render as Machine text and values can be
  * replaced. OAuth accounts never take new values here; signing in again replaces a session.
- * Rows show their tightest usage meters from `api.limits.list`, joined by credential id; Edit
+ * Rows show their tightest usage meters from `gateway.limits.list`, joined by credential id; Edit
  * waits for that query so the budget fields start from the stored budget.
  */
 function CredentialList({
@@ -465,15 +462,15 @@ function CredentialList({
   env,
 }: {
   title: string;
-  workspaceId: Id<"workspaces">;
+  workspaceId: string;
   credentials: ProviderCredential[];
   env?: string[];
 }) {
-  const [editingId, setEditingId] = useState<Id<"workspace_credentials"> | null>(null);
-  const limitsQuery = useQuery(convexQuery(api.limits.list, { workspace: workspaceId }));
-  const { data: limitSettings } = useQuery(
-    convexQuery(api.limits.getSettings, { workspace: workspaceId }),
-  );
+  const trpc = useTRPC();
+  const [editingId, setEditingId] = useState<string | null>(null);
+  const input = { workspace: workspaceId };
+  const limitsQuery = useQuery(trpc.gateway.limits.list.queryOptions(input));
+  const { data: limitSettings } = useQuery(trpc.gateway.limits.settings.queryOptions(input));
   const limitsByCredential = useMemo(
     () => new Map(limitsQuery.data?.map((entry) => [entry.credential, entry])),
     [limitsQuery.data],
@@ -484,17 +481,13 @@ function CredentialList({
   return (
     <GroupList title={title}>
       {credentials.map((credential) => {
-        const credentialId = credential._id;
-        const key = credentialId ?? `legacy:${credential.provider}`;
-        const limits = credentialId ? limitsByCredential.get(credentialId) : undefined;
+        const limits = limitsByCredential.get(credential.id);
 
-        // Legacy credentials (no row yet) can only be removed, so they are never editable.
-        if (credentialId && credentialId === editingId) {
+        if (credential.id === editingId) {
           return (
             <CredentialEditForm
-              key={key}
+              key={credential.id}
               workspaceId={workspaceId}
-              credentialId={credentialId}
               credential={credential}
               limits={limitsQuery.data ? (limits ?? null) : undefined}
               env={env ?? []}
@@ -505,13 +498,13 @@ function CredentialList({
 
         return (
           <CredentialRow
-            key={key}
+            key={credential.id}
             workspaceId={workspaceId}
             credential={credential}
             limits={limits}
             limitSettings={limitSettings}
             isKey={env !== undefined}
-            onEdit={credentialId && limitsSettled ? () => setEditingId(credentialId) : undefined}
+            onEdit={limitsSettled ? () => setEditingId(credential.id) : undefined}
           />
         );
       })}
@@ -531,23 +524,27 @@ function CredentialRow({
   isKey,
   onEdit,
 }: {
-  workspaceId: Id<"workspaces">;
+  workspaceId: string;
   credential: ProviderCredential;
   limits?: CredentialLimits;
   limitSettings?: LimitSettings;
   isKey: boolean;
   onEdit?: () => void;
 }) {
-  const updateCredential = useMutation(api.providers.updateCredential);
-  const deleteCredential = useMutation(api.providers.deleteCredential);
+  const trpc = useTRPC();
+  const refresh = useGatewayRefresh();
+  const updateCredential = useMutation(trpc.gateway.credentials.update.mutationOptions(refresh));
+  const removeCredential = useMutation(trpc.gateway.credentials.remove.mutationOptions(refresh));
   const [pending, setPending] = useState(false);
-  const credentialId = credential._id;
 
   async function setEnabled(enabled: boolean) {
-    if (!credentialId) return;
     setPending(true);
     try {
-      await updateCredential({ workspace: workspaceId, credential: credentialId, enabled });
+      await updateCredential.mutateAsync({
+        workspace: workspaceId,
+        credential: credential.id,
+        enabled,
+      });
     } catch (error) {
       toast.error(errorMessage(error, "Failed to update the credential."));
     } finally {
@@ -558,12 +555,7 @@ function CredentialRow({
   async function remove() {
     setPending(true);
     try {
-      // A legacy credential has no row yet; omitting `credential` removes it by provider.
-      await deleteCredential({
-        workspace: workspaceId,
-        provider: credential.provider,
-        credential: credentialId,
-      });
+      await removeCredential.mutateAsync({ workspace: workspaceId, credential: credential.id });
       toast.success(`Removed ${credential.name}.`);
     } catch (error) {
       toast.error(errorMessage(error, "Failed to remove the credential."));
@@ -612,17 +604,15 @@ function CredentialRow({
       data-disabled={!credential.enabled}
       className="data-[disabled=true]:opacity-60"
       title={<span title={credential.name}>{credential.name}</span>}
-      tag={credentialId ? limits?.plan && formatPlan(limits.plan) : "Legacy"}
+      tag={limits?.plan && formatPlan(limits.plan)}
       description={description}
     >
-      {credentialId ? (
-        <Switch
-          checked={credential.enabled}
-          disabled={pending}
-          onCheckedChange={(checked) => void setEnabled(checked)}
-          aria-label={`Use ${credential.name} for requests`}
-        />
-      ) : null}
+      <Switch
+        checked={credential.enabled}
+        disabled={pending}
+        onCheckedChange={(checked) => void setEnabled(checked)}
+        aria-label={`Use ${credential.name} for requests`}
+      />
       <DropdownMenu>
         <DropdownMenuTrigger asChild>
           <Button
@@ -664,29 +654,30 @@ const budgetPeriods: Array<{ value: BudgetPeriod; label: string }> = [
  * the backend replaces all values at once. Priority and weight rank the credential inside its
  * provider; the backend rejects out-of-range values.
  *
- * `limits` is the credential's `api.limits.list` entry (`null` when it has none, `undefined` when
+ * `limits` is the credential's `gateway.limits.list` entry (`null` when it has none, `undefined` when
  * the query failed, which leaves the limit fields out). The budget (USD per UTC day, week, or
  * month, metered from Radium usage) saves with the form; an empty amount clears it. A provider
  * whose limit adapter declares an extra key (`limitKey`) gets a write-only field for it.
  */
 function CredentialEditForm({
   workspaceId,
-  credentialId,
   credential,
   limits,
   env,
   onDone,
 }: {
-  workspaceId: Id<"workspaces">;
-  credentialId: Id<"workspace_credentials">;
+  workspaceId: string;
   credential: ProviderCredential;
   limits: CredentialLimits | null | undefined;
   env: string[];
   onDone: () => void;
 }) {
-  const updateCredential = useMutation(api.providers.updateCredential);
-  const setBudget = useMutation(api.limits.setBudget);
-  const setLimitKey = useMutation(api.limits.setLimitKey);
+  const trpc = useTRPC();
+  const refresh = useGatewayRefresh();
+  const updateCredential = useMutation(trpc.gateway.credentials.update.mutationOptions(refresh));
+  const setBudget = useMutation(trpc.gateway.limits.setBudget.mutationOptions(refresh));
+  const setLimitKey = useMutation(trpc.gateway.limits.setLimitKey.mutationOptions(refresh));
+  const credentialId = credential.id;
   const fieldId = useId();
   const [label, setLabel] = useState(credential.label ?? "");
   const [priority, setPriority] = useState(String(credential.priority));
@@ -744,24 +735,24 @@ function CredentialEditForm({
     setSubmitting(true);
     try {
       if (credentialChanged) {
-        await updateCredential({
+        await updateCredential.mutateAsync({
           workspace: workspaceId,
           credential: credentialId,
           label: labelChanged ? label.trim() : undefined,
           priority: placementChanged ? parsedPriority : undefined,
           weight: placementChanged ? parsedWeight : undefined,
-          credentials: replacing ? values : undefined,
+          values: replacing ? values : undefined,
         });
       }
       if (budgetChanged) {
-        await setBudget({
+        await setBudget.mutateAsync({
           workspace: workspaceId,
           credential: credentialId,
           budget: parsedBudget ? { amount: parsedBudget, period: budgetPeriod } : null,
         });
       }
       if (limitKeyChanged) {
-        await setLimitKey({
+        await setLimitKey.mutateAsync({
           workspace: workspaceId,
           credential: credentialId,
           key: limitKeyValue.trim(),
@@ -779,7 +770,11 @@ function CredentialEditForm({
     if (!limits?.limitKey) return;
     setRemovingLimitKey(true);
     try {
-      await setLimitKey({ workspace: workspaceId, credential: credentialId, key: null });
+      await setLimitKey.mutateAsync({
+        workspace: workspaceId,
+        credential: credentialId,
+        key: null,
+      });
       toast.success(`Removed the ${limits.limitKey.label.toLowerCase()}.`);
     } catch (error) {
       toast.error(errorMessage(error, "Failed to remove the key."));

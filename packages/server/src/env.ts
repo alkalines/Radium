@@ -30,6 +30,12 @@ const envSchema = z
      * Caddy). Only a request presenting it may name the client address used for rate limits.
      */
     AUTH_PROXY_SECRET: optionalText,
+    /**
+     * Signs ChatGPT subscription session cookies and encrypts the login tokens inside them (Login
+     * with ChatGPT). Optional: without it the subscription routes answer 503 and ChatGPT
+     * credentials cannot be used. Changing it signs every connected ChatGPT account out.
+     */
+    LWC_SECRET: optionalText,
 
     /**
      * Secret Store key-encryption keys, `version:base64,…` (32-byte keys). The highest version
