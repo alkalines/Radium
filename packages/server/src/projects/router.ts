@@ -1,12 +1,19 @@
 import { TRPCError } from "@trpc/server";
-import { MAX_PROJECTS_PER_WORKSPACE, projectSummarySchema } from "contracts/projects/project";
+import {
+  MAX_PROJECT_FOLDERS,
+  MAX_PROJECTS_PER_WORKSPACE,
+  projectFolderSchema,
+  projectSummarySchema,
+} from "contracts/projects/project";
+import { workerIdSchema } from "contracts/worker/chat-tools";
 import { tileColorSchema } from "contracts/workspaces/appearance";
 import { sealedNameSchema } from "contracts/workspaces/names";
-import { and, asc, count, eq, exists } from "drizzle-orm";
+import { and, asc, count, eq, exists, inArray } from "drizzle-orm";
 import { z } from "zod";
 
 import { newId } from "../db/id";
 import { projects } from "../db/schema/projects";
+import { projectFolders, workers } from "../db/schema/workers";
 import { workspaces } from "../db/schema/workspaces";
 import { invalidate } from "../live/invalidations";
 import { router } from "../trpc/init";
@@ -17,7 +24,7 @@ import {
   staleNameError,
   storedSealedName,
 } from "../workspaces/names";
-import { workspaceProcedure } from "../workspaces/procedures";
+import { ownedWorkspaceProcedure, workspaceProcedure } from "../workspaces/procedures";
 import type { Kv } from "../ports/kv";
 import type { Database } from "../ports/types";
 import { canManageProject } from "./policy";
@@ -61,7 +68,10 @@ async function requireManageableProject(
  * always knows it), so one joined read authorizes the call before the Project is touched.
  */
 export const projectsRouter = router({
-  /** A workspace's Projects, oldest first. */
+  /**
+   * A workspace's Projects, oldest first. Worker folders name directories on Worker hosts and
+   * Worker configuration is owner-only, so only the owner gets them.
+   */
   list: workspaceProcedure.output(z.array(projectSummarySchema)).query(async ({ ctx }) => {
     const rows = await ctx.db
       .select({
@@ -78,14 +88,125 @@ export const projectsRouter = router({
       .orderBy(asc(projects.createdAt), asc(projects.id))
       .limit(MAX_PROJECTS_PER_WORKSPACE);
 
-    return rows.map((row) => ({
-      id: row.id,
-      createdAt: row.createdAt.getTime(),
-      color: row.color,
-      sealedName: sealedNameOutput(row),
-      canManage: canManageProject(row, ctx.workspace, ctx.identity.id),
-    }));
+    const folders =
+      ctx.workspace.role === "owner" && rows.length > 0
+        ? await ctx.db
+            .select()
+            .from(projectFolders)
+            .where(
+              inArray(
+                projectFolders.projectId,
+                rows.map((row) => row.id),
+              ),
+            )
+            .orderBy(asc(projectFolders.workerId))
+        : [];
+
+    return rows.map((row) => {
+      const own = folders.filter((folder) => folder.projectId === row.id);
+      return {
+        id: row.id,
+        createdAt: row.createdAt.getTime(),
+        color: row.color,
+        sealedName: sealedNameOutput(row),
+        canManage: canManageProject(row, ctx.workspace, ctx.identity.id),
+        folders: own.map(({ workerId, directory }) => ({ workerId, directory })),
+        defaultWorkerId: own.find((folder) => folder.isDefault)?.workerId ?? null,
+      };
+    });
   }),
+
+  /**
+   * Replaces a Project's Worker folders (at most one per Worker) and its default Worker, which must
+   * have a folder (`null` clears it; omitted keeps it while its folder stays). New or changed
+   * folders need an active Worker of the workspace; unchanged ones are kept even for a revoked
+   * Worker, so one revoked Worker does not block editing the others. Owner only: folders name
+   * execution targets on Worker hosts.
+   */
+  setWorkerFolders: ownedWorkspaceProcedure
+    .input(
+      projectInput.extend({
+        folders: z
+          .array(projectFolderSchema)
+          .max(MAX_PROJECT_FOLDERS)
+          .refine(
+            (folders) => new Set(folders.map((folder) => folder.workerId)).size === folders.length,
+            "Each Worker can have only one Project folder.",
+          ),
+        defaultWorkerId: workerIdSchema.nullable().optional(),
+      }),
+    )
+    .mutation(async ({ ctx, input }) => {
+      await ctx.db.transaction(async (tx) => {
+        const [project] = await tx
+          .select({ id: projects.id })
+          .from(projects)
+          .where(and(eq(projects.id, input.project), eq(projects.workspaceId, ctx.workspace.id)))
+          .for("update");
+        if (!project) throw new TRPCError({ code: "NOT_FOUND", message: "Project not found." });
+
+        const current = await tx
+          .select()
+          .from(projectFolders)
+          .where(eq(projectFolders.projectId, project.id));
+        const changed = input.folders.filter(
+          (folder) =>
+            !current.some(
+              (entry) => entry.workerId === folder.workerId && entry.directory === folder.directory,
+            ),
+        );
+        if (changed.length > 0) {
+          const active = await tx
+            .select({ id: workers.id })
+            .from(workers)
+            .where(
+              and(
+                eq(workers.workspaceId, ctx.workspace.id),
+                eq(workers.status, "active"),
+                inArray(
+                  workers.id,
+                  changed.map((folder) => folder.workerId),
+                ),
+              ),
+            );
+          if (active.length !== changed.length) {
+            throw new TRPCError({
+              code: "BAD_REQUEST",
+              message: "Worker must be active in this workspace.",
+            });
+          }
+        }
+
+        const hasFolder = (workerId: string) =>
+          input.folders.some((folder) => folder.workerId === workerId);
+        let defaultWorkerId: string | null = null;
+        if (typeof input.defaultWorkerId === "string") {
+          if (!hasFolder(input.defaultWorkerId)) {
+            throw new TRPCError({
+              code: "BAD_REQUEST",
+              message: "The default Worker must have a Project folder.",
+            });
+          }
+          defaultWorkerId = input.defaultWorkerId;
+        } else if (input.defaultWorkerId === undefined) {
+          const kept = current.find((folder) => folder.isDefault)?.workerId;
+          if (kept !== undefined && hasFolder(kept)) defaultWorkerId = kept;
+        }
+
+        await tx.delete(projectFolders).where(eq(projectFolders.projectId, project.id));
+        if (input.folders.length > 0) {
+          await tx.insert(projectFolders).values(
+            input.folders.map((folder) => ({
+              projectId: project.id,
+              workerId: folder.workerId,
+              directory: folder.directory,
+              isDefault: folder.workerId === defaultWorkerId,
+            })),
+          );
+        }
+      });
+      await invalidateProjects(ctx);
+    }),
 
   /**
    * Creates a Project owned by the caller with the default name; clients then seal its name

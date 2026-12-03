@@ -1,5 +1,6 @@
 import type { ChatInterruption } from "contracts/chatroom/chat";
 import { decodeExactBytes } from "contracts/e2ee/account";
+import { workerApprovalsSchema } from "contracts/worker/tasks";
 import {
   convertToModelMessages,
   createUIMessageStreamResponse,
@@ -65,6 +66,8 @@ const turnBodySchema = z.object({
   reasoningEffort: z.string().max(32).optional(),
   reasoningBudget: z.number().int().positive().optional(),
   revisions: z.record(z.string(), z.number().int().min(0)).optional(),
+  /** Worker approval signatures by tool call id; paired Workers verify them. */
+  approvals: workerApprovalsSchema.optional(),
   recipientKey: z.object({
     e2eeId: z.string().min(1).max(64),
     epoch: z.number().int().positive(),
@@ -248,13 +251,14 @@ export async function handleChatTurn(services: Services, request: Request): Prom
   let chatTools: ChatTools;
   try {
     chatTools = await buildChatTools(
-      { db, kv, secrets },
+      { db, kv, bus, secrets, authSecret: env.BETTER_AUTH_SECRET },
       {
         chat,
         workspace: access.workspace,
         userId,
         model: { slug: input.model, provider: input.provider },
         systemPrompt: systemPrompt !== null,
+        approvals: new Map(Object.entries(input.approvals ?? {})),
       },
     );
   } catch {
@@ -387,6 +391,8 @@ export async function handleChatTurn(services: Services, request: Request): Prom
       : undefined,
     messages: modelMessages,
     tools,
+    toolApproval: chatTools.toolApproval,
+    experimental_toolApprovalSecret: chatTools.approvalSecret,
     stopWhen: isStepCount(MAX_CHAT_STEPS),
     onStepEnd({ finishReason }) {
       stepCount++;

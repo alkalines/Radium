@@ -1,10 +1,13 @@
 import { useEffect, useState } from "react";
-import type { ChatInterruption } from "backend/src/chatroom/interruption";
+import type { ChatInterruption } from "contracts/chatroom/chat";
 import { CheckIcon, CirclePauseIcon, CircleXIcon, CopyIcon, RotateCwIcon } from "lucide-react";
 
 import { Button } from "@/components/ui/button";
 import { Kbd } from "@/components/ui/kbd";
 import { cn } from "@/lib/utils";
+
+/** How a turn stopped, with the error text this Tab saw (the server never stores it). */
+export type RunInterruption = { kind: ChatInterruption; message?: string };
 
 /**
  * A turn that stopped before its reply finished, detached above the prompt slot: what happened,
@@ -21,7 +24,7 @@ export function RunInterruptionCard({
   onRetry,
   onSwitchModel,
 }: {
-  interruption: ChatInterruption;
+  interruption: RunInterruption;
   canRetry: boolean;
   shortcutsEnabled: boolean;
   onRetry?: () => void;

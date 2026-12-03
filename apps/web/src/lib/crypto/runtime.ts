@@ -1,13 +1,15 @@
 import type { ConvexReactClient } from "convex/react";
-import { CryptoError, randomBytes, toBase64Url } from "radium-crypto";
+import { CryptoError, fromBase64Url, randomBytes, toBase64Url } from "radium-crypto";
+import type { ServerClient } from "@/lib/trpc";
 import { keyManager, KeysLockedError } from "./key-manager";
-let client: ConvexReactClient | null = null;
+let client: ServerClient | null = null;
+let convex: ConvexReactClient | null = null;
 const clearers = new Set<() => void>();
 let previousUser: string | null = null;
 let subscribed = false;
 let generation = 0;
-/** Binds the existing authenticated client; no second transport or query cache is created. */
-export function configureCryptoClient(value: ConvexReactClient): void {
+/** Binds the router's packages/server client; no second transport or query cache is created. */
+export function configureCryptoClient(value: ServerClient): void {
   client = value;
   if (subscribed) return;
   subscribed = true;
@@ -28,10 +30,21 @@ export function configureCryptoClient(value: ConvexReactClient): void {
     previousUser = userId;
   });
 }
-/** Uses the application's authenticated Convex client. */
-export function cryptoClient(): ConvexReactClient {
+/** The packages/server client every key and content call goes through. */
+export function cryptoClient(): ServerClient {
   if (!client) throw new CryptoError("BAD_INPUT", "Encryption client is not mounted");
   return client;
+}
+/**
+ * The Convex client, for crypto of domains that have not moved yet (ACP until T9, telemetry and
+ * notifications until T10).
+ */
+export function configureConvexCryptoClient(value: ConvexReactClient): void {
+  convex = value;
+}
+export function convexCryptoClient(): ConvexReactClient {
+  if (!convex) throw new CryptoError("BAD_INPUT", "Encryption client is not mounted");
+  return convex;
 }
 /** Returns the key manager's signed-in identity, including while locked. */
 export function currentUserId(): string {
@@ -51,11 +64,16 @@ export function secretGeneration(): number {
 export function newKeyId(): string {
   return toBase64Url(randomBytes(16));
 }
-/** Converts Convex bytes to a view without copying. */
-export function bytes(value: ArrayBuffer | Uint8Array): Uint8Array {
+/** Bytes from the wire (base64url from packages/server, `ArrayBuffer` from Convex) as a view. */
+export function bytes(value: string | ArrayBuffer | Uint8Array): Uint8Array {
+  if (typeof value === "string") return fromBase64Url(value);
   return value instanceof Uint8Array ? value : new Uint8Array(value);
 }
-/** Produces an exact ArrayBuffer for Convex's bytes validator. */
+/** Bytes as packages/server expects them on the wire: unpadded base64url. */
+export function wire(value: Uint8Array): string {
+  return toBase64Url(value);
+}
+/** Produces an exact ArrayBuffer for Convex's bytes validator (domains still on Convex). */
 export function buffer(value: Uint8Array): ArrayBuffer {
   return value.slice().buffer as ArrayBuffer;
 }

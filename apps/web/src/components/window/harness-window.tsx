@@ -3,7 +3,6 @@ import { useNavigate, useParams, useRouterState, useSearch } from "@tanstack/rea
 import { AnimatePresence, Reorder } from "motion/react";
 import { HouseIcon, PlusIcon, SquarePenIcon, XIcon } from "lucide-react";
 
-import type { Id } from "backend/convex/_generated/dataModel";
 import { AgentStatus, type RunState } from "@/components/agentic/agent-status";
 import { UserButton } from "@/components/auth/user/user-button";
 import { StripTab, TabEars, stripTabClassName } from "@/components/harness/strip-tab";
@@ -233,7 +232,7 @@ export function HarnessWindow({ children }: { children: ReactNode }) {
   }, []);
 
   const handleCreated = useCallback(
-    (tabId: string, chatId: Id<"aisdk_chats">) => {
+    (tabId: string, chatId: string) => {
       // Keep the Tab id so the same SessionScreen stays mounted while the URL moves to the chat.
       setTabs((current) => {
         if (!current.some((tab) => tab.id === tabId)) return [...current, { id: tabId, chatId }];
@@ -407,7 +406,7 @@ export function HarnessWindow({ children }: { children: ReactNode }) {
             <div key={tab.id} role="tabpanel" hidden={!isActive} className="h-full">
               <SessionScreen
                 tabId={tab.id}
-                chatId={tab.chatId as Id<"aisdk_chats"> | undefined}
+                chatId={tab.chatId}
                 isActive={isActive}
                 requestedModel={isActive ? requestedSearch.model : undefined}
                 requestedProvider={isActive ? requestedSearch.provider : undefined}

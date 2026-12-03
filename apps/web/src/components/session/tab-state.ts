@@ -1,26 +1,27 @@
-import type { ToolSelection } from "backend/src/chatroom/tools";
+import type { ToolSelection } from "contracts/chatroom/tools";
 import {
-  chatWorkerToolValidator,
-  type ChatWorkerSelection,
+  chatWorkerToolSchema,
+  type ChatWorkerSelectionInput,
   type ChatWorkerTool,
-} from "backend/src/worker/chat-config";
+} from "contracts/worker/chat-tools";
 import type { ChatScope } from "./composer";
 import { restoreAgentId } from "./agents";
 
-/** Choices of an unsent draft. Saved chats read these from Convex instead. */
+/** Choices of an unsent draft. Saved chats read these from the server instead. */
 export type DraftTabSnapshot = {
   /** Workspace the choices belong to; a draft restored into another workspace discards them. */
   workspaceId: string;
   scope: ChatScope;
   members?: string[];
-  worker: ChatWorkerSelection | null;
+  /** Owner-only; the directory is derived by the server when the chat is created. */
+  worker: ChatWorkerSelectionInput | null;
   project: string | null;
   /** Built-in/MCP override; `null` inherits the workspace defaults at creation. */
   tools: ToolSelection | null;
 };
 
 /**
- * What one Session Tab holds that Convex cannot give back after a reload. Attachments are not
+ * What one Session Tab holds that the server cannot give back after a reload. Attachments are not
  * kept: their blob URLs do not survive a reload.
  */
 export type SessionTabSnapshot = {
@@ -43,10 +44,8 @@ type TabStateMap = Record<string, SessionTabSnapshot>;
 // suffix whenever the snapshot shape changes so an old shape is ignored instead of misread.
 const storageKey = "radium.tab-state.v1";
 
-// The validator's literals are the source of truth for which Worker tools exist.
-const workerToolIds: ChatWorkerTool[] = chatWorkerToolValidator.members.map(
-  (member) => member.value,
-);
+// The schema's options are the source of truth for which Worker tools exist.
+const workerToolIds: readonly ChatWorkerTool[] = chatWorkerToolSchema.options;
 
 /** The persisted snapshot of one Tab, or `undefined` when there is none or storage fails. */
 export function readTabState(tabId: string): SessionTabSnapshot | undefined {
@@ -168,7 +167,7 @@ function parseDraft(value: unknown): DraftTabSnapshot | undefined {
   }
   if (!("worker" in value) || !("project" in value) || !("tools" in value)) return undefined;
 
-  let worker: ChatWorkerSelection | null = null;
+  let worker: ChatWorkerSelectionInput | null = null;
   if (value.worker !== null) {
     const parsedWorker = parseWorker(value.worker);
     if (!parsedWorker) return undefined;
@@ -201,7 +200,7 @@ function parseDraft(value: unknown): DraftTabSnapshot | undefined {
  * A draft's Worker selection: `workerId` is optional (Worker tools chosen before a Worker) and a
  * stored directory is ignored, because the backend derives it.
  */
-function parseWorker(value: unknown): ChatWorkerSelection | undefined {
+function parseWorker(value: unknown): ChatWorkerSelectionInput | undefined {
   if (typeof value !== "object" || value === null) return undefined;
   if (!("tools" in value) || !Array.isArray(value.tools)) return undefined;
 

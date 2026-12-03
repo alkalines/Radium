@@ -1,8 +1,4 @@
 import { afterEach, describe, expect, mock, spyOn, test } from "bun:test";
-import type { ConvexReactClient } from "convex/react";
-import { getFunctionName, type FunctionReference } from "convex/server";
-import type { Id } from "backend/convex/_generated/dataModel";
-import type { LegacyBox } from "backend/src/e2ee/legacy-contract";
 import {
   chatKeyBindingStatement,
   chatKeyStatement,
@@ -11,6 +7,7 @@ import {
   encryptionPublicKeyFromSeed,
   equalBytes,
   fingerprint,
+  fromBase64Url,
   generateEncryptionKeyPair,
   identitySelfSignature,
   openBox,
@@ -24,13 +21,12 @@ import {
 import { keyManager, KeysLockedError } from "./key-manager";
 import * as workspaceKeys from "./workspace-keys";
 import { configureCryptoClient } from "./runtime";
+import { fakeServerClient } from "./test-server";
 import { trust, type PublicIdentity } from "./trust-store";
 import {
   changeChatScope,
   createChatKeys,
-  ensureChatKeys,
   openChatSeed,
-  prepareCustodyRelease,
   rememberChatSeed,
   signUnsignedChatKeys,
   writableChatKey,
@@ -38,11 +34,11 @@ import {
   type ChatScope,
   type WrapWire,
 } from "./chat-keys";
-import { CustodialContentError } from "./legacy-content";
-import { openHistoricalChat } from "./legacy-chat";
 
-const workspaceId = "workspace" as Id<"workspaces">;
-const custody = { kind: "custody", keyId: "custody", epoch: 1, box: new ArrayBuffer(1) } as LegacyBox;
+const workspaceId = "workspace";
+
+type EpochWire = ChatKeysSetupWire["epoch"];
+type Mutation = { name: string; args: Record<string, unknown> };
 
 /** A test account's private keys and the public identity the server would publish for it. */
 type Account = {
@@ -69,22 +65,23 @@ async function account(userId: string): Promise<Account> {
 }
 
 /**
- * Fake backend for one chat. `roster` stands in for the owner-signed roster's endorsements
+ * Fake server for chats. `roster` stands in for the owner-signed roster's endorsements
  * (`trustedIdentity`), so the chat key code runs its real signing, wrapping and signer checks.
+ * `chats` answers `e2ee.chatKeys` for the requested chat.
  */
 function backend(input: {
   reader: Account;
   roster: Account[];
   workspaceUsers: Array<{ userId: string; keyId: string | null }>;
-  chat: Record<string, unknown>;
+  chats: Map<string, Record<string, unknown>>;
   identities?: Account[];
   /** Users whose identity the server reports as retired. */
   retired?: string[];
   onMutation?: (name: string, args: Record<string, unknown>) => void;
   /** While `locked` is set the reader's keys are locked (no unlock event, so caches stay). */
   lock?: { locked: boolean };
-}) {
-  const mutations: Array<{ name: string; args: Record<string, unknown> }> = [];
+}): Mutation[] {
+  const mutations: Mutation[] = [];
   spyOn(keyManager, "getSnapshot").mockImplementation(() =>
     input.lock?.locked
       ? { state: "locked", userId: input.reader.public.userId }
@@ -107,42 +104,46 @@ function backend(input: {
     if (!endorsed) throw new CryptoError("DECRYPT_FAILED", "Identity unavailable");
     return endorsed.public;
   });
-  configureCryptoClient({
-    query: async (fn: FunctionReference<"query">, args: Record<string, unknown>) => {
-      const name = getFunctionName(fn);
-      if (name === "e2ee:chatKeys") return input.chat;
-      if (name === "e2ee:workspaceKeyState") return { members: input.workspaceUsers };
-      if (name === "e2ee:identityKeysByKeyId") {
+  configureCryptoClient(
+    fakeServerClient(({ path, kind, input: args }) => {
+      const record = (args ?? {}) as Record<string, unknown>;
+      if (kind === "mutate") {
+        mutations.push({ name: path, args: record });
+        input.onMutation?.(path, record);
+        return null;
+      }
+      if (path === "e2ee.chatKeys") {
+        const chat = input.chats.get(record.chatId as string);
+        if (!chat) throw new Error(`Unknown chat ${String(record.chatId)}`);
+        return chat;
+      }
+      if (path === "e2ee.workspaceKeyState") return { members: input.workspaceUsers };
+      if (path === "e2ee.identityKeysByKeyId") {
         return (input.identities ?? [])
-          .filter((identity) => (args.keyIds as string[]).includes(identity.public.keyId))
+          .filter((identity) => (record.keyIds as string[]).includes(identity.public.keyId))
           .map((identity) => ({
             userId: identity.public.userId,
             keyId: identity.public.keyId,
             suite: identity.public.suite,
-            encryptionPublicKey: identity.public.encryptionPublicKey.slice().buffer,
-            signingPublicKey: identity.public.signingPublicKey.slice().buffer,
-            selfSignature: identity.selfSignature.slice().buffer,
+            encryptionPublicKey: toBase64Url(identity.public.encryptionPublicKey),
+            signingPublicKey: toBase64Url(identity.public.signingPublicKey),
+            selfSignature: toBase64Url(identity.selfSignature),
             status: input.retired?.includes(identity.public.userId) ? "retired" : "active",
           }));
       }
-      throw new Error(`Unexpected query ${name}`);
-    },
-    mutation: async (fn: FunctionReference<"mutation">, args: Record<string, unknown>) => {
-      const name = getFunctionName(fn);
-      mutations.push({ name, args });
-      input.onMutation?.(name, args);
-      return null;
-    },
-  } as unknown as ConvexReactClient);
+      throw new Error(`Unexpected query ${path}`);
+    }),
+  );
   return mutations;
 }
 
-function keylessChat(chatId: string, fields: Record<string, unknown>) {
+/** `e2ee.chatKeys` of a chat, as the server serves it. */
+function chatState(chatId: string, fields: Record<string, unknown>): Record<string, unknown> {
   return {
     chat: chatId,
     workspace: workspaceId,
-    e2eeId: null,
-    keyEpoch: null,
+    e2eeId: `${chatId}-e2ee`,
+    keyEpoch: 1,
     scope: "shared",
     creatorId: "owner",
     rekey: false,
@@ -155,7 +156,52 @@ function keylessChat(chatId: string, fields: Record<string, unknown>) {
   };
 }
 
-async function expectSignedBy(signer: Account, e2eeId: string, epoch: ChatKeysSetupWire["epoch"]) {
+/** An epoch input as the server stores and serves it back. */
+function storedEpoch(epoch: EpochWire, signerUserId: string | null): Record<string, unknown> {
+  return {
+    signerKeyId: null,
+    signature: null,
+    bindingSignature: null,
+    bindingMembers: null,
+    ...epoch,
+    signerUserId: epoch.signature ? signerUserId : null,
+    createdAt: 1,
+  };
+}
+
+/** Wrap inputs as the server serves them back to `userId` (their identity wraps only). */
+function storedWraps(wraps: WrapWire[], userId: string): Record<string, unknown>[] {
+  return wraps
+    .filter((wrap) => wrap.recipient === "identity" && wrap.userId === userId)
+    .map((wrap) => ({ workspaceEpoch: null, ...wrap, id: toBase64Url(randomBytes(8)) }));
+}
+
+/** Applies `e2ee.rotateChatKey` and `chats.setScope` like the server, for `reader`'s view. */
+function applyKeyChanges(chat: Record<string, unknown>, reader: string) {
+  return (name: string, args: Record<string, unknown>) => {
+    const keys =
+      name === "e2ee.rotateChatKey"
+        ? { rotate: args.epoch as EpochWire, wraps: args.wraps as WrapWire[] }
+        : name === "chats.setScope"
+          ? (args.keys as { rotate?: EpochWire; wraps: WrapWire[] } | undefined)
+          : undefined;
+    if (name === "chats.setScope") {
+      Object.assign(chat, {
+        scope: args.scope,
+        members: (args.members as string[] | undefined) ?? [],
+      });
+    }
+    if (!keys?.rotate) return;
+    Object.assign(chat, {
+      keyEpoch: keys.rotate.epoch,
+      rekey: false,
+      epochs: [...(chat.epochs as unknown[]), storedEpoch(keys.rotate, reader)],
+      wraps: [...(chat.wraps as unknown[]), ...storedWraps(keys.wraps, reader)],
+    });
+  };
+}
+
+async function expectSignedBy(signer: Account, e2eeId: string, epoch: EpochWire) {
   expect(epoch.signerKeyId).toBe(signer.public.keyId);
   const statement = chatKeyStatement({
     workspaceId,
@@ -163,19 +209,21 @@ async function expectSignedBy(signer: Account, e2eeId: string, epoch: ChatKeysSe
     epoch: epoch.epoch,
     keyId: epoch.keyId,
     suite: epoch.suite,
-    publicKey: new Uint8Array(epoch.publicKey),
+    publicKey: fromBase64Url(epoch.publicKey),
   });
-  expect(await verify(signer.public.signingPublicKey, statement, new Uint8Array(epoch.signature!))).toBe(true);
+  expect(
+    await verify(signer.public.signingPublicKey, statement, fromBase64Url(epoch.signature!)),
+  ).toBe(true);
 }
 
 type Policy = { scope: ChatScope; creatorId: string; members: string[] };
 
-/** The V2 binding of `epoch` verifies for exactly this chat ID and policy, with matching wire members. */
+/** The binding of `epoch` verifies for exactly this chat ID and policy, with matching wire members. */
 async function expectBound(
   signer: Account,
   chatId: string,
   e2eeId: string,
-  epoch: ChatKeysSetupWire["epoch"],
+  epoch: EpochWire,
   policy: Policy,
 ) {
   expect(epoch.signerKeyId).toBe(signer.public.keyId);
@@ -189,18 +237,19 @@ async function expectBound(
     epoch: epoch.epoch,
     keyId: epoch.keyId,
     suite: epoch.suite,
-    publicKey: new Uint8Array(epoch.publicKey),
+    publicKey: fromBase64Url(epoch.publicKey),
     ...policy,
   });
-  expect(await verify(signer.public.signingPublicKey, statement, new Uint8Array(epoch.bindingSignature!))).toBe(true);
+  expect(
+    await verify(signer.public.signingPublicKey, statement, fromBase64Url(epoch.bindingSignature!)),
+  ).toBe(true);
 }
 
 /**
- * A stored epoch row and its seed: unsigned, v1-signed by `signer`, or also bound by `signer` to
+ * A stored epoch row and its seed: unsigned, signed by `signer`, or also bound by `signer` to
  * `bound`'s chat ID and policy exactly as an honest client binds it.
  */
 async function epochRow(input: {
-  chatId: string;
   e2eeId: string;
   epoch: number;
   signer?: Account;
@@ -217,12 +266,15 @@ async function epochRow(input: {
     publicKey: pair.publicKey,
   };
   const row: Record<string, unknown> = {
-    chat: input.chatId,
-    workspace: workspaceId,
     epoch: input.epoch,
     keyId,
     suite: pair.suite,
-    publicKey: pair.publicKey.slice().buffer,
+    publicKey: toBase64Url(pair.publicKey),
+    signerUserId: null,
+    signerKeyId: null,
+    signature: null,
+    bindingSignature: null,
+    bindingMembers: null,
     createdAt: 1,
   };
   if (input.signer) {
@@ -230,13 +282,15 @@ async function epochRow(input: {
     Object.assign(row, {
       signerUserId: input.signer.public.userId,
       signerKeyId: input.signer.public.keyId,
-      signature: (await sign(seed, chatKeyStatement(statement))).slice().buffer,
+      signature: toBase64Url(await sign(seed, chatKeyStatement(statement))),
     });
     if (input.bound) {
       const { chatId, ...policy } = input.bound;
       Object.assign(row, {
-        bindingSignature: (await sign(seed, chatKeyBindingStatement({ ...statement, chatId, ...policy }))).slice().buffer,
-        ...(policy.scope === "shared" ? { bindingMembers: [...new Set(policy.members)].sort() } : {}),
+        bindingSignature: toBase64Url(
+          await sign(seed, chatKeyBindingStatement({ ...statement, chatId, ...policy })),
+        ),
+        bindingMembers: policy.scope === "shared" ? [...new Set(policy.members)].sort() : null,
       });
     }
   }
@@ -246,18 +300,26 @@ async function epochRow(input: {
 /** A chat seed sealed to `recipient`'s identity, as anyone holding the seed can produce it. */
 async function identityWrap(recipient: Account, e2eeId: string, epoch: number, seed: Uint8Array) {
   return {
+    id: toBase64Url(randomBytes(8)),
     chatEpoch: epoch,
     recipient: "identity",
     userId: recipient.public.userId,
+    workspaceEpoch: null,
     recipientKeyId: recipient.public.keyId,
-    sealed: (
+    sealed: toBase64Url(
       await sealBox({
         recipientPublicKey: recipient.public.encryptionPublicKey,
         plaintext: seed,
-        aad: { table: "e2ee_chat_key_wraps", workspace: workspaceId, parent: e2eeId, record: String(epoch), field: recipient.public.keyId },
+        aad: {
+          table: "e2ee_chat_key_wraps",
+          workspace: workspaceId,
+          parent: e2eeId,
+          record: String(epoch),
+          field: recipient.public.keyId,
+        },
         pad: "none",
-      })
-    ).slice().buffer,
+      }),
+    ),
   };
 }
 
@@ -271,7 +333,7 @@ function verifiedRoster(ownerId: string, members: string[]) {
 /** Each wrap opens with its recipient's own identity key to the seed of the signed public key. */
 async function expectWrapsOpen(
   e2eeId: string,
-  epoch: ChatKeysSetupWire["epoch"],
+  epoch: EpochWire,
   wraps: WrapWire[],
   recipients: Account[],
 ) {
@@ -279,196 +341,165 @@ async function expectWrapsOpen(
     recipients.map((recipient) => recipient.public.userId).sort(),
   );
   for (const recipient of recipients) {
-    const wrap = wraps.find((entry) => entry.recipient === "identity" && entry.userId === recipient.public.userId)!;
+    const wrap = wraps.find(
+      (entry) => entry.recipient === "identity" && entry.userId === recipient.public.userId,
+    )!;
     expect(wrap.recipientKeyId).toBe(recipient.public.keyId);
     const seed = await openBox({
       seed: recipient.identity.encryption.seed,
-      box: new Uint8Array(wrap.sealed),
-      aad: { table: "e2ee_chat_key_wraps", workspace: workspaceId, parent: e2eeId, record: String(epoch.epoch), field: wrap.recipientKeyId },
+      box: fromBase64Url(wrap.sealed),
+      aad: {
+        table: "e2ee_chat_key_wraps",
+        workspace: workspaceId,
+        parent: e2eeId,
+        record: String(epoch.epoch),
+        field: wrap.recipientKeyId,
+      },
       pad: "none",
     });
-    expect(equalBytes(await encryptionPublicKeyFromSeed(seed), new Uint8Array(epoch.publicKey))).toBe(true);
+    expect(
+      equalBytes(await encryptionPublicKeyFromSeed(seed), fromBase64Url(epoch.publicKey)),
+    ).toBe(true);
   }
+}
+
+/** Creates a chat's keys as the Session does and stores them as `chats.create` would. */
+async function createdChat(chatId: string, creator: string, scope: ChatScope, members: string[]) {
+  const created = await createChatKeys({ workspaceId, scope, members });
+  const chat = chatState(chatId, {
+    scope,
+    creatorId: creator,
+    members,
+    e2eeId: created.e2eeId,
+    epochs: [storedEpoch(created.keys.epoch, creator)],
+    wraps: storedWraps(created.keys.wraps, creator),
+  });
+  return { created, chat };
 }
 
 afterEach(() => mock.restore());
 
-describe("initial keys of a keyless chat", () => {
-  test("reading custodial history lets a non-creator reader create a self-signed epoch for exactly the current audience", async () => {
-    const [owner, member] = await Promise.all([account("owner"), account("member")]);
-    const chatId = "custodial-keyless" as Id<"aisdk_chats">;
+describe("new chats", () => {
+  test("the first write replaces the unbound creation epoch with a bound one that cannot be redirected", async () => {
+    const [bob, attacker] = await Promise.all([account("bob"), account("attacker")]);
+    const chats = new Map<string, Record<string, unknown>>();
     const mutations = backend({
-      reader: member,
-      roster: [owner],
-      workspaceUsers: [
-        { userId: "owner", keyId: owner.public.keyId },
-        { userId: "member", keyId: member.public.keyId },
-        { userId: "outsider", keyId: "outsider-key" },
-      ],
-      chat: keylessChat(chatId, {}),
+      reader: bob,
+      roster: [],
+      identities: [bob],
+      workspaceUsers: [{ userId: "bob", keyId: bob.public.keyId }],
+      chats,
+      onMutation: (name, args) => applyKeyChanges(chats.get("fresh")!, "bob")(name, args),
     });
+    const { created, chat } = await createdChat("fresh", "bob", "personal", []);
+    chats.set("fresh", chat);
+    rememberChatSeed("fresh", created.e2eeId, 1, created.seed);
+    await expectSignedBy(bob, created.e2eeId, created.keys.epoch);
+    expect(created.keys.epoch.bindingSignature).toBeUndefined();
 
-    await expect(
-      openHistoricalChat({ chatId, workspaceId, legacyContent: custody, wants: { title: true, queue: false } }, []),
-    ).rejects.toBeInstanceOf(CustodialContentError);
+    const key = await writableChatKey("fresh");
+    expect(key.epoch).toBe(2);
+    expect(mutations.map((call) => call.name)).toEqual(["e2ee.rotateChatKey"]);
+    const epoch = mutations[0]!.args.epoch as EpochWire;
+    await expectBound(bob, "fresh", created.e2eeId, epoch, {
+      scope: "personal",
+      creatorId: "bob",
+      members: [],
+    });
+    await expectWrapsOpen(created.e2eeId, epoch, mutations[0]!.args.wraps as WrapWire[], [bob]);
+    expect((await writableChatKey("fresh")).epoch).toBe(2);
 
-    expect(mutations.map((call) => call.name)).toEqual(["e2ee:setupChatKeys"]);
-    const keys = mutations[0]!.args.keys as ChatKeysSetupWire;
-    expect(keys.epoch.epoch).toBe(1);
-    await expectSignedBy(member, keys.e2eeId, keys.epoch);
-    await expectBound(member, "custodial-keyless", keys.e2eeId, keys.epoch, { scope: "shared", creatorId: "owner", members: ["member"] });
-    await expectWrapsOpen(keys.e2eeId, keys.epoch, keys.wraps, [owner, member]);
+    // The verified binding no longer covers a substituted row, which is never written to.
+    const epochs = chat.epochs as Array<Record<string, unknown>>;
+    epochs[1]!.publicKey = toBase64Url(attacker.public.encryptionPublicKey);
+    await expect(writableChatKey("fresh")).rejects.toThrow("Chat key signature failed");
+    expect(mutations).toHaveLength(1);
   });
 
-  test("a creator or picked member who left gets no wrap, and a recipient without keys blocks setup without writing", async () => {
-    const [member, other] = await Promise.all([account("member"), account("other")]);
-    const chatId = "removed-creator" as Id<"aisdk_chats">;
-    const users = [
-      { userId: "owner", keyId: "owner-key" },
-      { userId: "member", keyId: member.public.keyId },
-      { userId: "other", keyId: other.public.keyId },
-    ];
-    // "charlie" left the workspace, but an unfinished removal batch still lists them as a member.
-    const chat = keylessChat(chatId, { creatorId: "gone", members: ["charlie", "member", "other"] });
-    const mutations = backend({ reader: member, roster: [other], workspaceUsers: users, chat });
-
-    expect(await ensureChatKeys(chatId)).toBe(true);
-    const keys = mutations[0]!.args.keys as ChatKeysSetupWire;
-    await expectWrapsOpen(keys.e2eeId, keys.epoch, keys.wraps, [member, other]);
-
-    mock.restore();
-    const blocked = backend({
-      reader: member,
-      roster: [other],
-      workspaceUsers: users.map((user) => (user.userId === "other" ? { ...user, keyId: null } : user)),
-      chat: keylessChat("missing-recipient-key", { members: ["member", "other"] }),
-    });
-    expect(await ensureChatKeys("missing-recipient-key" as Id<"aisdk_chats">)).toBe(false);
-    expect(blocked).toEqual([]);
-  });
-
-  test("losing a concurrent setup converges on the winner, and other failures still surface", async () => {
-    const [owner, member] = await Promise.all([account("owner"), account("member")]);
+  test("another reader opens a peer-signed epoch only while its signer is roster-endorsed", async () => {
+    const [owner, member, other] = await Promise.all([
+      account("owner"),
+      account("member"),
+      account("other"),
+    ]);
     const users = [
       { userId: "owner", keyId: owner.public.keyId },
       { userId: "member", keyId: member.public.keyId },
+      { userId: "other", keyId: other.public.keyId },
     ];
-    const chat: Record<string, unknown> = keylessChat("raced", {});
-    const mutations = backend({
-      reader: member,
-      roster: [owner],
+    backend({ reader: member, roster: [owner, other], workspaceUsers: users, chats: new Map() });
+    const created = await createChatKeys({ workspaceId, scope: "shared", members: ["other"] });
+
+    // What `chatKeys` returns to `other`: the member-signed epoch and only other's own wrap. The
+    // signer is a picked member, not the creator, so only the roster can endorse them.
+    const keyed = (chatId: string) =>
+      chatState(chatId, {
+        creatorId: "owner",
+        members: ["member", "other"],
+        e2eeId: created.e2eeId,
+        epochs: [storedEpoch(created.keys.epoch, "member")],
+        wraps: storedWraps(created.keys.wraps, "other"),
+      });
+    mock.restore();
+    backend({
+      reader: other,
+      roster: [owner, member],
       workspaceUsers: users,
-      chat,
-      onMutation: () => {
-        chat.e2eeId = "winner";
-        chat.keyEpoch = 1;
-        throw new Error("E2EE_KEYS_INVALID");
-      },
+      chats: new Map([["peer-read", keyed("peer-read")]]),
+      identities: [member],
     });
-    expect(await ensureChatKeys("raced" as Id<"aisdk_chats">)).toBe(true);
-    expect(mutations).toHaveLength(1);
+    const seed = await openChatSeed("peer-read", 1);
+    expect(equalBytes(await encryptionPublicKeyFromSeed(seed), created.publicKey)).toBe(true);
 
     mock.restore();
     backend({
-      reader: member,
+      reader: other,
       roster: [owner],
       workspaceUsers: users,
-      chat: keylessChat("rejected", {}),
-      onMutation: () => {
-        throw new Error("E2EE_KEYS_INVALID");
-      },
+      chats: new Map([["unendorsed", keyed("unendorsed")]]),
+      identities: [member],
     });
-    await expect(ensureChatKeys("rejected" as Id<"aisdk_chats">)).rejects.toThrow("E2EE_KEYS_INVALID");
+    await expect(openChatSeed("unendorsed", 1)).rejects.toThrow();
   });
+});
 
-  test("another reader opens a peer-signed initial epoch only while its signer is roster-endorsed", async () => {
-    const [owner, member, other] = await Promise.all([account("owner"), account("member"), account("other")]);
-    const users = [
+test("a chat flagged for rekey starts a fresh bound epoch for the current audience", async () => {
+  const [owner, member] = await Promise.all([account("owner"), account("member")]);
+  const root = await epochRow({ e2eeId: "stale-e2ee", epoch: 1, signer: owner });
+  const mutations = backend({
+    reader: member,
+    roster: [owner],
+    identities: [owner],
+    workspaceUsers: [
       { userId: "owner", keyId: owner.public.keyId },
       { userId: "member", keyId: member.public.keyId },
-      { userId: "other", keyId: other.public.keyId },
-    ];
-    const setupChat = keylessChat("peer-signed", { members: ["member", "other"] });
-    const mutations = backend({ reader: member, roster: [owner, other], workspaceUsers: users, chat: setupChat });
-    expect(await ensureChatKeys("peer-signed" as Id<"aisdk_chats">)).toBe(true);
-    const keys = mutations[0]!.args.keys as ChatKeysSetupWire;
-
-    // What `chatKeys` returns to `other`: the member-signed epoch and only other's own wrap.
-    const keyed = (chatId: string) => ({
-      ...setupChat,
-      chat: chatId,
-      e2eeId: keys.e2eeId,
-      keyEpoch: 1,
-      epochs: [{ ...keys.epoch, signerUserId: "member", chat: chatId, workspace: workspaceId, createdAt: 1 }],
-      wraps: keys.wraps.filter((wrap) => wrap.recipient === "identity" && wrap.userId === "other"),
-    });
-    mock.restore();
-    backend({ reader: other, roster: [owner, member], workspaceUsers: users, chat: keyed("peer-read"), identities: [member] });
-    const seed = await openChatSeed("peer-read" as Id<"aisdk_chats">, 1);
-    expect(equalBytes(await encryptionPublicKeyFromSeed(seed), new Uint8Array(keys.epoch.publicKey))).toBe(true);
-
-    mock.restore();
-    backend({ reader: other, roster: [owner], workspaceUsers: users, chat: keyed("unendorsed"), identities: [member] });
-    await expect(openChatSeed("unendorsed" as Id<"aisdk_chats">, 1)).rejects.toThrow();
-  });
-});
-
-describe("stale chat keys", () => {
-  test("reading custodial history of a revoked chat starts a fresh epoch without a message", async () => {
-    const [owner, member] = await Promise.all([account("owner"), account("member")]);
-    const chatId = "stale" as Id<"aisdk_chats">;
-    const mutations = backend({
-      reader: member,
-      roster: [owner],
-      workspaceUsers: [
-        { userId: "owner", keyId: owner.public.keyId },
-        { userId: "member", keyId: member.public.keyId },
+    ],
+    chats: new Map([
+      [
+        "stale",
+        chatState("stale", {
+          e2eeId: "stale-e2ee",
+          rekey: true,
+          epochs: [root.row],
+          wraps: [await identityWrap(member, "stale-e2ee", 1, root.seed)],
+        }),
       ],
-      // The revoked chat's current epoch predates bindings (unsigned here); it is never reused.
-      chat: keylessChat(chatId, {
-        e2eeId: "stale-e2ee",
-        keyEpoch: 1,
-        rekey: true,
-        epochs: [(await epochRow({ chatId, e2eeId: "stale-e2ee", epoch: 1 })).row],
-      }),
-    });
-
-    await expect(
-      openHistoricalChat({ chatId, workspaceId, legacyContent: custody, wants: { title: true, queue: false } }, []),
-    ).rejects.toBeInstanceOf(CustodialContentError);
-
-    expect(mutations.map((call) => call.name)).toEqual(["e2ee:rotateChatKey"]);
-    const epoch = mutations[0]!.args.epoch as ChatKeysSetupWire["epoch"];
-    expect(epoch.epoch).toBe(2);
-    await expectSignedBy(member, "stale-e2ee", epoch);
-    await expectBound(member, chatId, "stale-e2ee", epoch, { scope: "shared", creatorId: "owner", members: ["member"] });
-    await expectWrapsOpen("stale-e2ee", epoch, mutations[0]!.args.wraps as WrapWire[], [owner, member]);
+    ]),
   });
-});
 
-test("a locally created bound epoch cannot be redirected to a substituted server public key", async () => {
-  const [reader, attacker] = await Promise.all([account("local-reader"), account("attacker")]);
-  const chatId = "substituted-local-epoch" as Id<"aisdk_chats">;
-  const chat = keylessChat(chatId, { scope: "personal", creatorId: reader.public.userId, members: [] });
-  const mutations = backend({
-    reader,
-    roster: [],
-    identities: [reader],
-    workspaceUsers: [{ userId: reader.public.userId, keyId: reader.public.keyId }],
-    chat,
-    onMutation(name, args) {
-      if (name !== "e2ee:setupChatKeys") return;
-      const keys = args.keys as ChatKeysSetupWire;
-      Object.assign(chat, { e2eeId: keys.e2eeId, keyEpoch: 1, epochs: [keys.epoch], wraps: keys.wraps });
-    },
+  expect((await writableChatKey("stale")).epoch).toBe(2);
+  expect(mutations.map((call) => call.name)).toEqual(["e2ee.rotateChatKey"]);
+  const epoch = mutations[0]!.args.epoch as EpochWire;
+  await expectSignedBy(member, "stale-e2ee", epoch);
+  await expectBound(member, "stale", "stale-e2ee", epoch, {
+    scope: "shared",
+    creatorId: "owner",
+    members: ["member"],
   });
-  expect(await ensureChatKeys(chatId)).toBe(true);
-  const epochs = chat.epochs as ChatKeysSetupWire["epoch"][];
-  epochs[0]!.publicKey = attacker.public.encryptionPublicKey.slice().buffer;
-  // The verified binding no longer covers the row, and the substituted key is never rotated away
-  // from or written to.
-  await expect(writableChatKey(chatId)).rejects.toThrow("Chat key signature failed");
-  expect(mutations.map((call) => call.name)).toEqual(["e2ee:setupChatKeys"]);
+  await expectWrapsOpen("stale-e2ee", epoch, mutations[0]!.args.wraps as WrapWire[], [
+    owner,
+    member,
+  ]);
 });
 
 describe("recipient binding", () => {
@@ -477,55 +508,71 @@ describe("recipient binding", () => {
     const e2eeId = "replayed-workspace-e2ee";
     // A valid root of Bob's workspace chat; anyone holding its seed (the owner) forges a wrap to Bob.
     const root = await epochRow({
-      chatId: "workspace-chat",
       e2eeId,
       epoch: 1,
       signer: bob,
       bound: { chatId: "workspace-chat", scope: "workspace", creatorId: "bob", members: [] },
     });
-    const chatId = "personal-chat" as Id<"aisdk_chats">;
     const mutations = backend({
       reader: bob,
       roster: [],
       identities: [bob],
       workspaceUsers: [{ userId: "bob", keyId: bob.public.keyId }],
-      chat: keylessChat(chatId, {
-        scope: "personal",
-        creatorId: "bob",
-        members: [],
-        e2eeId,
-        keyEpoch: 1,
-        epochs: [root.row],
-        wraps: [await identityWrap(bob, e2eeId, 1, root.seed)],
-      }),
+      chats: new Map([
+        [
+          "personal-chat",
+          chatState("personal-chat", {
+            scope: "personal",
+            creatorId: "bob",
+            members: [],
+            e2eeId,
+            epochs: [root.row],
+            wraps: [await identityWrap(bob, e2eeId, 1, root.seed)],
+          }),
+        ],
+      ]),
     });
-    await expect(writableChatKey(chatId)).rejects.toThrow("Chat key binding failed");
-    await expect(prepareCustodyRelease(chatId)).rejects.toThrow("Chat key binding failed");
+    await expect(writableChatKey("personal-chat")).rejects.toThrow("Chat key binding failed");
     expect(mutations).toEqual([]);
   });
 
   test("a workspace wrap is never opened for a chat outside workspace scope", async () => {
     const bob = await account("bob");
-    const chatId = "personal-workspace-wrap" as Id<"aisdk_chats">;
     const e2eeId = "personal-workspace-wrap-e2ee";
-    const root = await epochRow({ chatId, e2eeId, epoch: 1, signer: bob });
+    const root = await epochRow({ e2eeId, epoch: 1, signer: bob });
     backend({
       reader: bob,
       roster: [],
       identities: [bob],
       workspaceUsers: [],
-      chat: keylessChat(chatId, {
-        scope: "personal",
-        creatorId: "bob",
-        members: [],
-        e2eeId,
-        keyEpoch: 1,
-        epochs: [root.row],
-        wraps: [{ chatEpoch: 1, recipient: "workspace", workspaceEpoch: 1, recipientKeyId: "workspace-key", sealed: new ArrayBuffer(8) }],
-      }),
+      chats: new Map([
+        [
+          "personal-workspace-wrap",
+          chatState("personal-workspace-wrap", {
+            scope: "personal",
+            creatorId: "bob",
+            members: [],
+            e2eeId,
+            epochs: [root.row],
+            wraps: [
+              {
+                id: "wrap",
+                chatEpoch: 1,
+                recipient: "workspace",
+                userId: null,
+                workspaceEpoch: 1,
+                recipientKeyId: "workspace-key",
+                sealed: toBase64Url(new Uint8Array(8)),
+              },
+            ],
+          }),
+        ],
+      ]),
     });
     const memberKey = spyOn(workspaceKeys, "getMemberKey");
-    await expect(openChatSeed(chatId, 1)).rejects.toThrow("Missing chat key wrap");
+    await expect(openChatSeed("personal-workspace-wrap", 1)).rejects.toThrow(
+      "Missing chat key wrap",
+    );
     expect(memberKey).not.toHaveBeenCalled();
   });
 
@@ -543,28 +590,31 @@ describe("recipient binding", () => {
     for (const original of originals) {
       const e2eeId = `replayed-${original.scope}`;
       const root = await epochRow({
-        chatId: "chat-a",
         e2eeId,
         epoch: 1,
         signer: bob,
         bound: { chatId: "chat-a", creatorId: "bob", ...original },
       });
-      const chatId = `chat-b-${original.scope}` as Id<"aisdk_chats">;
+      const chatId = `chat-b-${original.scope}`;
       mock.restore();
       const mutations = backend({
         reader: bob,
         roster: [alice],
         identities: [bob],
         workspaceUsers: users,
-        chat: keylessChat(chatId, {
-          scope: "shared",
-          creatorId: "bob",
-          members: ["alice"],
-          e2eeId,
-          keyEpoch: 1,
-          epochs: [root.row],
-          wraps: [await identityWrap(bob, e2eeId, 1, root.seed)],
-        }),
+        chats: new Map([
+          [
+            chatId,
+            chatState(chatId, {
+              scope: "shared",
+              creatorId: "bob",
+              members: ["alice"],
+              e2eeId,
+              epochs: [root.row],
+              wraps: [await identityWrap(bob, e2eeId, 1, root.seed)],
+            }),
+          ],
+        ]),
       });
       await expect(writableChatKey(chatId)).rejects.toThrow("Chat key binding failed");
       expect(mutations).toEqual([]);
@@ -572,11 +622,14 @@ describe("recipient binding", () => {
   });
 
   test("a shared binding fails closed on altered members; only a proven departure starts a fresh epoch", async () => {
-    const [bob, alice, mallory] = await Promise.all([account("bob"), account("alice"), account("mallory")]);
-    const chatId = "members-chat" as Id<"aisdk_chats">;
+    const [bob, alice, mallory] = await Promise.all([
+      account("bob"),
+      account("alice"),
+      account("mallory"),
+    ]);
+    const chatId = "members-chat";
     const e2eeId = "members-e2ee";
     const root = await epochRow({
-      chatId,
       e2eeId,
       epoch: 1,
       signer: bob,
@@ -594,16 +647,20 @@ describe("recipient binding", () => {
           { userId: "alice", keyId: alice.public.keyId },
           { userId: "mallory", keyId: mallory.public.keyId },
         ],
-        chat: keylessChat(chatId, {
-          scope: "shared",
-          creatorId: "bob",
-          members,
-          rekey,
-          e2eeId,
-          keyEpoch: 1,
-          epochs: [root.row],
-          wraps,
-        }),
+        chats: new Map([
+          [
+            chatId,
+            chatState(chatId, {
+              scope: "shared",
+              creatorId: "bob",
+              members,
+              rekey,
+              e2eeId,
+              epochs: [root.row],
+              wraps,
+            }),
+          ],
+        ]),
       });
       verifiedRoster("owner", roster);
       return mutations;
@@ -618,19 +675,22 @@ describe("recipient binding", () => {
     // A removed member still in the owner-signed roster is no proven departure.
     mutations = served([], ["bob", "alice", "mallory"], true);
     await expect(writableChatKey(chatId)).rejects.toThrow("Chat key binding failed");
-    await expect(prepareCustodyRelease(chatId)).rejects.toThrow("Chat key binding failed");
     expect(mutations).toEqual([]);
 
     // Alice left the workspace: the pruned list only narrows, so the old epoch is replaced.
     mutations = served([], ["bob", "mallory"], true);
     expect((await writableChatKey(chatId)).epoch).toBe(2);
-    expect(mutations.map((call) => call.name)).toEqual(["e2ee:rotateChatKey"]);
-    const epoch = mutations[0]!.args.epoch as ChatKeysSetupWire["epoch"];
-    await expectBound(bob, chatId, e2eeId, epoch, { scope: "shared", creatorId: "bob", members: [] });
+    expect(mutations.map((call) => call.name)).toEqual(["e2ee.rotateChatKey"]);
+    const epoch = mutations[0]!.args.epoch as EpochWire;
+    await expectBound(bob, chatId, e2eeId, epoch, {
+      scope: "shared",
+      creatorId: "bob",
+      members: [],
+    });
     await expectWrapsOpen(e2eeId, epoch, mutations[0]!.args.wraps as WrapWire[], [bob]);
   });
 
-  test("custody preparation replaces unsigned, retired-signer and unbound epochs instead of certifying them", async () => {
+  test("writing replaces unsigned, retired-signer and unbound epochs instead of certifying them", async () => {
     const [owner, member] = await Promise.all([account("owner"), account("member")]);
     const users = [
       { userId: "owner", keyId: owner.public.keyId },
@@ -643,10 +703,9 @@ describe("recipient binding", () => {
       { name: "unbound", signer: owner, bound: false, retired: [] },
     ];
     for (const current of cases) {
-      const chatId = `prep-${current.name}` as Id<"aisdk_chats">;
+      const chatId = `prep-${current.name}`;
       const e2eeId = `prep-${current.name}-e2ee`;
       const { row } = await epochRow({
-        chatId,
         e2eeId,
         epoch: 1,
         signer: current.signer,
@@ -659,24 +718,30 @@ describe("recipient binding", () => {
         identities: [owner, member],
         retired: current.retired,
         workspaceUsers: users,
-        chat: keylessChat(chatId, { e2eeId, keyEpoch: 1, epochs: [row] }),
+        chats: new Map([[chatId, chatState(chatId, { e2eeId, epochs: [row] })]]),
       });
-      expect(await prepareCustodyRelease(chatId)).toBe(true);
-      expect(mutations.map((call) => call.name)).toEqual(["e2ee:rotateChatKey"]);
-      const epoch = mutations[0]!.args.epoch as ChatKeysSetupWire["epoch"];
-      expect(epoch.epoch).toBe(2);
+      expect((await writableChatKey(chatId)).epoch).toBe(2);
+      expect(mutations.map((call) => call.name)).toEqual(["e2ee.rotateChatKey"]);
+      const epoch = mutations[0]!.args.epoch as EpochWire;
       await expectBound(member, chatId, e2eeId, epoch, policy);
       await expectWrapsOpen(e2eeId, epoch, mutations[0]!.args.wraps as WrapWire[], [owner, member]);
     }
   });
 
   test("a chat created while locked continues under its remembered policy and is bound only to that policy", async () => {
-    const [bob, alice, mallory] = await Promise.all([account("bob"), account("alice"), account("mallory")]);
+    const [bob, alice, mallory] = await Promise.all([
+      account("bob"),
+      account("alice"),
+      account("mallory"),
+    ]);
     const values = new Map<string, string>([
       [
         "radium.e2ee.pub.v1:bob",
         JSON.stringify({
-          identity: { keyId: bob.public.keyId, encryptionPublicKey: toBase64Url(bob.public.encryptionPublicKey) },
+          identity: {
+            keyId: bob.public.keyId,
+            encryptionPublicKey: toBase64Url(bob.public.encryptionPublicKey),
+          },
           workspaces: {},
         }),
       ],
@@ -696,49 +761,35 @@ describe("recipient binding", () => {
         roster: [alice, mallory],
         identities: [bob],
         workspaceUsers: [],
-        chat: {},
+        chats,
         lock,
       });
-      // One backend for several chats: `chatKeys` answers for the requested chat.
-      configureCryptoClient({
-        query: async (fn: FunctionReference<"query">, args: Record<string, unknown>) => {
-          const name = getFunctionName(fn);
-          if (name === "e2ee:chatKeys") return chats.get(args.chatId as string);
-          if (name === "e2ee:identityKeysByKeyId") return [];
-          throw new Error(`Unexpected query ${name}`);
-        },
-        mutation: async (fn: FunctionReference<"mutation">, args: Record<string, unknown>) => {
-          mutations.push({ name: getFunctionName(fn), args });
-          return null;
-        },
-      } as unknown as ConvexReactClient);
       /** Locked creation, then the server stores the unsigned epoch under the assigned chat ID. */
       const createLocked = async (chatId: string, scope: ChatScope, members: string[]) => {
         const created = await createChatKeys({ workspaceId, scope, members });
         expect(created.keys.epoch.signature).toBeUndefined();
         chats.set(
           chatId,
-          keylessChat(chatId, {
+          chatState(chatId, {
             scope,
             creatorId: "bob",
             members,
             e2eeId: created.e2eeId,
-            keyEpoch: 1,
-            epochs: [{ ...created.keys.epoch, chat: chatId, workspace: workspaceId, createdAt: 1 }],
-            wraps: created.keys.wraps.filter((wrap) => wrap.recipient === "identity" && wrap.userId === "bob"),
+            epochs: [storedEpoch(created.keys.epoch, "bob")],
+            wraps: storedWraps(created.keys.wraps, "bob"),
           }),
         );
-        rememberChatSeed(chatId as Id<"aisdk_chats">, created.e2eeId, 1, created.seed);
+        rememberChatSeed(chatId, created.e2eeId, 1, created.seed);
         return created;
       };
 
       const own = await createLocked("locked-own", "personal", []);
-      const local = await writableChatKey("locked-own" as Id<"aisdk_chats">);
+      const local = await writableChatKey("locked-own");
       expect(local.epoch).toBe(1);
       expect(equalBytes(local.publicKey, own.publicKey)).toBe(true);
       // A served policy other than the remembered one is never continued; rotating needs unlock.
       chats.get("locked-own")!.scope = "workspace";
-      await expect(writableChatKey("locked-own" as Id<"aisdk_chats">)).rejects.toBeInstanceOf(KeysLockedError);
+      await expect(writableChatKey("locked-own")).rejects.toBeInstanceOf(KeysLockedError);
       chats.get("locked-own")!.scope = "personal";
 
       const changed = await createLocked("locked-changed", "shared", ["alice"]);
@@ -748,29 +799,40 @@ describe("recipient binding", () => {
 
       // Unlocked: writing to the pending chat binds the cached original policy, then uses it.
       lock.locked = false;
-      expect((await writableChatKey("locked-pending" as Id<"aisdk_chats">)).epoch).toBe(1);
-      expect(mutations.map((call) => call.name)).toEqual(["e2ee:signChatKey"]);
-      const bound = mutations[0]!.args as ChatKeysSetupWire["epoch"] & { chatId: string };
-      await expectSignedBy(bob, pending.e2eeId, { ...pending.keys.epoch, ...bound, epoch: 1 });
-      await expectBound(bob, "locked-pending", pending.e2eeId, { ...pending.keys.epoch, ...bound, epoch: 1 }, {
+      expect((await writableChatKey("locked-pending")).epoch).toBe(1);
+      expect(mutations.map((call) => call.name)).toEqual(["e2ee.signChatKey"]);
+      const bound = mutations[0]!.args as EpochWire & { chatId: string };
+      const pendingSigned = { ...pending.keys.epoch, ...bound, epoch: 1 };
+      await expectSignedBy(bob, pending.e2eeId, pendingSigned);
+      await expectBound(bob, "locked-pending", pending.e2eeId, pendingSigned, {
         scope: "personal",
         creatorId: "bob",
         members: [],
       });
-      chats.get("locked-pending")!.epochs = [{ ...pending.keys.epoch, ...bound, epoch: 1 }];
+      chats.get("locked-pending")!.epochs = [storedEpoch(pendingSigned, "bob")];
 
       // Signing after unlock: the unchanged policy is bound; a server-changed one gets v1 only.
       await signUnsignedChatKeys();
-      const signed = mutations.slice(1).map((call) => call.args as ChatKeysSetupWire["epoch"] & { chatId: string });
+      const signed = mutations.slice(1).map((call) => call.args as EpochWire & { chatId: string });
       expect(signed.map((args) => args.chatId).sort()).toEqual(["locked-changed", "locked-own"]);
       const ownArgs = signed.find((args) => args.chatId === "locked-own")!;
       const changedArgs = signed.find((args) => args.chatId === "locked-changed")!;
-      await expectBound(bob, "locked-own", own.e2eeId, { ...own.keys.epoch, ...ownArgs, epoch: 1 }, {
-        scope: "personal",
-        creatorId: "bob",
-        members: [],
+      await expectBound(
+        bob,
+        "locked-own",
+        own.e2eeId,
+        { ...own.keys.epoch, ...ownArgs, epoch: 1 },
+        {
+          scope: "personal",
+          creatorId: "bob",
+          members: [],
+        },
+      );
+      await expectSignedBy(bob, changed.e2eeId, {
+        ...changed.keys.epoch,
+        ...changedArgs,
+        epoch: 1,
       });
-      await expectSignedBy(bob, changed.e2eeId, { ...changed.keys.epoch, ...changedArgs, epoch: 1 });
       expect(changedArgs.bindingSignature).toBeUndefined();
       expect(changedArgs.bindingMembers).toBeUndefined();
       expect(JSON.parse(values.get("radium.e2ee.unsigned.v1:bob")!)).toEqual([]);
@@ -781,9 +843,8 @@ describe("recipient binding", () => {
 
   test("every honest scope change starts a fresh bound epoch and keeps history readable", async () => {
     const [bob, alice] = await Promise.all([account("bob"), account("alice")]);
-    const chatId = "scoped" as Id<"aisdk_chats">;
-    const chat: Record<string, unknown> = keylessChat(chatId, { scope: "personal", creatorId: "bob", members: [] });
-    type ScopeKeys = { rotate: ChatKeysSetupWire["epoch"]; wraps: WrapWire[] };
+    type ScopeKeys = { rotate: EpochWire; wraps: WrapWire[] };
+    const chats = new Map<string, Record<string, unknown>>();
     const mutations = backend({
       reader: bob,
       roster: [alice],
@@ -792,57 +853,76 @@ describe("recipient binding", () => {
         { userId: "bob", keyId: bob.public.keyId },
         { userId: "alice", keyId: alice.public.keyId },
       ],
-      chat,
-      onMutation(name, args) {
-        if (name === "e2ee:setupChatKeys") {
-          const keys = args.keys as ChatKeysSetupWire;
-          Object.assign(chat, { e2eeId: keys.e2eeId, keyEpoch: 1, epochs: [keys.epoch], wraps: keys.wraps });
-        }
-        if (name === "aisdk:SetChatScope" && args.keys) {
-          const keys = args.keys as ScopeKeys;
-          Object.assign(chat, {
-            scope: args.scope,
-            members: (args.members as string[] | undefined) ?? [],
-            keyEpoch: keys.rotate.epoch,
-            epochs: [...(chat.epochs as unknown[]), keys.rotate],
-            wraps: [
-              ...(chat.wraps as WrapWire[]),
-              ...keys.wraps.filter((wrap) => wrap.recipient === "identity" && wrap.userId === "bob"),
-            ],
-          });
-        }
-      },
+      chats,
+      onMutation: (name, args) => applyKeyChanges(chats.get("scoped")!, "bob")(name, args),
     });
-    expect(await ensureChatKeys(chatId)).toBe(true);
-    const e2eeId = chat.e2eeId as string;
-    const first = (chat.epochs as ChatKeysSetupWire["epoch"][])[0]!;
-    await expectBound(bob, chatId, e2eeId, first, { scope: "personal", creatorId: "bob", members: [] });
+    const { created, chat } = await createdChat("scoped", "bob", "personal", []);
+    chats.set("scoped", chat);
+    rememberChatSeed("scoped", created.e2eeId, 1, created.seed);
+    const e2eeId = created.e2eeId;
+    // The first write binds a fresh epoch 2 to the chat.
+    expect((await writableChatKey("scoped")).epoch).toBe(2);
+    const first = mutations[0]!.args.epoch as EpochWire;
+    await expectBound(bob, "scoped", e2eeId, first, {
+      scope: "personal",
+      creatorId: "bob",
+      members: [],
+    });
 
-    // Widening to Alice: a fresh epoch bound to the next policy; the old epoch is wrapped for her.
-    await changeChatScope({ chatId, scope: "shared", members: ["alice"] });
+    // Widening to Alice: a fresh epoch bound to the next policy; older epochs are wrapped for her.
+    await changeChatScope({ chatId: "scoped", scope: "shared", members: ["alice"] });
     const widen = mutations.at(-1)!.args.keys as ScopeKeys;
-    expect(widen.rotate.epoch).toBe(2);
-    await expectBound(bob, chatId, e2eeId, widen.rotate, { scope: "shared", creatorId: "bob", members: ["alice"] });
-    await expectWrapsOpen(e2eeId, widen.rotate, widen.wraps.filter((wrap) => wrap.chatEpoch === 2), [bob, alice]);
-    await expectWrapsOpen(e2eeId, first, widen.wraps.filter((wrap) => wrap.chatEpoch === 1), [bob, alice]);
-    expect((await writableChatKey(chatId)).epoch).toBe(2);
+    expect(widen.rotate.epoch).toBe(3);
+    await expectBound(bob, "scoped", e2eeId, widen.rotate, {
+      scope: "shared",
+      creatorId: "bob",
+      members: ["alice"],
+    });
+    await expectWrapsOpen(
+      e2eeId,
+      widen.rotate,
+      widen.wraps.filter((wrap) => wrap.chatEpoch === 3),
+      [bob, alice],
+    );
+    await expectWrapsOpen(
+      e2eeId,
+      first,
+      widen.wraps.filter((wrap) => wrap.chatEpoch === 2),
+      [bob, alice],
+    );
+    await expectWrapsOpen(
+      e2eeId,
+      created.keys.epoch,
+      widen.wraps.filter((wrap) => wrap.chatEpoch === 1),
+      [bob, alice],
+    );
+    expect((await writableChatKey("scoped")).epoch).toBe(3);
 
     // Narrowing back is another fresh bound epoch, for Bob alone.
-    await changeChatScope({ chatId, scope: "personal" });
+    await changeChatScope({ chatId: "scoped", scope: "personal" });
     const narrow = mutations.at(-1)!.args.keys as ScopeKeys;
-    expect(narrow.rotate.epoch).toBe(3);
-    await expectBound(bob, chatId, e2eeId, narrow.rotate, { scope: "personal", creatorId: "bob", members: [] });
-    await expectWrapsOpen(e2eeId, narrow.rotate, narrow.wraps.filter((wrap) => wrap.chatEpoch === 3), [bob]);
-    expect((await writableChatKey(chatId)).epoch).toBe(3);
+    expect(narrow.rotate.epoch).toBe(4);
+    await expectBound(bob, "scoped", e2eeId, narrow.rotate, {
+      scope: "personal",
+      creatorId: "bob",
+      members: [],
+    });
+    await expectWrapsOpen(
+      e2eeId,
+      narrow.rotate,
+      narrow.wraps.filter((wrap) => wrap.chatEpoch === 4),
+      [bob],
+    );
+    expect((await writableChatKey("scoped")).epoch).toBe(4);
 
     // An unchanged policy needs no key change.
-    await changeChatScope({ chatId, scope: "personal" });
+    await changeChatScope({ chatId: "scoped", scope: "personal" });
     expect(mutations.at(-1)!.args.keys).toBeUndefined();
     expect(mutations.map((call) => call.name)).toEqual([
-      "e2ee:setupChatKeys",
-      "aisdk:SetChatScope",
-      "aisdk:SetChatScope",
-      "aisdk:SetChatScope",
+      "e2ee.rotateChatKey",
+      "chats.setScope",
+      "chats.setScope",
+      "chats.setScope",
     ]);
   });
 });

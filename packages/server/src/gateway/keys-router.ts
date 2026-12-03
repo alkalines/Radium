@@ -104,7 +104,7 @@ export const keysRouter = router({
   /**
    * Revoke a key permanently; requests with it fail from the next call on. Idempotent. Owner only.
    * Revoking a Worker's key leaves that Worker without Gateway access until the owner issues a
-   * new one (T8.3 records that state on the Worker).
+   * new one (`workers.issueGatewayKey`).
    */
   revoke: ownedWorkspaceProcedure.input(keyIdInput).mutation(async ({ ctx, input }) => {
     await ctx.db

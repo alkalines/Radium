@@ -43,6 +43,15 @@ const envSchema = z
      */
     SECRET_STORE_KEYS: z.string().min(1),
 
+    /**
+     * Issuer of Worker access tokens (docs/Worker/Machine_Authentication.md): the private ES256
+     * JWK with `kid` that signs them, and the public JWKS (`{ keys: [...] }`, at most 5) that
+     * verifies them, which may keep a retired key during rotation. Both or neither; without them
+     * Workers cannot enroll or connect. `bun run worker:issuer` prints a fresh pair.
+     */
+    WORKER_AUTH_PRIVATE_JWK: optionalText,
+    WORKER_AUTH_JWKS: optionalText,
+
     /** Blob storage driver: a local directory (`fs`) or an S3-compatible bucket (`s3`). */
     BLOBS_DRIVER: z.enum(["fs", "s3"]).default("fs"),
     /** `fs` driver: directory holding blobs (a compose volume in production). */
@@ -55,6 +64,14 @@ const envSchema = z
     S3_SECRET_ACCESS_KEY: optionalText,
   })
   .superRefine((env, issues) => {
+    if ((env.WORKER_AUTH_PRIVATE_JWK === undefined) !== (env.WORKER_AUTH_JWKS === undefined)) {
+      issues.addIssue({
+        code: "custom",
+        path: ["WORKER_AUTH_JWKS"],
+        message: "WORKER_AUTH_PRIVATE_JWK and WORKER_AUTH_JWKS are set together",
+      });
+    }
+
     if (env.BLOBS_DRIVER !== "s3") return;
 
     const required = ["S3_ENDPOINT", "S3_BUCKET", "S3_ACCESS_KEY_ID", "S3_SECRET_ACCESS_KEY"];

@@ -7,11 +7,13 @@ import { toast } from "sonner";
 
 import { api } from "backend/convex/_generated/api";
 import type { Id } from "backend/convex/_generated/dataModel";
-import { isWorkerOnline } from "backend/src/worker/presence";
+import { isWorkerOnline } from "contracts/worker/presence";
 import { ProjectGlyph, type ProjectSummary } from "@/components/projects/project-glyph";
 import { AcpAgentIcon } from "@/components/session/acp/agent-icon";
 import { acpActionError } from "@/components/session/acp/use-acp-session";
 import {
+  convexBox,
+  convexChatKeys,
   isKeyedWorkspace,
   openAgentIndexTitle,
   publishAcpBinding,
@@ -36,7 +38,7 @@ import { Spinner } from "@/components/ui/spinner";
 import { sealTitle } from "@/lib/crypto/chat-content";
 import { createChatKeys, rememberChatSeed } from "@/lib/crypto/chat-keys";
 import { KeysLockedError } from "@/lib/crypto/key-manager";
-import { cryptoClient } from "@/lib/crypto/runtime";
+import { convexCryptoClient } from "@/lib/crypto/runtime";
 import { openHistoricalAgentTitle } from "@/lib/crypto/legacy-relay";
 import { useKeyStatus } from "@/lib/crypto/use-key-status";
 import { formatRelativeTime, groupByRecency } from "./recency";
@@ -185,11 +187,14 @@ export function useOpenAgentSession() {
       worker: row.worker,
       agentId: row.agentId,
       sessionId: row.sessionId,
-      e2ee: { keys: keys.keys, ...(sealedTitle ? { sealedTitle } : {}) },
+      e2ee: {
+        keys: convexChatKeys(keys.keys),
+        ...(sealedTitle ? { sealedTitle: convexBox(sealedTitle) } : {}),
+      },
     });
     // Another client may have opened the session first; then the chat has its own keys and
     // binding, and ours are discarded.
-    const state = await cryptoClient().query(api.e2ee.chatKeys, { chatId });
+    const state = await convexCryptoClient().query(api.e2ee.chatKeys, { chatId });
     if (state.e2eeId !== keys.e2eeId) {
       keys.seed.fill(0);
       return chatId;

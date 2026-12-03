@@ -28,17 +28,17 @@ const definition: SessionAgentDefinition = {
 const now = 100_000;
 function worker(
   workerId: string,
-  lastSeenAt: number | undefined = now,
+  lastSeenAt: number | null = now,
   access: SessionWorker["gateway"]["access"] = "off",
 ): SessionWorker {
   return {
     workerId,
     name: workerId,
-    workspaceId: "workspace",
     status: "active",
-    capabilities: [],
-    identityEpoch: 0,
+    identityEpoch: 1,
+    createdAt: 0,
     lastSeenAt,
+    tempDirectory: null,
     gateway: { access, telemetry: "workspace" },
   };
 }
@@ -124,9 +124,7 @@ describe("workspace ACP agent selection", () => {
       const rows = [report("one", status)];
       expect(agentAvailability(agent, undefined, now, rows)).toBe("no_worker");
       expect(agentAvailability(agent, worker("one", now - 60_001), now, rows)).toBe("offline");
-      expect(agentAvailability(agent, { ...worker("one"), lastSeenAt: undefined }, now, rows)).toBe(
-        "offline",
-      );
+      expect(agentAvailability(agent, worker("one", null), now, rows)).toBe("offline");
       expect(agentAvailability(agent, worker("one"), now, rows)).toBe(
         status === "ready" ? "ready" : status === "needs_auth" ? "needs_auth" : "unavailable",
       );
@@ -245,7 +243,7 @@ describe("workspace ACP agent selection", () => {
     expect(agentListed(gateway, worker("one"), [worker("one")])).toBe(false);
     expect(agentListed(gateway, worker("one", now, "pending"), [])).toBe(true);
     expect(agentListed(gateway, undefined, [worker("one"), worker("two")])).toBe(false);
-    expect(agentListed(gateway, undefined, [worker("one"), worker("two", now, "missing")])).toBe(
+    expect(agentListed(gateway, undefined, [worker("one"), worker("two", now, "active")])).toBe(
       true,
     );
     expect(
@@ -264,9 +262,6 @@ describe("workspace ACP agent selection", () => {
     expect(agentAvailability(gateway, undefined, now, [])).toBe("no_worker");
     expect(agentAvailability(gateway, worker("one", now, "pending"), now, [report("one")])).toBe(
       "gateway_pending",
-    );
-    expect(agentAvailability(gateway, worker("one", now, "missing"), now, [report("one")])).toBe(
-      "gateway_missing",
     );
     for (const status of ["ready", "needs_auth", "unavailable", "failed"] as const) {
       expect(

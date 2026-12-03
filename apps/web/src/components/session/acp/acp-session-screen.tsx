@@ -46,11 +46,9 @@ import { AcpElicitationPrompt } from "./elicitation-prompt";
 import { AcpPermissionPrompt } from "./permission-prompt";
 import { useAcpSession } from "./use-acp-session";
 import { AcpSessionFolder } from "./session-folder";
-import { repairAcpBinding, signAcpBinding } from "./acp-crypto";
+import { repairAcpBinding, serverBox } from "./acp-crypto";
 import { openTitle } from "@/lib/crypto/chat-content";
 import { useDecryptedNames } from "@/lib/crypto/use-decrypted-names";
-import { openHistoricalChat } from "@/lib/crypto/legacy-chat";
-import { changeChatScope, ensureChatKeys } from "@/lib/crypto/chat-keys";
 import { useKeyStatus } from "@/lib/crypto/use-key-status";
 import { authClient } from "@/lib/auth-client";
 import { usePageVisible } from "@/lib/use-page-visible";
@@ -91,12 +89,6 @@ export const AcpSessionScreen = memo(function AcpSessionScreen({
   );
   const chat = typeof chatResult === "string" ? undefined : chatResult;
   const keyStatus = useKeyStatus();
-  useEffect(() => {
-    if (!isVisible || keyStatus.state !== "unlocked") return;
-    void ensureChatKeys(chatId).catch(() => {
-      toast.error("Could not verify this Session's encryption keys.");
-    });
-  }, [chatId, isVisible, keyStatus]);
   // A keyed chat without a binding (created before the workspace had keys) is bound by its creator
   // once it has chat keys; the Worker refuses to run it until then.
   const repairedBinding = useRef<string>(undefined);
@@ -173,7 +165,7 @@ export const AcpSessionScreen = memo(function AcpSessionScreen({
     const sealed = chat?.sealedTitle;
     if (!chat?.e2eeId || !sealed) return;
     let cancelled = false;
-    openTitle(sealed, { chatId, workspaceId: chat.workspace, e2eeId: chat.e2eeId }).then(
+    openTitle(serverBox(sealed), { chatId, workspaceId: chat.workspace, e2eeId: chat.e2eeId }).then(
       ({ title }) => {
         if (!cancelled) setOpenedTitle({ box: sealed.box, title });
       },
@@ -183,42 +175,11 @@ export const AcpSessionScreen = memo(function AcpSessionScreen({
       cancelled = true;
     };
   }, [chat?.e2eeId, chat?.sealedTitle, chat?.workspace, chatId, keyStatus]);
-  // A migrated Session's former plaintext title lives in the chat sidecar. It is read only while
-  // the chat has no sealed or plaintext title of its own, and never written back.
-  const [historicalTitle, setHistoricalTitle] = useState<string>();
-  const historicalSource =
-    chat && !chat.sealedTitle && !chat.title ? chat.legacyContent : undefined;
-  const historicalWorkspace = chat?.workspace;
-  useEffect(() => {
-    if (!historicalSource || !historicalWorkspace) {
-      setHistoricalTitle((current) => (current === undefined ? current : undefined));
-      return;
-    }
-    let cancelled = false;
-    openHistoricalChat(
-      {
-        chatId,
-        workspaceId: historicalWorkspace,
-        legacyContent: historicalSource,
-        wants: { title: true, queue: false },
-      },
-      [],
-    ).then(
-      (opened) => {
-        if (!cancelled) setHistoricalTitle(opened.title?.title);
-      },
-      // Locked keys and recovery custody leave the Session untitled.
-      () => {},
-    );
-    return () => {
-      cancelled = true;
-    };
-  }, [chatId, historicalSource, historicalWorkspace, keyStatus]);
   const tabTitle = chat?.sealedTitle
     ? openedTitle?.box === chat.sealedTitle.box
       ? openedTitle.title
       : undefined
-    : (chat?.title ?? historicalTitle);
+    : chat?.title;
   useEffect(() => {
     onTabHint(tabId, { title: tabTitle, runState, project: projectHint });
   }, [onTabHint, projectHint, runState, tabId, tabTitle]);
@@ -325,29 +286,9 @@ export const AcpSessionScreen = memo(function AcpSessionScreen({
     setScopeSaving(true);
     try {
       if (chat.e2eeId && session) {
-        const audience = scope === "shared" ? members : [];
-        // A keyed Session's binding names its audience, so every change re-signs it (version + 1)
-        // and travels with the key change in one mutation.
-        const acpBinding = acp.signed
-          ? await signAcpBinding({
-              workspaceId: chat.workspace,
-              chatId,
-              e2eeId: chat.e2eeId,
-              workerId: session.agent.worker,
-              agentId: session.agent.agentId,
-              profile: session.agent.profile,
-              cwd: session.agent.cwd,
-              scope,
-              members: audience,
-              version: (session.binding?.version ?? 0) + 1,
-            })
-          : undefined;
-        await changeChatScope({
-          chatId,
-          scope,
-          members: scope === "shared" ? audience : undefined,
-          acpBinding,
-        });
+        // Keyed Sessions re-sign their binding with every key change; chat keys now live on
+        // packages/server, so this returns with ACP there (T9).
+        throw new Error("Changing an agent Session's visibility is unavailable until ACP moves.");
       } else {
         await setChatScope({ chatId, scope });
       }
@@ -414,7 +355,6 @@ export const AcpSessionScreen = memo(function AcpSessionScreen({
             </div>
           ) : null}
           <SessionWorkerControl
-            isFixed
             workerName={workerName}
             agent={{
               protocol: "acp",

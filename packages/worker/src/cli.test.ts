@@ -25,7 +25,9 @@ vi.mock("./auth/token.js", () => ({
 }));
 vi.mock("./control.js", () => ({ connectWorkerControl: vi.fn() }));
 vi.mock("./tasks.js", () => ({
+  serverTaskTransport: vi.fn(),
   consumeEditTasks: vi.fn(() => ({
+    refresh: vi.fn(),
     setAvailable: vi.fn(),
     close: vi.fn().mockResolvedValue(undefined),
   })),
@@ -34,9 +36,9 @@ vi.mock("./presence.js", () => ({
   prepareTempDirectory: vi.fn().mockResolvedValue("/tmp/radium"),
   startPresenceReporter: vi.fn(() => ({ setAvailable: vi.fn(), close: vi.fn() })),
 }));
-vi.mock("./usage/local-usage.js", () => ({
-  convexLocalUsageTransport: vi.fn(),
-  startLocalUsageSync: vi.fn(() => ({ setAvailable: vi.fn(), close: vi.fn() })),
+vi.mock("./e2ee/trust.js", () => ({
+  serverTrustTransport: vi.fn(() => ({ refresh: vi.fn() })),
+  WorkerTrust: { open: vi.fn(async () => ({ roster: vi.fn().mockResolvedValue(undefined) })) },
 }));
 vi.mock("@clack/prompts", () => ({
   password: vi.fn(),
@@ -61,6 +63,24 @@ const diagnostics = () => ({
   tokenExchangePending: false,
   connectionRetries: 0,
 });
+
+/** A paired, enrolled Worker as `readWorkerState` returns it. */
+const paired = {
+  setup: { serverUrl: "https://radium.example" },
+  identity: { workerId: "worker-id" },
+  e2ee: { keyId: "e2ee-key" },
+};
+
+/** A control connection whose client records presence reports. */
+function controlConnection(overrides: Record<string, unknown> = {}) {
+  return {
+    client: { worker: { reportPresence: { mutate: vi.fn().mockResolvedValue(undefined) } } },
+    onNotice: vi.fn(),
+    close: vi.fn().mockResolvedValue(undefined),
+    diagnostics,
+    ...overrides,
+  } as never;
+}
 
 describe("Worker CLI credential lifecycle", () => {
   it("adds a setup code piped on stdin without logging it", async () => {
@@ -105,7 +125,7 @@ describe("Worker CLI credential lifecycle", () => {
 
   it("refreshes pending identity without printing the access token", async () => {
     const output = vi.spyOn(console, "info").mockImplementation(() => undefined);
-    const pending = { setup: { backendUrl: "https://backend.example" } };
+    const pending = { setup: { serverUrl: "https://radium.example" } };
     const completed = { ...pending, identity: { workerId: "worker-id" } };
     vi.mocked(readWorkerState).mockResolvedValue(pending as never);
     vi.mocked(recoverPendingIdentity).mockResolvedValue(completed as never);
@@ -133,18 +153,14 @@ describe("Worker CLI credential lifecycle", () => {
     const output = vi.spyOn(console, "info").mockImplementation(() => undefined);
     vi.mocked(readWorkerState).mockResolvedValue({
       credentialStoreMode: "file",
-      setup: {
-        backendUrl: "https://test-deployment.convex.site",
-        convexUrl: "https://test-deployment.convex.cloud",
-      },
+      setup: { serverUrl: "https://radium.example" },
       identity: { workerId: "worker-id", workspaceId: "workspace-id" },
       privateKey: { d: "private-secret" },
     } as never);
     await runCli(["status"]);
     const messages = output.mock.calls.flat().join(" ");
     expect(messages).toContain("protected file (not encrypted at rest)");
-    expect(output).toHaveBeenCalledWith("Backend: https://test-deployment.convex.site");
-    expect(output).toHaveBeenCalledWith("Convex client: https://test-deployment.convex.cloud");
+    expect(output).toHaveBeenCalledWith("Server: https://radium.example");
     expect(messages).not.toContain("private-secret");
   });
 
@@ -197,12 +213,8 @@ describe("Worker CLI credential lifecycle", () => {
     "runs outbound-only and closes control on shutdown (failure: %s)",
     async (fails) => {
       vi.spyOn(console, "info").mockImplementation(() => undefined);
-      const state = {
-        setup: { backendUrl: "https://backend.example" },
-        identity: { workerId: "worker-id" },
-      };
-      vi.mocked(readWorkerState).mockResolvedValue(state as never);
-      vi.mocked(recoverPendingIdentity).mockResolvedValue(state as never);
+      vi.mocked(readWorkerState).mockResolvedValue(paired as never);
+      vi.mocked(recoverPendingIdentity).mockResolvedValue(paired as never);
       const serve = vi.fn(() => {
         throw new Error("Worker must not start an HTTP server");
       });
@@ -211,16 +223,12 @@ describe("Worker CLI credential lifecycle", () => {
         ? vi.fn().mockRejectedValue(new Error("close failed"))
         : vi.fn().mockResolvedValue(undefined);
       vi.mocked(connectWorkerControl).mockClear();
-      vi.mocked(connectWorkerControl).mockReturnValue({
-        close,
-        client: {} as never,
-        diagnostics,
-      });
-      const running = runCli(["start", "--allow-plaintext"]);
+      vi.mocked(connectWorkerControl).mockReturnValue(controlConnection({ close }));
+      const running = runCli(["start"]);
       const completion = fails
         ? expect(running).rejects.toThrow("close failed")
         : expect(running).resolves.toBeUndefined();
-      await vi.waitFor(() => expect(connectWorkerControl).toHaveBeenCalled());
+      await vi.waitFor(() => expect(consumeEditTasks).toHaveBeenCalled());
       process.emit("SIGTERM");
       await completion;
       expect(close).toHaveBeenCalled();
@@ -228,71 +236,78 @@ describe("Worker CLI credential lifecycle", () => {
     },
   );
 
-  it("refuses to start an unpaired Worker without --allow-plaintext and points to pair", async () => {
+  it("refuses to start an unpaired Worker and points to pair", async () => {
     vi.spyOn(console, "info").mockImplementation(() => undefined);
-    const state = {
-      setup: { backendUrl: "https://backend.example" },
-      identity: { workerId: "worker-id" },
-    };
-    vi.mocked(readWorkerState).mockResolvedValue(state as never);
-    vi.mocked(recoverPendingIdentity).mockResolvedValue(state as never);
+    const unpaired = { ...paired, e2ee: undefined };
+    vi.mocked(readWorkerState).mockResolvedValue(unpaired as never);
+    vi.mocked(recoverPendingIdentity).mockResolvedValue(unpaired as never);
     vi.mocked(connectWorkerControl).mockClear();
     vi.mocked(consumeEditTasks).mockClear();
     await expect(runCli(["start"])).rejects.toThrow("radium-worker pair");
     expect(connectWorkerControl).not.toHaveBeenCalled();
     expect(consumeEditTasks).not.toHaveBeenCalled();
-    // The opt-in belongs to start only.
-    await expect(runCli(["status", "--allow-plaintext"])).rejects.toThrow("Unsupported");
+    // There is no plaintext mode to opt into.
+    await expect(runCli(["start", "--allow-plaintext"])).rejects.toThrow("Unsupported");
   });
 
-  it("consumes backend-directory tasks on start and drains tasks before closing control", async () => {
+  it("consumes sealed tasks on start, routes notices and drains tasks before closing control", async () => {
     vi.spyOn(console, "info").mockImplementation(() => undefined);
-    const state = {
-      setup: { backendUrl: "https://backend.example" },
-      identity: { workerId: "worker-id" },
+    vi.mocked(readWorkerState).mockResolvedValue(paired as never);
+    vi.mocked(recoverPendingIdentity).mockResolvedValue(paired as never);
+    const tasks = {
+      refresh: vi.fn(),
+      setAvailable: vi.fn(),
+      close: vi.fn().mockResolvedValue(undefined),
     };
-    vi.mocked(readWorkerState).mockResolvedValue(state as never);
-    vi.mocked(recoverPendingIdentity).mockResolvedValue(state as never);
-    const tasks = { setAvailable: vi.fn(), close: vi.fn().mockResolvedValue(undefined) };
     vi.mocked(consumeEditTasks).mockReturnValue(tasks);
     vi.mocked(consumeEditTasks).mockClear();
-    const close = vi.fn().mockResolvedValue(undefined);
+    const connection = controlConnection() as unknown as {
+      client: { worker: { reportPresence: { mutate: ReturnType<typeof vi.fn> } } };
+      onNotice: ReturnType<typeof vi.fn>;
+      close: ReturnType<typeof vi.fn>;
+    };
     vi.mocked(connectWorkerControl).mockImplementation((_state, onStatus) => {
       onStatus({ status: "connected", worker: {} as never });
-      return { client: {} as never, close, diagnostics };
+      return connection as never;
     });
-    const running = runCli(["start", "--allow-plaintext"]);
+    const running = runCli(["start"]);
     await vi.waitFor(() => expect(consumeEditTasks).toHaveBeenCalled());
     expect(vi.mocked(consumeEditTasks).mock.calls[0]?.[1]).toBeInstanceOf(WorkerDirectoryEdits);
-    expect(vi.mocked(consumeEditTasks).mock.calls[0]?.[3]).toBe("plaintext");
     expect(tasks.setAvailable).toHaveBeenLastCalledWith(true);
     const presence = vi.mocked(startPresenceReporter).mock.results.at(-1)!.value;
-    expect(vi.mocked(startPresenceReporter).mock.calls.at(-1)?.[1]).toBe("/tmp/radium");
     expect(presence.setAvailable).toHaveBeenLastCalledWith(true);
+    await vi.mocked(startPresenceReporter).mock.calls.at(-1)![0]();
+    expect(connection.client.worker.reportPresence.mutate).toHaveBeenCalledWith({
+      tempDirectory: "/tmp/radium",
+    });
+
+    const notify = connection.onNotice.mock.calls[0]![0] as (notice: string) => void;
+    notify("trust");
+    expect(tasks.refresh).not.toHaveBeenCalled();
+    notify("tasks");
+    notify("sync");
+    expect(tasks.refresh).toHaveBeenCalledTimes(2);
+
     process.emit("SIGTERM");
     await running;
     expect(tasks.close).toHaveBeenCalledTimes(1);
     expect(presence.close).toHaveBeenCalledTimes(1);
     expect(tasks.close.mock.invocationCallOrder[0]).toBeLessThan(
-      close.mock.invocationCallOrder[0]!,
+      connection.close.mock.invocationCallOrder[0]!,
     );
   });
 
   it("prints deduplicated, actionable disconnect reasons without exposing auth details", async () => {
     const output = vi.spyOn(console, "info").mockImplementation(() => undefined);
-    const state = {
-      setup: { backendUrl: "https://backend.example" },
-      identity: { workerId: "worker-id" },
-    };
-    vi.mocked(readWorkerState).mockResolvedValue(state as never);
-    vi.mocked(recoverPendingIdentity).mockResolvedValue(state as never);
+    vi.mocked(readWorkerState).mockResolvedValue(paired as never);
+    vi.mocked(recoverPendingIdentity).mockResolvedValue(paired as never);
     let reportStatus: ((status: WorkerControlStatus) => void) | undefined;
     vi.mocked(connectWorkerControl).mockImplementation((_state, onStatus) => {
       reportStatus = onStatus;
-      return { client: {} as never, close: vi.fn().mockResolvedValue(undefined), diagnostics };
+      return controlConnection();
     });
 
-    const running = runCli(["start", "--allow-plaintext"]);
+    const running = runCli(["start"]);
     await vi.waitFor(() => expect(consumeEditTasks).toHaveBeenCalled());
     reportStatus?.({ status: "disconnected", reason: "token_http_failed" });
     reportStatus?.({ status: "disconnected", reason: "token_http_failed" });
@@ -308,31 +323,23 @@ describe("Worker CLI credential lifecycle", () => {
       output.mock.calls.flat().filter((message) => String(message).includes("token_http_failed")),
     ).toHaveLength(1);
     expect(messages).toContain("run `refresh` to test token issuance");
-    expect(messages).toContain("backend issuer, Convex JWT verifier issuer/audience");
+    expect(messages).toContain("Worker issuer keys");
     expect(messages).toContain("Chatroom → Workers");
     expect(messages).toContain("network, proxy, or firewall");
-    expect(messages).not.toContain("access-token-value");
+    expect(messages).not.toContain("Convex");
   });
 
   it("reports stalled startup stages and stops diagnostics after shutdown", async () => {
     vi.useFakeTimers();
     const output = vi.spyOn(console, "info").mockImplementation(() => undefined);
-    const state = {
-      setup: { backendUrl: "https://backend.example" },
-      identity: { workerId: "worker-id" },
-    };
-    vi.mocked(readWorkerState).mockResolvedValue(state as never);
-    vi.mocked(recoverPendingIdentity).mockResolvedValue(state as never);
+    vi.mocked(readWorkerState).mockResolvedValue(paired as never);
+    vi.mocked(recoverPendingIdentity).mockResolvedValue(paired as never);
     const snapshot = vi.fn(diagnostics);
     vi.mocked(connectWorkerControl).mockImplementation((_state, report) => {
       report({ status: "disconnected", reason: "connecting" });
-      return {
-        client: {} as never,
-        diagnostics: snapshot,
-        close: vi.fn().mockResolvedValue(undefined),
-      };
+      return controlConnection({ diagnostics: snapshot });
     });
-    const running = runCli(["start", "--allow-plaintext"]);
+    const running = runCli(["start"]);
     await vi.waitFor(() => expect(output).toHaveBeenCalledWith("Worker control connecting."));
     await vi.advanceTimersByTimeAsync(15_000);
     expect(output.mock.calls.flat().join("\n")).toContain(

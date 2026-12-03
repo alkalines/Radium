@@ -253,7 +253,7 @@ describe("workspace keys", () => {
     });
     // No owner coverage of the owner key.
     await refuse({ ...input, grants: input.grants.filter((grant) => grant.purpose !== "owner") });
-    // A roster certifying Workers (Worker keys are not on this server yet).
+    // A roster listing a Worker that is not an active Worker with published keys.
     keys.rosterVersion = 0;
     await refuse({ ...input, roster: await keys.roster([member.identity], { workers: [{}] }) });
 

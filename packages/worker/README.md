@@ -1,12 +1,12 @@
 # Radium Worker
 
-The Worker package implements local machine identity setup, authenticated outbound Convex subscriptions, local file/Bash execution, and an ACP stdio agent host. It opens no inbound listener and never receives deployment/admin credentials.
+The Worker package implements local machine identity setup, one authenticated outbound connection to the Radium server (`packages/server`: tRPC over HTTP and the `/api/ws` WebSocket), and local file/Bash execution. An ACP stdio agent host and local CLI usage sync are kept in the package but not started until the server gains their APIs (T9). It opens no inbound listener and never receives deployment/admin credentials.
 
 ## Setup and run
 
-Obtain a setup code from **Chatroom → Workers** in the website: `radium-worker-v1.` for a
-workspace without encryption keys, `radium-worker-v2.` (which also pairs the Worker, below)
-for a keyed workspace.
+Obtain a setup code (`radium-worker-v3.`) from **Chatroom → Workers** in the website. Only
+workspaces with encryption keys can add Workers, so every setup code also pairs the Worker
+(below).
 The whole code is a one-time secret. Run setup in a terminal to paste it into a
 masked `@clack/prompts` input, or pipe it on stdin for automation. It is never
 accepted as a command-line value or read from the Worker's environment:
@@ -18,24 +18,23 @@ bun run --cwd packages/worker setup
 # Pipe the code from a protected source; it is not echoed or logged.
 printf '%s\n' "$SETUP_CODE" | bun run --cwd packages/worker setup
 
-# A v1-enrolled Worker pairs with a pairing code before it can start (Workers → `…` → Pair).
+# Pair again with a pairing code (Workers → `…` → Pair), e.g. after a failed pairing or a new owner key.
 bun run --cwd packages/worker pair
 
 bun run --cwd packages/worker start
 ```
 
-`start` refuses to run an unpaired Worker and tells you to run `pair`: unpaired, the backend
-authors every command, file edit, Bash call, ACP launch definition and prompt the Worker runs.
-Only for a workspace without encryption keys, opt in to that explicitly on each start with
-`bun run --cwd packages/worker start --allow-plaintext` (`radium-worker start --allow-plaintext`).
-The flag is not saved; a paired Worker ignores it and never takes the plaintext paths.
+`start` refuses to run an unpaired Worker and tells you to run `pair`: every command must carry
+the workspace owner's signature, which only a paired Worker can verify.
+
+Workers enrolled with the previous (Convex) backend must enroll again: `start` refuses their
+state file and says so. Run `radium-worker forget --yes`, then `setup` with a new setup code.
 
 For development, root `bun run dev` also starts the Worker using Bun's `--watch`
-mode in its own `worker-dev` pane, after `convex dev` finishes its first
-successful push. Imported file changes restart the process. Use
+mode in its own pane. Imported file changes restart the process. Use
 `bun run dev:worker` to run only this watcher after enrollment. Without local
-enrollment, or without pairing, the Worker reports a startup error; the root command's Vite,
-Convex, and component watchers continue.
+enrollment, or without pairing, the Worker reports a startup error; the root command's
+other processes continue.
 Restarts discard in-memory edit snapshots and previews, and claimed tasks with
 unknown outcomes are not automatically rerun.
 
@@ -48,10 +47,10 @@ Run `bun run --cwd packages/worker cli` for an interactive command menu, or
 | ------------------------- | --------------------------------------------------------------------------------------------------------------- |
 | `setup` / `add-token`     | Enroll with a one-time setup code; refuses to overwrite an identity.                                            |
 | `pair`                    | Pair an enrolled Worker with new end-to-end encryption keys from a pairing code (Workers → `…` → Pair).          |
-| `start`                   | Run authenticated Convex control, consume file/Bash tasks, and host configured ACP agents. Requires pairing, or `--allow-plaintext` for an unpaired Worker. |
+| `start`                   | Run the authenticated server connection and consume sealed file/Bash tasks. Requires pairing.                   |
 | `status`                  | Inspect local enrollment state and identifiers; no network access.                                              |
-| `refresh`                 | Recover pending identity if needed, then verify a fresh backend token exchange. Prints expiry, never the token. |
-| `forget` / `forget-token` | Remove local identity and credentials. Does not revoke the backend record.                                      |
+| `refresh`                 | Recover pending identity if needed, then verify a fresh access-token exchange. Prints expiry, never the token.  |
+| `forget` / `forget-token` | Remove local identity and credentials. Does not revoke the server record.                                       |
 
 Commands and aliases are available as package scripts, for example
 `bun run --cwd packages/worker add-token`, or through `cli add-token`.
@@ -59,9 +58,10 @@ Stop the Worker before forgetting its identity: a running process has an in-memo
 copy of its key. Revoke the remote Worker on the Workers page to remove its authority.
 Interactive removal asks for confirmation; automation requires `forget --yes`.
 
-The setup command validates the Convex origins (HTTPS, or loopback HTTP for local
-development), creates a P-256 key pair and stable request ID, and durably saves
-them before contacting the backend. State defaults to `~/.radium-worker`; pass
+The setup command validates the server origin (any HTTP(S) origin without credentials, path,
+query or fragment; plain HTTP to a non-loopback host prints a warning at setup and start, since
+credentials then cross the network unencrypted), creates a P-256 key pair and stable request ID,
+and durably saves them before contacting the server. State defaults to `~/.radium-worker`; pass
 `--state-dir PATH` to any command to select another location. The state
 directory is secured to mode `0700`, and its state file is created atomically with
 mode `0600`. Existing state is never replaced by a new key. The setup token is
@@ -77,77 +77,78 @@ committed identity, even if the setup token has since expired. If recovery says
 the enrollment was not completed, rerun `setup` with the still-valid original
 setup code to retry with the same saved key and request ID. A pending state does
 not contain the setup token, so it cannot start a new enrollment on its own.
-If the backend confirms enrollment was never completed and the original setup code
+If the server confirms enrollment was never completed and the original setup code
 has expired, forget the pending local state and generate a new code on the Workers
 page. Preserve pending state until recovery has been attempted: its key is what
 recovers a successful enrollment whose response was lost.
 
-**End-to-end encryption pairing.** In a workspace with encryption keys the backend dispatches work only to a **paired** Worker
-([Keys § Workers](../../docs/E2EE/Keys.md#workers)). A v2 setup code, or a
+**End-to-end encryption pairing.** The server dispatches work only to a **paired** Worker
+([Keys § Workers](../../docs/E2EE/Keys.md#workers)). A setup code, or a
 `radium-worker-pair-v1.` pairing code for an already enrolled Worker (`pair`, masked prompt or
 stdin), carries a 32-byte pairing secret and the owner's identity key. The Worker generates an
 encryption key and a signing key and publishes the public keys with its signature and a MAC
-under the pairing secret. Only after the backend accepts them does it save their seeds in the
-credential store next to the machine key (covered by `forget`) and pin the owner in
-`worker-state.json` (version 3), so a refused publish keeps the previous keys. The owner's
+under the pairing secret (`worker.publishKeys`). Only after the server accepts them does it save
+their seeds in the credential store next to the machine key (covered by `forget`) and pin the
+owner in `worker-state.json`, so a refused publish keeps the previous keys. The owner's
 browser checks the MAC while unlocked and certifies the Worker in the signed roster. Restart a
-running Worker after pairing to use the new keys (an unpaired one started with
-`--allow-plaintext` also restarts on its own when it notices the pairing). A pairing code for
-another Worker or workspace is refused.
+running Worker after pairing to use the new keys. A pairing code for another Worker or
+workspace is refused.
 
 A paired Worker verifies the roster against the pinned owner and records the highest roster
-version in `e2ee-marks.json`. If the owner's key changes, the backend serves an older roster,
+version in `e2ee-marks.json`. If the owner's key changes, the server serves an older roster,
 or the roster no longer lists the Worker (revoked or re-paired), it refuses all commands and
 logs a fixed reason; pair it again with a new code.
 
-`start` creates one `ConvexClient`, obtains short-lived machine JWTs through
-challenge/proof exchanges, and subscribes to the `workers:current` query. It
-reports `connected` only when Convex authentication succeeds, the WebSocket is
-connected, and `workers:current` returns active metadata matching the saved Worker
-identity. Disconnected status includes a fixed, sanitized reason code:
+`start` creates one tRPC client of the server. Access tokens (5 minutes) come from
+challenge/proof exchanges (`worker.auth.challenge` / `worker.auth.complete`) and are cached
+until 30 seconds before they expire. Queries and mutations go over batched HTTP with
+`Authorization: Bearer`; the `worker.downlink` subscription goes over the `/api/ws` socket,
+which sends the token as `connectionParams`. The server closes the socket with code 4401 when
+the token expires or the Worker is revoked; the client then reconnects with a fresh token and
+resumes the downlink. The Worker reports `connected` only when the socket is open and
+`worker.current` returns active metadata matching the saved identity, re-read on every downlink
+`sync` and `worker` notice. Disconnected status includes a fixed, sanitized reason code:
 
-| Reason                   | Meaning and next check                                                                                  |
-| ------------------------ | ------------------------------------------------------------------------------------------------------- |
-| `token_http_failed`      | The Worker could not obtain a machine token. Check backend availability and run `refresh`.              |
-| `verifier_auth_rejected` | Convex rejected an issued token. Check issuer, verifier audience/issuer, and signing-key configuration. |
-| `identity_unavailable`   | The current query did not provide an active matching Worker. Check its status in Chatroom → Workers.    |
-| `transport`              | The Convex WebSocket is disconnected. Check the configured URL and network/proxy/firewall connectivity. |
-| `shutdown`               | The local Worker control client was stopped.                                                            |
+| Reason                   | Meaning and next check                                                                                      |
+| ------------------------ | ----------------------------------------------------------------------------------------------------------- |
+| `token_http_failed`      | The Worker could not obtain an access token. Check server availability and run `refresh`.                   |
+| `verifier_auth_rejected` | The server rejected a token it issued. Check that its Worker issuer keys did not change and clocks agree.  |
+| `identity_unavailable`   | The server does not admit this identity (revoked or stale). Check its status in Chatroom → Workers.         |
+| `transport`              | The server connection is down. Check the configured URL and network/proxy/firewall connectivity.            |
+| `shutdown`               | The local Worker control client was stopped.                                                                |
 
 The CLI prints these safe reasons and guidance; it never prints raw errors,
-response bodies, or tokens. Failed token authentication re-arms the same client's
-auth callback with jittered exponential backoff, with a nominal delay increasing
-from 5 to 60 seconds; successful authentication resets the delay and shutdown
-cancels pending retries. Repeated denial remains disconnected, including after owner
-revocation. The same client always consumes authenticated edit assignments and
-sends bounded results. Native editing is loaded lazily when a valid request supplies
-its backend-selected directory. Filesystem operations stay local. The Worker opens
-no inbound HTTP listener; the former `/health` endpoint and `--port` option have
-been removed. Enrollment and token exchange still use outbound requests to the
-Convex-hosted authentication endpoints.
+response bodies, or tokens. A failed identity check is retried with jittered
+exponential backoff from 5 to 60 seconds; a downlink `sync` retries at once.
+Repeated denial remains disconnected, including after owner revocation.
+Native editing is loaded lazily when a valid request supplies its server-selected
+directory. Filesystem operations stay local. The Worker opens no inbound HTTP listener.
 
-While connected, `start` also reports presence through the machine-authorized `workers:reportPresence` mutation on connect and every 20 seconds (`WORKER_HEARTBEAT_INTERVAL_MS` in `backend/src/worker/presence.ts`). The report carries only the Worker's temp directory, `radium` under the OS temp folder (`/tmp` on Linux, `$TMPDIR` on macOS, `%TEMP%` on Windows), which `start` creates if missing. The website shows a Worker as online for 60 seconds after its last report, and chats without a Project folder for this Worker run in that temp directory. Presence is advisory and never authorizes tasks; failed reports are ignored and retried on the next heartbeat. A Worker started before this change reports nothing until it is restarted.
+The downlink carries change notices only: on `tasks` (and `sync`) the Worker re-reads
+`worker.tasks.assigned`, on `trust` (and `sync`) `worker.trustState`. Notices are best effort,
+so assigned tasks are also re-read every 30 seconds.
 
-`start` also uploads this machine's coding-CLI usage (Claude Code, Codex, OpenCode, pi-agent, Copilot CLI, Gemini CLI and the other CLIs [ccusage](https://ccusage.com) reads) on connect and every 15 minutes. It runs the bundled `ccusage` dependency read-only against the CLIs' local logs and sends per-session, per-day token counts and costs, never content; a new Worker backfills 90 days. A failed run (for example no supported CLI data) is shown per Worker on the Activity page and retried on the next interval. See [Local CLI usage](../../docs/observability.md#local-cli-usage-ccusage).
+While connected, `start` also reports presence through `worker.reportPresence` on connect and every 20 seconds (`WORKER_HEARTBEAT_INTERVAL_MS` in `contracts/worker/presence`). The report carries only the Worker's temp directory, `radium` under the OS temp folder (`/tmp` on Linux, `$TMPDIR` on macOS, `%TEMP%` on Windows), which `start` creates if missing. The website shows a Worker as online for 60 seconds after its last report, and chats without a Project folder for this Worker run in that temp directory. Presence is advisory and never authorizes tasks; failed reports are ignored and retried on the next heartbeat.
+
+Local coding-CLI usage upload (`src/usage/`, [Local CLI usage](../../docs/observability.md#local-cli-usage-ccusage)) is not started until the server provides its usage API (T9).
 
 `status` is a local, network-free inspection. For a completed identity, `refresh`
-performs a fresh backend challenge/token exchange without changing the saved key,
+performs a fresh challenge/token exchange without changing the saved key,
 identity, or remote Worker registration; it prints only the token expiry. A pending
 enrollment can be completed and saved during recovery, so that case can update local
-identity state. The backend is the JWT **issuer** and Convex is the JWT **verifier**:
-successful `refresh` confirms that the issuer accepted the Worker's proof and issued
-a token, but does not confirm Convex accepts that token. Only `start` exercises the
-configured Convex verifier and authenticated `workers:current` query.
+identity state. Successful `refresh` confirms that the server issues tokens to this
+Worker; only `start` exercises the socket and the authenticated `worker.current` query.
 
-The setup code's `backendUrl` and `convexUrl` are treated as explicit origins and
-are never rewritten. HTTP redirects are rejected, request timeouts are bounded,
-and response bodies are size-limited. Setup codes, proofs, machine JWTs, private
-keys, and response bodies are not logged.
+The setup code's `serverUrl` is treated as an explicit origin and is never
+rewritten. Authentication and pairing requests reject redirects, are time-bounded
+and size-limited. Setup codes, proofs, access tokens, private keys, and response
+bodies are not logged.
 
 ## ACP agents
 
-Configure ACP agents in **Settings → ACP** (`/chatroom/acp`) as the workspace owner. Definitions
-are stored in Convex and delivered to every enrolled Worker in that workspace;
+The ACP host is not started until the server provides the ACP API (T9); this section describes
+its behavior once it is. Configure ACP agents in **Settings → ACP** (`/chatroom/acp`) as the
+workspace owner. Definitions are delivered to every enrolled Worker in that workspace;
 there is no local agents file or separate CLI agent configuration. Chat commands
 select only a configured agent ID and directory, never an executable, arguments
 or environment.
@@ -198,15 +199,14 @@ The real SDK fixture is available as `bun run test-agent --store /tmp/acp-sessio
 ## Edit Tasks
 
 `start` always consumes file and foreground Bash tasks; the execution directory comes from the
-Chatroom's owner-authorized dispatch, not a CLI option. A paired Worker runs only sealed tasks
+Chatroom's owner-authorized dispatch, not a CLI option. The Worker runs only sealed tasks
 authorized by the workspace owner's signature (a per-call approval, or the chat's standing
 grant for Read) and takes the directory from that signed data. Both signatures also cover the
 chat key the durable receipt is sealed to, so a swapped or stripped receipt is refused. A standing
 Read grant is accepted for 7 days after it was issued (`WORKER_GRANT_TTL_MS`; refused as
 `GRANT_EXPIRED`, as is a grant dated more than 5 minutes in the Worker's future); the browser
 re-signs the user's approved selection before then, otherwise open the chat and approve the Worker
-selection again. Plaintext tasks (unpaired Worker with `--allow-plaintext` only) carry
-`request.directory`, an absolute path on the target Worker. The Worker
+selection again. The signed request carries `directory`, an absolute path on the target Worker. The Worker
 canonicalizes the selected directory and confines edit paths to it; no local
 directory allowlist is part of the contract. The native service is loaded only for
 the first valid directory request. The edit tool supports reads that record native
@@ -268,12 +268,12 @@ The adapter accepts both `null` and `undefined` for missing native entries; this
 allows initial setup and fresh enrollment after `forget` without treating an empty
 keyring entry as a conflicting key. A genuinely different saved key is still rejected.
 
-Set `RADIUM_WORKER_CREDENTIAL_STORE` before initial setup or legacy-state migration:
+Set `RADIUM_WORKER_CREDENTIAL_STORE` before initial setup:
 
 | Value               | Policy                                                                       |
 | ------------------- | ---------------------------------------------------------------------------- |
 | `keyring` (default) | Require the OS store; fail if unavailable.                                   |
-| `auto`              | Try the OS store; allow a protected-file fallback during creation/migration. |
+| `auto`              | Try the OS store; allow a protected-file fallback during creation.           |
 | `file`              | Explicitly use a local private-key file, without encryption at rest.         |
 
 For example, on a headless host:
@@ -283,7 +283,7 @@ RADIUM_WORKER_CREDENTIAL_STORE=file bun run --cwd packages/worker setup
 ```
 
 The selected backend is saved with the recovery metadata and printed by setup,
-`status`, and `start`. Version-2 `worker-state.json` contains public/recovery
+`status`, and `start`. `worker-state.json` (version 4) contains public/recovery
 metadata, never the private JWK. In file mode the key is stored separately as
 `.worker-credential-<requestId>.json`, with mode `0600` inside the `0700` state
 directory. This is a permissions-based fallback, not encrypted storage.
@@ -294,12 +294,10 @@ in every credential store mode. It is passed only to Gateway-profile ACP agents
 ([Gateway mode](../../docs/ACP/Agents.md#worker-gateway-key)), deleted when Convex
 reports the key deleted or access off, and wiped by `forget`.
 
-Existing version-1 state is migrated locally, preserving the original key, request
-ID, setup selector, and identity. Migration completes before any authentication
-request. Subsequent reads use the recorded backend; a missing or locked keyring
+Subsequent reads use the recorded backend; a missing or locked keyring
 credential never causes creation of a replacement key or a downgrade. Reading a
 saved identity with an explicit mode that conflicts with its backend is rejected. Changing this variable
-does not relocate existing version-2 credentials.
+does not relocate existing credentials.
 
 `forget` deletes the selected OS/file credential and local metadata. Local file
 overwriting is best-effort; it cannot guarantee erasure from snapshots, backups,
@@ -320,52 +318,53 @@ or copy-on-write storage. It does not revoke the remote identity.
 | `src/auth/proof.ts`                                                         | Challenge validation and Worker-key proof signing.                           |
 | `src/auth/token.ts`                                                         | Access-token exchange, cache and concurrent-refresh deduplication.           |
 | `src/auth/state.ts`, `src/auth/credentials.ts`, `src/auth/private-files.ts` | Recovery metadata, credential adapters and protected local file operations.  |
-| `src/control.ts`                                                            | Typed Convex subscription, auth retry and connection cleanup.                |
+| `src/client.ts`                                                             | tRPC endpoints, error codes and the bounded one-shot HTTP client.            |
+| `src/control.ts`                                                            | Server connection: token links, socket, downlink and identity checks.        |
 | `src/tasks.ts`                                                              | Serialized file/Bash claims, local execution and completion receipts.        |
 | `src/presence.ts`                                                           | Temp directory setup and connected-only presence heartbeats.                 |
-| `src/usage/`                                                                | Local CLI usage: ccusage reports, per-day session rows and incremental sync. |
+| `src/usage/`                                                                | Local CLI usage sync (not started until T9).                                 |
+| `src/acp/`                                                                  | ACP agent host (not started until T9).                                       |
+| `src/e2ee/`                                                                 | Pairing, trust anchor (roster/identity verification) and rollback marks.     |
 | `src/bash/`                                                                 | Native foreground shell sessions, deadlines and bounded output.              |
 | `src/edit/`                                                                 | Directory routing, native snapshot/preview sessions and local path policy.   |
-| `src/protocol.ts`                                                           | Setup/HTTP boundary validation and shared wire types.                        |
+| `src/protocol.ts`                                                           | Setup/pairing code and origin validation, shared wire types.                 |
 
 `src/auth.ts` and `src/state.ts` retain small export facades for existing callers.
 Future tool implementations should have their own domain modules and use the
 control connection for coordination. Keep machine credentials and auth lifecycle
 owned by `auth/`, outside executed workloads.
 
-The backend's [task coordination contract](../../docs/Worker/Tasks.md) provides
-assignment/status persistence, edit request/result transport and terminal cleanup.
-Task consumption runs on every `start`; the backend dispatch selects each
-target-Worker directory. Chatroom file tools and durable stage receipts are
-implemented locally, together with approved foreground Bash; managed jobs,
-terminals, additional execution tools and recovery remain follow-up work.
+The server's [task coordination contract](../../docs/Worker/Tasks.md) provides
+assignment, claims and sealed completions. Task consumption runs on every `start`; the
+dispatch selects each target-Worker directory. Chatroom file tools and durable stage receipts
+are implemented, together with approved foreground Bash; managed jobs, terminals, additional
+execution tools and recovery remain follow-up work.
 
 ### Commands
 
 ```bash
-# Watch/restart the enrolled Worker independently of Vite and Convex
+# Watch/restart the enrolled Worker independently of the web app and server
 bun run dev:worker
 
 bun run --cwd packages/worker test
-bun run --cwd packages/worker test:unit tasks.test.ts
+bun run --cwd packages/worker test:unit tasks.sealed.test.ts
 bun run --cwd packages/worker test:edit
 bun run --cwd packages/worker test:bash
 bun run --cwd packages/worker typecheck
 ```
 
 `dev:worker` delegates to `bun run --cwd packages/worker dev` (`bun --watch`).
-Enroll first. Root `bun run dev` already includes this watcher (gated on Convex's
-first successful push); use `dev:worker`
-when starting the frontend/backend separately. Enrollment state lives
+Enroll first. Root `bun run dev` already includes this watcher; use `dev:worker`
+when starting the web app/server separately. Enrollment state lives
 outside the watched source tree and survives process restarts. `--state-dir`
 can be passed to the package's `dev` script just as with `start`.
 
-The Worker depends on `backend` through `workspace:*` for generated Convex API
-references and return types. `control.ts` subscribes using `api.workers.current`;
-changes to that backend contract are checked against the Worker at compile time.
-`convex`, `jose`, `@clack/prompts`, `@napi-rs/keyring`, and pinned
-`@oh-my-pi/pi-natives@18.8.3` are direct Worker dependencies. Native engine tests
-run in Bun; auth/control/consumer tests run in Vitest. Install them with
+The Worker takes the server's router type (`import type { AppRouter } from "server/trpc"`, a
+type-only dev dependency) and the shared `contracts/worker/*` schemas, so changes to the
+machine API are checked against the Worker at compile time. `@trpc/client`, `jose`,
+`@clack/prompts`, `@napi-rs/keyring`, and pinned `@oh-my-pi/pi-natives@18.8.3` are direct
+Worker dependencies; `backend` and `convex` remain only for the dormant ACP and usage modules.
+Native engine tests run in Bun; auth/control/consumer tests run in Vitest. Install them with
 `bun install --frozen-lockfile` from the repository root.
 
 ## Implemented and not implemented
@@ -378,24 +377,21 @@ count. These diagnostics contain no tokens, keys or task contents and stop after
 connection or shutdown. Compare `dev:worker` with standalone `start` if only the
 combined development command stalls.
 
-`status` prints both saved endpoint roles: `Backend` is the HTTP authentication
-origin (`.convex.site` on Convex Cloud), while `Convex client` is the deployment
-origin used for WebSocket subscriptions (`.convex.cloud`). Self-hosted deployments
-use their configured origins. Successful `refresh` checks the HTTP endpoint only;
-it does not prove the saved client endpoint is reachable.
+`status` prints the saved server origin. Successful `refresh` checks token issuance only;
+it does not prove the WebSocket is reachable.
 
-- **Implemented:** P-256 key persistence, enrollment and recovery over the
-  `/api/worker/auth/challenge` and `/api/worker/auth/complete` endpoints, short-lived
-  machine-token refresh, current-Worker subscription, OS credential storage with
+- **Implemented:** P-256 key persistence, enrollment and recovery over
+  `worker.auth.challenge` / `worker.auth.complete`, cached access tokens, the server
+  connection with downlink notices and identity checks, OS credential storage with
   explicit protected-file fallback, interactive lifecycle CLI, and locally scoped
-  native edit sessions with authenticated task/result messaging, owner-only
+  native edit sessions with sealed task/result messaging, owner-only
   Chatroom file tools, signed write approvals, durable stage receipts, and
   sanitized control disconnect diagnostics.
 - **Implemented locally:** approved foreground Bash commands, native shell sessions,
   bounded final output and deadline/shutdown cleanup. See the Bash guide above.
-- **Not implemented:** background/PTY/service execution, eval, ACP, dispatched-task cancellation,
+- **Not started until T9:** the ACP host and local CLI usage sync.
+- **Not implemented:** background/PTY/service execution, eval, dispatched-task cancellation,
   ambiguous-outcome recovery, or OS sandboxing.
-- **Known limitation:** deployed JWT verifier configuration, TLS/proxy routing,
-  and recovery across separately deployed processes require deployment integration
-  testing. See the [machine-authentication contract](../../docs/Worker/Machine_Authentication.md)
-  and [Convex transport design](../../docs/Worker/Convex_Transport.md).
+- **Known limitation:** TLS/proxy routing and recovery across separately deployed processes
+  require deployment integration testing. See the
+  [machine-authentication contract](../../docs/Worker/Machine_Authentication.md).

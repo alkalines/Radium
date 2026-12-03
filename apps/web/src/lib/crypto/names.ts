@@ -1,4 +1,3 @@
-import type { Id } from "backend/convex/_generated/dataModel";
 import {
   DEFAULT_PROJECT_NAME,
   DEFAULT_WORKSPACE_NAME,
@@ -23,9 +22,13 @@ export async function openSealedName(
   context: { table: NameTable; record: string; workspace: string },
 ): Promise<SealedNameContent> {
   const value = await openLegacyContent(
-    { kind: "workspace_member", keyId: sealed.keyId, epoch: sealed.epoch, box: buffer(fromBase64Url(sealed.box)) },
-    // The key rings still key workspaces by their Convex ID type until workspace keys move (T7).
-    { table: context.table, record: context.record, workspace: context.workspace as Id<"workspaces"> },
+    {
+      kind: "workspace_member",
+      keyId: sealed.keyId,
+      epoch: sealed.epoch,
+      box: buffer(fromBase64Url(sealed.box)),
+    },
+    { table: context.table, record: context.record, workspace: context.workspace as string },
   );
   return sealedNameContentSchema.parse(value);
 }
@@ -46,9 +49,11 @@ export async function setEncryptedName(input: {
 }): Promise<void> {
   if (keyManager.getSnapshot().state !== "unlocked") throw new KeysLockedError();
   const { table, target, workspace, current } = input;
-  const previous = current ? await openSealedName(current, { table, record: target, workspace }) : undefined;
+  const previous = current
+    ? await openSealedName(current, { table, record: target, workspace })
+    : undefined;
   const icon = input.icon ?? previous?.icon;
-  const key = await getCurrentMemberPublicKey(workspace as Id<"workspaces">);
+  const key = await getCurrentMemberPublicKey(workspace as string);
   if (!key) throw new Error("Set up workspace encryption before editing names");
   const label = table === "workspaces" ? DEFAULT_WORKSPACE_NAME : DEFAULT_PROJECT_NAME;
   const name = normalizeDisplayName(input.name ?? previous?.name ?? label, label);
@@ -62,6 +67,11 @@ export async function setEncryptedName(input: {
   if (table === "workspaces") {
     await input.client.workspaces.setName.mutate({ workspace, name: sealed, expected: current });
   } else {
-    await input.client.projects.setName.mutate({ workspace, project: target, name: sealed, expected: current });
+    await input.client.projects.setName.mutate({
+      workspace,
+      project: target,
+      name: sealed,
+      expected: current,
+    });
   }
 }

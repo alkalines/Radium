@@ -4,7 +4,7 @@ import type { AcpCommandInfo, AcpConfig, AcpDraftConfig } from "backend/src/acp/
 import type { AcpFrame } from "backend/src/acp/fold";
 import type { LegacyBox } from "backend/src/e2ee/legacy-contract";
 import type { FunctionArgs } from "convex/server";
-import { cryptoClient } from "./runtime";
+import { convexCryptoClient } from "./runtime";
 import { openLegacyContent } from "./legacy-content";
 
 /**
@@ -17,7 +17,9 @@ import { openLegacyContent } from "./legacy-content";
 export async function openHistoricalRelayContent(
   record: FunctionArgs<typeof api.e2ee_legacy_relay.HistoricalRelayContent>["record"],
 ) {
-  const row = await cryptoClient().query(api.e2ee_legacy_relay.HistoricalRelayContent, { record });
+  const row = await convexCryptoClient().query(api.e2ee_legacy_relay.HistoricalRelayContent, {
+    record,
+  });
   if (!row) return null;
   const value = await openLegacyContent<Record<string, unknown>>(row.legacyContent, {
     table: row.table,

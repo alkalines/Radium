@@ -19,6 +19,7 @@
     "auth:schema": "bun scripts/generate-auth-schema.ts",
     "auth:reset-link": "bun scripts/issue-password-reset-link.ts",
     "secrets:rotate": "bun scripts/rotate-secret-keys.ts",
+    "worker:issuer": "bun scripts/worker-issuer.ts",
     "test": "bun test",
     "typecheck": "tsc --noEmit"
   },
@@ -45,6 +46,7 @@
     "effect": "4.1.0",
     "hono": "^4.13.23",
     "ioredis": "^6.1.0",
+    "jose": "^6.2.15",
     "nitro": "3.0.261103-rc",
     "postgres": "^4.1.1",
     "radium-crypto": "workspace:*",

@@ -24,6 +24,7 @@ import {
 
 import { user } from "./auth";
 import { chats } from "./chats";
+import { workers } from "./workers";
 import { workspaces } from "./workspaces";
 
 /*
@@ -166,11 +167,8 @@ export const apiKeys = pgTable(
     /** Masked display value (`rad-sk-…aB12`). */
     preview: text("preview"),
     revokedAt: timestamp("revoked_at", { withTimezone: true, mode: "date" }),
-    /**
-     * Worker whose Gateway access this key is. No foreign key yet: the Worker tables arrive with
-     * T8.1, which must add it (`ON DELETE SET NULL` after revoking the key).
-     */
-    workerId: text("worker_id"),
+    /** Worker whose Gateway access this key is; revoking the Worker revokes the key first. */
+    workerId: text("worker_id").references(() => workers.id, { onDelete: "set null" }),
     /** `off` excludes this key's requests from Gateway capture. */
     telemetry: text("telemetry").$type<"workspace" | "off">().notNull().default("workspace"),
     createdAt: timestamp("created_at", { withTimezone: true, mode: "date" }).notNull().defaultNow(),

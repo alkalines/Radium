@@ -21,7 +21,7 @@ import {
   startAcpEpoch,
   type AcpFrame,
 } from "backend/src/acp/fold";
-import { isWorkerOnline } from "backend/src/worker/presence";
+import { isWorkerOnline } from "contracts/worker/presence";
 import { acpBrowserTabId } from "./browser-tab";
 import { acpChatStatus, acpRunState, createAcpViewModel } from "./view-model";
 import {
@@ -31,7 +31,7 @@ import {
   type ChatScope,
 } from "@/lib/crypto/chat-keys";
 import { sealTitle } from "@/lib/crypto/chat-content";
-import { cryptoClient, currentUserId } from "@/lib/crypto/runtime";
+import { convexCryptoClient, currentUserId } from "@/lib/crypto/runtime";
 import { KeysLockedError } from "@/lib/crypto/key-manager";
 import { useKeyStatus } from "@/lib/crypto/use-key-status";
 import { KeylessDowngradeError, workspaceKnownKeyed } from "@/lib/crypto/workspace-keys";
@@ -43,6 +43,8 @@ import {
   sealAcpAnswer,
   signAcpBinding,
   signAcpCommand,
+  convexBox,
+  convexChatKeys,
   type AcpChatContext,
   type AcpFrameRow,
 } from "./acp-crypto";
@@ -533,7 +535,7 @@ export function useAcpSession({
             void (async () => {
               const key = await writableChatKey(chatId);
               const sealedTitle = await sealTitle({ title: acpFallbackTitle(text) }, key);
-              await fallbackTitleMutation({ chat: chatId, sealedTitle });
+              await fallbackTitleMutation({ chat: chatId, sealedTitle: convexBox(sealedTitle) });
             })().catch(() => {});
           }
           return;
@@ -631,7 +633,7 @@ export function useAcpSession({
       if (!signed) return await forkMutation({ chat: chatId, clientId });
       if (!session) throw new Error("This agent Session is still loading.");
       // The fork keeps the source's audience but belongs to the caller, who is not a member.
-      const source = await cryptoClient().query(api.e2ee.chatKeys, { chatId });
+      const source = await convexCryptoClient().query(api.e2ee.chatKeys, { chatId });
       const scope: ChatScope = source.scope;
       const me = currentUserId();
       const members =
@@ -642,7 +644,7 @@ export function useAcpSession({
       const target = await forkMutation({
         chat: chatId,
         clientId,
-        e2ee: { keys: keys.keys, ...(scope === "shared" ? { members } : {}) },
+        e2ee: { keys: convexChatKeys(keys.keys), ...(scope === "shared" ? { members } : {}) },
       });
       rememberChatSeed(target, keys.e2eeId, 1, keys.seed);
       // The Worker seals the fork's frames only to a key epoch bound to the target chat.

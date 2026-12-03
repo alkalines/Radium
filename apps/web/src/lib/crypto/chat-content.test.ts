@@ -1,7 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import type { UIMessage } from "ai";
-import type { Id } from "backend/convex/_generated/dataModel";
-import { generateEncryptionKeyPair, randomBytes, toBase64Url } from "radium-crypto";
+import { fromBase64Url, generateEncryptionKeyPair, randomBytes, toBase64Url } from "radium-crypto";
 import {
   decryptFileUrl,
   encryptFile,
@@ -17,7 +16,7 @@ import {
   type ChatQueue,
 } from "./chat-content";
 
-const workspaceId = "workspace-test" as Id<"workspaces">;
+const workspaceId = "workspace-test";
 async function context() {
   const key = await generateEncryptionKeyPair();
   return {
@@ -29,7 +28,7 @@ async function context() {
 }
 
 describe("sealed chat content", () => {
-  test("opens capsule batches and preserves revisions and plaintext migration entries", async () => {
+  test("opens capsule batches and preserves revisions", async () => {
     const chat = await context();
     const messages: UIMessage[] = [
       { id: "user-1", role: "user", parts: [{ type: "text", text: "Private prompt" }] },
@@ -41,25 +40,16 @@ describe("sealed chat content", () => {
       position,
       messageId: row.messageId,
       revision: 1,
-      sealed: { capsuleId: row.capsuleId, envelope: row.envelope },
+      capsuleId: row.capsuleId,
+      envelope: row.envelope,
     }));
     const opened = await openMessages(entries, sealed.capsules, chat);
     expect(opened.messages).toEqual(messages);
     expect(opened.revisions).toEqual({ "user-1": 1, "assistant-1": 1 });
-    const legacy: UIMessage = { id: "legacy", role: "user", parts: [] };
-    expect((await openMessages([{ position: 0, message: legacy }], [], chat)).messages).toEqual([
-      legacy,
-    ]);
-    const legacyWithoutId = await openMessages(
-      [{ position: 4, message: { role: "user", parts: [] } }],
-      [],
-      chat,
-    );
-    expect(legacyWithoutId.messages[0]?.id).toBe(`${chat.e2eeId}:legacy:4`);
     const tampered = sealed.capsules.map((row) => {
-      const capsule = row.capsule.slice(0);
-      new Uint8Array(capsule)[40] ^= 1;
-      return { ...row, capsule };
+      const capsule = fromBase64Url(row.capsule);
+      capsule[40]! ^= 1;
+      return { ...row, capsule: toBase64Url(capsule) };
     });
     await expect(openMessages(entries, tampered, chat)).rejects.toThrow();
     await expect(
@@ -105,7 +95,7 @@ describe("sealed chat content", () => {
         encrypted.objectKey,
       );
       await expect(decryptFileUrl(wrongChat, workspaceId)).rejects.toThrow();
-      await expect(decryptFileUrl(url, "other-workspace" as Id<"workspaces">)).rejects.toThrow();
+      await expect(decryptFileUrl(url, "other-workspace")).rejects.toThrow();
       expect(() => parseFileFragment(`${storageUrl}#rf1.invalid`)).toThrow();
     } finally {
       encrypted.objectKey.fill(0);

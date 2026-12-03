@@ -1,7 +1,4 @@
 import { afterEach, describe, expect, mock, spyOn, test } from "bun:test";
-import type { ConvexReactClient } from "convex/react";
-import { getFunctionName, type FunctionReference } from "convex/server";
-import type { Id } from "backend/convex/_generated/dataModel";
 import {
   chatKeyStatement,
   createAccountKeys,
@@ -36,6 +33,7 @@ import {
 } from "./workspace-proofs";
 import { verifyChatEpoch } from "./chat-keys";
 import { advanceHighWater, configureCryptoClient } from "./runtime";
+import { fakeServerClient } from "./test-server";
 import {
   getMemberKey,
   KeylessDowngradeError,
@@ -238,29 +236,26 @@ describe("archived workspace epochs", () => {
     prefix: "stored" | "none" | "wrong";
     tamper?: number;
   }) {
-    const workspace = input.workspace as Id<"workspaces">;
+    const workspace = input.workspace;
     const owner = await account("owner");
     const total = ROSTER_EPOCH_WINDOW + 4;
     const archivedEpoch = 2;
     const member = await generateEncryptionKeyPair();
-    const rows: Array<{ epoch: number; memberPublicKey: ArrayBuffer; [field: string]: unknown }> =
-      [];
+    const rows: Array<{ epoch: number; memberPublicKey: string; [field: string]: unknown }> = [];
     const entries: RosterEpoch[] = [];
     for (let epoch = 1; epoch <= total; epoch++) {
       const memberPublicKey = epoch === archivedEpoch ? member.publicKey : randomBytes(1216);
       const ownerPublicKey = randomBytes(1216);
       const row = {
-        _id: `epoch-${epoch}`,
-        _creationTime: 1,
-        workspace,
         epoch,
         suite: 1,
         memberKeyId: id(),
-        memberPublicKey: memberPublicKey.slice().buffer,
+        memberPublicKey: toBase64Url(memberPublicKey),
         ownerKeyId: id(),
-        ownerPublicKey: ownerPublicKey.slice().buffer,
+        ownerPublicKey: toBase64Url(ownerPublicKey),
         createdBy: "owner",
         createdAt: 1,
+        rosterArchiveHash: null,
       };
       rows.push(row);
       entries.push({
@@ -276,7 +271,11 @@ describe("archived workspace epochs", () => {
         workspace,
         version: 7,
         epoch: total,
-        owner: { userId: "owner", keyId: owner.public.keyId, fingerprint: owner.public.fingerprint },
+        owner: {
+          userId: "owner",
+          keyId: owner.public.keyId,
+          fingerprint: owner.public.fingerprint,
+        },
         archive: { ...EMPTY_ROSTER_ARCHIVE },
         epochs: entries,
         members: [],
@@ -306,17 +305,14 @@ describe("archived workspace epochs", () => {
       sealed,
     });
     const grant = {
-      _id: "grant",
-      _creationTime: 1,
-      workspace,
       epoch: archivedEpoch,
       purpose: "member",
       userId: "owner",
       recipientKeyId,
       granterUserId: "owner",
       granterKeyId: owner.public.keyId,
-      sealed: sealed.slice().buffer,
-      signature: (await sign(owner.identity.signing.seed, statement)).slice().buffer,
+      sealed: toBase64Url(sealed),
+      signature: toBase64Url(await sign(owner.identity.signing.seed, statement)),
       createdAt: 1,
     };
     const selfSignature = await identitySelfSignature(owner.identity);
@@ -330,51 +326,49 @@ describe("archived workspace epochs", () => {
     }));
     spyOn(keyManager, "useAmk").mockImplementation(async (fn) => fn(owner.amk, owner.identity));
     spyOn(trust, "check").mockImplementation(async () => "self");
-    configureCryptoClient({
-      query: async (fn: FunctionReference<"query">, args: Record<string, number>) => {
-        const name = getFunctionName(fn);
-        if (name === "e2ee:identityKeys") {
+    configureCryptoClient(
+      fakeServerClient(async ({ path, input: args }) => {
+        if (path === "e2ee.identityKeys") {
           return [
             {
               userId: "owner",
               keyId: owner.public.keyId,
               suite: owner.public.suite,
-              encryptionPublicKey: owner.public.encryptionPublicKey.slice().buffer,
-              signingPublicKey: owner.public.signingPublicKey.slice().buffer,
-              selfSignature: selfSignature.slice().buffer,
+              encryptionPublicKey: toBase64Url(owner.public.encryptionPublicKey),
+              signingPublicKey: toBase64Url(owner.public.signingPublicKey),
+              selfSignature: toBase64Url(selfSignature),
             },
           ];
         }
-        if (name === "e2ee:workspaceKeyState") {
+        if (path === "e2ee.workspaceKeyState") {
           return {
             role: "owner",
             ownerId: "owner",
             keyEpoch: total,
             epochs: rows.slice(-ROSTER_EPOCH_WINDOW),
             roster: {
-              _id: "roster",
-              _creationTime: 1,
-              workspace,
               version: roster.version,
-              body: roster.body.slice().buffer,
-              signature: roster.signature.slice().buffer,
+              body: toBase64Url(roster.body),
+              signature: toBase64Url(roster.signature),
               signerKeyId: roster.signerKeyId,
-              createdAt: 1,
             },
             myGrants: [],
-            members: [{ userId: "owner", role: "owner", keyId: recipientKeyId, grantedEpoch: null }],
+            members: [
+              { userId: "owner", role: "owner", keyId: recipientKeyId, grantedEpoch: null },
+            ],
             joinRequests: [],
             phrase: null,
             invites: [],
           };
         }
-        if (name === "e2ee:workspaceArchivedEpochs") {
+        if (path === "e2ee.workspaceArchivedEpochs") {
           const { fromEpoch, toEpoch } = args as { fromEpoch: number; toEpoch: number };
           archivedFrom.push(fromEpoch);
           let prefixHash: string | null = null;
           if (fromEpoch > 1 && input.prefix === "stored") {
-            prefixHash = (await extendRosterArchive(EMPTY_ROSTER_ARCHIVE, entries.slice(0, fromEpoch - 1)))
-              .hash;
+            prefixHash = (
+              await extendRosterArchive(EMPTY_ROSTER_ARCHIVE, entries.slice(0, fromEpoch - 1))
+            ).hash;
           }
           if (fromEpoch > 1 && input.prefix === "wrong") prefixHash = toBase64Url(randomBytes(32));
           return {
@@ -383,15 +377,15 @@ describe("archived workspace epochs", () => {
               .filter((row) => row.epoch >= fromEpoch && row.epoch <= toEpoch)
               .map((row) =>
                 row.epoch === input.tamper
-                  ? { ...row, memberPublicKey: randomBytes(1216).slice().buffer }
+                  ? { ...row, memberPublicKey: toBase64Url(randomBytes(1216)) }
                   : row,
               ),
             myGrants: grant.epoch >= fromEpoch && grant.epoch <= toEpoch ? [grant] : [],
           };
         }
-        throw new Error(`Unexpected query ${name}`);
-      },
-    } as unknown as ConvexReactClient);
+        throw new Error(`Unexpected call ${path}`);
+      }),
+    );
     return { workspace, member, archivedFrom };
   }
 

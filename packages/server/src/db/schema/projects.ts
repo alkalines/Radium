@@ -11,8 +11,7 @@ import { sealedNameCheck, sealedNameColumns, workspaces } from "./workspaces";
  *   chats); the workspace owner still manages it.
  * - Chats reference Projects with `ON DELETE SET NULL` (T6.1), so deleting a Project detaches its
  *   chats in the same statement.
- * - Worker folders and the default Worker arrive with Workers (T8.1) as a `project_folders` table
- *   with foreign keys to both sides.
+ * - Worker folders and the default Worker are `project_folders` (`./workers.ts`), owner-set.
  */
 export const projects = pgTable(
   "projects",

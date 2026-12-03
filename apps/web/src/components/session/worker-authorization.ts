@@ -1,21 +1,22 @@
-import type { Id } from "backend/convex/_generated/dataModel";
 import {
   grantedChatWorkerTools,
   type ChatWorkerGrant,
   type ChatWorkerSelection,
-} from "backend/src/worker/chat-config";
-import type { WorkerApprovalSignature } from "backend/src/worker/chat-tools";
-import { WORKER_GRANT_TTL_MS, workerChatToolFromToolName } from "backend/src/worker/task-contract";
+} from "contracts/worker/chat-tools";
+import {
+  WORKER_GRANT_TTL_MS,
+  workerChatToolFromToolName,
+  type WorkerApprovalSignature,
+} from "contracts/worker/tasks";
 import {
   CryptoError,
   toBase64Url,
   toolApprovalStatement,
   toolGrantStatement,
   utf8,
-  type ToolReceiptRecipient,
 } from "radium-crypto";
 import { writableChatKey } from "@/lib/crypto/chat-keys";
-import { buffer } from "@/lib/crypto/runtime";
+import { wire } from "@/lib/crypto/runtime";
 import { signAsUser } from "@/lib/crypto/workers";
 
 /**
@@ -26,25 +27,22 @@ import { signAsUser } from "@/lib/crypto/workers";
  * device is locked.
  */
 
-/** The chat's Worker target as the browser read it from `aisdk.GetChat`. */
+/** The chat's Worker target as the browser read it from `chats.get`. */
 export type WorkerAuthorizationTarget = {
-  workspaceId: Id<"workspaces">;
-  chatId: Id<"aisdk_chats">;
+  workspaceId: string;
+  chatId: string;
   workerId: string;
   directory: string;
-  /** The chat's key identity (`chat.e2eeId`); `null` for a chat without keys (no receipt content). */
-  e2eeId: string | null;
+  /** The chat's key identity (`chat.e2eeId`). */
+  e2eeId: string;
 };
 
 /**
  * The chat key epoch the Worker must seal the call's durable receipt to, as this browser verified
- * it (`writableChatKey`: the current epoch and the audience its binding proves). The backend sends
+ * it (`writableChatKey`: the current epoch and the audience its binding proves). The server sends
  * the same epoch as `WorkerSealedTaskRequest.receipt`; the Worker rebuilds the statement from it.
  */
-async function receiptRecipient(
-  target: WorkerAuthorizationTarget,
-): Promise<(NonNullable<ToolReceiptRecipient> & { keyId: string }) | null> {
-  if (!target.e2eeId) return null;
+async function receiptRecipient(target: WorkerAuthorizationTarget) {
   const key = await writableChatKey(target.chatId);
   if (key.e2eeId !== target.e2eeId || key.workspaceId !== target.workspaceId)
     throw new CryptoError("DECRYPT_FAILED", "Chat key identity changed");
@@ -85,7 +83,7 @@ export async function signToolApproval(
  * Sign the standing grant (`toolGrantStatement`, `issuedAt` = now) for the selection's tools that
  * need no per-call approval, bound to the chat's receipt audience (not its epoch, so rotation keeps
  * it valid). Only for a selection the user approved (`workerGrantAction`). Store it with
- * `aisdk.SetChatWorkerGrant`.
+ * `chats.setWorkerGrant`.
  */
 export async function signToolGrant(
   target: WorkerAuthorizationTarget,
@@ -93,9 +91,11 @@ export async function signToolGrant(
 ): Promise<ChatWorkerGrant> {
   const tools = grantedChatWorkerTools(selection.tools);
   const recipient = await receiptRecipient(target);
-  const receipt = recipient
-    ? { chatE2eeId: recipient.chatE2eeId, scope: recipient.scope, creatorId: recipient.creatorId }
-    : null;
+  const receipt = {
+    chatE2eeId: recipient.chatE2eeId,
+    scope: recipient.scope,
+    creatorId: recipient.creatorId,
+  };
   const issuedAt = Date.now();
   const { signature, signerKeyId } = await signAsUser(
     toolGrantStatement({
@@ -108,7 +108,7 @@ export async function signToolGrant(
       receipt,
     }),
   );
-  return { tools, issuedAt, signature: buffer(signature), signerKeyId };
+  return { tools, issuedAt, signature: wire(signature), signerKeyId };
 }
 
 /**

@@ -27,7 +27,7 @@ import {
   type AcpSessionProof,
   type AcpSignedBinding,
 } from "backend/src/acp/contract";
-import { WORKER_APPROVAL_CLOCK_SKEW_MS } from "backend/src/worker/task-contract";
+import { WORKER_APPROVAL_CLOCK_SKEW_MS } from "contracts/worker/tasks";
 import { WorkerTrustError, type WorkerTrust } from "../e2ee/trust.js";
 import { verifyChatKey } from "../e2ee/chat-key.js";
 import type { AcpFrameSealer } from "./relay.js";

@@ -1,11 +1,6 @@
 import { Component, useEffect, useMemo, useState, type ReactNode } from "react";
-import { convexQuery } from "@convex-dev/react-query";
-import { useQuery } from "@tanstack/react-query";
+import { useInfiniteQuery, useQuery } from "@tanstack/react-query";
 import { Link, useNavigate } from "@tanstack/react-router";
-import { useMutation } from "convex/react";
-import type { FunctionReturnType } from "convex/server";
-import { ConvexError } from "convex/values";
-import { usePaginatedQuery } from "convex-helpers/react/cache";
 import {
   FolderMinusIcon,
   FolderPlusIcon,
@@ -18,18 +13,12 @@ import {
 } from "lucide-react";
 import { toast } from "sonner";
 
-import { api } from "backend/convex/_generated/api";
 import type { Id } from "backend/convex/_generated/dataModel";
 import type { ProjectSummary as ProjectRow } from "contracts/projects/project";
-import { isWorkerOnline } from "backend/src/worker/presence";
 import { AgentStatus } from "@/components/agentic/agent-status";
 import { ProjectActionsMenu } from "@/components/projects/project-actions-menu";
 import { ProjectDialog } from "@/components/projects/project-dialog";
 import { ProjectUsageButton } from "@/components/projects/project-usage";
-import { AcpAgentIcon } from "@/components/session/acp/agent-icon";
-import { acpActionError } from "@/components/session/acp/use-acp-session";
-import type { SessionAgentDefinition, SessionWorker } from "@/components/session/agents";
-import { useWorkerPresenceClock } from "@/components/workspaces/worker-presence";
 import { ProjectGlyph, type ProjectSummary } from "@/components/projects/project-glyph";
 import {
   SideColumnItem,
@@ -54,43 +43,23 @@ import { useWorkspace } from "@/components/workspaces/workspace-provider";
 import { newTabId } from "@/components/window/window-tabs";
 import { useFrontendLogger } from "@/lib/logging";
 import { useDecryptedNames } from "@/lib/crypto/use-decrypted-names";
+import type { RouterOutputs } from "@/lib/trpc";
 import { useTRPC } from "@/lib/use-trpc";
 import { SessionActionsMenu } from "./session-actions-menu";
-import {
-  AgentSessions,
-  useAgentSessionTitles,
-  useOpenAgentSession,
-  useSyncAgentSessions,
-} from "./agent-sessions";
 import { HOME_PAGE_SIZE, useMergedPages, type PagedSource } from "./merged-pages";
 import { formatRelativeTime, groupByRecency } from "./recency";
 import { useKeyStatus } from "@/lib/crypto/use-key-status";
-import { openRowSeed, type WrapWire } from "@/lib/crypto/chat-keys";
+import { openRowSeed } from "@/lib/crypto/chat-keys";
 import { openTitle } from "@/lib/crypto/chat-content";
-import { KeysLockedError } from "@/lib/crypto/key-manager";
-import { CustodialContentError, openLegacyContent } from "@/lib/crypto/legacy-content";
 
-type HomeSession = FunctionReturnType<typeof api.aisdk.ListPinnedChats>[number];
-type UnopenedAgentSession = FunctionReturnType<
-  typeof api.acp.ListUnopenedAgentSessions
->["page"][number];
-type RowAgent = Pick<SessionAgentDefinition, "name" | "icon">;
+/** A Home chat row with its title and emoji once opened on this device. */
+type HomeSession = RouterOutputs["chats"]["listPinned"][number] & {
+  title?: string;
+  emoji?: string;
+};
 
-/**
- * A Home Row: a Radium session, or (for the owner) an agent session that Radium has not opened
- * yet, such as one started in Zed or the agent's own CLI.
- */
-type HomeRow =
-  | { kind: "chat"; id: string; title: string; at: number; session: HomeSession }
-  | {
-      kind: "agent";
-      id: string;
-      title: string;
-      untitled: boolean;
-      at: number;
-      row: UnopenedAgentSession;
-      agent: RowAgent;
-    };
+/** A Home Row. Agent sessions not yet opened in Radium return with ACP (T9). */
+type HomeRow = { id: string; title: string; at: number; session: HomeSession };
 
 const minute = 60_000;
 
@@ -98,7 +67,7 @@ const minute = 60_000;
  * A Home session filter, remembered with the workspace it was picked in. `project: null` is the
  * `No project` filter (sessions outside every Project).
  */
-type ProjectSelection = { workspace: Id<"workspaces">; project: string | null };
+type ProjectSelection = { workspace: string; project: string | null };
 
 const NO_PROJECTS: ProjectRow[] = [];
 
@@ -106,8 +75,7 @@ const NO_PROJECTS: ProjectRow[] = [];
  * Home (`docs/Interface_Design.md` §5.1): a side column with `New session`, a small search, and
  * the workspace's Projects, plus its sessions grouped by recency as plain Rows on the Panel.
  * Selecting a Project, or `No project`, filters the list (selecting it again, or `All sessions`,
- * clears the filter); for the owner every list also holds the agent sessions not yet opened in
- * Radium. Opening a Row navigates to its session, which focuses or appends its Tab.
+ * clears the filter). Opening a Row navigates to its session, which focuses or appends its Tab.
  */
 export function HomeScreen() {
   const navigate = useNavigate();
@@ -115,35 +83,10 @@ export function HomeScreen() {
   const trpc = useTRPC();
   const [query, setQuery] = useState("");
   const [projectSelection, setProjectSelection] = useState<ProjectSelection | null>(null);
-  const [agentSelection, setAgentSelection] = useState<{
-    workspace: Id<"workspaces">;
-    agentId: string;
-  } | null>(null);
   const [isCreateProjectOpen, setIsCreateProjectOpen] = useState(false);
   const now = useMinuteClock();
-  const presenceNow = useWorkerPresenceClock();
   const isOwner = workspace?.role === "owner";
   const logEvent = useFrontendLogger();
-  const ownerArgs = workspaceId && isOwner ? { workspace: workspaceId } : "skip";
-  const { data: workers } = useQuery(convexQuery(api.workers.list, ownerArgs));
-  const { data: definitions } = useQuery(convexQuery(api.acp.ListAgentDefinitions, ownerArgs));
-  const { data: agentRows } = useQuery(convexQuery(api.acp.ListAgents, ownerArgs));
-  const activeWorkers = (workers ?? []).filter((worker) => worker.status === "active");
-  const activeWorkerIds = new Set(activeWorkers.map((worker) => worker.workerId));
-  const agents = (definitions ?? []).filter(
-    (definition) =>
-      definition.enabled &&
-      agentRows?.some(
-        (row) =>
-          row.agentId === definition.agentId &&
-          row.capabilities?.list &&
-          activeWorkerIds.has(row.worker),
-      ),
-  );
-  const selectedAgent =
-    agentSelection && agentSelection.workspace === workspaceId
-      ? agents.find((agent) => agent.agentId === agentSelection.agentId)
-      : undefined;
 
   const { data: projectsData, error: projectsError } = useQuery(
     trpc.projects.list.queryOptions(
@@ -164,33 +107,7 @@ export function HomeScreen() {
   let projectFilter: string | null | undefined = selectedProject?.id;
   if (isNoProjectSelected) projectFilter = null;
 
-  // Refreshes the agents' session indexes whenever the owner looks at a session list, as opening
-  // an agent under Agents does; the backend skips offline Workers and anything synced in the
-  // last minute. A keyed workspace gets one signed sync per Worker that reports the agent.
-  const syncAgentSessions = useSyncAgentSessions();
-  const syncTargets = JSON.stringify(
-    isOwner && !selectedAgent
-      ? agents.map((agent) => [
-          agent.agentId,
-          (agentRows ?? [])
-            .filter((row) => row.agentId === agent.agentId && activeWorkerIds.has(row.worker))
-            .map((row) => row.worker),
-        ])
-      : [],
-  );
   const filterKey = `${workspaceId}:${String(projectFilter)}`;
-  useEffect(() => {
-    if (!workspaceId) return;
-    for (const [agentId, workerIds] of JSON.parse(syncTargets) as [string, string[]][]) {
-      void syncAgentSessions(workspaceId, agentId, workerIds).catch((error) => {
-        // Locked keys only mean the refresh cannot be signed yet.
-        if (error instanceof KeysLockedError) return;
-        const message = acpActionError(error);
-        if (message) toast.error(message);
-      });
-    }
-  }, [filterKey, syncAgentSessions, syncTargets, workspaceId]);
-
   const workspaceName = workspace?.name ?? "workspace";
 
   /** Starts a draft Tab; with `project`, the Session screen seeds the draft's Project from it. */
@@ -200,7 +117,6 @@ export function HomeScreen() {
 
   /** Selects a Project (or `null`, No project); selecting the current filter again clears it. */
   function toggleProject(project: string | null) {
-    setAgentSelection(null);
     if (!workspaceId || (projectFilter !== undefined && projectFilter === project)) {
       setProjectSelection(null);
       return;
@@ -272,13 +188,9 @@ export function HomeScreen() {
         <SessionList
           workspaceId={workspaceId}
           projectFilter={projectFilter}
-          isOwner={isOwner}
           query={query}
           now={now}
-          presenceNow={presenceNow}
           projects={projects}
-          definitions={definitions}
-          workers={workers}
           empty={empty}
         />
       </SessionListBoundary>
@@ -289,31 +201,13 @@ export function HomeScreen() {
   if (projectsError) {
     projectList = <p className="px-3 text-sm text-muted-foreground">Projects unavailable</p>;
   } else if (projectsData !== undefined && projects.length === 0) {
-    projectList = (
-      <>
-        {isOwner ? (
-          <SideColumnItem
-            isActive={!selectedAgent}
-            onClick={() => {
-              setProjectSelection(null);
-              setAgentSelection(null);
-            }}
-          >
-            <MessagesSquareIcon /> All sessions
-          </SideColumnItem>
-        ) : null}
-        <p className="px-3 text-sm text-muted-foreground">No projects yet</p>
-      </>
-    );
+    projectList = <p className="px-3 text-sm text-muted-foreground">No projects yet</p>;
   } else if (projects.length > 0) {
     projectList = (
       <>
         <SideColumnItem
-          isActive={projectFilter === undefined && !selectedAgent}
-          onClick={() => {
-            setProjectSelection(null);
-            setAgentSelection(null);
-          }}
+          isActive={projectFilter === undefined}
+          onClick={() => setProjectSelection(null)}
         >
           <MessagesSquareIcon />
           All sessions
@@ -375,37 +269,12 @@ export function HomeScreen() {
           >
             {projectList}
           </SideColumnSection>
-          {isOwner && agents.length > 0 ? (
-            <SideColumnSection title="Agents">
-              {agents.map((agent) => (
-                <SideColumnItem
-                  key={agent.agentId}
-                  isActive={selectedAgent?.agentId === agent.agentId}
-                  onClick={() => {
-                    setProjectSelection(null);
-                    setAgentSelection(
-                      selectedAgent?.agentId === agent.agentId || !workspaceId
-                        ? null
-                        : { workspace: workspaceId, agentId: agent.agentId },
-                    );
-                  }}
-                >
-                  <AcpAgentIcon icon={agent.icon} name={agent.name} className="size-4" />
-                  <span className="truncate">{agent.name}</span>
-                </SideColumnItem>
-              ))}
-            </SideColumnSection>
-          ) : null}
-
           {workspaceId ? (
             <ProjectDialog
               open={isCreateProjectOpen}
               onOpenChange={setIsCreateProjectOpen}
               workspaceId={workspaceId}
-              onCreated={(project) => {
-                setAgentSelection(null);
-                setProjectSelection({ workspace: workspaceId, project });
-              }}
+              onCreated={(project) => setProjectSelection({ workspace: workspaceId, project })}
             />
           ) : null}
         </>
@@ -422,7 +291,10 @@ export function HomeScreen() {
             {selectedProject.name}
           </h1>
           {isOwner ? (
-            <ProjectUsageButton workspaceId={workspaceId} project={selectedProject.id as Id<"projects">} />
+            <ProjectUsageButton
+              workspaceId={workspaceId}
+              project={selectedProject.id as Id<"projects">}
+            />
           ) : null}
           <Button variant="ghost" size="sm" onClick={() => openNewSession(selectedProject.id)}>
             <SquarePenIcon data-icon="inline-start" />
@@ -448,24 +320,7 @@ export function HomeScreen() {
           <span aria-hidden="true" className="size-8 shrink-0" />
         </header>
       ) : null}
-      {selectedAgent && workspaceId ? (
-        <AgentSessions
-          key={`${workspaceId}:${selectedAgent.agentId}`}
-          workspace={workspaceId}
-          agent={selectedAgent}
-          reports={(agentRows ?? []).filter(
-            (row) => row.agentId === selectedAgent.agentId && activeWorkerIds.has(row.worker),
-          )}
-          workers={activeWorkers}
-          workersLoaded={workers !== undefined}
-          projects={projects}
-          query={query}
-          now={now}
-          presenceNow={presenceNow}
-        />
-      ) : (
-        content
-      )}
+      {content}
     </SideColumnLayout>
   );
 }
@@ -504,74 +359,51 @@ class SessionListBoundary extends Component<
   }
 }
 
-/** The reason a list query failed, without Convex's `[CONVEX Q(…)] [Request ID: …]` envelope. */
+/** The first line of a list query's failure. */
 function sessionListError(error: Error): string {
-  if (error instanceof ConvexError) {
-    const data: unknown = error.data;
-    if (typeof data === "string") return data;
-    if (typeof data === "object" && data !== null && "message" in data) {
-      if (typeof data.message === "string") return data.message;
-    }
-  }
-  const message = error.message
-    .replace(/^\[CONVEX [^\]]*\]\s*(?:\[Request ID: [^\]]*\]\s*)?/, "")
-    .split("\n")[0]
-    ?.trim();
-  return message || "The session list could not load.";
+  return error.message.split("\n")[0]?.trim() || "The session list could not load.";
 }
 
 /**
- * One filter's session list: pinned sessions, then the Radium sessions and (for the owner) the
- * unopened agent sessions merged by recency, `HOME_PAGE_SIZE` rows at a time. Both lists are
- * paginated on the server, and their subscriptions outlive the screen for five minutes
- * (`ConvexQueryCacheProvider`), so returning Home reuses the loaded pages.
+ * One filter's session list: pinned sessions, then the rest newest first, `HOME_PAGE_SIZE` rows at
+ * a time (`chats.list` keyset pages). Titles are opened on this device through each row's wrap.
+ * Loaded pages stay cached for five minutes, so returning Home reuses them.
  */
 function SessionList({
   workspaceId,
   projectFilter,
-  isOwner,
   query,
   now,
-  presenceNow,
   projects,
-  definitions,
-  workers,
   empty,
 }: {
-  workspaceId: Id<"workspaces">;
+  workspaceId: string;
   /** `undefined` lists every session; `null` lists sessions without a Project. */
   projectFilter: string | null | undefined;
-  isOwner: boolean;
   query: string;
   now: number;
-  presenceNow: number;
   projects: ProjectSummary[];
-  definitions: SessionAgentDefinition[] | undefined;
-  workers: SessionWorker[] | undefined;
   empty: ReactNode;
 }) {
-  // Chats still live in Convex, which types Project IDs as `Id<"projects">`.
-  const filter = { workspace: workspaceId, project: projectFilter as Id<"projects"> | null | undefined };
+  const trpc = useTRPC();
+  const filter = { workspace: workspaceId, project: projectFilter };
   const { data: pinned, error: pinnedError } = useQuery({
-    ...convexQuery(api.aisdk.ListPinnedChats, filter),
+    ...trpc.chats.listPinned.queryOptions(filter),
     gcTime: 5 * minute,
   });
-  const chats = usePaginatedQuery(api.aisdk.ListChats, filter, {
-    initialNumItems: HOME_PAGE_SIZE,
-    customPagination: true,
+  const chats = useInfiniteQuery({
+    ...trpc.chats.list.infiniteQueryOptions(
+      { ...filter, limit: HOME_PAGE_SIZE },
+      { getNextPageParam: (page) => page.continueCursor },
+    ),
+    gcTime: 5 * minute,
   });
-  const agentSessions = usePaginatedQuery(
-    api.acp.ListUnopenedAgentSessions,
-    isOwner ? filter : "skip",
-    { initialNumItems: HOME_PAGE_SIZE, customPagination: true },
-  );
-  const { pending: openingAgentSessions, openRow: openAgentSession } = useOpenAgentSession();
-  const agentSessionTitle = useAgentSessionTitles(workspaceId, agentSessions.results);
+  const pages = useMemo(() => chats.data?.pages.flatMap((page) => page.page) ?? [], [chats.data]);
   const keyStatus = useKeyStatus();
   const [openedTitles, setOpenedTitles] = useState<
-    Record<string, { box: ArrayBuffer; title: string; emoji?: string }>
+    Record<string, { box: string; title: string; emoji?: string }>
   >({});
-  const titleRows = useMemo(() => [...(pinned ?? []), ...chats.results], [pinned, chats.results]);
+  const titleRows = useMemo(() => [...(pinned ?? []), ...pages], [pinned, pages]);
   useEffect(() => {
     if (keyStatus.state !== "unlocked") {
       setOpenedTitles((current) => (Object.keys(current).length ? {} : current));
@@ -580,53 +412,21 @@ function SessionList({
     let cancelled = false;
     void Promise.all(
       titleRows.map(async (session) => {
-        if (session.legacyContent && !session.e2ee?.title) {
-          const box = session.legacyContent.box;
-          if (openedTitles[session.id]?.box === box) return undefined;
-          try {
-            const value = await openLegacyContent<{ title?: string; emoji?: string }>(
-              session.legacyContent,
-              { table: "aisdk_chats", record: session.id, workspace: workspaceId, chatId: session.id },
-            );
-            return [session.id, { title: value.title ?? "Untitled session", emoji: value.emoji, box }] as const;
-          } catch (error) {
-            return [session.id, {
-              title: error instanceof CustodialContentError ? "History in recovery custody" : "Unable to decrypt",
-              box,
-            }] as const;
-          }
-        }
-        const encrypted = session.e2ee;
-        if (!encrypted?.title || !encrypted.wrap) {
-          return undefined;
-        }
-        if (openedTitles[session.id]?.box === encrypted.title.box) {
+        const sealed = session.sealedTitle;
+        if (!sealed || !session.wrap || openedTitles[session.id]?.box === sealed.box) {
           return undefined;
         }
         try {
-          const row = encrypted.wrap;
-          let wrap: WrapWire;
-          if (row.recipient === "identity" && row.userId) {
-            wrap = { ...row, recipient: "identity", userId: row.userId };
-          } else if (row.recipient === "workspace" && row.workspaceEpoch !== undefined) {
-            wrap = { ...row, recipient: "workspace", workspaceEpoch: row.workspaceEpoch };
-          } else {
-            throw new Error("Invalid title key wrap.");
-          }
           const seed = await openRowSeed({
             chatId: session.id,
             workspaceId,
-            e2eeId: encrypted.e2eeId,
-            wrap,
+            e2eeId: session.e2eeId,
+            wrap: session.wrap,
           });
-          const title = await openTitle(encrypted.title, {
-            workspaceId,
-            e2eeId: encrypted.e2eeId,
-            seed,
-          });
-          return [session.id, { ...title, box: encrypted.title.box }] as const;
+          const title = await openTitle(sealed, { workspaceId, e2eeId: session.e2eeId, seed });
+          return [session.id, { ...title, box: sealed.box }] as const;
         } catch {
-          return [session.id, { title: "Unable to decrypt", box: encrypted.title.box }] as const;
+          return [session.id, { title: "Unable to decrypt", box: sealed.box }] as const;
         }
       }),
     ).then((opened) => {
@@ -643,44 +443,29 @@ function SessionList({
     };
   }, [titleRows, workspaceId, keyStatus, openedTitles]);
   const displaySession = (session: HomeSession): HomeSession => {
-    if (!session.e2ee && !session.legacyContent) {
-      return session;
-    }
-    const unlocked = keyStatus.state === "unlocked";
-    const opened = unlocked ? openedTitles[session.id] : undefined;
-    // Mixed legacy rows retain plaintext titles until the content migration seals them.
-    const title = unlocked ? (opened?.title ?? session.title ?? "Encrypted session") : "Locked";
-    return { ...session, title, emoji: unlocked ? (opened?.emoji ?? session.emoji) : undefined };
+    if (keyStatus.state !== "unlocked") return { ...session, title: "Locked" };
+    const opened = openedTitles[session.id];
+    return opened && opened.box === session.sealedTitle?.box
+      ? { ...session, title: opened.title, emoji: opened.emoji }
+      : session;
   };
-  if (pinnedError) throw pinnedError;
 
-  const definitionsById = new Map((definitions ?? []).map((agent) => [agent.agentId, agent]));
+  let status: PagedSource<HomeRow>["status"] = "Exhausted";
+  if (chats.isPending) status = "LoadingFirstPage";
+  else if (chats.isFetchingNextPage) status = "LoadingMore";
+  else if (chats.hasNextPage) status = "CanLoadMore";
   const sources: PagedSource<HomeRow>[] = [
     {
-      items: chats.results.map((session) => chatRow(displaySession(session))),
-      status: chats.status,
-      loadMore: chats.loadMore,
+      items: pages.map((session) => chatRow(displaySession(session))),
+      status,
+      loadMore: () => void chats.fetchNextPage(),
     },
-    isOwner
-      ? {
-          items: agentSessions.results.map((row) => ({
-            kind: "agent" as const,
-            id: row._id,
-            title: agentSessionTitle(row) ?? "Untitled session",
-            untitled: agentSessionTitle(row) === undefined,
-            at: row.updatedAt,
-            row,
-            agent: definitionsById.get(row.agentId) ?? { name: row.agentId },
-          })),
-          status: agentSessions.status,
-          loadMore: agentSessions.loadMore,
-        }
-      : { items: [], status: "Exhausted", loadMore: () => {} },
   ];
   const merged = useMergedPages(sources, (row) => row.at);
+  if (pinnedError) throw pinnedError;
+  if (chats.error) throw chats.error;
 
-  // Agent rows wait for the agent catalog so their icons do not pop in.
-  if (merged.loading || pinned === undefined || (isOwner && definitions === undefined)) {
+  if (merged.loading || pinned === undefined) {
     return <SessionListSkeleton />;
   }
   const rows = [...pinned.map((session) => chatRow(displaySession(session))), ...merged.items];
@@ -691,7 +476,7 @@ function SessionList({
     rows.filter((row) => row.title.toLowerCase().includes(normalizedQuery)),
     now,
     (row) => row.at,
-    (row) => row.kind === "chat" && Boolean(row.session.pinnedAt),
+    (row) => row.session.pinnedAt !== null,
   );
   const projectsById = new Map(projects.map((project) => [project.id, project]));
 
@@ -707,36 +492,16 @@ function SessionList({
           </h2>
           {/* Rows sit directly on the Panel; only the hovered or menu-open Row gets a surface. */}
           <ul className="flex flex-col">
-            {group.sessions.map((row) =>
-              row.kind === "chat" ? (
-                <SessionRow
-                  key={row.id}
-                  session={row.session}
-                  workspaceId={workspaceId}
-                  project={row.session.project ? projectsById.get(row.session.project) : undefined}
-                  projects={projects}
-                  now={now}
-                  offline={
-                    isOwner &&
-                    row.session.agent !== null &&
-                    isWorkerOffline(workers, row.session.agent.worker, presenceNow)
-                  }
-                />
-              ) : (
-                <AgentSessionRow
-                  key={row.id}
-                  title={row.title}
-                  untitled={row.untitled}
-                  updatedAt={row.at}
-                  agent={row.agent}
-                  project={row.row.project ? projectsById.get(row.row.project) : undefined}
-                  now={now}
-                  offline={isWorkerOffline(workers, row.row.worker, presenceNow)}
-                  opening={openingAgentSessions.has(row.id)}
-                  onOpen={() => void openAgentSession(workspaceId, row.row)}
-                />
-              ),
-            )}
+            {group.sessions.map((row) => (
+              <SessionRow
+                key={row.id}
+                session={row.session}
+                workspaceId={workspaceId}
+                project={row.session.project ? projectsById.get(row.session.project) : undefined}
+                projects={projects}
+                now={now}
+              />
+            ))}
           </ul>
         </div>
       ))}
@@ -753,7 +518,6 @@ function SessionList({
 
 function chatRow(session: HomeSession): HomeRow {
   return {
-    kind: "chat",
     id: session.id,
     title: sessionTitle(session),
     at: session.lastInteractionAt,
@@ -767,15 +531,13 @@ function SessionRow({
   workspaceId,
   projects,
   now,
-  offline,
 }: {
   session: HomeSession;
-  workspaceId: Id<"workspaces">;
+  workspaceId: string;
   /** The session's Project, when it has one and it is in the list. */
   project: ProjectSummary | undefined;
   projects: ProjectSummary[];
   now: number;
-  offline: boolean;
 }) {
   const title = sessionTitle(session);
 
@@ -798,86 +560,22 @@ function SessionRow({
       >
         {formatRelativeTime(session.lastInteractionAt, now)}
       </time>
-      {session.agent ? (
-        <span
-          className="max-w-32 truncate text-xs text-muted-foreground"
-          title={session.agent.name}
-        >
-          {session.agent.name}
-        </span>
-      ) : null}
-      {session.agent?.profile === "gateway" ? (
-        <span className="-ml-1.5 shrink-0 text-xs text-muted-foreground">· Gateway</span>
-      ) : null}
-      {offline ? <span className="shrink-0 text-xs text-muted-foreground">Offline</span> : null}
-      {session.canAct ? (
-        <SessionActionsMenu session={{ ...session, workspace: workspaceId }} projects={projects} />
+      {session.canManage ? (
+        <SessionActionsMenu
+          session={{
+            id: session.id,
+            workspace: workspaceId,
+            e2eeId: session.e2eeId,
+            title: session.title,
+            pinnedAt: session.pinnedAt,
+            project: session.project,
+          }}
+          projects={projects}
+        />
       ) : (
         // Keeps the time aligned with Rows that have a menu.
         <span aria-hidden="true" className="size-6 shrink-0" />
       )}
-    </li>
-  );
-}
-
-/**
- * An agent session Radium has not opened yet. It reads like a Session Row: the Project tile when
- * its directory is a Project folder (otherwise the agent's icon), the title, time and agent name;
- * opening it creates the bound session, then opens it.
- */
-function AgentSessionRow({
-  title,
-  untitled,
-  updatedAt,
-  agent,
-  project,
-  now,
-  offline,
-  opening,
-  onOpen,
-}: {
-  title: string;
-  untitled: boolean;
-  updatedAt: number;
-  agent: RowAgent;
-  project: ProjectSummary | undefined;
-  now: number;
-  offline: boolean;
-  opening: boolean;
-  onOpen: () => void;
-}) {
-  return (
-    <li className="group/session relative flex h-10 items-center gap-2.5 rounded-xl pr-1.5 pl-3 text-sm transition-colors hover:bg-accent">
-      {opening ? (
-        <Spinner className="size-4 shrink-0 text-muted-foreground" />
-      ) : project ? (
-        <ProjectGlyph project={project} />
-      ) : (
-        <AcpAgentIcon icon={agent.icon} name={agent.name} className="size-4" />
-      )}
-      {/* The overlay makes the whole Row open the session, like a Session Row's link. */}
-      <button
-        type="button"
-        onClick={onOpen}
-        disabled={opening}
-        title={title}
-        className="min-w-0 flex-1 truncate text-left outline-none after:absolute after:inset-0 after:rounded-xl focus-visible:after:ring-3 focus-visible:after:ring-ring/30"
-      >
-        {untitled ? <span className="text-muted-foreground">{title}</span> : title}
-      </button>
-      <time
-        dateTime={new Date(updatedAt).toISOString()}
-        title={new Date(updatedAt).toLocaleString()}
-        className="shrink-0 text-xs text-subtle-foreground tabular-nums"
-      >
-        {formatRelativeTime(updatedAt, now)}
-      </time>
-      <span className="max-w-32 truncate text-xs text-muted-foreground" title={agent.name}>
-        {agent.name}
-      </span>
-      {offline ? <span className="shrink-0 text-xs text-muted-foreground">Offline</span> : null}
-      {/* Keeps the time aligned with Rows that have a menu. */}
-      <span aria-hidden="true" className="size-6 shrink-0" />
     </li>
   );
 }
@@ -894,7 +592,7 @@ function SessionGlyph({
   project: ProjectSummary | undefined;
 }) {
   const keyStatus = useKeyStatus();
-  if (session.e2ee && keyStatus.state !== "unlocked") {
+  if (keyStatus.state !== "unlocked") {
     return (
       <LockKeyholeIcon className="size-4 shrink-0 text-muted-foreground" aria-label="Locked" />
     );
@@ -933,17 +631,6 @@ function SessionListSkeleton() {
       ))}
     </div>
   );
-}
-
-/** Owner-only presence: unknown Workers count as offline once the Worker list has loaded. */
-function isWorkerOffline(
-  workers: readonly { workerId: string; status: string; lastSeenAt?: number }[] | undefined,
-  workerId: string,
-  now: number,
-) {
-  if (!workers || now === 0) return false;
-  const worker = workers.find((item) => item.workerId === workerId);
-  return !worker || worker.status !== "active" || !isWorkerOnline(worker.lastSeenAt, now);
 }
 
 function sessionTitle(session: HomeSession) {

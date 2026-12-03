@@ -6,6 +6,8 @@ import { getPorts } from "../ports";
 import type { Ports } from "../ports/types";
 import { loadSecretKeyring } from "../secrets/keys";
 import { SecretStore } from "../secrets/store";
+import { loadWorkerIssuer, type WorkerIssuer } from "../workers/issuer";
+import { createWorkerSockets, type WorkerSockets } from "../workers/sockets";
 
 /** Everything a request handler needs, created once per process. */
 export interface Services {
@@ -17,17 +19,23 @@ export interface Services {
   sockets: SocketSessions;
   /** Resumable chat generation streams (T6.4). */
   chatStreams: ChatStreams;
+  /** Worker access token issuer; `null` without `WORKER_AUTH_PRIVATE_JWK` (Workers refused). */
+  workerIssuer: WorkerIssuer | null;
+  /** Closes Worker sockets on revocation and token expiry (`/api/ws`). */
+  workerSockets: WorkerSockets;
 }
 
 /**
- * Builds the services over existing ports. Fails when the OPAQUE server setup or
- * `SECRET_STORE_KEYS` is invalid, so a misconfigured server refuses traffic instead of failing
- * every password flow or credential read later. Tests call this with `testEnv` and their own ports.
+ * Builds the services over existing ports. Fails when the OPAQUE server setup,
+ * `SECRET_STORE_KEYS` or the Worker issuer keys are invalid, so a misconfigured server refuses
+ * traffic instead of failing every password flow, credential read or Worker connection later.
+ * Tests call this with `testEnv` and their own ports.
  */
 export async function createServices(env: ServerEnv, ports: Ports): Promise<Services> {
   const auth = createAuth({ env, db: ports.db, kv: ports.kv, bus: ports.bus });
-  const [keyring] = await Promise.all([
+  const [keyring, workerIssuer] = await Promise.all([
     loadSecretKeyring(env.SECRET_STORE_KEYS),
+    loadWorkerIssuer(env),
     auth.api.validateOpaqueSetup(),
   ]);
   return {
@@ -37,6 +45,8 @@ export async function createServices(env: ServerEnv, ports: Ports): Promise<Serv
     secrets: new SecretStore(keyring),
     sockets: createSocketSessions({ auth, bus: ports.bus }),
     chatStreams: createChatStreams(ports),
+    workerIssuer,
+    workerSockets: createWorkerSockets({ bus: ports.bus, issuer: workerIssuer }),
   };
 }
 

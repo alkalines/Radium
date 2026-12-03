@@ -54,6 +54,14 @@ export function KeysPanel() {
       { enabled: workspaceId !== undefined },
     ),
   );
+  // Worker keys carry their Worker's name in the tag; both lists are owner-only.
+  const { data: workers } = useQuery(
+    trpc.workers.list.queryOptions(
+      { workspace: workspaceId ?? "" },
+      { enabled: workspaceId !== undefined },
+    ),
+  );
+  const workerNames = new Map(workers?.map((worker) => [worker.workerId, worker.name]));
   const setKeyTelemetry = useMutation(
     trpc.gateway.keys.setTelemetry.mutationOptions(useGatewayRefresh()),
   );
@@ -128,7 +136,7 @@ export function KeysPanel() {
               key={key.id}
               icon={KeySquareIcon}
               title={key.name}
-              tag={key.workerId !== null ? "Worker" : "Workspace"}
+              tag={keyTag(key, workerNames)}
               description={<span className="font-mono text-xs">{key.preview ?? "rad-sk-…"}</span>}
             >
               <KeyTelemetrySwitch
@@ -173,6 +181,14 @@ export function KeysPanel() {
       />
     </>
   );
+}
+
+/** `Workspace`, or `Worker · <name>` for a Worker's key (just `Worker` when the names match). */
+function keyTag(key: KeyRow, workerNames: Map<string, string>): string {
+  if (key.workerId === null) return "Workspace";
+  const name = workerNames.get(key.workerId);
+  if (name === undefined || name === key.name) return "Worker";
+  return `Worker · ${name}`;
 }
 
 /** On follows the workspace telemetry settings; a Worker key's switch lives on its Worker. */

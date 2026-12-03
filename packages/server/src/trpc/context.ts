@@ -7,6 +7,7 @@ import type { Bus } from "../ports/bus";
 import type { Kv } from "../ports/kv";
 import type { SecretStore } from "../secrets/store";
 import type { Database } from "../ports/types";
+import type { WorkerIssuer } from "../workers/issuer";
 
 /**
  * What every procedure receives. Middleware (`sessionProcedure`, `workspaceProcedure`, …) adds the
@@ -33,6 +34,8 @@ export type Context = {
   clientAddress: string | null;
   /** Values a WebSocket client sent with `connectionParams` (Worker JWT); `null` over HTTP. */
   connectionParams: Record<string, string | undefined> | null;
+  /** Issuer of Worker access tokens; `workerProcedure` verifies tokens with it. */
+  workerIssuer: WorkerIssuer | null;
 };
 
 export interface ContextSource {
@@ -54,5 +57,6 @@ export async function createContext(services: Services, source: ContextSource): 
     headers: source.request.headers,
     clientAddress: await clientAddress(source.request, services.env),
     connectionParams: source.connectionParams,
+    workerIssuer: services.workerIssuer,
   };
 }

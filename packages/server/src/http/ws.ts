@@ -9,13 +9,17 @@ import { getServices } from "./services";
 /**
  * `/api/ws`: the one WebSocket per browser Tab or Worker, serving the whole tRPC router. Browser
  * calls authenticate from the session cookie of the upgrade request (`sessionProcedure` reads it
- * from `ctx.headers` on every call), and the socket closes when that session ends.
+ * from `ctx.headers` on every call), and the socket closes when that session ends. Workers send
+ * their access token as `connectionParams.token` (`workerProcedure`); their socket closes when
+ * the token expires or the Worker is revoked.
  */
 const { hooks } = createTRPCWebSocketHooks({
   router: appRouter,
   createContext: async ({ request, connectionParams, socket }) => {
     const services = await getServices();
-    await services.sockets.track(socket);
+    const workerToken = connectionParams?.token;
+    if (workerToken) await services.workerSockets.track(socket, workerToken);
+    else await services.sockets.track(socket);
     return createContext(services, { request, connectionParams });
   },
   onError: logTRPCError,

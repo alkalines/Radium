@@ -1,16 +1,13 @@
 import { Fragment, useEffect, useState } from "react";
-import { convexQuery } from "@convex-dev/react-query";
-import { useMutation as useQueryMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useMutation } from "convex/react";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { MoreHorizontalIcon, PencilIcon, PlusIcon, ServerIcon, Trash2Icon } from "lucide-react";
 import { toast } from "sonner";
 
 import {
   BUILTIN_TOOL_SETS,
-  EMPTY_TOOL_SELECTION,
   WEB_SEARCH_TOOL_ID,
   type ToolSelection,
-} from "backend/src/chatroom/tools";
+} from "contracts/chatroom/tools";
 import { GroupList, Row, RowBlock, Tag } from "@/components/harness/group-list";
 import { WorkspacePageHeader, ownerOnlyNotice } from "@/components/settings/workspace-page-header";
 import { Button } from "@/components/ui/button";
@@ -33,8 +30,6 @@ import {
 import { Skeleton } from "@/components/ui/skeleton";
 import { Spinner } from "@/components/ui/spinner";
 import { Switch } from "@/components/ui/switch";
-import { api } from "backend/convex/_generated/api";
-import type { Id } from "backend/convex/_generated/dataModel";
 import { McpServerDialog, type McpServerEditTarget } from "./mcp-server-dialog";
 import {
   ToolRow,
@@ -57,34 +52,24 @@ import { useTRPC } from "@/lib/use-trpc";
 export function ToolsPanel() {
   const { workspace, workspaceId } = useWorkspace();
   const isOwner = workspace?.role === "owner";
-  const { data: userInfo } = useQuery(convexQuery(api.auth.userInfo, {}));
-  const signedIn = userInfo !== undefined && typeof userInfo !== "string";
-  // The Better Auth session, which packages/server reads; `signedIn` is still Convex's view.
-  const { isAuthenticated } = useSignedIn();
+  const { isAuthenticated: signedIn } = useSignedIn();
   const trpc = useTRPC();
   const queryClient = useQueryClient();
+  const workspaceInput = { workspace: workspaceId ?? "" };
+  const hasWorkspace = signedIn && workspaceId !== undefined;
   const { data: servers } = useQuery(
-    convexQuery(
-      api.aisdk_tools.listMcpServers,
-      signedIn && workspaceId ? { workspace: workspaceId } : "skip",
-    ),
+    trpc.tools.mcpServers.queryOptions(workspaceInput, { enabled: hasWorkspace }),
   );
   const { data: defaults } = useQuery(
-    convexQuery(
-      api.chatroom.getToolDefaults,
-      signedIn && workspaceId ? { workspace: workspaceId } : "skip",
-    ),
+    trpc.tools.defaults.queryOptions(workspaceInput, { enabled: hasWorkspace }),
   );
-  const setToolDefaults = useMutation(api.chatroom.setToolDefaults);
+  const setToolDefaults = useMutation(trpc.tools.setDefaults.mutationOptions());
   const { data: workspaceDefaults } = useQuery(
-    trpc.workspaces.settings.queryOptions(
-      { workspace: workspaceId ?? "" },
-      { enabled: isAuthenticated && workspaceId !== undefined },
-    ),
+    trpc.workspaces.settings.queryOptions(workspaceInput, { enabled: hasWorkspace }),
   );
   const workerToolDefaults = workspaceDefaults?.workerTools;
   // Optimistic so a quick second toggle builds on the first instead of the stale server list.
-  const updateSettings = useQueryMutation(
+  const updateSettings = useMutation(
     trpc.workspaces.updateSettings.mutationOptions({
       onMutate: async ({ workspace, workerTools }) => {
         const queryKey = trpc.workspaces.settings.queryKey({ workspace });
@@ -104,22 +89,14 @@ export function ToolsPanel() {
 
   const [dialogOpen, setDialogOpen] = useState(false);
   const [editTarget, setEditTarget] = useState<McpServerEditTarget>(null);
-  const [deleting, setDeleting] = useState<{ _id: Id<"mcp_servers">; name: string } | null>(null);
+  const [deleting, setDeleting] = useState<{ id: string; name: string } | null>(null);
 
-  const selection = defaults ?? EMPTY_TOOL_SELECTION;
+  const selection: ToolSelection = defaults ?? { builtinToolSets: [], mcpServers: [] };
 
-  // Persist a new default selection. MCP server ids round-trip as strings and
-  // are narrowed back to ids by Convex.
   async function persist(next: ToolSelection) {
     if (!signedIn || !workspaceId) return;
     try {
-      await setToolDefaults({
-        workspace: workspaceId,
-        selection: {
-          builtinToolSets: next.builtinToolSets,
-          mcpServers: next.mcpServers as Id<"mcp_servers">[],
-        },
-      });
+      await setToolDefaults.mutateAsync({ workspace: workspaceId, selection: next });
     } catch (error) {
       toast.error(error instanceof Error ? error.message : "Failed to update default tools.");
     }
@@ -167,7 +144,7 @@ export function ToolsPanel() {
             : ownerOnlyNotice
         }
         action={
-          <Button variant="outline" size="sm" onClick={openCreate} disabled={!signedIn}>
+          <Button variant="outline" size="sm" onClick={openCreate} disabled={!isOwner}>
             <PlusIcon data-icon="inline-start" />
             Add MCP server
           </Button>
@@ -193,11 +170,11 @@ export function ToolsPanel() {
                 <Switch
                   checked={enabled}
                   onCheckedChange={(checked) => toggleBuiltin(toolSet.id, checked)}
-                  disabled={!signedIn || defaults === undefined || !toolSet.available}
+                  disabled={!isOwner || defaults === undefined || !toolSet.available}
                   aria-label={`Enable ${toolSet.name} by default`}
                 />
               </ToolRow>
-              {toolSet.id === WEB_SEARCH_TOOL_ID && enabled && workspaceId && (
+              {toolSet.id === WEB_SEARCH_TOOL_ID && enabled && isOwner && workspaceId && (
                 <ExaApiKeyField workspaceId={workspaceId} />
               )}
             </Fragment>
@@ -225,7 +202,7 @@ export function ToolsPanel() {
         title="MCP servers"
         description="Connect Model Context Protocol servers to expose their tools to your chats."
       >
-        {!signedIn && userInfo !== undefined && (
+        {!signedIn && (
           <RowBlock className="text-sm text-muted-foreground">Sign in to add MCP servers.</RowBlock>
         )}
 
@@ -245,57 +222,60 @@ export function ToolsPanel() {
         {signedIn &&
           servers?.map((server) => (
             <Row
-              key={server._id}
+              key={server.id}
               icon={ServerIcon}
               title={server.name}
-              tag={server.auth.type === "none" ? "No auth" : server.auth.type}
-              description={<span className="font-mono text-[13px]">{server.url}</span>}
+              tag={server.auth === "none" ? "No auth" : server.auth}
+              description={
+                server.url ? <span className="font-mono text-[13px]">{server.url}</span> : null
+              }
             >
               <Tag>{server.codeMode ? "Code Mode" : "Direct"}</Tag>
               <Switch
-                checked={selection.mcpServers.includes(server._id)}
-                onCheckedChange={(checked) => toggleServer(server._id, checked)}
-                disabled={defaults === undefined}
+                checked={selection.mcpServers.includes(server.id)}
+                onCheckedChange={(checked) => toggleServer(server.id, checked)}
+                disabled={!isOwner || defaults === undefined}
                 aria-label={`Enable ${server.name} by default`}
               />
-              <DropdownMenu>
-                <DropdownMenuTrigger asChild>
-                  <Button
-                    variant="ghost"
-                    size="icon-xs"
-                    className="text-muted-foreground"
-                    aria-label={`Actions for ${server.name}`}
-                  >
-                    <MoreHorizontalIcon />
-                  </Button>
-                </DropdownMenuTrigger>
-                <DropdownMenuContent align="end">
-                  <DropdownMenuItem
-                    onSelect={() => {
-                      setEditTarget({
-                        _id: server._id,
-                        name: server.name,
-                        url: server.url,
-                        auth: server.auth,
-                        preview: server.preview,
-                        hasSecret: server.hasSecret,
-                        codeMode: server.codeMode,
-                      });
-                      setDialogOpen(true);
-                    }}
-                  >
-                    <PencilIcon />
-                    Edit
-                  </DropdownMenuItem>
-                  <DropdownMenuItem
-                    variant="destructive"
-                    onSelect={() => setDeleting({ _id: server._id, name: server.name })}
-                  >
-                    <Trash2Icon />
-                    Delete
-                  </DropdownMenuItem>
-                </DropdownMenuContent>
-              </DropdownMenu>
+              {isOwner && server.url !== null ? (
+                <DropdownMenu>
+                  <DropdownMenuTrigger asChild>
+                    <Button
+                      variant="ghost"
+                      size="icon-xs"
+                      className="text-muted-foreground"
+                      aria-label={`Actions for ${server.name}`}
+                    >
+                      <MoreHorizontalIcon />
+                    </Button>
+                  </DropdownMenuTrigger>
+                  <DropdownMenuContent align="end">
+                    <DropdownMenuItem
+                      onSelect={() => {
+                        setEditTarget({
+                          id: server.id,
+                          name: server.name,
+                          url: server.url ?? "",
+                          auth: server.auth,
+                          preview: server.preview,
+                          codeMode: server.codeMode,
+                        });
+                        setDialogOpen(true);
+                      }}
+                    >
+                      <PencilIcon />
+                      Edit
+                    </DropdownMenuItem>
+                    <DropdownMenuItem
+                      variant="destructive"
+                      onSelect={() => setDeleting({ id: server.id, name: server.name })}
+                    >
+                      <Trash2Icon />
+                      Delete
+                    </DropdownMenuItem>
+                  </DropdownMenuContent>
+                </DropdownMenu>
+              ) : null}
             </Row>
           ))}
       </GroupList>
@@ -323,12 +303,11 @@ export function ToolsPanel() {
  * key is required for Web Search to run; it is stored encrypted per workspace and
  * only its masked preview is ever returned.
  */
-function ExaApiKeyField({ workspaceId }: { workspaceId: Id<"workspaces"> }) {
-  const { data: stored } = useQuery(
-    convexQuery(api.aisdk_tools.getExaApiKey, { workspace: workspaceId }),
-  );
-  const setApiKey = useMutation(api.aisdk_tools.setExaApiKey);
-  const deleteApiKey = useMutation(api.aisdk_tools.deleteExaApiKey);
+function ExaApiKeyField({ workspaceId }: { workspaceId: string }) {
+  const trpc = useTRPC();
+  const { data: stored } = useQuery(trpc.tools.exaKey.queryOptions({ workspace: workspaceId }));
+  const setApiKey = useMutation(trpc.tools.setExaKey.mutationOptions());
+  const deleteApiKey = useMutation(trpc.tools.deleteExaKey.mutationOptions());
 
   const [value, setValue] = useState("");
   const [submitting, setSubmitting] = useState(false);
@@ -343,7 +322,7 @@ function ExaApiKeyField({ workspaceId }: { workspaceId: Id<"workspaces"> }) {
     if (!apiKey) return;
     setSubmitting(true);
     try {
-      await setApiKey({ workspace: workspaceId, apiKey });
+      await setApiKey.mutateAsync({ workspace: workspaceId, apiKey });
       toast.success("Exa API key saved.");
       setValue("");
     } catch (error) {
@@ -356,7 +335,7 @@ function ExaApiKeyField({ workspaceId }: { workspaceId: Id<"workspaces"> }) {
   async function remove() {
     setSubmitting(true);
     try {
-      await deleteApiKey({ workspace: workspaceId });
+      await deleteApiKey.mutateAsync({ workspace: workspaceId });
       toast.success("Exa API key removed.");
     } catch (error) {
       toast.error(error instanceof Error ? error.message : "Failed to remove Exa API key.");
@@ -418,11 +397,12 @@ function DeleteServerDialog({
   workspaceId,
   onOpenChange,
 }: {
-  target: { _id: Id<"mcp_servers">; name: string } | null;
-  workspaceId: Id<"workspaces"> | undefined;
+  target: { id: string; name: string } | null;
+  workspaceId: string | undefined;
   onOpenChange: (open: boolean) => void;
 }) {
-  const deleteServer = useMutation(api.aisdk_tools.deleteMcpServer);
+  const trpc = useTRPC();
+  const deleteServer = useMutation(trpc.tools.deleteMcpServer.mutationOptions());
   const [submitting, setSubmitting] = useState(false);
 
   async function confirm() {
@@ -430,7 +410,7 @@ function DeleteServerDialog({
     setSubmitting(true);
     try {
       if (!workspaceId) return;
-      await deleteServer({ workspace: workspaceId, server: target._id });
+      await deleteServer.mutateAsync({ workspace: workspaceId, server: target.id });
       toast.success(`Deleted ${target.name}.`);
       onOpenChange(false);
     } catch (error) {

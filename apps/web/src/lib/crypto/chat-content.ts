@@ -1,5 +1,4 @@
 import type { FileUIPart, UIMessage } from "ai";
-import type { Id } from "backend/convex/_generated/dataModel";
 import {
   CryptoError,
   createCapsule,
@@ -21,12 +20,14 @@ import {
   utf8,
   type AadParts,
 } from "radium-crypto";
+import { fileUrl } from "contracts/files";
+import type { ServerClient } from "@/lib/trpc";
 import { openChatSeed } from "./chat-keys";
 import { keyManager } from "./key-manager";
 
 /** Public context binding every content object to its workspace, chat and key epoch. */
 export type ChatContentKey = {
-  workspaceId: Id<"workspaces">;
+  workspaceId: string;
   e2eeId: string;
   epoch: number;
   publicKey: Uint8Array;
@@ -34,7 +35,7 @@ export type ChatContentKey = {
 
 /** Reader context; fresh chats may supply their memory-only seed before obtaining a database id. */
 export type ChatContentReader = Pick<ChatContentKey, "workspaceId" | "e2eeId"> & {
-  chatId?: Id<"aisdk_chats">;
+  chatId?: string;
   seed?: Uint8Array;
 };
 
@@ -51,27 +52,27 @@ export type ChatQueue = {
   webSearch: boolean;
 };
 
-/** Self-contained title or queue box, with the epoch needed to open it. */
-export type ContentBox = { epoch: number; box: ArrayBuffer };
+/** Self-contained title or queue box (base64url), with the epoch needed to open it. */
+export type ContentBox = { epoch: number; box: string };
 
-/** Mixed plaintext/encrypted message entry during the migration. */
+/** One sealed message revision as `chats.messages` serves it (base64url envelope). */
 export type MessageEntry = {
   position: number;
-  messageId?: string;
-  revision?: number;
-  message?: unknown;
-  sealed?: { capsuleId: string; envelope: ArrayBuffer };
+  messageId: string;
+  revision: number;
+  capsuleId: string;
+  envelope: string;
 };
 
-/** One write batch's capsule, shared by all messages in that batch. */
+/** One write batch's capsule (base64url), shared by all messages in that batch. */
 export type MessageCapsule = {
   capsuleId: string;
   chatEpoch: number;
-  capsule: ArrayBuffer;
+  capsule: string;
 };
 
-type OpenedMessage = { envelope: ArrayBuffer; message: Promise<UIMessage> };
-type OpenedCapsule = { capsule: ArrayBuffer; key: Promise<Uint8Array> };
+type OpenedMessage = { envelope: string; message: Promise<UIMessage> };
+type OpenedCapsule = { capsule: string; key: Promise<Uint8Array> };
 const decoder = new TextDecoder("utf-8", { fatal: true });
 let generation = 0;
 const openedMessages = new Map<string, OpenedMessage>();
@@ -101,7 +102,8 @@ function aad(
   return { workspace: chat.workspaceId, parent: chat.e2eeId, table, record, field };
 }
 
-function wire(bytes: Uint8Array): ArrayBuffer {
+/** An exact copy of the bytes, as `Blob` parts take them. */
+function blobPart(bytes: Uint8Array): ArrayBuffer {
   return bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) as ArrayBuffer;
 }
 
@@ -143,41 +145,22 @@ export async function openMessages(
   const ordered = [...entries].sort((a, b) => a.position - b.position);
   const messages = await Promise.all(
     ordered.map(async (entry) => {
-      if (entry.messageId && entry.revision) {
-        revisions[entry.messageId] = entry.revision;
-      }
-      if (!entry.sealed) {
-        const legacy = entry.message;
-        if (legacy && typeof legacy === "object" && !("id" in legacy)) {
-          // Old rows allowed missing IDs; a stable per-position ID keeps hydration and retries aligned.
-          return parseMessage({
-            ...legacy,
-            id: entry.messageId ?? `${chat.e2eeId}:legacy:${entry.position}`,
-          });
-        }
-        return parseMessage(legacy);
-      }
-      if (!entry.messageId || !entry.revision) {
-        throw new CryptoError("BAD_ENVELOPE", "Missing message revision");
-      }
-      const row = capsuleRows.get(entry.sealed.capsuleId);
+      revisions[entry.messageId] = entry.revision;
+      const row = capsuleRows.get(entry.capsuleId);
       if (!row) {
         throw new CryptoError("BAD_ENVELOPE", "Missing message capsule");
       }
       const capsuleCacheId = `${chat.workspaceId}:${chat.e2eeId}:${row.chatEpoch}:${row.capsuleId}`;
       let openedCapsule = capsuleKeys.get(capsuleCacheId);
-      if (
-        openedCapsule &&
-        !equalBytes(new Uint8Array(openedCapsule.capsule), new Uint8Array(row.capsule))
-      ) {
+      if (openedCapsule && openedCapsule.capsule !== row.capsule) {
         // A capsule id is immutable; accepting a replacement would hide tampering behind the cache.
         throw new CryptoError("BAD_ENVELOPE", "Message capsule changed");
       }
-      const capsule = decodeCapsule(new Uint8Array(row.capsule));
+      const capsule = decodeCapsule(fromBase64Url(row.capsule));
       if (toBase64Url(capsule.capsuleId) !== row.capsuleId) {
         throw new CryptoError("BAD_ENVELOPE", "Capsule id mismatch");
       }
-      const envelope = new Uint8Array(entry.sealed.envelope);
+      const envelope = fromBase64Url(entry.envelope);
       if (!equalBytes(decodeEnvelope(envelope).keyRef, capsule.capsuleId)) {
         // openSym authenticates the header but does not check that it names the selected capsule.
         throw new CryptoError("BAD_ENVELOPE", "Message capsule mismatch");
@@ -196,7 +179,7 @@ export async function openMessages(
       }
       const cacheId = `${chat.workspaceId}:${chat.e2eeId}:${entry.messageId}:${entry.revision}`;
       const cached = openedMessages.get(cacheId);
-      if (cached && equalBytes(new Uint8Array(cached.envelope), envelope)) {
+      if (cached && cached.envelope === entry.envelope) {
         return cached.message;
       }
       const messageId = entry.messageId;
@@ -221,7 +204,7 @@ export async function openMessages(
           plaintext.fill(0);
         }
       })();
-      openedMessages.set(cacheId, { envelope: entry.sealed.envelope, message: opened });
+      openedMessages.set(cacheId, { envelope: entry.envelope, message: opened });
       void opened.catch(() => openedMessages.delete(cacheId));
       return opened;
     }),
@@ -247,7 +230,7 @@ export async function sealMessagesForFork(messages: UIMessage[], chat: ChatConte
       messages.map(async (message) => ({
         messageId: message.id,
         capsuleId,
-        envelope: wire(
+        envelope: toBase64Url(
           await sealWithCapsule({
             capsuleKey,
             capsuleId: capsule.capsuleId,
@@ -259,7 +242,9 @@ export async function sealMessagesForFork(messages: UIMessage[], chat: ChatConte
       })),
     );
     return {
-      capsules: [{ capsuleId, chatEpoch: chat.epoch, capsule: wire(encodeCapsule(capsule)) }],
+      capsules: [
+        { capsuleId, chatEpoch: chat.epoch, capsule: toBase64Url(encodeCapsule(capsule)) },
+      ],
       messages: sealed,
     };
   } finally {
@@ -278,7 +263,7 @@ async function sealContent(
     aad: aad(chat, "aisdk_chats", String(chat.epoch), field),
     pad: field === "title" ? "short" : "content",
   });
-  return { epoch: chat.epoch, box: wire(box) };
+  return { epoch: chat.epoch, box: toBase64Url(box) };
 }
 
 async function openContent(
@@ -289,7 +274,7 @@ async function openContent(
   const startGeneration = generation;
   const plaintext = await openBox({
     seed: await seedFor(chat, box.epoch),
-    box: new Uint8Array(box.box),
+    box: fromBase64Url(box.box),
     aad: aad(chat, "aisdk_chats", String(box.epoch), field),
     pad: field === "title" ? "short" : "content",
   });
@@ -372,10 +357,10 @@ export async function encryptFile(file: Blob, chat: ChatContentKey) {
       pad: "content",
     });
     return {
-      body: new Blob([wire(encrypted)], { type: "application/octet-stream" }),
+      body: new Blob([blobPart(encrypted)], { type: "application/octet-stream" }),
       register: {
         fileId,
-        capsule: wire(encodeCapsule(capsule)),
+        capsule: toBase64Url(encodeCapsule(capsule)),
         chatEpoch: chat.epoch,
         e2eeParent: chat.e2eeId,
       },
@@ -398,6 +383,15 @@ export function fileUrlWithKey(
     throw new CryptoError("BAD_INPUT", "Invalid file key");
   }
   return `${url.split("#")[0]}#rf1.${fileId}.${chatE2eeId}.${toBase64Url(objectKey)}`;
+}
+
+/** The `files` id of an attachment URL (`/api/files/<id>#rf1…`); null for any other URL. */
+export function storedFileId(url: string): string | null {
+  const prefix = fileUrl("");
+  const path = url.split("#")[0] ?? "";
+  if (!path.startsWith(prefix)) return null;
+  const id = decodeURIComponent(path.slice(prefix.length));
+  return id && !id.includes("/") ? id : null;
 }
 
 /** Parses the fragment strictly; nonencrypted URLs return null, malformed rf1 URLs throw. */
@@ -423,7 +417,7 @@ export function parseFileFragment(url: string) {
 }
 
 /** Downloads without a fragment and decrypts locally; the caller supplies the workspace AAD boundary. */
-export async function decryptFileUrl(url: string, workspaceId: Id<"workspaces">): Promise<Blob> {
+export async function decryptFileUrl(url: string, workspaceId: string): Promise<Blob> {
   const fragment = parseFileFragment(url);
   try {
     const response = await fetch(fragment?.storageUrl ?? url);
@@ -445,63 +439,37 @@ export async function decryptFileUrl(url: string, workspaceId: Id<"workspaces">)
       },
       pad: "content",
     });
-    return new Blob([wire(bytes)]);
+    return new Blob([blobPart(bytes)]);
   } finally {
     fragment?.objectKey.fill(0);
   }
 }
 
-/** Registration metadata of one encrypted upload; contains no file name or object key. */
-export type EncryptedFileRegistration = {
-  fileId: string;
-  capsule: ArrayBuffer;
-  chatEpoch: number;
-  e2eeParent: string;
-};
-
-/** Convex calls an encrypted upload needs; callers bind them to their own client or hooks. */
-export type AttachmentTransport = {
-  generateUploadUrl: () => Promise<string>;
-  register: (args: {
-    storageId: Id<"_storage">;
-    mediaType?: string;
-    e2ee: EncryptedFileRegistration;
-  }) => Promise<{ url: string } | null>;
-};
-
 /**
- * Encrypts `file` to the chat key, uploads the ciphertext and registers it. The returned part's
- * URL carries the object key in its fragment; the backend registration never sees it. A rejected
- * registration means the backend already removed the upload.
+ * Encrypts `file` to the chat key and uploads the envelope with `files.upload`. The returned part's
+ * URL carries the object key in its fragment; the server only ever sees the envelope, the capsule
+ * and the declared media type. The upload stays pending until a chat references it.
  */
 export async function uploadEncryptedFile(
   file: File,
   chat: ChatContentKey,
-  transport: AttachmentTransport,
+  client: ServerClient,
 ): Promise<FileUIPart> {
   const encrypted = await encryptFile(file, chat);
   try {
-    const response = await fetch(await transport.generateUploadUrl(), {
-      method: "POST",
-      headers: { "Content-Type": "application/octet-stream" },
-      body: encrypted.body,
-    });
-    if (!response.ok) {
-      throw new Error(`Unable to upload ${file.name} (${response.status}).`);
-    }
-    const { storageId } = (await response.json()) as { storageId: Id<"_storage"> };
-    const registered = await transport.register({
-      storageId,
-      e2ee: encrypted.register,
-      // The stored bytes are ciphertext; the declared type is what the model needs.
-      ...(file.type ? { mediaType: file.type } : {}),
-    });
-    if (!registered) {
-      throw new Error("File could not be attached.");
-    }
+    const form = new FormData();
+    form.set("workspace", chat.workspaceId);
+    form.set("file", encrypted.body, "file");
+    form.set("fileId", encrypted.register.fileId);
+    form.set("e2eeParent", encrypted.register.e2eeParent);
+    form.set("capsule", encrypted.register.capsule);
+    form.set("chatEpoch", String(encrypted.register.chatEpoch));
+    // The stored bytes are ciphertext; the declared type is what the model needs.
+    form.set("contentType", file.type || "application/octet-stream");
+    const uploaded = await client.files.upload.mutate(form);
     return {
       type: "file",
-      url: fileUrlWithKey(registered.url, encrypted.fileId, chat.e2eeId, encrypted.objectKey),
+      url: fileUrlWithKey(fileUrl(uploaded.id), encrypted.fileId, chat.e2eeId, encrypted.objectKey),
       mediaType: file.type || "application/octet-stream",
       filename: file.name,
     };

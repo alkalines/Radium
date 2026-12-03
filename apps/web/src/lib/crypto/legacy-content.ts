@@ -1,33 +1,41 @@
 import { api } from "backend/convex/_generated/api";
-import type { Id } from "backend/convex/_generated/dataModel";
 import { legacyAad, type LegacyBox } from "backend/src/e2ee/legacy-contract";
 import { openBox, toBase64Url } from "radium-crypto";
 import { keyManager, KeysLockedError } from "./key-manager";
 import { getMemberKey, getOwnerKey } from "./workspace-keys";
 import { openChatSeed } from "./chat-keys";
-import { cryptoClient, secretGeneration } from "./runtime";
+import { convexCryptoClient, secretGeneration } from "./runtime";
 
 /** Custody is server-readable storage, not a client key or a lost-history condition. */
 export class CustodialContentError extends Error {
-  constructor() { super("Not yet end-to-end encrypted. Set up encryption and release historical content."); this.name = "CustodialContentError"; }
+  constructor() {
+    super("Not yet end-to-end encrypted. Set up encryption and release historical content.");
+    this.name = "CustodialContentError";
+  }
 }
 
 export type LegacyContentContext = {
   table: string;
   record: string;
-  workspace?: Id<"workspaces">;
-  chatId?: Id<"aisdk_chats">;
+  workspace?: string;
+  chatId?: string;
 };
 
 /** Opens historical content locally; results are never cached in React Query or persistent storage. */
-export async function openLegacyContent<T = Record<string, unknown>>(sealed: LegacyBox, context: LegacyContentContext): Promise<T> {
+export async function openLegacyContent<T = Record<string, unknown>>(
+  sealed: LegacyBox,
+  context: LegacyContentContext,
+): Promise<T> {
   if (sealed.kind === "custody") throw new CustodialContentError();
   if (keyManager.getSnapshot().state !== "unlocked") throw new KeysLockedError();
   const generation = secretGeneration();
   let box = new Uint8Array(sealed.box);
   if (sealed.storageId) {
     if (box.byteLength !== 0) throw new Error("Ambiguous historical envelope storage");
-    const url = await cryptoClient().query(api.e2ee_legacy.storageUrl, { table: context.table, record: context.record });
+    const url = await convexCryptoClient().query(api.e2ee_legacy.storageUrl, {
+      table: context.table,
+      record: context.record,
+    });
     if (!url) throw new Error("Historical envelope storage is unavailable");
     const response = await fetch(url);
     if (!response.ok) throw new Error("Historical envelope download failed");
@@ -38,7 +46,8 @@ export async function openLegacyContent<T = Record<string, unknown>>(sealed: Leg
   let plaintext: Uint8Array;
   if (sealed.kind === "identity") {
     plaintext = await keyManager.useAmk(async (_amk, identity) => {
-      if (toBase64Url(identity.keyId) !== sealed.keyId) throw new Error("Historical identity key is unavailable");
+      if (toBase64Url(identity.keyId) !== sealed.keyId)
+        throw new Error("Historical identity key is unavailable");
       return open(identity.encryption.seed);
     });
   } else if (sealed.kind === "chat") {
@@ -46,17 +55,22 @@ export async function openLegacyContent<T = Record<string, unknown>>(sealed: Leg
     plaintext = await open(await openChatSeed(context.chatId, sealed.epoch));
   } else {
     if (!context.workspace) throw new Error("Historical workspace context is missing");
-    const key = sealed.kind === "workspace_owner"
-      ? await getOwnerKey(context.workspace, sealed.epoch)
-      : await getMemberKey(context.workspace, sealed.epoch);
+    const key =
+      sealed.kind === "workspace_owner"
+        ? await getOwnerKey(context.workspace, sealed.epoch)
+        : await getMemberKey(context.workspace, sealed.epoch);
     if (key.keyId !== sealed.keyId) throw new Error("Historical workspace key changed");
     plaintext = await open(key.seed);
   }
   try {
-    if (generation !== secretGeneration() || keyManager.getSnapshot().state !== "unlocked") throw new KeysLockedError();
+    if (generation !== secretGeneration() || keyManager.getSnapshot().state !== "unlocked")
+      throw new KeysLockedError();
     const value: unknown = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(plaintext));
-    if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error("Invalid historical content");
+    if (!value || typeof value !== "object" || Array.isArray(value))
+      throw new Error("Invalid historical content");
     // Domain readers validate their original field shapes before rendering or executing a new request.
     return value as T;
-  } finally { plaintext.fill(0); }
+  } finally {
+    plaintext.fill(0);
+  }
 }

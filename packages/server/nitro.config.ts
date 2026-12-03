@@ -28,5 +28,7 @@ export default defineConfig({
     // ChatGPT sessions, old limit events, expired invites and unreferenced files are pruned hourly.
     "* * * * *": ["limits:poll", "chats:reap"],
     "23 * * * *": ["limits:prune", "subscriptions:prune", "files:sweep", "e2ee:prune"],
+    // Finished Worker tasks (kept five minutes), expired setup codes and old pairing secrets.
+    "*/5 * * * *": ["workers:prune"],
   },
 });

@@ -12326,6 +12326,7 @@ function superRefine(fn, params) {
   return _superRefine(fn, params);
 }
 // ../../packages/contracts/src/e2ee/account.ts
+var DEVICE_RECOVERY_TTL_MS = 15 * 60 * 1000;
 function encodedLength(byteLength) {
   return Math.ceil(byteLength * 4 / 3);
 }
@@ -12404,12 +12405,18 @@ var sealedNameContentSchema = object({
 
 // src/lib/crypto/runtime.ts
 var client = null;
+var convex = null;
 var clearers = new Set;
 var generation = 0;
 function cryptoClient() {
   if (!client)
     throw new CryptoError("BAD_INPUT", "Encryption client is not mounted");
   return client;
+}
+function convexCryptoClient() {
+  if (!convex)
+    throw new CryptoError("BAD_INPUT", "Encryption client is not mounted");
+  return convex;
 }
 function currentUserId() {
   const status = keyManager.getSnapshot();
@@ -12424,10 +12431,12 @@ function secretGeneration() {
   return generation;
 }
 function bytes(value) {
+  if (typeof value === "string")
+    return fromBase64Url(value);
   return value instanceof Uint8Array ? value : new Uint8Array(value);
 }
-function buffer(value) {
-  return value.slice().buffer;
+function wire(value) {
+  return toBase64Url(value);
 }
 function highWater(name) {
   try {
@@ -12463,7 +12472,7 @@ async function fetchIdentities(userIds) {
   const result = new Map;
   const unique = [...new Set(userIds)];
   for (let start = 0;start < unique.length; start += 200) {
-    const rows = await cryptoClient().query(api.e2ee.identityKeys, {
+    const rows = await cryptoClient().e2ee.identityKeys.query({
       userIds: unique.slice(start, start + 200)
     });
     for (const row of rows) {
@@ -12500,7 +12509,7 @@ async function fetchHistoricalIdentities(keyIds, chatEpoch) {
   const result = new Map;
   const unique = [...new Set(keyIds)];
   for (let start = 0;start < unique.length; start += 200) {
-    const rows = await cryptoClient().query(api.e2ee.identityKeysByKeyId, {
+    const rows = await cryptoClient().e2ee.identityKeysByKeyId.query({
       keyIds: unique.slice(start, start + 200),
       chatEpoch
     });
@@ -12521,6 +12530,195 @@ function cacheWorkspacePublicKey(workspaceId, key) {
   };
   writeCache(cache);
 }
+
+// ../../node_modules/.bun/@trpc+client@11.32.2+89e8ebc6f4e23335/node_modules/@trpc/client/dist/objectSpread2-pyA4QVO4.mjs
+function _typeof(o) {
+  "@babel/helpers - typeof";
+  return _typeof = typeof Symbol == "function" && typeof Symbol.iterator == "symbol" ? function(o) {
+    return typeof o;
+  } : function(o) {
+    return o && typeof Symbol == "function" && o.constructor === Symbol && o !== Symbol.prototype ? "symbol" : typeof o;
+  }, _typeof(o);
+}
+function toPrimitive(t, e) {
+  if (_typeof(t) != "object" || !t)
+    return t;
+  var r;
+  if (typeof Symbol != "undefined" && (r = t[Symbol.toPrimitive]) !== undefined) {
+    var i = r.call(t, e || "default");
+    if (_typeof(i) != "object")
+      return i;
+    throw new TypeError("@@toPrimitive must return a primitive value.");
+  }
+  return (e === "string" ? String : Number)(t);
+}
+function toPropertyKey(t) {
+  var i = toPrimitive(t, "string");
+  return _typeof(i) == "symbol" ? i : i + "";
+}
+function _defineProperty(e, r, t) {
+  return (r = toPropertyKey(r)) in e ? Object.defineProperty(e, r, {
+    value: t,
+    enumerable: true,
+    configurable: true,
+    writable: true
+  }) : e[r] = t, e;
+}
+function ownKeys(e, r) {
+  var t = Object.keys(e);
+  if (Object.getOwnPropertySymbols) {
+    var o = Object.getOwnPropertySymbols(e);
+    r && (o = o.filter(function(r) {
+      return Object.getOwnPropertyDescriptor(e, r).enumerable;
+    })), t.push.apply(t, o);
+  }
+  return t;
+}
+function _objectSpread2(e) {
+  for (var r = 1;r < arguments.length; r++) {
+    var t = arguments[r] != null ? arguments[r] : {};
+    r % 2 ? ownKeys(Object(t), true).forEach(function(r) {
+      _defineProperty(e, r, t[r]);
+    }) : Object.getOwnPropertyDescriptors ? Object.defineProperties(e, Object.getOwnPropertyDescriptors(t)) : ownKeys(Object(t)).forEach(function(r) {
+      Object.defineProperty(e, r, Object.getOwnPropertyDescriptor(t, r));
+    });
+  }
+  return e;
+}
+
+// ../../node_modules/.bun/@trpc+server@11.32.2+b739d2d50c5c8b99/node_modules/@trpc/server/dist/codes-BCsCCyMj.mjs
+function isObject2(value) {
+  return !!value && !Array.isArray(value) && typeof value === "object";
+}
+var TRPC_ERROR_CODES_BY_KEY = {
+  PARSE_ERROR: -32700,
+  BAD_REQUEST: -32600,
+  INTERNAL_SERVER_ERROR: -32603,
+  NOT_IMPLEMENTED: -32603,
+  BAD_GATEWAY: -32603,
+  SERVICE_UNAVAILABLE: -32603,
+  GATEWAY_TIMEOUT: -32603,
+  UNAUTHORIZED: -32001,
+  PAYMENT_REQUIRED: -32002,
+  FORBIDDEN: -32003,
+  NOT_FOUND: -32004,
+  METHOD_NOT_SUPPORTED: -32005,
+  TIMEOUT: -32008,
+  CONFLICT: -32009,
+  PRECONDITION_FAILED: -32012,
+  PAYLOAD_TOO_LARGE: -32013,
+  UNSUPPORTED_MEDIA_TYPE: -32015,
+  UNPROCESSABLE_CONTENT: -32022,
+  PRECONDITION_REQUIRED: -32028,
+  TOO_MANY_REQUESTS: -32029,
+  CLIENT_CLOSED_REQUEST: -32099
+};
+var retryableRpcCodes = [
+  TRPC_ERROR_CODES_BY_KEY.BAD_GATEWAY,
+  TRPC_ERROR_CODES_BY_KEY.SERVICE_UNAVAILABLE,
+  TRPC_ERROR_CODES_BY_KEY.GATEWAY_TIMEOUT,
+  TRPC_ERROR_CODES_BY_KEY.INTERNAL_SERVER_ERROR
+];
+
+// ../../node_modules/.bun/@trpc+client@11.32.2+89e8ebc6f4e23335/node_modules/@trpc/client/dist/TRPCClientError-DE6-fd1n.mjs
+function isTRPCClientError(cause) {
+  return cause instanceof TRPCClientError;
+}
+function isTRPCErrorResponse(obj) {
+  return isObject2(obj) && isObject2(obj["error"]) && typeof obj["error"]["code"] === "number" && typeof obj["error"]["message"] === "string";
+}
+function getMessageFromUnknownError(err, fallback) {
+  if (typeof err === "string")
+    return err;
+  if (isObject2(err) && typeof err["message"] === "string")
+    return err["message"];
+  return fallback;
+}
+var TRPCClientError = class TRPCClientError extends Error {
+  constructor(message, opts) {
+    var _opts$result, _opts$result2;
+    const cause = opts === null || opts === undefined ? undefined : opts.cause;
+    super(message, { cause });
+    _defineProperty(this, "cause", undefined);
+    _defineProperty(this, "shape", undefined);
+    _defineProperty(this, "data", undefined);
+    _defineProperty(this, "meta", undefined);
+    this.meta = opts === null || opts === undefined ? undefined : opts.meta;
+    this.cause = cause;
+    this.shape = opts === null || opts === undefined || (_opts$result = opts.result) === null || _opts$result === undefined ? undefined : _opts$result.error;
+    this.data = opts === null || opts === undefined || (_opts$result2 = opts.result) === null || _opts$result2 === undefined ? undefined : _opts$result2.error.data;
+    this.name = "TRPCClientError";
+    Object.setPrototypeOf(this, TRPCClientError.prototype);
+  }
+  static from(_cause, opts = {}) {
+    const cause = _cause;
+    if (isTRPCClientError(cause)) {
+      if (opts.meta)
+        cause.meta = _objectSpread2(_objectSpread2({}, cause.meta), opts.meta);
+      return cause;
+    }
+    if (isTRPCErrorResponse(cause))
+      return new TRPCClientError(cause.error.message, _objectSpread2(_objectSpread2({}, opts), {}, {
+        result: cause,
+        cause: opts.cause
+      }));
+    return new TRPCClientError(getMessageFromUnknownError(cause, "Unknown error"), _objectSpread2(_objectSpread2({}, opts), {}, { cause }));
+  }
+};
+
+// ../../node_modules/.bun/@trpc+client@11.32.2+89e8ebc6f4e23335/node_modules/@trpc/client/dist/index.mjs
+var untypedClientSymbol = Symbol.for("trpc_untypedClient");
+function _OverloadYield(e, d) {
+  this.v = e, this.k = d;
+}
+function AsyncGenerator(e) {
+  var t, n;
+  function resume(t, n) {
+    try {
+      var r = e[t](n), o = r.value, u = o instanceof _OverloadYield;
+      Promise.resolve(u ? o.v : o).then(function(n) {
+        if (u) {
+          var i = t === "return" && o.k ? t : "next";
+          if (!o.k || n.done)
+            return resume(i, n);
+          n = e[i](n).value;
+        }
+        settle(!!r.done, n);
+      }, function(e) {
+        resume("throw", e);
+      });
+    } catch (e) {
+      settle(2, e);
+    }
+  }
+  function settle(e, r) {
+    e === 2 ? t.reject(r) : t.resolve({
+      value: r,
+      done: e
+    }), (t = t.next) ? resume(t.key, t.arg) : n = null;
+  }
+  this._invoke = function(e, r) {
+    return new Promise(function(o, u) {
+      var i = {
+        key: e,
+        arg: r,
+        resolve: o,
+        reject: u,
+        next: null
+      };
+      n ? n = n.next = i : (t = n = i, resume(e, r));
+    });
+  }, typeof e["return"] != "function" && (this["return"] = undefined);
+}
+AsyncGenerator.prototype[typeof Symbol == "function" && Symbol.asyncIterator || "@@asyncIterator"] = function() {
+  return this;
+}, AsyncGenerator.prototype.next = function(e) {
+  return this._invoke("next", e);
+}, AsyncGenerator.prototype["throw"] = function(e) {
+  return this._invoke("throw", e);
+}, AsyncGenerator.prototype["return"] = function(e) {
+  return this._invoke("return", e);
+};
 
 // src/lib/crypto/trust-store.ts
 var listeners = new Set;
@@ -12594,7 +12792,7 @@ async function load(force = false) {
   if (loading)
     return loading;
   loading = keyManager.useAmk(async (amk, identity) => {
-    const row = await cryptoClient().query(api.e2ee.getTrustStore, {});
+    const row = await cryptoClient().e2ee.getTrustStore.query();
     const marker = `radium.e2ee.trust.v1:${userId}`;
     if ((row?.version ?? 0) < highWater(marker)) {
       status = "rollback";
@@ -12674,10 +12872,10 @@ var trust = {
             userId: currentUserId(),
             store: next
           });
-          await cryptoClient().mutation(api.e2ee.saveTrustStore, {
+          await cryptoClient().e2ee.saveTrustStore.mutate({
             expectedVersion,
             version: next.version,
-            envelope: buffer(envelope)
+            envelope: wire(envelope)
           });
         });
         if (keyManager.getSnapshot().state !== "unlocked")
@@ -12687,8 +12885,7 @@ var trust = {
         emit();
         return;
       } catch (error) {
-        const data = error && typeof error === "object" && "data" in error ? error.data : null;
-        if (!data || typeof data !== "object" || !("code" in data) || data.code !== "TRUST_STORE_CONFLICT")
+        if (!(error instanceof TRPCClientError) || error.data?.code !== "CONFLICT")
           throw error;
       }
     }
@@ -12797,10 +12994,10 @@ function verifyWorkspaceState(workspaceId) {
   if (pending)
     return pending;
   const load = (async () => {
-    const state = await cryptoClient().query(api.e2ee.workspaceKeyState, {
+    const state = await cryptoClient().e2ee.workspaceKeyState.query({
       workspace: workspaceId
     });
-    const key = JSON.stringify(state, (_, value) => value instanceof ArrayBuffer ? toBase64Url(bytes(value)) : value);
+    const key = JSON.stringify(state);
     const cached = verifiedStates.get(workspaceId);
     if (cached?.key === key)
       return cached.promise;
@@ -12848,7 +13045,7 @@ async function verifyState(workspaceId, state) {
       version: previous.version + 1,
       owner: memberBinding(owner)
     });
-    await cryptoClient().mutation(api.e2ee.publishRoster, {
+    await cryptoClient().e2ee.publishRoster.mutate({
       workspace: workspaceId,
       roster: resigned
     });
@@ -12906,7 +13103,7 @@ async function archivedEpochs(workspaceId, state, from) {
   if (known && known.from <= from)
     return known;
   const end = known ? known.from - 1 : windowStart - 1;
-  const fetchPage = (start) => cryptoClient().query(api.e2ee.workspaceArchivedEpochs, {
+  const fetchPage = (start) => cryptoClient().e2ee.workspaceArchivedEpochs.query({
     workspace: workspaceId,
     fromEpoch: start,
     toEpoch: Math.min(start + ARCHIVED_EPOCH_PAGE - 1, end)
@@ -13075,14 +13272,12 @@ function memberBinding(identity) {
 async function wireRoster(roster) {
   let workers = roster.workers;
   if (workers.length) {
-    const rows = await cryptoClient().query(api.e2ee.workerKeys, {
-      workspace: roster.workspace
-    });
+    const rows = await cryptoClient().e2ee.workerKeys.query({ workspace: roster.workspace });
     workers = workers.filter((worker) => rows.some((row) => row.workerId === worker.workerId && row.keyId === worker.keyId));
   }
   return keyManager.useAmk(async (_, identity) => {
     const signed = await signRoster({ ...roster, workers }, identity.signing.seed);
-    return { ...signed, body: buffer(signed.body), signature: buffer(signed.signature) };
+    return { ...signed, body: wire(signed.body), signature: wire(signed.signature) };
   });
 }
 
@@ -13102,7 +13297,6 @@ var devicePolicies = new Map;
 var unsigned = new Map;
 var verifiedBindings = new Map;
 var opening = new Map;
-var settingUp = new Map;
 onSecretsCleared(() => {
   for (const seed of seeds.values())
     seed.fill(0);
@@ -13111,7 +13305,6 @@ onSecretsCleared(() => {
   unsigned.clear();
   verifiedBindings.clear();
   opening.clear();
-  settingUp.clear();
 });
 var cacheKey2 = (id, epoch) => `${id}:${epoch}`;
 async function verifyChatEpoch(input) {
@@ -13144,7 +13337,7 @@ async function openCheckedChatSeed(chatId, epoch) {
   if (keyManager.getSnapshot().state !== "unlocked")
     throw new KeysLockedError;
   const generation = secretGeneration();
-  const state = await cryptoClient().query(api.e2ee.chatKeys, { chatId, epoch });
+  const state = await cryptoClient().e2ee.chatKeys.query({ chatId, epoch });
   if (!state.e2eeId)
     throw new CryptoError("BAD_INPUT", "Chat has no keys");
   const row = state.epochs.find((entry) => entry.epoch === epoch);
@@ -13214,7 +13407,7 @@ async function openWrap(workspaceId, e2eeId, wrap) {
     field: wrap.recipientKeyId
   };
   if (wrap.recipient === "workspace") {
-    if (!Number.isSafeInteger(wrap.workspaceEpoch) || !wrap.workspaceEpoch) {
+    if (!wrap.workspaceEpoch || !Number.isSafeInteger(wrap.workspaceEpoch)) {
       throw new CryptoError("BAD_ENVELOPE", "Workspace wrap epoch missing");
     }
     const key = await getMemberKey(workspaceId, wrap.workspaceEpoch);
@@ -13246,7 +13439,10 @@ async function openLegacyContent(sealed, context) {
   if (sealed.storageId) {
     if (box.byteLength !== 0)
       throw new Error("Ambiguous historical envelope storage");
-    const url = await cryptoClient().query(api.e2ee_legacy.storageUrl, { table: context.table, record: context.record });
+    const url = await convexCryptoClient().query(api.e2ee_legacy.storageUrl, {
+      table: context.table,
+      record: context.record
+    });
     if (!url)
       throw new Error("Historical envelope storage is unavailable");
     const response = await fetch(url);

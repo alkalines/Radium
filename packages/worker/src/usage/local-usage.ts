@@ -1,8 +1,6 @@
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { createRequire } from "node:module";
-import type { ConvexClient } from "convex/browser";
-import { api } from "backend/convex/_generated/api";
 import {
   LOCAL_USAGE_BACKFILL_DAYS,
   LOCAL_USAGE_MODELS_MAX,
@@ -17,7 +15,7 @@ const CCUSAGE_TIMEOUT_MS = 120_000;
 /** Longest failure reason stored on the Worker's sync row. */
 const FAILURE_REASON_MAX = 200;
 
-/** The Convex calls local usage needs; replaceable by an in-memory transport in tests. */
+/** The server calls local usage needs; replaceable by an in-memory transport in tests. */
 export interface LocalUsageTransport {
   cursor(): Promise<string | null>;
   report(args: { day: string; syncedAt: number; rows: LocalUsageRow[] }): Promise<unknown>;
@@ -26,15 +24,6 @@ export interface LocalUsageTransport {
 
 /** Runs one ccusage report and returns its parsed JSON; `signal` stops the run. */
 export type CcusageRunner = (args: string[], signal: AbortSignal) => Promise<unknown>;
-
-/** Bind local usage to the machine-authorized Convex functions. */
-export function convexLocalUsageTransport(client: ConvexClient): LocalUsageTransport {
-  return {
-    cursor: () => client.query(api.agent_usage.localUsageCursor, {}),
-    report: (args) => client.mutation(api.agent_usage.reportLocalUsage, args),
-    finish: (args) => client.mutation(api.agent_usage.finishLocalUsageSync, args),
-  };
-}
 
 /**
  * Why a ccusage run failed, short and safe to store: the first stderr line, or a timeout / exit

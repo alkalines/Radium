@@ -400,10 +400,11 @@ export function ActivityPanel({
  */
 function LocalUsageStatus({ workspaceId }: { workspaceId: Id<"workspaces"> }) {
   const now = useWorkerPresenceClock();
+  const trpc = useTRPC();
   const { data: syncs } = useQuery(
     convexQuery(api.agent_usage.LocalUsageSyncs, { workspace: workspaceId }),
   );
-  const { data: workers } = useQuery(convexQuery(api.workers.list, { workspace: workspaceId }));
+  const { data: workers } = useQuery(trpc.workers.list.queryOptions({ workspace: workspaceId }));
   if (!syncs || now === 0) return null;
   const names = new Map((workers ?? []).map((worker) => [worker.workerId, worker.name]));
 

@@ -8,6 +8,7 @@ import { preferencesRouter } from "../preferences/router";
 import { projectsRouter } from "../projects/router";
 import { systemRouter } from "../system/router";
 import { toolsRouter } from "../tools/router";
+import { workerRouter, workersRouter } from "../workers/router";
 import { workspacesRouter } from "../workspaces/router";
 import { router } from "./init";
 
@@ -27,6 +28,10 @@ export const appRouter = router({
   system: systemRouter,
   tools: toolsRouter,
   workspaces: workspacesRouter,
+  /** Owner management of Workers (browser session). */
+  workers: workersRouter,
+  /** The Worker's own API (machine access token). */
+  worker: workerRouter,
 });
 
 export type AppRouter = typeof appRouter;

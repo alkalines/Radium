@@ -59,7 +59,7 @@ import {
 } from "./signed.js";
 import type { WorkerTrust } from "../e2ee/trust.js";
 import { prepareTempDirectory } from "../presence.js";
-import { validChatWorkerDirectory } from "backend/src/worker/chat-config";
+import { validChatWorkerDirectory } from "contracts/worker/chat-tools";
 import type {
   AcpTransport,
   AcpAnsweredInteraction,

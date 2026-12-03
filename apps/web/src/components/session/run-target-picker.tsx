@@ -2,7 +2,11 @@ import { type ReactNode, useEffect, useLayoutEffect, useRef, useState } from "re
 import { ChevronDownIcon, ChevronLeftIcon, ChevronRightIcon, PlusIcon } from "lucide-react";
 
 import type { Id } from "backend/convex/_generated/dataModel";
-import type { ChatWorkerSelection, ChatWorkerTool } from "backend/src/worker/chat-config";
+import type {
+  ChatWorkerSelection,
+  ChatWorkerSelectionInput,
+  ChatWorkerTool,
+} from "contracts/worker/chat-tools";
 import { ProjectTile } from "@/components/harness/project-tile";
 import { ProjectDialog } from "@/components/projects/project-dialog";
 import { Button } from "@/components/ui/button";
@@ -41,7 +45,7 @@ type View = "summary" | "project" | "worker" | "agent";
 /** The Project part of the Run target picker; only a draft offers it (saved Sessions keep theirs). */
 export type RunTargetProjectChoice = {
   /** Workspace new Projects are created in; without it `+ Add project` is hidden. */
-  workspaceId: Id<"workspaces"> | undefined;
+  workspaceId: string | undefined;
   /** Projects of the Session's workspace; `undefined` while loading. */
   projects: SessionProject[] | undefined;
   project: SessionProject | null;
@@ -81,15 +85,16 @@ export function SessionProjectTile({
  * - A New session (under its Composer, opening upward) passes `projectChoice` and gets Project,
  *   Worker, and Agent rows. `+ Add project` opens the `ProjectDialog` and selects the new Project
  *   once the list has it.
- * - Inside a chat (the Panel's top-right corner, opening downward) only Worker and Agent show, and
- *   `isAgentFixed` makes the Agent row a plain label: a Session keeps its harness and only switches
- *   models within it.
+ * - Inside a chat (the Panel's top-right corner, opening downward) only Worker and Agent show.
+ *
+ * Without `onAgentChange` the Agent row is a plain label: a Session keeps its harness and only
+ * switches models within it, and ACP agents are not offered until their domain moves (T9).
  *
  * Only active Workers are listed, with their online state from the last heartbeat; revoked ones
- * never show. Every Worker change reports a complete `ChatWorkerSelection` without a directory (or
- * `null` for no Worker and no tools) through `onSelectionChange`; a newly picked Worker gets the
- * workspace's `defaultWorkerTools` plus the tools already chosen. The caller decides whether
- * changes are local draft state or persisted chat settings.
+ * never show. Every Worker change reports a complete selection without a directory (or `null` for
+ * no Worker and no tools) through `onSelectionChange`; a newly picked Worker gets the workspace's
+ * `defaultWorkerTools` plus the tools already chosen. The caller decides whether changes are local
+ * draft state or persisted chat settings.
  */
 export function RunTargetPicker({
   trigger,
@@ -100,9 +105,8 @@ export function RunTargetPicker({
   selection,
   defaultWorkerTools,
   agent,
-  agents,
+  agents = [],
   agentRows,
-  isAgentFixed,
   disabled,
   onSelectionChange,
   onAgentChange,
@@ -117,12 +121,11 @@ export function RunTargetPicker({
   selection: ChatWorkerSelection | null;
   defaultWorkerTools: ChatWorkerTool[];
   agent: SessionAgent;
-  agents: SessionAgent[];
+  agents?: SessionAgent[];
   agentRows?: SessionAgentRow[];
-  isAgentFixed: boolean;
   disabled?: boolean;
-  onSelectionChange: (selection: ChatWorkerSelection | null) => void;
-  onAgentChange: (agent: SessionAgent) => void;
+  onSelectionChange: (selection: ChatWorkerSelectionInput | null) => void;
+  onAgentChange?: (agent: SessionAgent) => void;
 }) {
   const [isOpen, setIsOpen] = useState(false);
   const [view, setView] = useState<View>("summary");
@@ -165,7 +168,7 @@ export function RunTargetPicker({
       const readyWorker = firstReadyWorker(next, activeWorkers, agentRows, now);
       if (readyWorker) selectWorker(readyWorker.workerId);
     }
-    onAgentChange(next);
+    onAgentChange?.(next);
   }
 
   function openProjectDialog() {
@@ -230,7 +233,7 @@ export function RunTargetPicker({
               <SummaryRow label="Worker" onOpen={() => setView("worker")}>
                 {workerValue}
               </SummaryRow>
-              <SummaryRow label="Agent" onOpen={isAgentFixed ? undefined : () => setView("agent")}>
+              <SummaryRow label="Agent" onOpen={onAgentChange ? () => setView("agent") : undefined}>
                 <AgentLogo agent={agent} className="size-4" />
                 <span className="truncate">{agent.name}</span>
                 {agent.protocol === "acp" && availability !== "ready" ? (
@@ -347,7 +350,8 @@ export function RunTargetPicker({
                           onKeyDown={(event) => event.stopPropagation()}
                         >
                           <AcpAgentAuth
-                            workspace={projectChoice.workspaceId}
+                            // ACP still runs on Convex (T9), which brands workspace ids.
+                            workspace={projectChoice.workspaceId as Id<"workspaces">}
                             worker={selectedWorker.workerId}
                             agentId={candidate.agentId}
                             name={candidate.name}
@@ -389,7 +393,7 @@ export function ProjectPicker({
   onProjectChange,
 }: {
   /** Workspace new Projects are created in; without it `+ Add project` is hidden. */
-  workspaceId: Id<"workspaces"> | undefined;
+  workspaceId: string | undefined;
   /** Projects of the Session's workspace; `undefined` while loading. */
   projects: SessionProject[] | undefined;
   project: SessionProject | null;
@@ -643,8 +647,6 @@ function agentStateLabel(state: AgentAvailability) {
       return "Gateway access off";
     case "gateway_pending":
       return "Waiting for Gateway key";
-    case "gateway_missing":
-      return "Gateway key deleted";
   }
 }
 
@@ -656,5 +658,4 @@ const workerAgentLabels: Record<AgentAvailability, string> = {
   no_worker: "Unavailable",
   gateway_off: "Gateway access off",
   gateway_pending: "Waiting for Gateway key",
-  gateway_missing: "Gateway key deleted",
 };

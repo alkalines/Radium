@@ -11,8 +11,11 @@ import { serverOrigin } from "../lib/server-origin";
  */
 export default defineWebSocketHandler(
   createWebSocketProxy({
-    target: () => {
+    // The query carries tRPC's `connectionParams=1` (Workers send their token as the first
+    // message); without it the server would read that message as a call.
+    target: (peer) => {
       const target = new URL("/api/ws", serverOrigin());
+      target.search = new URL(peer.request.url).search;
       target.protocol = target.protocol === "https:" ? "wss:" : "ws:";
       return target;
     },

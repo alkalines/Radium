@@ -15,6 +15,12 @@ import {
 } from "contracts/e2ee/chat-keys";
 import { boxField, userIdSchema } from "contracts/e2ee/keys";
 import { MAX_CHAT_FILES } from "contracts/files";
+import {
+  chatWorkerGrantSchema,
+  chatWorkerSelectionInputSchema,
+  chatWorkerSelectionSchema,
+  workerIdSchema,
+} from "contracts/worker/chat-tools";
 import { and, asc, desc, eq, exists, isNotNull, isNull, lt, or, sql, type SQL } from "drizzle-orm";
 import { toBase64Url } from "radium-crypto";
 import { z } from "zod";
@@ -35,6 +41,14 @@ import { activeIdentity, lockWorkspace } from "../e2ee/policy";
 import { linkChatFiles } from "../files/chat-files";
 import type { Database } from "../ports/types";
 import { router } from "../trpc/init";
+import {
+  attachChatWorkerGrant,
+  chatWorkerSelection,
+  NO_WORKER_SELECTION,
+  rederiveForProject,
+  requireWorkerConfigurationAuthority,
+  resolveChatWorkerSelection,
+} from "../workers/selection";
 import { workspaceProcedure } from "../workspaces/procedures";
 import {
   canManageChat,
@@ -85,6 +99,8 @@ const createInput = z.object({
   project: projectIdSchema.optional(),
   /** Pending uploads (or files of chats the caller reads) to attach; see `linkChatFiles`. */
   files: z.array(z.string().min(1).max(64)).max(MAX_CHAT_FILES).default([]),
+  /** The draft's Worker selection; workspace owner only (`workers/selection.ts`). */
+  worker: chatWorkerSelectionInputSchema.optional(),
 });
 
 /**
@@ -103,6 +119,15 @@ async function insertChat(
   if (input.scope !== "shared" && input.members !== undefined) invalidSealedContent();
   if (input.sealedQueue) validateChatBox(input.sealedQueue, 1);
   if (input.project) await requireWorkspaceProject(tx, workspace.id, input.project);
+  const worker = input.worker
+    ? await resolveChatWorkerSelection(tx, {
+        requested: input.worker,
+        userId,
+        workspace,
+        projectId: input.project ?? null,
+        current: NO_WORKER_SELECTION,
+      })
+    : NO_WORKER_SELECTION;
 
   const [chat] = await tx
     .insert(chats)
@@ -116,6 +141,7 @@ async function insertChat(
       keyEpoch: 1,
       sealedQueue: input.sealedQueue ? toBuffer(input.sealedQueue.box) : null,
       sealedQueueEpoch: input.sealedQueue?.epoch ?? null,
+      ...worker,
     })
     .returning();
   if (!chat) throw new Error("Chat insert returned nothing");
@@ -339,6 +365,8 @@ export const chatsRouter = router({
         activeStream: z.boolean(),
         interruption: chatInterruptionSchema.nullable(),
         project: z.string().nullable(),
+        /** The owner-set Worker selection, `null` when none. */
+        worker: chatWorkerSelectionSchema.nullable(),
       }),
     )
     .query(({ ctx }) => {
@@ -358,6 +386,7 @@ export const chatsRouter = router({
         activeStream: chat.activeStreamId !== null,
         interruption: chat.interruption,
         project: chat.projectId,
+        worker: chatWorkerSelection(chat),
       };
     }),
 
@@ -474,12 +503,88 @@ export const chatsRouter = router({
       return chatRows(ctx.db, ctx.workspace, ctx.identity.id, rows);
     }),
 
-  /** Files a chat under a Project of its workspace, or unfiles it (`null`). Managers only. */
+  /**
+   * Files a chat under a Project of its workspace, or unfiles it (`null`). Managers only. A chat
+   * with a Worker gets its directory derived again for the new Project's folders.
+   */
   setProject: managedChatProcedure
     .input(z.object({ project: projectIdSchema.nullable() }))
     .mutation(async ({ ctx, input }) => {
       if (input.project) await requireWorkspaceProject(ctx.db, ctx.workspace.id, input.project);
-      await ctx.db.update(chats).set({ projectId: input.project }).where(eq(chats.id, ctx.chat.id));
+      const worker =
+        input.project === ctx.chat.projectId
+          ? {}
+          : await rederiveForProject(ctx.db, ctx.chat, input.project);
+      await ctx.db
+        .update(chats)
+        .set({ projectId: input.project, ...worker })
+        .where(eq(chats.id, ctx.chat.id));
+      await announceChatChange(ctx.kv, await chatAudience(ctx.db, ctx.chat, ctx.workspace), {
+        id: ctx.chat.id,
+        workspaceId: ctx.workspace.id,
+      });
+    }),
+
+  /**
+   * Sets (or clears, `null`) the chat's Worker selection. Workspace owner only, as a manager of the
+   * chat. The directory is derived server-side: a changed Worker gets the chat Project's folder on
+   * it, else its temp directory; toggling tools keeps the stored one.
+   */
+  setWorker: managedChatProcedure
+    .input(z.object({ selection: chatWorkerSelectionInputSchema.nullable() }))
+    .mutation(async ({ ctx, input }) => {
+      requireWorkerConfigurationAuthority(ctx.workspace, ctx.identity.id);
+      const worker = input.selection
+        ? await resolveChatWorkerSelection(ctx.db, {
+            requested: input.selection,
+            userId: ctx.identity.id,
+            workspace: ctx.workspace,
+            projectId: ctx.chat.projectId,
+            current: ctx.chat,
+          })
+        : NO_WORKER_SELECTION;
+      await ctx.db.update(chats).set(worker).where(eq(chats.id, ctx.chat.id));
+      await announceChatChange(ctx.kv, await chatAudience(ctx.db, ctx.chat, ctx.workspace), {
+        id: ctx.chat.id,
+        workspaceId: ctx.workspace.id,
+      });
+    }),
+
+  /**
+   * Stores the owner's signed standing grant (`toolGrantStatement`) for the chat's current Worker
+   * selection. `workerId`/`directory` are what the owner's browser signed; a selection that changed
+   * since is refused (`CONFLICT`). Workers verify the signature before any Read. Owner only.
+   */
+  setWorkerGrant: managedChatProcedure
+    .input(
+      z.object({
+        workerId: workerIdSchema,
+        directory: z.string().max(4096),
+        grant: chatWorkerGrantSchema,
+      }),
+    )
+    .mutation(async ({ ctx, input }) => {
+      requireWorkerConfigurationAuthority(ctx.workspace, ctx.identity.id);
+      const worker = attachChatWorkerGrant(ctx.chat, input);
+      // Compare-and-set against the selection the grant was attached to.
+      const updated = await ctx.db
+        .update(chats)
+        .set({ workerGrant: worker.workerGrant })
+        .where(
+          and(
+            eq(chats.id, ctx.chat.id),
+            eq(chats.workerId, input.workerId),
+            eq(chats.workerDirectory, input.directory),
+            sql`${chats.workerGrant} is not distinct from ${ctx.chat.workerGrant ? JSON.stringify(ctx.chat.workerGrant) : null}::jsonb`,
+          ),
+        )
+        .returning({ id: chats.id });
+      if (updated.length === 0) {
+        throw new TRPCError({
+          code: "CONFLICT",
+          message: "The Worker selection changed; authorize it again.",
+        });
+      }
       await announceChatChange(ctx.kv, await chatAudience(ctx.db, ctx.chat, ctx.workspace), {
         id: ctx.chat.id,
         workspaceId: ctx.workspace.id,

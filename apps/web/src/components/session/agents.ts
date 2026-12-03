@@ -3,11 +3,12 @@ import type { FunctionReturnType } from "convex/server";
 import type { api } from "backend/convex/_generated/api";
 import type { AcpProfile } from "backend/src/acp/contract";
 import { acpGatewayProfileOffered } from "backend/src/acp/gateway";
-import { isWorkerOnline } from "backend/src/worker/presence";
+import { isWorkerOnline } from "contracts/worker/presence";
 import type { ProjectSummary } from "@/components/projects/project-glyph";
+import type { RouterOutputs } from "@/lib/trpc";
 
 /** Owner-only catalogs, shared by the draft and Run target picker. */
-export type SessionWorker = FunctionReturnType<typeof api.workers.list>[number];
+export type SessionWorker = RouterOutputs["workers"]["list"][number];
 export type SessionAgentRow = FunctionReturnType<typeof api.acp.ListAgents>[number];
 export type SessionAgentDefinition = FunctionReturnType<
   typeof api.acp.ListAgentDefinitions
@@ -32,8 +33,7 @@ export type AgentAvailability =
   | "offline"
   | "no_worker"
   | "gateway_off"
-  | "gateway_pending"
-  | "gateway_missing";
+  | "gateway_pending";
 
 export const builtInAgent: BuiltInAgent = { id: "radium", name: "Radium", protocol: "built-in" };
 
@@ -95,7 +95,6 @@ export function agentAvailability(
   if (agent.profile === "gateway") {
     if (worker.gateway.access === "off") return "gateway_off";
     if (worker.status === "active" && worker.gateway.access === "pending") return "gateway_pending";
-    if (worker.status === "active" && worker.gateway.access === "missing") return "gateway_missing";
   }
   if (worker.status !== "active" || !isWorkerOnline(worker.lastSeenAt, now)) return "offline";
   const installation = agentRows

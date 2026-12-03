@@ -39,6 +39,8 @@ import { invalidate, type InvalidationKey } from "../live/invalidations";
 import type { Kv } from "../ports/kv";
 import type { Database } from "../ports/types";
 import { workspaceAudience } from "../workspaces/access";
+import { notifyWorkspaceWorkers } from "../workers/downlink";
+import { admitRosterWorkers } from "../workers/keys";
 import { ownedWorkspaceProcedure, workspaceProcedure } from "../workspaces/procedures";
 import {
   activeIdentities,
@@ -108,9 +110,9 @@ export function rosterMembers(roster: Pick<E2eeRosterRow, "body"> | null): Map<s
 /**
  * Verifies and stores a strictly newer roster signed by the owner's active identity, bound to this
  * workspace, its current `epoch` and owner, listing only current members with their active key
- * ids. Version 3 bodies list at most `ROSTER_EPOCH_WINDOW` epochs and commit to older ones through
- * `archive`, whose hash is copied onto the epoch row `archive.through` for readers. Rosters may not
- * certify Workers yet: Worker keys arrive with the Worker domain (T8), so `workers` must be empty.
+ * ids, and only active Workers with their current key set (`admitRosterWorkers`). Version 3 bodies
+ * list at most `ROSTER_EPOCH_WINDOW` epochs and commit to older ones through `archive`, whose hash
+ * is copied onto the epoch row `archive.through` for readers.
  */
 export async function storeRoster(
   tx: Database,
@@ -142,7 +144,7 @@ export async function storeRoster(
     body.owner.userId !== workspace.ownerId ||
     body.owner.keyId !== owner.keyId ||
     (body.v === 3 && body.epochs.length > ROSTER_EPOCH_WINDOW) ||
-    (body.v !== 1 && body.workers?.length !== 0) ||
+    (body.v !== 1 && body.workers === undefined) ||
     // Readers verify the archive chain; the server only bounds what it copies onto an epoch row.
     (body.v === 3 && (!body.archive || body.archive.through >= epoch))
   ) {
@@ -167,6 +169,7 @@ export async function storeRoster(
     }
     seen.add(userId);
   }
+  await admitRosterWorkers(tx, workspace.id, body.workers ?? []);
 
   await tx.insert(e2eeRosters).values({
     id: newId(),
@@ -427,7 +430,8 @@ export function keyStateKey(workspace: string) {
 
 /**
  * Tells everyone in the workspace that its key state changed; with `epochChanged` also their
- * workspace lists (which carry `keyEpoch`). Call after commit.
+ * workspace lists (which carry `keyEpoch`). The workspace's Workers re-read their trust state (the
+ * roster and current epoch). Call after commit.
  */
 export async function announceKeyChange(
   db: Database,
@@ -437,7 +441,10 @@ export async function announceKeyChange(
 ): Promise<void> {
   const keys: InvalidationKey[] = [keyStateKey(workspace.id)];
   if (epochChanged) keys.push({ path: ["workspaces", "list"] });
-  await invalidate(kv, await workspaceAudience(db, workspace), keys);
+  await Promise.all([
+    invalidate(kv, await workspaceAudience(db, workspace), keys),
+    notifyWorkspaceWorkers(db, kv, workspace.id, "trust"),
+  ]);
 }
 
 export const workspaceKeyProcedures = {

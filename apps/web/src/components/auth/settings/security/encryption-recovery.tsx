@@ -1,12 +1,11 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { api } from "backend/convex/_generated/api";
-import { useMutation } from "convex/react";
 import {
   CryptoError,
   fromBase64Url,
   generateRecoveryKey,
   recoveryWrapperStatement,
   sign,
+  toBase64Url,
 } from "radium-crypto";
 import { type SyntheticEvent, useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
@@ -18,7 +17,7 @@ import { FieldGroup } from "@/components/ui/field";
 import { Spinner } from "@/components/ui/spinner";
 import { buildRecoveryWrapper, sealDeviceRecovery } from "@/lib/crypto/account-keys";
 import { keyManager, KeysLockedError } from "@/lib/crypto/key-manager";
-import { useTRPC } from "@/lib/use-trpc";
+import { useTRPC, useTRPCClient } from "@/lib/use-trpc";
 
 type RecoveryDraft = { entropy: Uint8Array; words: string[] };
 
@@ -51,7 +50,7 @@ function RecoveryKeyCard({
   account: { userId: string; keyId: string } | null;
   reason: string;
 }) {
-  const setRecoveryWrapper = useMutation(api.e2ee.setRecoveryWrapper);
+  const client = useTRPCClient();
   const trpc = useTRPC();
   const queryClient = useQueryClient();
   // The replacement is signed over the hash of the wrapper it replaces (`setRecoveryWrapper`).
@@ -114,13 +113,12 @@ function RecoveryKeyCard({
       });
       // Do not publish a completed wrap after this form was discarded by a lock/account change.
       if (draft.current !== recovery) return;
-      // `v.bytes()` arguments are standalone ArrayBuffers.
-      await setRecoveryWrapper({
+      await client.e2ee.setRecoveryWrapper.mutate({
         keyId: account.keyId,
-        recoveryWrapper: signed.wrapper.slice().buffer,
-        signature: signed.signature.slice().buffer,
+        recoveryWrapper: toBase64Url(signed.wrapper),
+        signature: toBase64Url(signed.signature),
       });
-      // The key status now lives on packages/server, so the Convex mutation cannot update it.
+      // The new wrapper hash is what the next replacement signs over.
       await queryClient.invalidateQueries(trpc.e2ee.myKeyStatus.queryFilter());
       cancel();
       toast.success(
@@ -189,7 +187,7 @@ function RecoveryKeyCard({
 }
 
 function DeviceRecoveryCard({ unlocked, reason }: { unlocked: boolean; reason: string }) {
-  const offerDeviceRecovery = useMutation(api.e2ee.offerDeviceRecovery);
+  const client = useTRPCClient();
   const submitting = useRef(false);
   const active = useRef(false);
   const [pending, setPending] = useState(false);
@@ -217,9 +215,9 @@ function DeviceRecoveryCard({ unlocked, reason }: { unlocked: boolean; reason: s
         sealDeviceRecovery({ words, account: { amk, identity } }),
       );
       if (!active.current) return;
-      await offerDeviceRecovery({
+      await client.e2ee.offerDeviceRecovery.mutate({
         slotId: sealed.slotId,
-        sealedAmk: sealed.sealedAmk.slice().buffer,
+        sealedAmk: toBase64Url(sealed.sealedAmk),
       });
       setSent(true);
     } catch (failure) {

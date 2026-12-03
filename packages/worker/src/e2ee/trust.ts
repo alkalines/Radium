@@ -1,5 +1,3 @@
-import type { ConvexClient } from "convex/browser";
-import { api } from "backend/convex/_generated/api";
 import {
   CryptoError,
   fingerprint,
@@ -15,41 +13,21 @@ import {
   type WorkspaceRoster,
 } from "radium-crypto";
 import type { WorkerE2eeKeys, WorkerState } from "../auth/state.js";
+import type { ServerClient } from "../client.js";
+import type { WorkerApiOutputs } from "../protocol.js";
 import { TrustMarks } from "./marks.js";
 
-/** Signed roster and public workspace epochs, as served by `e2ee.workerTrustState`. */
-export interface WorkerTrustState {
-  roster: {
-    version: number;
-    body: ArrayBuffer;
-    signature: ArrayBuffer;
-    signerKeyId: string;
-  } | null;
-  epochs: {
-    epoch: number;
-    memberKeyId: string;
-    memberPublicKey: ArrayBuffer;
-    ownerKeyId: string;
-    ownerPublicKey: ArrayBuffer;
-  }[];
-}
+/** Signed roster and current public workspace epoch, as served by `worker.trustState` (bytes base64url). */
+export type WorkerTrustState = WorkerApiOutputs["trustState"];
 
-/** A public user identity, as served by `e2ee.workerIdentities` (null: unknown or not a workspace user). */
-export interface WorkerTrustIdentity {
-  userId: string;
-  keyId: string;
-  suite: number;
-  encryptionPublicKey: ArrayBuffer;
-  signingPublicKey: ArrayBuffer;
-  selfSignature: ArrayBuffer;
-  status: "active" | "retired";
-}
+/** A public user identity, as served by `worker.identities` (bytes base64url). */
+export type WorkerTrustIdentity = NonNullable<WorkerApiOutputs["identities"][number]>;
 
-/** Backend reads `WorkerTrust` needs; a seam for tests. Nothing it returns is trusted unverified. */
+/** Server reads `WorkerTrust` needs; a seam for tests. Nothing it returns is trusted unverified. */
 export interface WorkerTrustTransport {
   trustState(): Promise<WorkerTrustState>;
+  /** Identities in input order; `null` for unknown keys and keys of users outside the workspace. */
   identities(keyIds: string[]): Promise<(WorkerTrustIdentity | null)[]>;
-  close(): void;
 }
 
 /** Why a paired Worker refuses everything until the cause is fixed. */
@@ -59,11 +37,11 @@ const FAILURE_MESSAGES: Record<WorkerTrustFailure, string> = {
   owner_changed:
     "The workspace owner's key changed. This Worker refuses all commands until it is paired again: create a pairing code on the Workers page and run `radium-worker pair`.",
   rollback:
-    "The backend served an older workspace roster than this Worker has seen. This Worker refuses all commands until a newer roster is published.",
+    "The server served an older workspace roster than this Worker has seen. This Worker refuses all commands until a newer roster is published.",
   not_listed:
     "This Worker is not certified by the workspace roster (not yet certified, re-paired elsewhere, or revoked). It refuses all commands until the owner certifies it: open the Workers page while unlocked, or pair it again.",
   invalid:
-    "The workspace roster or keys served by the backend failed verification. This Worker refuses all commands until they verify.",
+    "The workspace roster or keys served by the server failed verification. This Worker refuses all commands until they verify.",
 };
 
 /** A paired Worker's trust anchor failed; the message is fixed and safe to log. */
@@ -74,34 +52,45 @@ export class WorkerTrustError extends Error {
   }
 }
 
-/** Live `e2ee.workerTrustState` subscription plus on-demand identity reads over the control client. */
-export function convexTrustTransport(client: ConvexClient): WorkerTrustTransport {
-  let latest: WorkerTrustState | undefined;
-  const unsubscribe = client.onUpdate(
-    api.e2ee.workerTrustState,
-    {},
-    (state) => {
-      latest = state;
+/**
+ * `worker.trustState` and `worker.identities` over the control client. The trust state is read once
+ * and cached until `refresh()`, which the Worker calls on `trust` downlink notices and on `sync`
+ * (connect, missed notices). A failed read is not cached.
+ */
+export function serverTrustTransport(
+  client: ServerClient,
+): WorkerTrustTransport & { refresh(): void } {
+  let latest: Promise<WorkerTrustState> | undefined;
+  return {
+    trustState() {
+      if (latest) return latest;
+      const pending = client.worker.trustState.query();
+      latest = pending;
+      pending.catch(() => {
+        if (latest === pending) latest = undefined;
+      });
+      return pending;
     },
-    () => {
+    identities: (keyIds) => client.worker.identities.query({ keyIds }),
+    refresh() {
       latest = undefined;
     },
-  );
-  return {
-    async trustState() {
-      return latest ?? (await client.query(api.e2ee.workerTrustState, {}));
-    },
-    identities: (keyIds) => client.query(api.e2ee.workerIdentities, { keyIds }),
-    close: unsubscribe,
   };
 }
 
+/** A self-signature-verified identity with its public keys decoded. */
+type VerifiedIdentity = {
+  userId: string;
+  status: "active" | "retired";
+  encryptionPublicKey: Uint8Array;
+  signingPublicKey: Uint8Array;
+};
+
 /**
  * Trust anchor of a paired Worker (Keys.md "Workers", "Trust System"): its own E2EE keys, the owner
- * pinned from the setup or pairing code, and persisted rollback marks. Everything the backend serves
+ * pinned from the setup or pairing code, and persisted rollback marks. Everything the server serves
  * (roster, epochs, identities) is verified here before the Worker acts on it. Constructed in
- * `cli/start.ts` only when the Worker is paired; an unpaired Worker passes `"plaintext"` to
- * consumers, and only when started with `--allow-plaintext`.
+ * `cli/start.ts`; an unpaired Worker does not start.
  */
 export class WorkerTrust {
   readonly workerId: string;
@@ -112,7 +101,7 @@ export class WorkerTrust {
   private readonly owner: RosterOwner;
   private ownFingerprint: Promise<string>;
   private verified: { signature: string; roster: WorkspaceRoster } | undefined;
-  private readonly identityCache = new Map<string, WorkerTrustIdentity>();
+  private readonly identityCache = new Map<string, VerifiedIdentity>();
   private loggedFailure: WorkerTrustFailure | undefined;
 
   private constructor(
@@ -136,19 +125,16 @@ export class WorkerTrust {
     });
   }
 
-  /**
-   * Builds the trust anchor of a paired, enrolled Worker; `null` (and no subscription) when the
-   * state is not paired.
-   */
+  /** Builds the trust anchor of a paired, enrolled Worker; `null` when the state is not paired. */
   static async open(input: {
     stateDirectory: string;
     state: WorkerState;
-    transport: () => WorkerTrustTransport;
+    transport: WorkerTrustTransport;
   }): Promise<WorkerTrust | null> {
     const { state } = input;
     if (!state.e2ee || !state.identity) return null;
     const marks = await TrustMarks.open(input.stateDirectory);
-    return new WorkerTrust(state.e2ee, state.identity, input.transport(), marks);
+    return new WorkerTrust(state.e2ee, state.identity, input.transport, marks);
   }
 
   /** A copy of the Worker's encryption seed, for `openBox` / `openRequestRecipient`. Zero it after use. */
@@ -212,14 +198,13 @@ export class WorkerTrust {
     if (!member) return null;
     const identity = await this.identity(input.signerKeyId);
     if (!identity || identity.userId !== member.userId || identity.status !== "active") return null;
-    const signingPublicKey = new Uint8Array(identity.signingPublicKey);
     const fingerprintMatches =
       (await fingerprint({
-        encryptionPublicKey: new Uint8Array(identity.encryptionPublicKey),
-        signingPublicKey,
+        encryptionPublicKey: identity.encryptionPublicKey,
+        signingPublicKey: identity.signingPublicKey,
       })) === member.fingerprint;
     if (!fingerprintMatches) return null;
-    if (!(await verify(signingPublicKey, input.message, input.signature))) return null;
+    if (!(await verify(identity.signingPublicKey, input.message, input.signature))) return null;
     return { userId: member.userId, role: "member" };
   }
 
@@ -232,7 +217,12 @@ export class WorkerTrust {
     if (!entry || !row || row.ownerKeyId !== entry.ownerKeyId) {
       throw new WorkerTrustError("invalid");
     }
-    const publicKey = new Uint8Array(row.ownerPublicKey);
+    let publicKey: Uint8Array;
+    try {
+      publicKey = fromBase64Url(row.ownerPublicKey);
+    } catch {
+      throw new WorkerTrustError("invalid");
+    }
     if (toBase64Url(await sha256(publicKey)) !== entry.ownerKeyHash) {
       throw new WorkerTrustError("invalid");
     }
@@ -262,11 +252,6 @@ export class WorkerTrust {
     return this.marks.claimOnce(name, expiresAt);
   }
 
-  /** Stops the trust-state subscription. */
-  close(): void {
-    this.transport.close();
-  }
-
   private async verifiedRoster(raw: WorkerTrustState["roster"]): Promise<WorkspaceRoster> {
     if (!raw) throw new WorkerTrustError("invalid");
     const highWater = this.marks.highWater("roster");
@@ -274,7 +259,14 @@ export class WorkerTrust {
     // The pinned owner alone signs rosters; any other signer means the owner's key was reset.
     if (raw.signerKeyId !== this.owner.keyId) throw new WorkerTrustError("owner_changed");
 
-    const signature = new Uint8Array(raw.signature);
+    let body: Uint8Array;
+    let signature: Uint8Array;
+    try {
+      body = fromBase64Url(raw.body);
+      signature = fromBase64Url(raw.signature);
+    } catch {
+      throw new WorkerTrustError("invalid");
+    }
     let roster: WorkspaceRoster;
     const cached = this.verified;
     if (
@@ -287,7 +279,7 @@ export class WorkerTrust {
       try {
         roster = await verifyRoster({
           version: raw.version,
-          body: new Uint8Array(raw.body),
+          body,
           signature,
           signerKeyId: raw.signerKeyId,
           workspaceId: this.workspaceId,
@@ -321,21 +313,36 @@ export class WorkerTrust {
     return roster;
   }
 
-  private async identity(keyId: string): Promise<WorkerTrustIdentity | null> {
+  private async identity(keyId: string): Promise<VerifiedIdentity | null> {
     const cached = this.identityCache.get(keyId);
     if (cached) return cached;
     const [row] = await this.transport.identities([keyId]);
     if (!row || row.keyId !== keyId) return null;
+    let identity: VerifiedIdentity;
+    let keyIdBytes: Uint8Array;
+    let selfSignature: Uint8Array;
+    try {
+      identity = {
+        userId: row.userId,
+        status: row.status,
+        encryptionPublicKey: fromBase64Url(row.encryptionPublicKey),
+        signingPublicKey: fromBase64Url(row.signingPublicKey),
+      };
+      keyIdBytes = fromBase64Url(row.keyId);
+      selfSignature = fromBase64Url(row.selfSignature);
+    } catch {
+      return null;
+    }
     const valid = await verifyIdentitySelfSignature({
-      keyId: fromBase64Url(row.keyId),
+      keyId: keyIdBytes,
       suite: row.suite,
-      encryptionPublicKey: new Uint8Array(row.encryptionPublicKey),
-      signingPublicKey: new Uint8Array(row.signingPublicKey),
-      signature: new Uint8Array(row.selfSignature),
+      encryptionPublicKey: identity.encryptionPublicKey,
+      signingPublicKey: identity.signingPublicKey,
+      signature: selfSignature,
     }).catch(() => false);
     if (!valid) return null;
     // Self-signed public keys never change for a key ID; status can, so active rows are re-read.
-    if (row.status === "retired") this.identityCache.set(keyId, row);
-    return row;
+    if (identity.status === "retired") this.identityCache.set(keyId, identity);
+    return identity;
   }
 }

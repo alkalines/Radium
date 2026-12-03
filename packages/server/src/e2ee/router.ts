@@ -3,6 +3,7 @@ import { router } from "../trpc/init";
 import { accountProcedures } from "./account";
 import { directoryProcedures } from "./directory";
 import { inviteProcedures } from "./invites";
+import { workerKeyProcedures } from "../workers/keys";
 import { workspaceKeyProcedures } from "./workspace-keys";
 
 /**
@@ -15,4 +16,5 @@ export const e2eeRouter = router({
   ...workspaceKeyProcedures,
   ...inviteProcedures,
   ...chatKeyProcedures,
+  ...workerKeyProcedures,
 });

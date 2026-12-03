@@ -19,13 +19,21 @@ import {
   openCapsule,
   openWithCapsule,
   sealBox,
+  toBase64Url,
   utf8,
   verify,
   workerObjectStatement,
   type ChatScopeName,
 } from "radium-crypto";
-import { openChatSeed } from "@/lib/crypto/chat-keys";
-import { buffer, bytes, cryptoClient, currentUserId, onSecretsCleared } from "@/lib/crypto/runtime";
+import { openChatSeed, type ChatKeysSetupWire } from "@/lib/crypto/chat-keys";
+import type { ContentBox } from "@/lib/crypto/chat-content";
+import {
+  buffer,
+  bytes,
+  convexCryptoClient,
+  currentUserId,
+  onSecretsCleared,
+} from "@/lib/crypto/runtime";
 import { signAsUser, trustedWorker, WorkerNotPairedError } from "@/lib/crypto/workers";
 import { getOwnerKey, keyedWorkspaceClaim } from "@/lib/crypto/workspace-keys";
 
@@ -34,6 +42,34 @@ import { getOwnerKey, keyedWorkspaceClaim } from "@/lib/crypto/workspace-keys";
  * bindings and answers going to a paired Worker, and verified decryption of what the Worker wrote.
  * The Convex backend only relays these objects; nothing here trusts it to have authored any of them.
  */
+
+/**
+ * Chat keys as Convex takes them (bytes as `ArrayBuffer`). ACP chats stay on Convex until T9 while
+ * the shared key code speaks the packages/server wire (base64url).
+ */
+export function convexChatKeys(keys: ChatKeysSetupWire) {
+  const optional = (value: string | undefined) => (value ? buffer(bytes(value)) : undefined);
+  return {
+    e2eeId: keys.e2eeId,
+    epoch: {
+      ...keys.epoch,
+      publicKey: buffer(bytes(keys.epoch.publicKey)),
+      signature: optional(keys.epoch.signature),
+      bindingSignature: optional(keys.epoch.bindingSignature),
+    },
+    wraps: keys.wraps.map((wrap) => ({ ...wrap, sealed: buffer(bytes(wrap.sealed)) })),
+  };
+}
+
+/** A sealed title or queue box as Convex takes it (see `convexChatKeys`). */
+export function convexBox(box: ContentBox) {
+  return { epoch: box.epoch, box: buffer(bytes(box.box)) };
+}
+
+/** A sealed box Convex served, in the shared wire form. */
+export function serverBox(box: { epoch: number; box: ArrayBuffer }): ContentBox {
+  return { epoch: box.epoch, box: toBase64Url(new Uint8Array(box.box)) };
+}
 
 /** A chat's public identifiers: where its sealed ACP objects live and which Worker signs them. */
 export type AcpChatContext = {
@@ -134,7 +170,9 @@ export async function signAgentCommands(input: {
  * server calls a workspace keyless that this device verified as keyed.
  */
 export async function isKeyedWorkspace(workspaceId: Id<"workspaces">): Promise<boolean> {
-  const state = await cryptoClient().query(api.e2ee.workspaceKeyState, { workspace: workspaceId });
+  const state = await convexCryptoClient().query(api.e2ee.workspaceKeyState, {
+    workspace: workspaceId,
+  });
   return keyedWorkspaceClaim(workspaceId, state.keyEpoch !== null);
 }
 
@@ -214,7 +252,7 @@ export async function publishAcpBinding(input: {
   version: number;
   importProof?: { signerKeyId: string; signature: ArrayBuffer };
 }): Promise<AcpSignedBinding> {
-  const session = await cryptoClient().query(api.acp.GetSession, { chat: input.chatId });
+  const session = await convexCryptoClient().query(api.acp.GetSession, { chat: input.chatId });
   const binding = await signAcpBinding({
     workspaceId: session.workspace,
     chatId: input.chatId,
@@ -227,7 +265,7 @@ export async function publishAcpBinding(input: {
     members: input.members,
     version: input.version,
   });
-  await cryptoClient().mutation(api.acp.PublishBinding, {
+  await convexCryptoClient().mutation(api.acp.PublishBinding, {
     chat: input.chatId,
     binding,
     ...(input.importProof ? { importProof: input.importProof } : {}),
@@ -246,11 +284,11 @@ export async function repairAcpBinding(
   chatId: Id<"aisdk_chats">,
   options: { authorizeSession?: boolean } = {},
 ): Promise<void> {
-  const state = await cryptoClient().query(api.e2ee.chatKeys, { chatId });
+  const state = await convexCryptoClient().query(api.e2ee.chatKeys, { chatId });
   if (!state.e2eeId || state.creatorId !== currentUserId()) return;
   let importProof: { signerKeyId: string; signature: ArrayBuffer } | undefined;
   if (options.authorizeSession) {
-    const session = await cryptoClient().query(api.acp.GetSession, { chat: chatId });
+    const session = await convexCryptoClient().query(api.acp.GetSession, { chat: chatId });
     if (session.agent.sessionId) {
       importProof = await signImportProof({
         workspaceId: session.workspace,
@@ -327,7 +365,7 @@ const liveSources: AcpReadSources = {
   workerSigningKey: async (chat) =>
     (await trustedWorker(chat.workspaceId, chat.workerId)).signingPublicKey,
   streamCapsule: (chat, epoch) =>
-    cryptoClient().query(api.acp.StreamCapsule, { chat: chat.chatId, epoch }),
+    convexCryptoClient().query(api.acp.StreamCapsule, { chat: chat.chatId, epoch }),
   chatSeed: openChatSeed,
 };
 
@@ -431,11 +469,16 @@ export async function openAcpFrames(
       });
       const opened: unknown = JSON.parse(decoder.decode(plaintext));
       if (
-        !opened || typeof opened !== "object" ||
-        !("seqTo" in opened) || opened.seqTo !== row.seqTo ||
-        !("kind" in opened) || opened.kind !== row.kind ||
-        !("ops" in opened) || !Array.isArray(opened.ops)
-      ) throw new CryptoError("BAD_ENVELOPE", "Agent frame metadata is invalid");
+        !opened ||
+        typeof opened !== "object" ||
+        !("seqTo" in opened) ||
+        opened.seqTo !== row.seqTo ||
+        !("kind" in opened) ||
+        opened.kind !== row.kind ||
+        !("ops" in opened) ||
+        !Array.isArray(opened.ops)
+      )
+        throw new CryptoError("BAD_ENVELOPE", "Agent frame metadata is invalid");
       return { ...frame, payload: JSON.stringify(opened.ops) };
     }),
   );

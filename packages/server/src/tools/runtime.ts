@@ -9,14 +9,22 @@ import {
   toolNamePrefix,
   uniqueToolName,
 } from "contracts/chatroom/tools";
+import type { WorkerApprovalSignature } from "contracts/worker/tasks";
 import { sql } from "drizzle-orm";
 
+import type { ChatWorkspace } from "../chats/access";
 import type { ChatRow } from "../db/schema/chats";
 import { workspaceProviders } from "../db/schema/gateway";
 import { logger } from "../logging/server";
+import type { Bus } from "../ports/bus";
 import type { Kv } from "../ports/kv";
 import type { Database } from "../ports/types";
 import type { SecretStore } from "../secrets/store";
+import {
+  buildWorkerChatTools,
+  workerCodeModeInteractions,
+  type WorkerChatTools,
+} from "../workers/chat-tools";
 import { type CodeModeInventory, createCodeMode } from "./code-mode-runtime";
 import { closeInteraction, interactionResponse, openInteraction } from "./interactions";
 import { resolveChatTools } from "./resolve";
@@ -35,6 +43,10 @@ export type ChatTools = {
   close: () => Promise<void>;
   /** The Code Mode catalog for the system prompt; absent when Code Mode is off or empty. */
   codeModeInstructions?: string;
+  /** Tools that need the user's approval (Worker writes and Bash), for `streamText`. */
+  toolApproval: WorkerChatTools["toolApproval"];
+  /** `experimental_toolApprovalSecret` while some tool needs approval. */
+  approvalSecret?: Uint8Array;
 };
 
 /**
@@ -76,7 +88,9 @@ export async function modelSupportsTools(
  *
  * Web Search contributes the Exa tool when enabled and the workspace has an Exa key. The default-on
  * session sets (`question`, `todo_write`) are registered only when the model lists `tools` in its
- * `supported_parameters`; they come first, so colliding MCP names get a numeric suffix.
+ * `supported_parameters`; they come first, so colliding MCP names get a numeric suffix. The chat's
+ * Worker tools (`src/workers/chat-tools.ts`) follow, for the workspace owner's turns only; Edit,
+ * Create and Bash need the user's approval (`toolApproval`), also inside Code Mode.
  *
  * `execute` is added last when the Code Mode set is enabled and the model supports tools: every
  * direct tool except direct MCP tools (such a server may itself run code, so Code Mode never nests
@@ -88,14 +102,16 @@ export async function modelSupportsTools(
  *   `authProvider` instead of a static bearer header.
  */
 export async function buildChatTools(
-  deps: { db: Database; kv: Kv; secrets: SecretStore },
+  deps: { db: Database; kv: Kv; bus: Bus; secrets: SecretStore; authSecret: string },
   input: {
     chat: ChatRow;
-    workspace: { id: string; ownerId: string };
+    workspace: ChatWorkspace;
     userId: string;
     model: { slug: string; provider?: string };
     /** The request sends a system prompt, so the Code Mode catalog goes there. */
     systemPrompt: boolean;
+    /** The request's Worker approval signatures by tool call id (`workerApprovalsSchema`). */
+    approvals: Map<string, WorkerApprovalSignature>;
   },
 ): Promise<ChatTools> {
   const { db, kv, secrets } = deps;
@@ -125,7 +141,14 @@ export async function buildChatTools(
     }
   };
 
-  // Worker tools (T8) plug in here, before Web Search and the MCP servers.
+  // Worker tools come before Web Search and the MCP servers, so colliding MCP names get a suffix.
+  const worker = await buildWorkerChatTools(deps, {
+    chat,
+    workspace,
+    userId,
+    approvals: input.approvals,
+  });
+  Object.assign(tools, worker.tools);
 
   if (config.exaApiKey !== null) {
     tools.web_search = webSearch({
@@ -165,11 +188,15 @@ export async function buildChatTools(
 
   let codeModeInstructions: string | undefined;
   if (codeModeEnabled) {
+    // Inner calls keep the approvals of their direct counterparts; the user answers them
+    // in-stream through Code Mode prompts instead of the SDK approval round trip.
+    const approvalTools = new Set(Object.keys(worker.toolApproval));
     const directTools: CodeModeInventory["tools"] = {};
     for (const [name, definition] of Object.entries(tools)) {
       if (directMcpTools.has(name)) continue;
-      const interaction: CodeModeInteractionKind | undefined =
-        name === QUESTION_TOOL_ID ? "question" : undefined;
+      let interaction: CodeModeInteractionKind | undefined;
+      if (name === QUESTION_TOOL_ID) interaction = "question";
+      else if (approvalTools.has(name)) interaction = "approval";
       directTools[name] = { tool: definition, ...(interaction ? { interaction } : {}) };
     }
     // Namespaces share the `tools.*` root with the final direct tool names.
@@ -190,11 +217,15 @@ export async function buildChatTools(
       const codeMode = await createCodeMode({
         inventory: { tools: directTools, namespaces },
         catalogInDescription: !input.systemPrompt,
-        interactions: {
-          open: (kind) => openInteraction(kv, { chatId: chat.id, userId, kind }),
-          response: (id) => interactionResponse(kv, id),
-          close: (id) => closeInteraction(kv, id),
-        },
+        // Inner approvals reach the Worker as user signatures keyed by the inner call id.
+        interactions: workerCodeModeInteractions(
+          {
+            open: (kind) => openInteraction(kv, { chatId: chat.id, userId, kind }),
+            response: (id) => interactionResponse(kv, id),
+            close: (id) => closeInteraction(kv, id),
+          },
+          input.approvals,
+        ),
       });
       if (codeMode) {
         tools[CODE_MODE_TOOL_NAME] = codeMode.tool;
@@ -208,5 +239,11 @@ export async function buildChatTools(
     }
   }
 
-  return { tools: tools as ToolSet, close, codeModeInstructions };
+  return {
+    tools: tools as ToolSet,
+    close,
+    codeModeInstructions,
+    toolApproval: worker.toolApproval,
+    approvalSecret: worker.approvalSecret,
+  };
 }

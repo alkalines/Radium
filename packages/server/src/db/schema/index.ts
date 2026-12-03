@@ -15,3 +15,4 @@ export * from "./logging";
 export * from "./gateway";
 export * from "./chats";
 export * from "./tools";
+export * from "./workers";

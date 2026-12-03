@@ -17,7 +17,7 @@ import { api } from "backend/convex/_generated/api";
 import type { Id } from "backend/convex/_generated/dataModel";
 import { acpAgentDefinitionError, type AcpAgentDefinition } from "backend/src/acp/contract";
 import { ACP_GATEWAY_PLACEHOLDERS, ACP_GATEWAY_TEMPLATES } from "backend/src/acp/gateway";
-import { isWorkerOnline } from "backend/src/worker/presence";
+import { isWorkerOnline } from "contracts/worker/presence";
 import { AgentStatus, type RunState } from "@/components/agentic/agent-status";
 import { GroupList, Row, RowBlock, Tag } from "@/components/harness/group-list";
 import { AcpMark } from "@/components/icons/acp-mark";
@@ -74,13 +74,15 @@ import { useWorkerPresenceClock } from "@/components/workspaces/worker-presence"
 import { useWorkspace } from "@/components/workspaces/workspace-provider";
 import { formatAgentCommandLine, parseAgentCommandLine } from "./agent-command-line";
 import { acpAgentDefinitionStatement } from "radium-crypto";
-import { buffer, cryptoClient } from "@/lib/crypto/runtime";
+import { buffer, convexCryptoClient } from "@/lib/crypto/runtime";
 import { signAsUser } from "@/lib/crypto/workers";
 import { keyedWorkspaceClaim } from "@/lib/crypto/workspace-keys";
+import type { RouterOutputs } from "@/lib/trpc";
+import { useTRPC } from "@/lib/use-trpc";
 
 type AgentDefinition = FunctionReturnType<typeof api.acp.ListAgentDefinitions>[number];
 type RegistryAgent = FunctionReturnType<typeof api.acp.RegistryAgents>[number];
-type Worker = FunctionReturnType<typeof api.workers.list>[number];
+type Worker = RouterOutputs["workers"]["list"][number];
 type AgentReport = FunctionReturnType<typeof api.acp.ListAgents>[number];
 
 function errorMessage(error: unknown): string {
@@ -98,13 +100,21 @@ async function authorizeDefinition(
   definition: AcpAgentDefinition,
   previousIssuedAt = 0,
 ): Promise<AcpAgentDefinition> {
-  const state = await cryptoClient().query(api.e2ee.workspaceKeyState, { workspace: workspaceId });
+  const state = await convexCryptoClient().query(api.e2ee.workspaceKeyState, {
+    workspace: workspaceId,
+  });
   if (!keyedWorkspaceClaim(workspaceId, state.keyEpoch !== null)) return definition;
   const issuedAt = Math.max(Date.now(), previousIssuedAt + 1);
-  const signed = await signAsUser(acpAgentDefinitionStatement({ workspaceId, issuedAt, definition }));
+  const signed = await signAsUser(
+    acpAgentDefinitionStatement({ workspaceId, issuedAt, definition }),
+  );
   return {
     ...definition,
-    authorization: { issuedAt, signerKeyId: signed.signerKeyId, signature: buffer(signed.signature) },
+    authorization: {
+      issuedAt,
+      signerKeyId: signed.signerKeyId,
+      signature: buffer(signed.signature),
+    },
   };
 }
 
@@ -124,7 +134,10 @@ export function AcpPanel() {
   const { data: definitions, error } = useQuery(
     convexQuery(api.acp.ListAgentDefinitions, queryArgs),
   );
-  const { data: workers, error: workerError } = useQuery(convexQuery(api.workers.list, queryArgs));
+  const trpc = useTRPC();
+  const { data: workers, error: workerError } = useQuery(
+    trpc.workers.list.queryOptions({ workspace: workspaceId ?? "" }, { enabled: canManage }),
+  );
   const { data: reports, error: reportError } = useQuery(
     convexQuery(api.acp.ListAgents, queryArgs),
   );
@@ -740,7 +753,11 @@ function AgentDefinitionDialog({
       await saveAgent({
         workspace: workspaceId,
         id: target?._id,
-        definition: await authorizeDefinition(workspaceId, definition, target?.authorization?.issuedAt),
+        definition: await authorizeDefinition(
+          workspaceId,
+          definition,
+          target?.authorization?.issuedAt,
+        ),
       });
       onOpenChange(false);
     } catch (error) {

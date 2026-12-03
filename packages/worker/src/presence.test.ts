@@ -1,9 +1,8 @@
 import { afterEach, expect, test, vi } from "vitest";
-import type { ConvexClient } from "convex/browser";
 import { mkdtemp, rm, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { WORKER_HEARTBEAT_INTERVAL_MS } from "backend/src/worker/presence";
+import { WORKER_HEARTBEAT_INTERVAL_MS } from "contracts/worker/presence";
 import { prepareTempDirectory, startPresenceReporter } from "./presence.js";
 
 afterEach(() => {
@@ -11,9 +10,8 @@ afterEach(() => {
 });
 
 function fixture() {
-  const mutation = vi.fn(async (_fn: unknown, _args: { tempDirectory: string }) => null);
-  const client = { mutation } as unknown as ConvexClient;
-  return { mutation, reporter: startPresenceReporter(client, "/tmp/radium") };
+  const mutation = vi.fn(async () => undefined);
+  return { mutation, reporter: startPresenceReporter(mutation) };
 }
 
 test("presence reports on connect, heartbeats while connected, and stops when disconnected", async () => {
@@ -26,7 +24,6 @@ test("presence reports on connect, heartbeats while connected, and stops when di
   f.reporter.setAvailable(true);
   f.reporter.setAvailable(true);
   expect(f.mutation).toHaveBeenCalledTimes(1);
-  expect(f.mutation.mock.calls[0]![1]).toEqual({ tempDirectory: "/tmp/radium" });
 
   await vi.advanceTimersByTimeAsync(WORKER_HEARTBEAT_INTERVAL_MS * 2);
   expect(f.mutation).toHaveBeenCalledTimes(3);

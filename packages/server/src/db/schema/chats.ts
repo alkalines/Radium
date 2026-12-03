@@ -1,4 +1,5 @@
 import { CHAT_INTERRUPTION_KINDS, CHAT_SCOPES } from "contracts/chatroom/chat";
+import type { ChatWorkerGrant, ChatWorkerTool } from "contracts/worker/chat-tools";
 import { CHAT_WRAP_RECIPIENTS } from "contracts/e2ee/chat-keys";
 import { sql } from "drizzle-orm";
 import {
@@ -8,6 +9,7 @@ import {
   foreignKey,
   index,
   integer,
+  jsonb,
   pgTable,
   primaryKey,
   text,
@@ -17,6 +19,7 @@ import {
 
 import { user } from "./auth";
 import { projects } from "./projects";
+import { workers } from "./workers";
 import { workspaces } from "./workspaces";
 
 /*
@@ -74,6 +77,16 @@ export const chats = pgTable(
      */
     builtinToolSets: text("builtin_tool_sets").array(),
     disabledBuiltinToolSets: text("disabled_builtin_tool_sets").array(),
+    /**
+     * The chat's Worker selection (owner-set, `src/workers/selection.ts`): `worker_tools` `null`
+     * means none. `worker_id` may be unset while tools are chosen; `worker_directory` is derived
+     * server-side; `worker_grant` is the owner's signed standing Read grant, dropped by every
+     * selection change.
+     */
+    workerId: text("worker_id").references(() => workers.id, { onDelete: "set null" }),
+    workerDirectory: text("worker_directory"),
+    workerTools: text("worker_tools").$type<ChatWorkerTool>().array(),
+    workerGrant: jsonb("worker_grant").$type<ChatWorkerGrant>(),
     createdAt: timestamp("created_at", { withTimezone: true, mode: "date" }).notNull().defaultNow(),
   },
   (table) => [

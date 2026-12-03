@@ -1,46 +1,41 @@
 import type { ReactNode } from "react";
-import { convexQuery } from "@convex-dev/react-query";
 import { useQuery } from "@tanstack/react-query";
 
-import { api } from "backend/convex/_generated/api";
-import type { Id } from "backend/convex/_generated/dataModel";
-import type { ChatWorkerSelection, ChatWorkerTool } from "backend/src/worker/chat-config";
-import { useWorkerPresenceClock } from "@/components/workspaces/worker-presence";
+import type {
+  ChatWorkerSelection,
+  ChatWorkerSelectionInput,
+  ChatWorkerTool,
+} from "contracts/worker/chat-tools";
+import { useTRPC } from "@/lib/use-trpc";
 import { cn } from "@/lib/utils";
-import {
-  agentAvailability,
-  workspaceAgents,
-  type SessionAgent,
-  type SessionProject,
-} from "./agents";
+import { builtInAgent, type SessionAgent, type SessionProject } from "./agents";
 import { ProjectPicker, RunTargetPicker, SessionProjectTile } from "./run-target-picker";
 import { SessionBranch } from "./session-branch";
 
 const plainLabelClassName = "inline-flex h-6 min-w-0 items-center gap-1 px-2 text-muted-foreground";
 
-/** What both Session context surfaces need to show and change where the Session runs. */
+/** What both Session context surfaces need to show and change the Session's Worker. */
 type WorkerControlProps = {
-  workspaceId: Id<"workspaces"> | undefined;
+  workspaceId: string | undefined;
   isOwner: boolean;
   canManage: boolean;
   isSaving?: boolean;
   selection: ChatWorkerSelection | null;
   /** Tools a newly picked Worker starts with (the workspace's Worker tool defaults). */
   defaultWorkerTools: ChatWorkerTool[];
-  agent: SessionAgent;
-  onSelectionChange: (selection: ChatWorkerSelection | null) => void;
-  onAgentChange: (agent: SessionAgent) => void;
+  onSelectionChange: (selection: ChatWorkerSelectionInput | null) => void;
 };
 
 /**
  * The New session's context, centered under its Composer as one `text-xs` line:
- * `Project · Worker (Agent)` and then `/ branch`. The Project (with its tile) shows once one is
- * set; the Agent shows only for ACP agents; no Worker reads `No Worker`.
+ * `Project · Worker` and then `/ branch`. The Project (with its tile) shows once one is set; no
+ * Worker reads `No Worker`.
  *
- * Worker configuration is owner-only (`api.workers.list` and `SetChatWorker` reject members), so
- * the Worker list is never queried for members and their Worker part is a plain label. Owners who
- * may manage the draft open the `RunTargetPicker` for Project, Worker, and Agent. Projects are not
- * owner-only: anyone else who may manage the draft gets a separate `ProjectPicker` chip.
+ * Worker configuration is owner-only (`workers.list` and `chats.setWorker` refuse members), so the
+ * Worker list is never queried for members and their Worker part is a plain label. Owners who may
+ * manage the draft open the `RunTargetPicker` for Project and Worker. Projects are not owner-only:
+ * anyone else who may manage the draft gets a separate `ProjectPicker` chip. Every Session runs
+ * the built-in agent until ACP agents return (T9).
  *
  * Once the Session has a message, this line goes away and `SessionWorkerControl` (Panel corner)
  * shows the Worker; the Project then only shows in the Tab icon and Home.
@@ -73,7 +68,7 @@ export function SessionContext({
 
   let target: ReactNode;
   if (isOwner && canManage && worker.workers !== undefined && !worker.workersError) {
-    const runLabel = `Run on ${worker.name} with ${workerProps.agent.name}`;
+    const runLabel = `Run on ${worker.name} with ${builtInAgent.name}`;
     target = (
       <RunTargetPicker
         side="top"
@@ -93,13 +88,9 @@ export function SessionContext({
         workers={worker.workers}
         selection={workerProps.selection}
         defaultWorkerTools={workerProps.defaultWorkerTools}
-        agent={workerProps.agent}
-        agents={worker.agents}
-        agentRows={worker.agentRows}
-        isAgentFixed={false}
+        agent={builtInAgent}
         disabled={isSaving}
-        onSelectionChange={worker.changeSelection}
-        onAgentChange={workerProps.onAgentChange}
+        onSelectionChange={workerProps.onSelectionChange}
       />
     );
   } else {
@@ -138,17 +129,15 @@ export function SessionContext({
 }
 
 /**
- * Where a started Session runs, in the Panel's top-right corner: `Worker (Agent)`. Owners who may
- * manage the chat open the `RunTargetPicker` for the Worker; the Agent is shown but no longer
- * changes, since a Session keeps its harness and only switches models. `isFixed` (an ACP agent,
- * whose process lives on its Worker) turns the control into a plain label, as do members, who
- * cannot configure Workers.
+ * Where a started Session runs, in the Panel's top-right corner. Owners who may manage the chat
+ * open the `RunTargetPicker` for the Worker; members see a plain label, since they cannot
+ * configure Workers. An ACP Session passes `workerName` and its agent instead: its agent process
+ * lives on its Worker, so the label never changes.
  */
 export function SessionWorkerControl(
   props:
-    | (WorkerControlProps & { isFixed: boolean })
+    | WorkerControlProps
     | {
-        isFixed: true;
         workerName: string;
         agent: Pick<SessionAgent, "name" | "protocol">;
       },
@@ -163,39 +152,32 @@ export function SessionWorkerControl(
   return <ConfigurableSessionWorkerControl {...props} />;
 }
 
-function ConfigurableSessionWorkerControl({
-  isFixed,
-  ...workerProps
-}: WorkerControlProps & { isFixed: boolean }) {
+function ConfigurableSessionWorkerControl(workerProps: WorkerControlProps) {
   const { isOwner, canManage, isSaving } = workerProps;
   const worker = useSessionWorker(workerProps);
 
-  if (isOwner && canManage && !isFixed && worker.workers !== undefined && !worker.workersError) {
+  if (isOwner && canManage && worker.workers !== undefined && !worker.workersError) {
     return (
       <RunTargetPicker
         side="bottom"
         trigger={worker.label}
-        triggerLabel={`Run on ${worker.name} with ${workerProps.agent.name}`}
+        triggerLabel={`Run on ${worker.name} with ${builtInAgent.name}`}
         workers={worker.workers}
         selection={workerProps.selection}
         defaultWorkerTools={workerProps.defaultWorkerTools}
-        agent={workerProps.agent}
-        agents={worker.agents}
-        agentRows={worker.agentRows}
-        isAgentFixed
+        agent={builtInAgent}
         disabled={isSaving}
-        onSelectionChange={worker.changeSelection}
-        onAgentChange={workerProps.onAgentChange}
+        onSelectionChange={workerProps.onSelectionChange}
       />
     );
   }
 
-  return <WorkerLabel isOwner={isOwner} canManage={canManage && !isFixed} worker={worker} />;
+  return <WorkerLabel isOwner={isOwner} canManage={canManage} worker={worker} />;
 }
 
 type SessionWorkerLabelState = { label: ReactNode; workersError: unknown };
 
-/** The Worker part as plain text: for members, fixed Workers, or while the Worker list loads. */
+/** The Worker part as plain text: for members, or while the Worker list loads or fails. */
 function WorkerLabel({
   isOwner,
   canManage,
@@ -222,28 +204,15 @@ function WorkerLabel({
   );
 }
 
-/** The selected Worker and its definition-backed harness; changing Workers keeps the agent. */
-function useSessionWorker({
-  workspaceId,
-  isOwner,
-  selection,
-  agent,
-  onSelectionChange,
-}: WorkerControlProps) {
+/** The selected Worker's name and label; the Worker list is read only for owners. */
+function useSessionWorker({ workspaceId, isOwner, selection }: WorkerControlProps) {
+  const trpc = useTRPC();
   const { data: workers, error: workersError } = useQuery(
-    convexQuery(api.workers.list, workspaceId && isOwner ? { workspace: workspaceId } : "skip"),
-  );
-  const { data: agentRows } = useQuery(
-    convexQuery(api.acp.ListAgents, workspaceId && isOwner ? { workspace: workspaceId } : "skip"),
-  );
-  const { data: definitions } = useQuery(
-    convexQuery(
-      api.acp.ListAgentDefinitions,
-      workspaceId && isOwner ? { workspace: workspaceId } : "skip",
+    trpc.workers.list.queryOptions(
+      { workspace: workspaceId ?? "" },
+      { enabled: workspaceId !== undefined && isOwner },
     ),
   );
-  const agents = workspaceAgents(definitions, selection?.workerId, agentRows);
-  const now = useWorkerPresenceClock();
   const selected = workers?.find(
     (candidate) => candidate.workerId === selection?.workerId && candidate.status === "active",
   );
@@ -262,29 +231,15 @@ function useSessionWorker({
     name = "Worker";
   }
 
-  const availability = agentAvailability(agent, selected, now, agentRows);
-  const label = (
-    <>
-      <WorkerTargetLabel name={name} agent={agent} />
-      {agent.protocol === "acp" && availability !== "ready" ? (
-        <span className="shrink-0 text-subtle-foreground">· Unavailable</span>
-      ) : null}
-    </>
-  );
-
   return {
     workers,
-    agents,
-    agentRows,
     workersError,
-    selected,
     name,
-    label,
-    changeSelection: onSelectionChange,
+    label: <WorkerTargetLabel name={name} agent={builtInAgent} />,
   };
 }
 
-/** `Worker (Agent)` as text only; agent artwork stays inside the Run target picker. */
+/** `Worker (Agent)` as text only; the agent shows only for ACP agents. */
 function WorkerTargetLabel({
   name,
   agent,

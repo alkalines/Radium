@@ -3,6 +3,8 @@ import {
   createTRPCClient,
   createWSClient,
   httpBatchLink,
+  httpLink,
+  isNonJsonSerializable,
   splitLink,
   wsLink,
   type TRPCClient,
@@ -11,7 +13,7 @@ import {
 import { createServerOnlyFn } from "@tanstack/react-start";
 import { getRequestHeaders } from "@tanstack/react-start/server";
 import { createTRPCOptionsProxy } from "@trpc/tanstack-react-query";
-import type { inferRouterOutputs } from "@trpc/server";
+import type { inferRouterInputs, inferRouterOutputs } from "@trpc/server";
 import type { AppRouter } from "server/trpc";
 
 import { serverOrigin } from "./server-origin";
@@ -67,7 +69,12 @@ function createLinks(): TRPCLink<AppRouter>[] {
     splitLink({
       condition: (op) => op.type === "subscription",
       true: wsLink({ client: getTabSocket() }),
-      false: httpBatchLink({ url: "/api/trpc" }),
+      // `FormData` (file uploads) cannot be batched as JSON; it goes as its own request.
+      false: splitLink({
+        condition: (op) => isNonJsonSerializable(op.input),
+        true: httpLink({ url: "/api/trpc" }),
+        false: httpBatchLink({ url: "/api/trpc" }),
+      }),
     }),
   ];
 }
@@ -91,3 +98,6 @@ export type TRPC = ReturnType<typeof createTRPC>;
 
 /** Output types of every packages/server procedure (`RouterOutputs["gateway"]["keys"]["list"]`). */
 export type RouterOutputs = inferRouterOutputs<AppRouter>;
+
+/** Input types of every packages/server procedure. */
+export type RouterInputs = inferRouterInputs<AppRouter>;

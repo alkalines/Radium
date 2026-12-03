@@ -18,6 +18,10 @@ export const testEnv: ServerEnv = readEnv({
     "abqzsZ3od0CjwhJR8vgYFNYwco2LyxsHqMiAsbvuIntB6uTdd_dg2zeqxx7k_bny4c9JFFhPYEi8ScpeGimO2tQgcByI5PSwNt5fjyJZviXCDDm6QmyhtJcGG9HZ9zIGeH1Gxa9Fhe8ysG1gyhxt2viZSThuwPTusJC7c1kvplc",
   AUTH_PROXY_SECRET: "test-only-proxy-secret",
   SECRET_STORE_KEYS: "1:rQetn765ZItStHX4hGoP05q6Kt7LtbFY7aQIx+krV6w=",
+  WORKER_AUTH_PRIVATE_JWK:
+    '{"crv":"P-256","d":"vPnnH4tYyxl7MuLbAPw9glrKHmJ6lnNKKiGGRX4laMM","kty":"EC","x":"qnqTBQIwqz6DRZlhqP0Au32gfMwZAIJE5RcunvtBXcE","y":"oo68YZqGIy3gWNCQU1PwX38LReI0bJfRBF-xJYzxeWg","kid":"test","alg":"ES256"}',
+  WORKER_AUTH_JWKS:
+    '{"keys":[{"crv":"P-256","kty":"EC","x":"qnqTBQIwqz6DRZlhqP0Au32gfMwZAIJE5RcunvtBXcE","y":"oo68YZqGIy3gWNCQU1PwX38LReI0bJfRBF-xJYzxeWg","kid":"test","alg":"ES256"}]}',
   BLOBS_DRIVER: "fs",
   BLOBS_DIR: process.env.TEST_BLOBS_DIR ?? `${process.env.TMPDIR ?? "/tmp"}/radium-test-blobs`,
 });
