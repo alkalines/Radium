@@ -1,3 +1,4 @@
+import { setImmediate as nextMacrotask } from "node:timers/promises";
 import {
   methods,
   RequestError,
@@ -21,21 +22,19 @@ import {
   utf8Bytes,
   acpAgentDefinitionError,
   validAcpToken,
+  type AcpAgentDefinitionWire,
   type AcpAgentSessionEntry,
   type AcpCommandPayload,
-  type AcpAgentDefinition,
+  type AcpConfig,
   type AcpAgentReport,
   type AcpInteractionAnswer,
   type AcpInteractionRequest,
   type AcpTurnReport,
   type AcpProfile,
-} from "backend/src/acp/contract";
-import { selectedAcpModel } from "backend/src/acp/models";
-import {
-  acpGatewayProfileOffered,
-  expandGatewayEnv,
-  type AcpGatewayAccess,
-} from "backend/src/acp/gateway";
+  type AcpSessionStatus,
+} from "contracts/acp/contract";
+import { selectedAcpModel } from "contracts/acp/models";
+import { acpGatewayProfileOffered, expandGatewayEnv } from "contracts/acp/gateway";
 import type { GatewayKey, GatewayKeyStore } from "../auth/gateway.js";
 import { agentEnvironment, resolveAgentCommand } from "./config.js";
 import { AcpAgentProcess, agentReport, probeAgent } from "./process.js";
@@ -49,10 +48,10 @@ import {
 } from "./timeline.js";
 import { AcpRelay } from "./relay.js";
 import {
-  AcpRefusal,
   AcpSigned,
   fixedErrorCode,
   workerErrorCode,
+  type AcpLocalPatch,
   type AuthorizedCommand,
   type PatchContext,
   type VerifiedBinding,
@@ -64,9 +63,8 @@ import type {
   AcpTransport,
   AcpAnsweredInteraction,
   AcpAssignment,
-  AcpSealedRequest,
   AcpClaim,
-  AcpSessionBinding,
+  AcpGatewayState,
   AcpSessionPatch,
   AcpWarmSession,
 } from "./transport.js";
@@ -74,14 +72,36 @@ import type {
 /** How long a refused warm chat is left alone before its binding and chat key are re-checked. */
 const WARM_REFUSAL_MS = 3_000;
 
+/**
+ * What the host knows of a chat's agent session. `agentId`, `profile` and `cwd` are the
+ * creator-signed values once verified; `config` is the session's latest advertised config.
+ */
+interface SessionBinding {
+  agentId: string;
+  profile: AcpProfile;
+  cwd: string;
+  sessionId: string | null;
+  status: AcpSessionStatus;
+  epoch: number;
+  config: AcpConfig | null;
+}
+
+/** An agent session as the agent lists it; the title is sealed before anything is sent. */
+interface IndexedSession {
+  sessionId: string;
+  cwd: string;
+  title?: string;
+  updatedAt: number;
+}
+
 interface LocalSession {
   chat: string;
-  binding: AcpSessionBinding;
+  binding: SessionBinding;
   timeline: AcpTimeline;
   relay: AcpRelay;
-  /** Creator-signed binding of a paired Worker's chat; `cwd`/`agentId`/`profile` come from it. */
+  /** Creator-signed binding of the chat; `cwd`/`agentId`/`profile` come from it. */
   verified?: VerifiedBinding;
-  keyEpoch?: number | null;
+  keyEpoch?: number;
   process?: AcpAgentProcess;
   setup?: Promise<LocalSession>;
   warming?: Promise<void>;
@@ -100,7 +120,7 @@ interface LocalSession {
   warmError?: string;
 }
 interface AgentSlot {
-  definition: AcpAgentDefinition;
+  definition: AcpAgentDefinitionWire;
   profile: AcpProfile;
   process?: AcpAgentProcess;
   starting?: Promise<AcpAgentProcess>;
@@ -117,6 +137,7 @@ interface PendingInteraction {
 }
 
 export interface AcpHostOptions {
+  /** Gateway-profile agents: the Worker's Gateway URL (server origin + `/api/openai/v1`) and key. */
   gateway?: { url: string; keys: GatewayKeyStore };
 }
 
@@ -124,7 +145,11 @@ function slotKey(agentId: string, profile: AcpProfile): string {
   return `${agentId}:${profile}`;
 }
 
-/** Hosts local agents while Convex owns authority, durable commands and user decisions. */
+/**
+ * Hosts local agents while the server owns durable commands and user decisions. Every command,
+ * answer, definition, binding and chat key is verified against the paired Worker's trust anchor,
+ * and all content written to the server is sealed.
+ */
 export class AcpHost {
   private readonly lifecycle = new AcpLifecycle();
   private readonly slots = new Map<string, AgentSlot>();
@@ -152,12 +177,11 @@ export class AcpHost {
   private definitionsReady = false;
   private definitionsRevision = 0;
   private maintenance: Promise<void> = Promise.resolve();
-  private gatewayState: { access: AcpGatewayAccess; keyId?: string } = { access: "off" };
+  private gatewayState: AcpGatewayState = { access: "off", keyId: null };
   private gatewayKey: GatewayKey | null = null;
   private gatewayReconciliation?: Promise<void>;
   private gatewayDirty = false;
-  /** Signed-mode verification; null only for an unpaired Worker run with `--allow-plaintext`. */
-  private readonly signed: AcpSigned | null;
+  private readonly signed: AcpSigned;
   /** Warm chats refused a moment ago (unverifiable binding or chat key), skipped until then. */
   private readonly warmCooldown = new Map<string, number>();
   /**
@@ -168,25 +192,20 @@ export class AcpHost {
   /** The definition set whose verification hit a transient failure; re-verified on `retry`. */
   private definitionsRetry?: {
     revision: number;
-    definitions: AcpAgentDefinition[];
-    pending: AcpAgentDefinition[];
+    definitions: AcpAgentDefinitionWire[];
+    pending: AcpAgentDefinitionWire[];
     checking: boolean;
   };
   /** Answered interactions being verified right now, by row ID. */
   private readonly answering = new Set<string>();
 
-  /**
-   * @param mode The paired Worker's trust anchor: every command, answer, binding and chat key
-   *   is then verified against it and all content written to Convex is sealed. `"plaintext"`
-   *   keeps the legacy plaintext behavior (keyless workspace) and is passed only when the
-   *   operator explicitly allowed it (`start --allow-plaintext`) on an unpaired Worker.
-   */
+  /** @param trust The paired Worker's trust anchor everything served is verified against. */
   constructor(
     private readonly transport: AcpTransport,
     private readonly options: AcpHostOptions,
-    mode: WorkerTrust | "plaintext",
+    trust: WorkerTrust,
   ) {
-    this.signed = mode === "plaintext" ? null : new AcpSigned(mode, transport);
+    this.signed = new AcpSigned(trust, transport);
     this.retry = setInterval(() => {
       void this.connect();
       void this.pump();
@@ -222,79 +241,50 @@ export class AcpHost {
   private async connect(): Promise<void> {
     if (!this.available || this.stopped || this.initialized || this.initializing) return;
     this.initializing = (async () => {
+      // Commands claimed by a previous process fail before this one follows any state.
       if (!this.recovered) {
-        while ((await this.transport.recoverWorker({})).more) {
-          if (!this.available || this.stopped) return;
-        }
+        await this.transport.recover();
         this.recovered = true;
       }
       if (this.stopped) return;
       if (this.options.gateway) {
         this.unsubscribers.push(
-          this.transport.gatewayState(
-            (state) => {
-              this.gatewayState = state;
-              this.gatewayDirty = true;
-              if (state.access === "off" || state.access === "missing") {
-                const message =
-                  state.access === "missing" ? "Gateway key deleted" : "Gateway access turned off";
-                for (const local of this.sessions.values())
-                  if (local.binding.profile === "gateway") local.gatewayFailure = message;
-              }
-              void this.reconcileGateway();
-            },
-            () => undefined,
-          ),
+          this.transport.gatewayState((state) => {
+            this.gatewayState = state;
+            this.gatewayDirty = true;
+            if (state.access === "off") {
+              for (const local of this.sessions.values())
+                if (local.binding.profile === "gateway")
+                  local.gatewayFailure = "Gateway access turned off";
+            }
+            void this.reconcileGateway();
+          }),
         );
       }
       this.unsubscribers.push(
-        this.transport.agentDefinitions(
-          (definitions) => {
-            void this.applyDefinitions(definitions);
-          },
-          () => {
-            this.definitionsReady = false;
-          },
-        ),
-      );
-      if (this.stopped) return;
-      this.unsubscribers.push(
-        this.transport.assignedCommands(
-          (assignments) => {
-            this.assignments = assignments;
-            this.commandDirty = true;
-            const pending = new Set(assignments.map((assignment) => assignment._id));
-            for (const command of this.claimed)
-              if (!pending.has(command)) this.claimed.delete(command);
-            void this.pump();
-          },
-          () => {
-            this.assignments = [];
-          },
-        ),
-        this.transport.warmSessions(
-          (sessions) => {
-            this.warm.clear();
-            for (const session of sessions) this.warm.set(session.chat, session);
-            for (const [chat, local] of this.sessions) if (!this.warm.has(chat)) local.relay.stop();
-            void this.syncWarm();
-          },
-          () => {
-            this.warm.clear();
-            for (const local of this.sessions.values()) local.relay.stop();
-          },
-        ),
-        this.transport.answeredInteractions(
-          (answers) => {
-            for (const answer of answers) {
-              const pending = this.interactions.get(answer.requestKey);
-              if (!pending) continue;
-              if (this.signed) void this.acceptAnswer(pending, answer);
-              else if (answer.answer) pending.resolve(answer.answer);
-            }
-          },
-          () => undefined,
-        ),
+        this.transport.definitions((definitions) => {
+          void this.applyDefinitions(definitions);
+        }),
+        this.transport.commands((assignments) => {
+          this.assignments = assignments;
+          this.commandDirty = true;
+          const pending = new Set(assignments.map((assignment) => assignment.id));
+          for (const command of this.claimed)
+            if (!pending.has(command)) this.claimed.delete(command);
+          void this.pump();
+        }),
+        this.transport.warmSessions((sessions) => {
+          this.warm.clear();
+          for (const session of sessions) this.warm.set(session.chatId, session);
+          for (const [chat, local] of this.sessions) if (!this.warm.has(chat)) local.relay.stop();
+          void this.syncWarm();
+        }),
+        this.transport.answered((answers) => {
+          for (const answer of answers) {
+            const pending = this.interactions.get(answer.requestKey);
+            if (pending) void this.acceptAnswer(pending, answer);
+          }
+        }),
       );
       this.initialized = true;
       void this.pump();
@@ -314,7 +304,7 @@ export class AcpHost {
       while (this.gatewayDirty && !this.stopped && this.available) {
         this.gatewayDirty = false;
         const state = this.gatewayState;
-        if (state.access === "off" || state.access === "missing") {
+        if (state.access === "off") {
           this.gatewayKey = null;
           const slots = [...this.slots.values(), ...this.retired].filter(
             (slot) => slot.profile === "gateway",
@@ -341,7 +331,7 @@ export class AcpHost {
         }
         const minted = await this.transport.mintGatewayKey();
         const latest = this.gatewayState;
-        if (this.stopped || latest.access === "off" || latest.access === "missing") {
+        if (this.stopped || latest.access === "off") {
           this.gatewayDirty = !this.stopped;
           continue;
         }
@@ -384,10 +374,10 @@ export class AcpHost {
    * never a refusal; only a definitive verification failure is `unauthorized`.
    */
   private async checkDefinition(
-    definition: AcpAgentDefinition,
+    definition: AcpAgentDefinitionWire,
   ): Promise<"ok" | "unauthorized" | "pending"> {
     try {
-      return (await this.signed!.verifyDefinition(definition)) ? "ok" : "unauthorized";
+      return (await this.signed.verifyDefinition(definition)) ? "ok" : "unauthorized";
     } catch {
       return "pending";
     }
@@ -411,7 +401,7 @@ export class AcpHost {
     }
   }
 
-  private async applyDefinitions(definitions: AcpAgentDefinition[]): Promise<void> {
+  private async applyDefinitions(definitions: AcpAgentDefinitionWire[]): Promise<void> {
     const revision = ++this.definitionsRevision;
     this.definitionsReady = false;
     this.definitionsRetry = undefined;
@@ -419,15 +409,13 @@ export class AcpHost {
     for (const definition of definitions)
       counts.set(definition.agentId, (counts.get(definition.agentId) ?? 0) + 1);
     // Definitions are executable code: authenticate before even probing the binary.
-    const checks = this.signed
-      ? await Promise.all(
-          definitions.map((definition) =>
-            counts.get(definition.agentId) === 1
-              ? this.checkDefinition(definition)
-              : ("unauthorized" as const),
-          ),
-        )
-      : definitions.map(() => "ok" as const);
+    const checks = await Promise.all(
+      definitions.map((definition) =>
+        counts.get(definition.agentId) === 1
+          ? this.checkDefinition(definition)
+          : ("unauthorized" as const),
+      ),
+    );
     if (revision !== this.definitionsRevision || this.stopped) return;
     const pending = definitions.filter((_, index) => checks[index] === "pending");
     if (pending.length) this.definitionsRetry = { revision, definitions, pending, checking: false };
@@ -505,7 +493,7 @@ export class AcpHost {
           }
         });
     } catch {
-      // The Convex subscription delivers a fresh definition set after reconnect.
+      // The next notice, `sync` or poll delivers a fresh definition set.
     }
   }
 
@@ -528,6 +516,9 @@ export class AcpHost {
         mcpServers: [],
       });
       sessionId = created.sessionId;
+      // Notifications the agent sent before answering are dispatched asynchronously: let their
+      // handlers record them before they are read.
+      await nextMacrotask();
       const timeline = new AcpTimeline();
       for (const notification of this.earlyUpdates.get(process) ?? [])
         if (notification.sessionId === sessionId) timeline.update(notification.update);
@@ -560,19 +551,19 @@ export class AcpHost {
 
   /** Enumerate all directories once, diff locally, and send only changed metadata in chunks. */
   private async syncAgentSessions(agentId: string): Promise<void> {
-    const write = (args: Omit<Parameters<AcpTransport["syncAgentSessions"]>[0], "agentId">) =>
+    const write = (args: Omit<Parameters<AcpTransport["syncSessions"]>[0], "agentId">) =>
       this.lifecycle.run(`agent-index:${agentId}`, () =>
-        this.transport.syncAgentSessions({ agentId, ...args }),
+        this.transport.syncSessions({ agentId, ...args }),
       );
     await write({ upserts: [], removals: [], start: true });
     try {
-      // Fetched first: without a verified owner key a paired Worker publishes no index titles.
-      const index = await this.signed?.indexSealer();
+      // Fetched first: without a verified owner key a Worker publishes no index titles.
+      const index = await this.signed.indexSealer();
       const known = new Map(
-        (await this.transport.knownAgentSessions({ agentId })).map((row) => [row.sessionId, row]),
+        (await this.transport.knownSessions({ agentId })).map((row) => [row.sessionId, row]),
       );
       const process = await this.processFor(agentId);
-      const sessions = new Map<string, AcpAgentSessionEntry>();
+      const sessions = new Map<string, IndexedSession>();
       let cursor: string | undefined;
       let truncated = false;
       for (let page = 0; page < 50; page++) {
@@ -605,27 +596,15 @@ export class AcpHost {
         }
       }
       const upserts: AcpAgentSessionEntry[] = [];
-      for (const row of sessions.values()) {
-        const previous = known.get(row.sessionId);
-        const { title, ...entry } = row;
-        if (!index) {
-          if (
-            !previous ||
-            previous.cwd !== row.cwd ||
-            previous.title !== row.title ||
-            previous.updatedAt !== row.updatedAt
-          )
-            upserts.push(row);
-          continue;
-        }
+      for (const { title, ...entry } of sessions.values()) {
+        const previous = known.get(entry.sessionId);
         // Titles are sealed to the owner key; the keyed tag detects a change without opening
-        // the stored box, and a different owner epoch or leftover plaintext forces a re-seal.
-        const tag = title ? await index.tag(agentId, row.sessionId, title) : undefined;
+        // the stored box, and a different owner epoch forces a re-seal.
+        const tag = title ? await index.tag(agentId, entry.sessionId, title) : undefined;
         const current =
           previous &&
-          previous.cwd === row.cwd &&
-          previous.updatedAt === row.updatedAt &&
-          previous.title === undefined &&
+          previous.cwd === entry.cwd &&
+          previous.updatedAt === entry.updatedAt &&
           previous.titleTag === tag &&
           (tag === undefined || previous.sealedTitle?.epoch === index.epoch);
         if (current) continue;
@@ -633,7 +612,7 @@ export class AcpHost {
           upserts.push(entry);
           continue;
         }
-        const sealed = await index.seal(agentId, row.sessionId, title);
+        const sealed = await index.seal(agentId, entry.sessionId, title);
         upserts.push({
           ...entry,
           sealedTitle: { epoch: sealed.epoch, box: sealed.box },
@@ -652,17 +631,7 @@ export class AcpHost {
         });
       await write({ upserts: [], removals: [], finish: { count: sessions.size, truncated } });
     } catch (error) {
-      await write({
-        upserts: [],
-        removals: [],
-        finish: {
-          error: this.signed
-            ? "ACP_FAILED"
-            : error instanceof Error
-              ? error.message.slice(0, 500)
-              : "Agent session sync failed",
-        },
-      });
+      await write({ upserts: [], removals: [], finish: { error: "ACP_FAILED" } });
       throw error;
     }
   }
@@ -699,27 +668,25 @@ export class AcpHost {
     try {
       for (const assignment of this.assignments) {
         if (!this.available || this.stopped) return;
-        if (this.claimed.has(assignment._id)) continue;
+        if (this.claimed.has(assignment.id)) continue;
         let claim: AcpClaim | null;
         try {
-          claim = await this.transport.claimCommand({ command: assignment._id });
+          claim = await this.transport.claim({ commandId: assignment.id });
         } catch {
           return;
         }
         if (!claim) continue;
-        this.claimed.add(claim.command);
+        this.claimed.add(claim.commandId);
         let command: AuthorizedCommand;
         try {
-          command = this.signed ? await this.signed.verifyCommand(claim) : this.legacyCommand(claim);
+          command = await this.signed.verifyCommand(claim);
         } catch (error) {
           // A refused command does nothing but report a fixed code; no content is touched.
-          void this.finish(claim, "failed", this.signed ? workerErrorCode(error) : String(error)).catch(
-            () => undefined,
-          );
+          void this.finish(claim, "failed", workerErrorCode(error)).catch(() => undefined);
           continue;
         }
         const payload = command.payload;
-        const key = claim.chat ?? ("agentId" in payload ? `agent:${payload.agentId}` : "worker");
+        const key = claim.chatId ?? ("agentId" in payload ? `agent:${payload.agentId}` : "worker");
         const work = (this.commandTails.get(key) ?? Promise.resolve())
           .catch(() => undefined)
           .then(() => this.execute(claim, command))
@@ -736,48 +703,37 @@ export class AcpHost {
   }
 
   /**
-   * The plaintext path: an unpaired Worker run with `--allow-plaintext` (keyless workspace)
-   * executes the claimed payload. A paired Worker never reaches it.
-   */
-  private legacyCommand(claim: AcpClaim): AuthorizedCommand {
-    if (!claim.payload) throw new Error("Command has no payload");
-    return { payload: claim.payload, binding: null, sessionId: claim.session?.sessionId ?? null };
-  }
-
-  /**
-   * The session binding a command runs against. In signed mode `agentId`, `profile` and `cwd`
-   * are the creator-signed values, `sessionId` is the proven one and the server's `draft` is
-   * dropped (the browser's signed `set_config`/`set_mode` commands apply it instead).
+   * The session binding a command runs against: `agentId`, `profile` and `cwd` are the
+   * creator-signed values and `sessionId` is the proven one. Pre-session choices arrive as signed
+   * `set_config`/`set_mode` commands, so the server's view carries nothing else to apply.
    */
   private sessionBinding(
     session: NonNullable<AcpClaim["session"]>,
-    command: AuthorizedCommand,
-  ): AcpSessionBinding {
-    const { e2ee: _e2ee, ...binding } = session;
-    const verified = command.binding;
-    if (!verified) return binding;
+    verified: VerifiedBinding,
+    sessionId: string | null,
+  ): SessionBinding {
     return {
-      ...binding,
       agentId: verified.agentId,
       profile: verified.profile,
       cwd: verified.cwd,
-      sessionId: command.sessionId,
-      draft: null,
+      sessionId,
+      status: session.status,
+      epoch: session.epoch,
       config: null,
     };
   }
 
   private relayFor(chat: string, timeline: AcpTimeline): AcpRelay {
     // The sealer reads the chat's current verified binding whenever an epoch opens.
-    const sealer = this.signed?.frameSealer(() => this.sessions.get(chat)?.verified);
-    return new AcpRelay(this.transport, chat, timeline, {}, sealer);
+    const sealer = this.signed.frameSealer(() => this.sessions.get(chat)?.verified);
+    return new AcpRelay(this.transport, chat, timeline, sealer);
   }
 
   private local(
     chat: string,
-    binding: AcpSessionBinding,
-    verified?: VerifiedBinding,
-    keyEpoch?: number | null,
+    binding: SessionBinding,
+    verified: VerifiedBinding,
+    keyEpoch: number,
   ): LocalSession {
     let local = this.sessions.get(chat);
     if (!local) {
@@ -794,22 +750,20 @@ export class AcpHost {
       this.sessions.set(chat, local);
     } else {
       // A scope change or rotation invalidates the current frame capsule.
-      if (verified && local.verified &&
-          (verified.version !== local.verified.version ||
-            (keyEpoch !== undefined && keyEpoch !== local.keyEpoch))) local.relay.stop();
+      if (
+        local.verified &&
+        (verified.version !== local.verified.version || keyEpoch !== local.keyEpoch)
+      )
+        local.relay.stop();
       local.binding.epoch = Math.max(local.binding.epoch, binding.epoch);
-      if (!local.binding.sessionId) {
-        local.binding.sessionId = binding.sessionId;
-        local.binding.draft = binding.draft ?? local.binding.draft;
-      }
-      if (!local.binding.config && binding.config) local.binding.config = binding.config;
+      if (!local.binding.sessionId) local.binding.sessionId = binding.sessionId;
     }
-    if (verified) local.verified = verified;
-    if (verified) local.keyEpoch = keyEpoch;
+    local.verified = verified;
+    local.keyEpoch = keyEpoch;
     return local;
   }
 
-  private patch(local: LocalSession, patch: AcpSessionPatch): Promise<unknown> {
+  private patch(local: LocalSession, patch: AcpLocalPatch): Promise<unknown> {
     if (patch.sessionId) local.binding.sessionId = patch.sessionId;
     if (patch.config) {
       local.binding.config = patch.config;
@@ -828,21 +782,17 @@ export class AcpHost {
   }
 
   /**
-   * Queue a lifecycle patch behind the chat's earlier writes. A paired Worker seals its free text
-   * and signs new session IDs inside the queued operation, once, so a retry resends the same
-   * bytes without reordering patches.
+   * Queue a lifecycle patch behind the chat's earlier writes. Free text is sealed and new session
+   * IDs are signed inside the queued operation, once, so a retry resends the same bytes without
+   * reordering patches.
    */
-  private writePatch(chat: string, patch: AcpSessionPatch, context: PatchContext): Promise<unknown> {
-    const signed = this.signed;
-    if (!signed) {
-      return this.lifecycle.run(chat, () => this.transport.updateSession({ chat, patch }));
-    }
+  private writePatch(chat: string, patch: AcpLocalPatch, context: PatchContext): Promise<unknown> {
     let wire: Promise<AcpSessionPatch> | undefined;
     return this.lifecycle.run(chat, async () => {
-      wire ??= signed.patchForWire(chat, patch, context);
+      wire ??= this.signed.patchForWire(chat, patch, context);
       const sealed = await wire;
       if (Object.keys(sealed).length === 0) return undefined;
-      return this.transport.updateSession({ chat, patch: sealed });
+      return this.transport.updateSession({ chatId: chat, patch: sealed });
     });
   }
 
@@ -979,7 +929,7 @@ export class AcpHost {
         local.relay.push(ops);
         for (const op of ops) {
           if (op.op !== "session.patch") continue;
-          const patch: AcpSessionPatch = {};
+          const patch: AcpLocalPatch = {};
           if (op.config) patch.config = op.config;
           if (op.commands) patch.commands = op.commands;
           if (op.info?.title) patch.title = op.info.title;
@@ -1073,36 +1023,7 @@ export class AcpHost {
         if (previousId) local.reopened = local.timeline;
         const config = normalizeConfig(response, local.binding.config ?? undefined);
         await this.patch(local, { sessionId: local.binding.sessionId!, config, history });
-        if (this.signed) local.relay.push([{ op: "session.patch", config }]);
-        if (!previousId) {
-          for (const choice of local.binding.draft?.config ?? []) {
-            if (
-              config.options.find((option) => option.id === choice.configId)?.currentValue ===
-              choice.value
-            )
-              continue;
-            const request: SetSessionConfigOptionRequest = {
-              sessionId: local.binding.sessionId!,
-              configId: choice.configId,
-              ...(typeof choice.value === "boolean"
-                ? { type: "boolean", value: choice.value }
-                : { value: choice.value }),
-            };
-            const updated = await process.connection.agent.request<
-              SetSessionConfigOptionResponse,
-              SetSessionConfigOptionRequest
-            >(methods.agent.session.setConfigOption, request);
-            await this.patch(local, {
-              config: normalizeConfig(updated, local.binding.config ?? undefined),
-            });
-          }
-          if (
-            local.binding.draft?.modeId &&
-            local.binding.config?.modes?.currentModeId !== local.binding.draft.modeId
-          ) {
-            await this.setMode(local, local.binding.draft.modeId);
-          }
-        }
+        local.relay.push([{ op: "session.patch", config }]);
         // Last known config: every new session updates it; a reopened one fills it only when the
         // agent has none yet (imported sessions of an agent that never had `session/new` here).
         if (local.binding.profile === "native" && (!previousId || !report.defaults?.config)) {
@@ -1140,54 +1061,63 @@ export class AcpHost {
     if (!this.initialized || !this.definitionsReady || !this.available || this.stopped) return;
     await Promise.all(
       [...this.warm.values()].map(async (entry) => {
-        let verified: VerifiedBinding | undefined;
-        if (this.signed) {
-          if (entry.e2ee?.rekey) {
-            const local = this.sessions.get(entry.chat);
-            if (local) {
-              local.relay.stop();
-              local.verified = undefined;
-            }
-            return;
+        const chat = entry.chatId;
+        if (entry.e2ee.rekey) {
+          const local = this.sessions.get(chat);
+          if (local) {
+            local.relay.stop();
+            local.verified = undefined;
           }
-          if ((this.warmCooldown.get(entry.chat) ?? 0) > Date.now()) return;
-          try {
-            // Only chats whose creator-signed binding verifies are opened or streamed.
-            const session = await this.signed.verifySession({
-              chat: entry.chat,
-              e2ee: entry.e2ee,
-              agentId: entry.agentId,
-              profile: entry.profile,
-              cwd: entry.cwd,
-              sessionId: entry.sessionId,
-            });
-            verified = session.binding;
-          } catch {
-            this.warmCooldown.set(entry.chat, Date.now() + WARM_REFUSAL_MS);
-            const refused = this.sessions.get(entry.chat);
-            if (refused) {
-              refused.relay.stop();
-              refused.verified = undefined;
-            }
-            return;
-          }
+          return;
         }
-        const { e2ee: _e2ee, ...warmBinding } = entry;
-        const local = this.local(entry.chat, { ...warmBinding, warm: true, draft: null, config: null }, verified, entry.e2ee?.keyEpoch);
+        if ((this.warmCooldown.get(chat) ?? 0) > Date.now()) return;
+        let verified: VerifiedBinding;
+        try {
+          // Only chats whose creator-signed binding verifies are opened or streamed.
+          const session = await this.signed.verifySession({
+            chat,
+            e2ee: entry.e2ee,
+            agentId: entry.agentId,
+            profile: entry.profile,
+            cwd: entry.cwd,
+            sessionId: entry.sessionId,
+          });
+          verified = session.binding;
+        } catch {
+          this.warmCooldown.set(chat, Date.now() + WARM_REFUSAL_MS);
+          const refused = this.sessions.get(chat);
+          if (refused) {
+            refused.relay.stop();
+            refused.verified = undefined;
+          }
+          return;
+        }
+        const local = this.local(
+          chat,
+          {
+            agentId: entry.agentId,
+            profile: entry.profile,
+            cwd: entry.cwd,
+            sessionId: entry.sessionId,
+            status: entry.status,
+            epoch: entry.epoch,
+            config: null,
+          },
+          verified,
+          entry.e2ee.keyEpoch,
+        );
         if (local.relay.active || local.warming || local.binding.status === "ended") return;
-        local.binding.warm = true;
         local.warming = (async () => {
           try {
             if (entry.sessionId) await this.ensureSession(local);
-            if (!this.warm.has(entry.chat) || this.stopped) return;
+            if (!this.warm.has(chat) || this.stopped) return;
             await local.relay.start(Math.max(entry.epoch, local.binding.epoch));
             local.binding.epoch = local.relay.epoch;
             local.warmError = undefined;
           } catch (error) {
             // Retrying a failed open (no verifiable chat key yet, agent unavailable) every second
             // would only repeat the same failure.
-            this.warmCooldown.set(entry.chat, Date.now() + WARM_REFUSAL_MS);
-            local.binding.warm = false;
+            this.warmCooldown.set(chat, Date.now() + WARM_REFUSAL_MS);
             // Viewers wait for a snapshot that never comes unless the failure is reported. An
             // agent that no longer knows the session (-32002) cannot reopen it: the Session ends.
             const message = error instanceof Error ? error.message.slice(0, 400) : String(error);
@@ -1195,8 +1125,7 @@ export class AcpHost {
             const report = gone
               ? `The agent no longer has this session: ${message}`
               : `Could not open the session: ${message}`;
-            // Each report is a Convex write (sealed anew in keyed workspaces); viewers already
-            // show an identical one.
+            // Each report is a server write (sealed anew); viewers already show an identical one.
             if (report === local.warmError) return;
             await this.patch(local, gone ? { status: "ended", error: report } : { error: report })
               .then(() => {
@@ -1215,12 +1144,12 @@ export class AcpHost {
   private async execute(claim: AcpClaim, command: AuthorizedCommand): Promise<void> {
     const payload = command.payload;
     const local =
-      claim.chat && claim.session
+      claim.chatId && claim.session && command.binding
         ? this.local(
-            claim.chat,
-            this.sessionBinding(claim.session, command),
-            command.binding ?? undefined,
-            claim.session.e2ee?.keyEpoch,
+            claim.chatId,
+            this.sessionBinding(claim.session, command.binding, command.sessionId),
+            command.binding,
+            claim.session.e2ee.keyEpoch,
           )
         : undefined;
     try {
@@ -1239,7 +1168,7 @@ export class AcpHost {
         await this.patch(local, { status: "running", error: null });
         local.running = true;
         local.relay.push([
-          ...local.timeline.startTurn(claim.command),
+          ...local.timeline.startTurn(claim.commandId),
           ...local.timeline.user(payload.prompt),
         ]);
         const turn = this.prompt(local, claim, payload);
@@ -1348,7 +1277,7 @@ export class AcpHost {
         >("session/fork", request);
         await this.writePatch(
           payload.targetChat,
-          { sessionId: response.sessionId, config: normalizeConfig(response), status: "idle" },
+          { sessionId: response.sessionId, status: "idle" },
           { binding: undefined, agentId: local.binding.agentId, sessionId: response.sessionId },
         );
       } else if (payload.kind === "close" || payload.kind === "delete") {
@@ -1379,7 +1308,7 @@ export class AcpHost {
           }
           if (profile === "native" && capability && payload.kind === "delete")
             await this.lifecycle.run(`agent-index:${payload.agentId}`, () =>
-              this.transport.syncAgentSessions({
+              this.transport.syncSessions({
                 agentId: payload.agentId,
                 upserts: [],
                 removals: [payload.sessionId],
@@ -1411,7 +1340,7 @@ export class AcpHost {
     claim: AcpClaim,
     command: Extract<AcpCommandPayload, { kind: "prompt" }>,
   ): Promise<void> {
-    // Usage facts are captured here so Convex never asks the agent again: the model the turn
+    // Usage facts are captured here so the server never asks the agent again: the model the turn
     // starts with, and the cumulative cost baseline (zero for a session created in this process).
     const startedAt = Date.now();
     const model = selectedAcpModel(local.binding.config);
@@ -1448,7 +1377,7 @@ export class AcpHost {
         ...(local.timeline.sessionPatch.usage ? { usage: local.timeline.sessionPatch.usage } : {}),
         ...(turnUsage ? { turnUsage } : {}),
         turn: {
-          command: claim.command,
+          command: claim.commandId,
           startedAt,
           ...(model ? { model } : {}),
           ...(turnCost ? { cost: turnCost } : {}),
@@ -1507,28 +1436,15 @@ export class AcpHost {
   }
 
   /**
-   * Report a command's outcome. A paired Worker sends only a fixed `ACP_WORKER_ERROR_CODES`
-   * value and never a result: free text could leak content to the untrusted backend.
+   * Report a command's outcome. Only a fixed `ACP_WORKER_ERROR_CODES` value is sent, never free
+   * text: it could leak content to the untrusted server.
    */
-  private finish(
-    claim: AcpClaim,
-    status: "done" | "failed",
-    error?: string,
-    result?: string,
-  ): Promise<unknown> {
-    const signed = this.signed !== null;
-    return this.lifecycle.run(claim.chat ?? "worker", () =>
-      this.transport.finishCommand({
-        command: claim.command,
+  private finish(claim: AcpClaim, status: "done" | "failed", error?: string): Promise<unknown> {
+    return this.lifecycle.run(claim.chatId ?? "worker", () =>
+      this.transport.finish({
+        commandId: claim.commandId,
         status,
-        ...(signed
-          ? status === "failed"
-            ? { error: fixedErrorCode(error) }
-            : {}
-          : {
-              ...(error ? { error } : {}),
-              ...(result !== undefined ? { result } : {}),
-            }),
+        ...(status === "failed" ? { error: fixedErrorCode(error) } : {}),
       }),
     );
   }
@@ -1545,22 +1461,24 @@ export class AcpHost {
    * answer again. An answer that is unsigned, from outside the audience, undecryptable or invalid
    * for the Worker's own copy of the request never reaches the agent.
    */
-  private async acceptAnswer(pending: PendingInteraction, row: AcpAnsweredInteraction): Promise<void> {
-    const signed = this.signed;
-    if (!signed || this.answering.has(row._id)) return;
-    this.answering.add(row._id);
+  private async acceptAnswer(
+    pending: PendingInteraction,
+    row: AcpAnsweredInteraction,
+  ): Promise<void> {
+    if (this.answering.has(row.id)) return;
+    this.answering.add(row.id);
     try {
       const binding = this.sessions.get(pending.chat)?.verified;
       const decision = binding
-        ? await signed.openAnswer(binding, row, pending.request).catch(() => null)
+        ? await this.signed.openAnswer(binding, row, pending.request).catch(() => null)
         : null;
       if (decision) pending.resolve(decision);
       else
         await this.lifecycle
-          .run(pending.chat, () => this.transport.reopenInteraction({ interaction: row._id }))
+          .run(pending.chat, () => this.transport.reopenInteraction({ interactionId: row.id }))
           .catch(() => undefined);
     } finally {
-      this.answering.delete(row._id);
+      this.answering.delete(row.id);
     }
   }
 
@@ -1573,30 +1491,25 @@ export class AcpHost {
     const answer = Promise.withResolvers<AcpInteractionAnswer | null>();
     this.interactions.set(requestKey, { chat: local.chat, request, resolve: answer.resolve });
     try {
-      let sealed: AcpSealedRequest | undefined;
-      if (this.signed) {
-        // Sealed once, before queueing, so a retried open carries identical bytes; no verified
-        // chat key means the request is cancelled rather than sent in the clear.
-        if (!local.verified) return null;
-        sealed = await this.signed.sealRequest(local.verified, requestKey, request).catch(() => undefined);
-        if (!sealed) return null;
-      }
+      // Sealed once, before queueing, so a retried open carries identical bytes; no verified
+      // chat key means the request is cancelled rather than sent in the clear.
+      if (!local.verified) return null;
+      const sealed = await this.signed
+        .sealRequest(local.verified, requestKey, request)
+        .catch(() => undefined);
+      if (!sealed) return null;
       const opened = this.lifecycle.run(local.chat, () =>
-        this.transport.openInteraction({
-          chat: local.chat,
-          requestKey,
-          ...(sealed ? { sealed } : { request }),
-        }),
+        this.transport.openInteraction({ chatId: local.chat, requestKey, sealed }),
       );
       void opened.catch(() => answer.resolve(null));
       const decision = await answer.promise;
       // Cancellation must reach the agent even if durable delivery is currently offline.
       // The queued open retains its idempotency key; resolution follows it when delivered.
       void opened
-        .then((interaction) =>
+        .then(({ interactionId }) =>
           this.lifecycle.run(local.chat, () =>
             this.transport.resolveInteraction({
-              interaction,
+              interactionId,
               status: decision ? "resolved" : "cancelled",
             }),
           ),

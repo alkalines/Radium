@@ -18,6 +18,7 @@ import { RotateCcwIcon, Undo2Icon } from "lucide-react";
 import { toast } from "sonner";
 import { toBase64Url } from "radium-crypto";
 
+import type { AcpCommandPayload, AcpDraftConfig } from "contracts/acp/contract";
 import type { CodeModeInteractionResponse, ToolSelection } from "contracts/chatroom/tools";
 import type { ProjectSummary as ProjectRow } from "contracts/projects/project";
 import type { ChatWorkerSelection, ChatWorkerSelectionInput } from "contracts/worker/chat-tools";
@@ -49,12 +50,22 @@ import { Button } from "@/components/ui/button";
 import { Spinner } from "@/components/ui/spinner";
 import type { TabProjectHint } from "@/components/window/window-tabs";
 import { useWorkspace } from "@/components/workspaces/workspace-provider";
+import { useWorkerPresenceClock } from "@/components/workspaces/worker-presence";
 import { useTRPC, useTRPCClient } from "@/lib/use-trpc";
 import { useSignedIn } from "@/lib/use-signed-in";
 import { authClient } from "@/lib/auth-client";
 import { variants } from "@/lib/motion";
 import { cn } from "@/lib/utils";
-import { builtInAgent, type SessionProject } from "./agents";
+import {
+  agentAvailability,
+  builtInAgent,
+  sessionAgentById,
+  workspaceAgents,
+  type SessionAgent,
+  type SessionProject,
+} from "./agents";
+import { acpFallbackTitle, publishAcpBinding, signAcpCommand } from "./acp/acp-crypto";
+import { AcpConfigControls, applyAcpDraft } from "./acp/config-controls";
 import { ApprovalPrompt } from "./approval-gate";
 import { QUESTION_DISMISSED_MESSAGE, QuestionPrompt } from "./question-prompt";
 import { RunInterruptionCard, type RunInterruption } from "./run-interruption";
@@ -99,6 +110,7 @@ import {
   openTitle,
   sealMessagesForFork,
   sealQueue,
+  sealTitle,
   storedFileId,
   type ChatContentKey,
   type ChatQueue,
@@ -190,6 +202,8 @@ type SessionScreenProps = {
   requestedProject?: string;
   onTabHint: (tabId: string, hint: SessionTabHint) => void;
   onCreated: (tabId: string, chatId: string) => void;
+  /** An agent draft created its chat: the Tab hands over to `AcpSessionScreen`. */
+  onAcpCreated: (chatId: string, prompt?: string) => void;
   onUnavailable: (tabId: string) => void;
 };
 
@@ -225,6 +239,7 @@ export const SessionScreen = memo(function SessionScreen({
   requestedProject,
   onTabHint,
   onCreated,
+  onAcpCreated,
   onUnavailable,
 }: SessionScreenProps) {
   const navigate = useNavigate();
@@ -335,6 +350,8 @@ export const SessionScreen = memo(function SessionScreen({
   const [draftWorker, setDraftWorker] = useState<ChatWorkerSelectionInput | null>(null);
   const [draftProject, setDraftProject] = useState<string | null>(null);
   const [draftTools, setDraftTools] = useState<ToolSelection | null>(null);
+  const [agentId, setAgentId] = useState<string>(builtInAgent.id);
+  const [acpDraft, setAcpDraft] = useState<AcpDraftConfig>({ config: [] });
   const [isTabStateRestored, setIsTabStateRestored] = useState(false);
   const [pendingPrompt, setPendingPrompt] = useState<string>();
   const [isCreating, setIsCreating] = useState(false);
@@ -370,6 +387,61 @@ export const SessionScreen = memo(function SessionScreen({
   const { data: workers } = useQuery(
     trpc.workers.list.queryOptions(settingsInput, { enabled: hasSettingsWorkspace && isOwner }),
   );
+  const { data: agentRows } = useQuery(
+    trpc.acp.agents.queryOptions(settingsInput, {
+      enabled: hasSettingsWorkspace && isOwner && chatId === undefined,
+    }),
+  );
+  const { data: agentDefinitions, isLoading: isAgentCatalogLoading } = useQuery(
+    trpc.acp.definitions.queryOptions(settingsInput, {
+      enabled: hasSettingsWorkspace && isOwner && chatId === undefined,
+    }),
+  );
+  const agents = workspaceAgents(agentDefinitions, draftWorker?.workerId, agentRows);
+  const agent = chatId ? builtInAgent : sessionAgentById(agentId, agents);
+  const isAcpDraft = chatId === undefined && agent.protocol === "acp";
+  // The Worker reports only the native profile; a Gateway session lists the Gateway models instead.
+  const acpDefaults =
+    agent.protocol === "acp" && agent.profile === "native"
+      ? agent.installation?.defaults?.config
+      : undefined;
+  // Stable while nothing changes, so the agent's (possibly hundreds of) models are not re-mapped.
+  const acpDraftConfig = useMemo(
+    () => applyAcpDraft(acpDefaults, acpDraft),
+    [acpDefaults, acpDraft],
+  );
+  const workerNow = useWorkerPresenceClock();
+  const acpWorker = workers?.find(
+    (candidate) => candidate.workerId === draftWorker?.workerId && candidate.status === "active",
+  );
+  const acpAvailability = agentAvailability(agent, acpWorker, workerNow, agentRows);
+  const acpUnavailableReason =
+    !isAcpDraft || acpAvailability === "ready"
+      ? undefined
+      : acpAvailability === "no_worker"
+        ? "Choose a Worker for this agent."
+        : acpAvailability === "offline"
+          ? "This Worker is offline. Choose an online Worker or wait for it to reconnect."
+          : acpAvailability === "needs_auth"
+            ? "Sign in to this agent from the Agent picker before sending."
+            : acpAvailability === "gateway_off"
+              ? "Gateway access is off on this Worker. Turn it on in Settings → Workers."
+              : acpAvailability === "gateway_pending"
+                ? "Waiting for the Worker to create its Gateway key."
+                : "This agent is unavailable on the selected Worker. Choose another Worker or agent.";
+  const setAgent = useCallback((next: SessionAgent) => {
+    setAgentId(next.id);
+    setAcpDraft({ config: [] });
+  }, []);
+  useEffect(() => {
+    // A restored agent choice is resolved only once the catalog that can name it has loaded.
+    if (!isTabStateRestored || !agentDefinitions || chatId) return;
+    const restored = sessionAgentById(agentId, agents);
+    if (restored.id !== agentId) setAgentId(restored.id);
+  }, [agentId, agentDefinitions, agents, chatId, isTabStateRestored]);
+  useEffect(() => {
+    setAcpDraft({ config: [] });
+  }, [draftWorker?.workerId]);
   const { data: projectsData } = useQuery(
     trpc.projects.list.queryOptions(settingsInput, { enabled: hasSettingsWorkspace }),
   );
@@ -397,6 +469,7 @@ export const SessionScreen = memo(function SessionScreen({
       if (snapshot.inferenceMode) setInferenceMode(snapshot.inferenceMode);
       if (snapshot.reasoningEffort) setReasoningEffort(snapshot.reasoningEffort);
       if (snapshot.reasoningBudget) setReasoningBudget(snapshot.reasoningBudget);
+      if (snapshot.agentId) setAgentId(snapshot.agentId);
     }
     if (chatId === undefined && snapshot?.draft) {
       const draft = snapshot.draft;
@@ -428,6 +501,8 @@ export const SessionScreen = memo(function SessionScreen({
     setDraftProject(null);
     setDraftTools(null);
     setSharedMembers([]);
+    setAgentId(builtInAgent.id);
+    setAcpDraft({ config: [] });
   }, [choicesAreStale, settingsWorkspaceId]);
 
   // Persist on change, never before the restore (that would overwrite the snapshot with defaults).
@@ -453,9 +528,11 @@ export const SessionScreen = memo(function SessionScreen({
       inferenceMode,
       reasoningEffort,
       reasoningBudget,
+      agentId,
       draft,
     });
   }, [
+    agentId,
     chatId,
     hasAccountKeys,
     choiceWorkspaceId,
@@ -1067,7 +1144,104 @@ export const SessionScreen = memo(function SessionScreen({
     [models, reasoningBudget, reasoningEffort, selectedProvider, serviceTier, effectiveMode],
   );
 
+  /**
+   * Starts an agent session: keys, the Session, its signed binding, the draft's config choices and
+   * the first prompt as signed commands, then a sealed fallback title. The Tab then hands over to
+   * `AcpSessionScreen`; a Session that was created but not started opens too, with the text kept.
+   */
+  async function submitAcpDraft(text: string) {
+    if (agent.protocol !== "acp") return;
+    if (!text.trim()) return;
+    if (
+      !settingsWorkspaceId ||
+      !isOwner ||
+      choicesAreStale ||
+      !draftWorker?.workerId ||
+      acpAvailability !== "ready"
+    ) {
+      setCreateError(
+        acpUnavailableReason ??
+          "Choose an available Worker and agent before starting this session.",
+      );
+      throw new Error("ACP session is not ready.");
+    }
+    setCreateError(null);
+    setIsCreating(true);
+    setPendingPrompt(text);
+    const workspace = settingsWorkspaceId;
+    const workerId = draftWorker.workerId;
+    let created: string | undefined;
+    try {
+      const keys = await getDraftKeys();
+      const members = draftScope === "shared" ? sharedMembers : [];
+      ({ chatId: created } = await client.acp.createSession.mutate({
+        workspace,
+        scope: draftScope,
+        ...(draftScope === "shared" ? { members } : {}),
+        ...(selectedProject ? { project: selectedProject.id } : {}),
+        keys: keys.keys,
+        worker: workerId,
+        agentId: agent.agentId,
+        profile: agent.profile,
+      }));
+      const createdChat = created;
+      rememberChatSeed(createdChat, keys.e2eeId, 1, keys.seed);
+      draftKeys.current = undefined;
+      const signCommand = (command: AcpCommandPayload) =>
+        signAcpCommand({ workspaceId: workspace, workerId, chatId: createdChat, command });
+      // The draft epoch was made before the chat ID existed; the Worker seals frames only to an
+      // epoch bound to this chat, so sign the binding and bind one before the first command.
+      await publishAcpBinding({
+        chatId: createdChat,
+        e2eeId: keys.e2eeId,
+        scope: draftScope,
+        members,
+        version: 1,
+      });
+      const boundKey = await writableChatKey(createdChat);
+      // The choices made before the Session existed travel as commands, in order, before the prompt.
+      for (const option of acpDraft.config) {
+        const signed = await signCommand({
+          kind: "set_config",
+          configId: option.configId,
+          value: option.value,
+        });
+        await client.acp.setConfig.mutate({ chatId: createdChat, signed });
+      }
+      if (acpDraft.modeId) {
+        const signed = await signCommand({ kind: "set_mode", modeId: acpDraft.modeId });
+        await client.acp.setMode.mutate({ chatId: createdChat, signed });
+      }
+      const signed = await signCommand({ kind: "prompt", prompt: [{ type: "text", text }] });
+      await client.acp.prompt.mutate({ chatId: createdChat, signed });
+      // The prompt never reaches the server readable, so the fallback title is sealed here.
+      void sealTitle({ title: acpFallbackTitle(text) }, boundKey)
+        .then((sealedTitle) =>
+          client.acp.setFallbackTitle.mutate({ chatId: createdChat, sealedTitle }),
+        )
+        .catch(() => {});
+      setCreatedChatId(createdChat);
+      onAcpCreated(createdChat, text);
+    } catch (caughtError) {
+      const message =
+        caughtError instanceof Error ? caughtError.message : "Could not start the agent session.";
+      if (created) {
+        // A created Session survives a failed binding or command: open it, keeping the text to retry.
+        composerRef.current?.swapDraft({ text, files: [] });
+        toast.error(message);
+        onAcpCreated(created);
+      } else {
+        setPendingPrompt(undefined);
+        setCreateError(message);
+      }
+      throw caughtError;
+    } finally {
+      setIsCreating(false);
+    }
+  }
+
   async function submitDraft({ text, files }: ComposerMessage) {
+    if (agent.protocol === "acp") return submitAcpDraft(text);
     if (!text && files.length === 0) return;
     if (!settingsWorkspaceId || !selectedModel || !selectedModelData) {
       setCreateError("Your account is not ready for chat yet.");
@@ -1376,7 +1550,16 @@ export const SessionScreen = memo(function SessionScreen({
   const isRunning = status === "submitted" || status === "streaming";
   const canSend =
     chatId === undefined
-      ? Boolean(settingsWorkspaceId && selectedModelData) && !isModelLoading && !isCreating
+      ? isAcpDraft
+        ? Boolean(
+            settingsWorkspaceId && isOwner && acpAvailability === "ready" && draftWorker?.workerId,
+          ) && !isCreating
+        : // The resolved agent is built-in here; a restored ACP choice waits only while the catalog
+          // that can resolve it loads, never on a catalog this account cannot read or that failed.
+          Boolean(settingsWorkspaceId && selectedModelData) &&
+          !isModelLoading &&
+          !isCreating &&
+          (agentId === builtInAgent.id || !isAgentCatalogLoading)
       : chat !== undefined &&
         seededChatId === chatId &&
         status === "ready" &&
@@ -1506,7 +1689,7 @@ export const SessionScreen = memo(function SessionScreen({
             </AlertDescription>
           </Alert>
         ) : null}
-        {modelsError ? (
+        {modelsError && !isAcpDraft ? (
           <Alert variant="destructive">
             <AlertTitle>Workspace unavailable</AlertTitle>
             <AlertDescription>
@@ -1673,25 +1856,52 @@ export const SessionScreen = memo(function SessionScreen({
                 isRunning={isRunning || isRemoteRun}
                 onSubmit={chatId === undefined ? submitDraft : submitTurn}
                 onStop={stopRun}
+                commands={
+                  agent.protocol === "acp" ? agent.installation?.defaults?.commands : undefined
+                }
+                attachmentsDisabledReason={
+                  isAcpDraft ? "Attachments are not supported by the ACP transport yet." : undefined
+                }
                 modelControl={
-                  <ModelPicker
-                    models={models}
-                    isLoading={isModelLoading}
-                    selectedModel={selectedModel}
-                    selectedProvider={selectedProvider}
-                    serviceTier={selectedTier}
-                    inferenceMode={effectiveMode}
-                    reasoningEffort={selectedEffort}
-                    reasoningBudget={reasoningBudget}
-                    onModelChange={setModelOverride}
-                    onProviderChange={setProviderOverride}
-                    onServiceTierChange={setServiceTier}
-                    onInferenceModeChange={setInferenceMode}
-                    onReasoningEffortChange={setReasoningEffort}
-                    onReasoningBudgetChange={setReasoningBudget}
-                    isOpen={isModelPickerOpen}
-                    onOpenChange={setIsModelPickerOpen}
-                  />
+                  isAcpDraft ? (
+                    <AcpConfigControls
+                      agentId={agent.protocol === "acp" ? agent.agentId : undefined}
+                      config={acpDraftConfig}
+                      defaults={acpDefaults}
+                      disabled={isCreating}
+                      isOpen={isModelPickerOpen}
+                      onOpenChange={setIsModelPickerOpen}
+                      onConfigChange={(configId, value) =>
+                        setAcpDraft((draft) => ({
+                          ...draft,
+                          config: [
+                            ...draft.config.filter((option) => option.configId !== configId),
+                            { configId, value },
+                          ],
+                        }))
+                      }
+                      onModeChange={(modeId) => setAcpDraft((draft) => ({ ...draft, modeId }))}
+                    />
+                  ) : (
+                    <ModelPicker
+                      models={models}
+                      isLoading={isModelLoading}
+                      selectedModel={selectedModel}
+                      selectedProvider={selectedProvider}
+                      serviceTier={selectedTier}
+                      inferenceMode={effectiveMode}
+                      reasoningEffort={selectedEffort}
+                      reasoningBudget={reasoningBudget}
+                      onModelChange={setModelOverride}
+                      onProviderChange={setProviderOverride}
+                      onServiceTierChange={setServiceTier}
+                      onInferenceModeChange={setInferenceMode}
+                      onReasoningEffortChange={setReasoningEffort}
+                      onReasoningBudgetChange={setReasoningBudget}
+                      isOpen={isModelPickerOpen}
+                      onOpenChange={setIsModelPickerOpen}
+                    />
+                  )
                 }
                 menuItems={
                   <ConversationVisibilityMenu
@@ -1715,7 +1925,9 @@ export const SessionScreen = memo(function SessionScreen({
                   />
                 }
                 toolbarControls={
-                  canManageChat ? (
+                  isAcpDraft ? (
+                    <ToolsDialog disabledReason="The agent brings its own tools" />
+                  ) : canManageChat ? (
                     <ToolsDialog
                       workspace={settingsWorkspaceId}
                       chatId={chatId}
@@ -1752,7 +1964,9 @@ export const SessionScreen = memo(function SessionScreen({
             selection={workerSelection}
             defaultWorkerTools={workerToolDefaults ?? []}
             onProjectChange={selectDraftProject}
+            agent={agent}
             onSelectionChange={(selection) => void changeWorker(selection)}
+            onAgentChange={setAgent}
           />
         ) : null}
       </div>

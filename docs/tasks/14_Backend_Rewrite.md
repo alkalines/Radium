@@ -19,7 +19,7 @@ This is a fresh plan. The earlier attempt (branch `refactor/abandon-convex`, its
 | Database                          | Postgres via Drizzle ORM + drizzle-kit migrations.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
 | Cache / ephemeral state / fan-out | Valkey.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
 | Live data                         | **Chat generations:** the AI SDK's standard [resumable streams](https://ai-sdk.dev/docs/ai-sdk-ui/chatbot-resume-streams) (`resume: true` + [`resumable-stream`](https://github.com/vercel/resumable-stream) on Valkey). **Everything else live:** tRPC subscriptions over one Valkey-backed append log (`src/live/`), resumable with `tracked(offset)` + `lastEventId`, for the per-user invalidation feed, the per-Worker downlink and ACP frames. Subscription transport: **one WebSocket per browser Tab or Worker** (`wsLink`, all subscriptions multiplexed on it, like Convex's single socket) on Bun/Node; the same procedures over SSE (`httpSubscriptionLink`) only on edge presets that cannot hold WebSockets. No Durable Streams, no Electric sync, no Cloudflare Durable Objects; see [Live layer](#live-layer) for why.                                                                                                                                                                                                                                                                                                         |
-| Topology                          | Separate server process; web (TanStack Start) and server ship together in one image/compose and share **one origin**: the web app forwards every `/api/*` HTTP request to the server (catch-all route `apps/web/src/app/api/$.ts`) and relays `/api/ws` WebSocket upgrades (Nitro route `apps/web/src/server/api-ws.ts`), so the browser never talks to another origin, with or without a reverse proxy, in development too. A reverse proxy (Caddy in compose) may route `/api/*` straight to the server to skip that hop. Better Auth cookies are first-party and no CORS/`VITE_*_URL` origin config is needed. Gateway clients may also call the server directly. |
+| Topology                          | Separate server process; web (TanStack Start) and server ship together in one image/compose and share **one origin**: the web app forwards every `/api/*` HTTP request to the server (catch-all route `apps/web/src/app/api/$.ts`) and relays `/api/ws` WebSocket upgrades (Nitro route `apps/web/src/server/api-ws.ts`), so the browser never talks to another origin, with or without a reverse proxy, in development too. A reverse proxy (Caddy in compose) may route `/api/*` straight to the server to skip that hop. Better Auth cookies are first-party and no CORS/`VITE_*_URL` origin config is needed. Gateway clients may also call the server directly.                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
 | Runtimes                          | Bun is the reference self-host runtime (Bun.SQL, Bun.redis). Node and edge presets (Cloudflare, Vercel) must stay possible: domain code talks to small ports (below), never to `Bun.*` directly.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
 | File storage                      | One API for every backend: Nitro's built-in storage layer ([unstorage](https://unstorage.unjs.io)), `useStorage("blobs")`, with the driver picked by configuration: `fs` (default, a compose volume) or `s3` (any S3-compatible store: AWS, R2, MinIO, Garage; fetch-based, so it also runs on edge). Domain code never knows which one is mounted.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
 | Existing deployments              | One-shot importer from `convex export` into Postgres before 1.0. Legacy pre-workspace and pre-E2EE data must be fully migrated **on Convex** first; the new schema does not carry it.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
@@ -379,14 +379,66 @@ Cutover machinery (`e2ee_migration_*`, legacy custody) is not ported.
 
 ### T9 ACP
 
-- [ ] **T9.1 Agents.** Agent definitions, catalogue, registry.
-- [ ] **T9.2 Sessions and commands.** Sessions, command queue with atomic claim, deferred cleanups.
-- [ ] **T9.3 Interactions.** Permission/elicitation relay.
-- [ ] **T9.4 Frames.** `acp.appendFrames` on the live log with the `epoch`/`seq` check; `acp.frames` subscription; warm/cold retention as TTLs.
-- [ ] **T9.5 Usage.** Turn usage, model price cache, local usage syncs.
-- [ ] **T9.6 Web.** ACP session screen on tRPC.
+- [x] **T9.1 Agents.** Agent definitions, catalogue, registry.
+- [x] **T9.2 Sessions and commands.** Sessions, command queue with atomic claim, deferred cleanups.
+- [x] **T9.3 Interactions.** Permission/elicitation relay.
+- [x] **T9.4 Frames.** `acp.appendFrames` on the live log with the `epoch`/`seq` check; `acp.frames` subscription; warm/cold retention as TTLs.
+- [x] **T9.5 Usage.** Turn usage, model price cache, local usage syncs.
+- [x] **T9.6 Web.** ACP session screen on tRPC.
 
 **Done when:** a warm ACP session streams to two viewers; a Worker restart recovers its epoch; there are zero Postgres writes per frame.
+
+**T9 notes:**
+
+- Decided with the user: ACP is sealed-only, like T8. There is no keyless/plaintext path, no `GenerateTitle`, no legacy sidecars or cutover freeze, and no `draft`/`config`/`commands` columns. Config travels only in sealed frames; `acp.session.defaults` gives the agent defaults before `session/new`. Errors are plain tRPC codes and messages (no `ACP_*` code channel). The Worker treats a 4xx as permanent, except 401/408/429/499, which it retries.
+- Layout:
+  - Schema: `src/db/schema/acp.ts` (`acp_agents`, `worker_agents`, `acp_sessions` keyed by `chat_id` with binding/session-proof/stream-capsule columns, `acp_commands`, `acp_interactions`, `acp_agent_sessions`) and `src/db/schema/usage.ts` (`acp_usage`, `acp_model_prices`, `local_usage`, `local_usage_syncs`). Migration `drizzle/*_acp`.
+  - `src/acp/`: `policy.ts`, `stream.ts`, `agents.ts`, `sessions.ts`, `commands.ts`, `interactions.ts`, `lifecycle.ts`, `agent-sessions.ts`, `retention.ts`, `router.ts`.
+  - `src/usage/`: `models.ts`, `pricing.ts`, `acp.ts`, `local.ts`, `router.ts`.
+  - Task `acp:prune` runs every 5 min. Jobs `usage:price` and `usage:resolve-prices`.
+  - Routers: `acp.*` (browser), `worker.acp.*` and `worker.localUsage.*` (machine), `usage.chatCost`, `usage.localSyncs`.
+  - Contracts: `contracts/acp/{contract,fold,models,gateway}.ts` and `contracts/usage/local.ts`.
+- Warmth comes from open subscriptions, not heartbeats:
+  - An open `acp.stream` subscription keeps the chat in the Valkey sorted set `acp:warm:{workerId}`. It refreshes every 60 s and goes cold 5 min after the last refresh; a Worker holds at most 64 warm chats.
+  - Warming notifies the Worker (`acp-warm`), replacing `chatroom.Watch` and the browser-tab heartbeat.
+  - Postgres keeps only `acp_sessions.epoch` and the stream capsule, written once per epoch.
+- Frames:
+  - Frames use the T3 sequenced live-log append on topic `acp:{chat}:{epoch}`. Event ids are `<epoch>~<offset>`, so a reconnect resumes inside the epoch.
+  - `appendFrames` answers `ok`, `cold` or `restart`. `restart` replaces `ACP_FRAME_CONFLICT`/`GAP`/`STALE`: the Worker opens a new epoch with a snapshot. `startEpoch` closes the previous topic.
+  - No Postgres write happens per frame.
+- Downlink: notices `acp-commands`, `acp-warm`, `acp-answers` and `acp-definitions` join T8's. On each notice the Worker re-reads that state. It also re-reads on `sync` and every 30 s, and emits only changed results. `recover()` runs before the subscriptions start.
+- Access:
+  - Agent definitions need the owner's signed `authorization` (a separate input) and a keyed workspace.
+  - `createSession` is owner-only, needs a certified Worker and derives the cwd on the server.
+  - Any reader of an ACP chat may rename, pin, delete, prompt and answer.
+  - Chat changes:
+    - `chats.rename`, `setPinned` and `delete` use `chatActorProcedure`.
+    - `chats.delete` takes `{acp: {deleteInAgent, signed}}` and queues the signed close/delete for the Worker.
+    - `chats.setScope` requires the next `acpBinding` for ACP chats.
+    - `chats.setWorker` refuses ACP chats, and `POST /api/chat` answers 409 for them.
+    - `chats.get` and the list rows carry `agent`; `activeStream` is also true while an ACP session is busy.
+  - Notifications for finished, failed and awaiting sessions are left as marked seams for T10.4.
+- Usage: `recordAcpTurn` runs in the lifecycle transaction, and the caller wakes the job runners after commit. `usage.chatCost` returns `null` instead of throwing for chats without usage.
+- Worker: the Worker has no `convex`/`backend` dependency left. `serverAcpTransport` follows commands, warm sessions, answers, definitions and Gateway state through notice-driven re-reads. `AcpHost` and `startLocalUsageSync` run in `start`, with Gateway URL `serverUrl + /api/openai/v1`. The plaintext mode and the `legacyCommand` path are removed.
+- Web:
+  - `useAcpSession` subscribes to `acp.stream` only while the tab is visible, which is what keeps it warm. It folds events with `contracts/acp/fold`.
+  - `harness-window.tsx` renders `AcpSessionScreen` when `chats.get` returns an `agent`.
+  - The agent picker and ACP drafts are back for the owner. A draft runs `createSession`, binding v1, the signed first prompt, then a sealed fallback title.
+  - Settings → ACP, agent sign-in, Home agent sessions and import, delete-in-agent, and `LocalUsageStatus` are all on tRPC.
+  - Removed: `browser-tab.ts`, `lib/crypto/legacy-relay.ts`, and the ACP uses of `convexCryptoClient`/`serverBox`. `legacy-content.ts` stays for T10.
+- Verified:
+  - Server: `bun run --cwd packages/server typecheck` and `test` (409 pass, 11 skip), including `src/acp/acp.test.ts` and the usage tests.
+  - Contracts: `bun run --cwd packages/contracts typecheck`.
+  - Worker: `bun run --cwd packages/worker typecheck` and `test` (182 Vitest, 28 edit, 8 Bash). The Worker's ACP tests run against an in-memory fake server.
+  - Web: `bunx tsc --noEmit -p apps/web` shows only the 11 files that already failed, and `bun test src` passes (122).
+  - Browser, against the dev server, a fresh enrolled and paired Worker, and the scripted stdio agent:
+    - Settings → ACP: added a custom agent; the Worker reported it available.
+    - The picker showed the discovered defaults. Session creation, a signed prompt and the reply rendered.
+    - A second viewer streamed the same turn live.
+    - More than 300 frames caused 2 `acp_sessions` updates and 2 `chats` updates, both from the turn's status changes.
+    - Restarting the Worker mid-turn recovered the session into epoch 2. Both viewers showed the replayed transcript and the interrupted turn as failed, and a new turn then worked.
+    - Usage rows were recorded.
+  - Not exercised in a browser: fork (`VITE_ACP_FORK`), permission/elicitation answers, Home sync/import, delete-in-agent, agent sign-in and scope changes of an ACP chat.
 
 ### T10 Telemetry, notifications, usage
 

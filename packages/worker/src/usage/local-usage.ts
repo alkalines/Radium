@@ -1,6 +1,7 @@
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { createRequire } from "node:module";
+import type { ServerClient } from "../client.js";
 import {
   LOCAL_USAGE_BACKFILL_DAYS,
   LOCAL_USAGE_MODELS_MAX,
@@ -8,7 +9,7 @@ import {
   LOCAL_USAGE_SYNC_INTERVAL_MS,
   utcDay,
   type LocalUsageRow,
-} from "backend/src/usage/local_contract";
+} from "contracts/usage/local";
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 const CCUSAGE_TIMEOUT_MS = 120_000;
@@ -20,6 +21,15 @@ export interface LocalUsageTransport {
   cursor(): Promise<string | null>;
   report(args: { day: string; syncedAt: number; rows: LocalUsageRow[] }): Promise<unknown>;
   finish(args: { syncedThrough?: string; error?: string }): Promise<unknown>;
+}
+
+/** {@link LocalUsageTransport} over the control client (`worker.localUsage.*`). */
+export function serverLocalUsageTransport(client: ServerClient): LocalUsageTransport {
+  return {
+    cursor: () => client.worker.localUsage.cursor.query(),
+    report: (input) => client.worker.localUsage.report.mutate(input),
+    finish: (input) => client.worker.localUsage.finish.mutate(input),
+  };
 }
 
 /** Runs one ccusage report and returns its parsed JSON; `signal` stops the run. */

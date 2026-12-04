@@ -43,14 +43,14 @@ Phase-9 recipient bindings require matching Web, backend and Worker upgrades bef
 Run `bun run --cwd packages/worker cli` for an interactive command menu, or
 `bun run --cwd packages/worker cli --help` for command/option help.
 
-| Command                   | Purpose                                                                                                         |
-| ------------------------- | --------------------------------------------------------------------------------------------------------------- |
-| `setup` / `add-token`     | Enroll with a one-time setup code; refuses to overwrite an identity.                                            |
-| `pair`                    | Pair an enrolled Worker with new end-to-end encryption keys from a pairing code (Workers → `…` → Pair).          |
-| `start`                   | Run the authenticated server connection and consume sealed file/Bash tasks. Requires pairing.                   |
-| `status`                  | Inspect local enrollment state and identifiers; no network access.                                              |
-| `refresh`                 | Recover pending identity if needed, then verify a fresh access-token exchange. Prints expiry, never the token.  |
-| `forget` / `forget-token` | Remove local identity and credentials. Does not revoke the server record.                                       |
+| Command                   | Purpose                                                                                                        |
+| ------------------------- | -------------------------------------------------------------------------------------------------------------- |
+| `setup` / `add-token`     | Enroll with a one-time setup code; refuses to overwrite an identity.                                           |
+| `pair`                    | Pair an enrolled Worker with new end-to-end encryption keys from a pairing code (Workers → `…` → Pair).        |
+| `start`                   | Run the authenticated server connection and consume sealed file/Bash tasks. Requires pairing.                  |
+| `status`                  | Inspect local enrollment state and identifiers; no network access.                                             |
+| `refresh`                 | Recover pending identity if needed, then verify a fresh access-token exchange. Prints expiry, never the token. |
+| `forget` / `forget-token` | Remove local identity and credentials. Does not revoke the server record.                                      |
 
 Commands and aliases are available as package scripts, for example
 `bun run --cwd packages/worker add-token`, or through `cli add-token`.
@@ -109,13 +109,13 @@ resumes the downlink. The Worker reports `connected` only when the socket is ope
 `worker.current` returns active metadata matching the saved identity, re-read on every downlink
 `sync` and `worker` notice. Disconnected status includes a fixed, sanitized reason code:
 
-| Reason                   | Meaning and next check                                                                                      |
-| ------------------------ | ----------------------------------------------------------------------------------------------------------- |
-| `token_http_failed`      | The Worker could not obtain an access token. Check server availability and run `refresh`.                   |
-| `verifier_auth_rejected` | The server rejected a token it issued. Check that its Worker issuer keys did not change and clocks agree.  |
-| `identity_unavailable`   | The server does not admit this identity (revoked or stale). Check its status in Chatroom → Workers.         |
-| `transport`              | The server connection is down. Check the configured URL and network/proxy/firewall connectivity.            |
-| `shutdown`               | The local Worker control client was stopped.                                                                |
+| Reason                   | Meaning and next check                                                                                    |
+| ------------------------ | --------------------------------------------------------------------------------------------------------- |
+| `token_http_failed`      | The Worker could not obtain an access token. Check server availability and run `refresh`.                 |
+| `verifier_auth_rejected` | The server rejected a token it issued. Check that its Worker issuer keys did not change and clocks agree. |
+| `identity_unavailable`   | The server does not admit this identity (revoked or stale). Check its status in Chatroom → Workers.       |
+| `transport`              | The server connection is down. Check the configured URL and network/proxy/firewall connectivity.          |
+| `shutdown`               | The local Worker control client was stopped.                                                              |
 
 The CLI prints these safe reasons and guidance; it never prints raw errors,
 response bodies, or tokens. A failed identity check is retried with jittered
@@ -188,9 +188,9 @@ with the absolute `src/acp/test-agent.ts` path. `bun` must be on the Worker's
 `PATH`, and both paths refer to that Worker's filesystem. A persistent store
 lets the script reload its Sessions after a definition change or Worker restart.
 
-Agents run with the Worker's OS permissions: their session directory is not a sandbox. Child environment inherits the local user's agent credentials but excludes `RADIUM_*` and `CONVEX_*`. Configuration rejects executable lookup, loader, proxy and TLS-trust overrides (`PATH`, `LD_*`, `DYLD_*`, Node/Bun options, proxy variables, and related runtime variables). Agent stdout belongs exclusively to ACP JSON-RPC; stderr stays in a bounded 64 KiB local diagnostic ring and is never sent to Convex.
+Agents run with the Worker's OS permissions: their session directory is not a sandbox. Child environment inherits the local user's agent credentials but excludes `RADIUM_*` and `CONVEX_*`. Configuration rejects executable lookup, loader, proxy and TLS-trust overrides (`PATH`, `LD_*`, `DYLD_*`, Node/Bun options, proxy variables, and related runtime variables). Agent stdout belongs exclusively to ACP JSON-RPC; stderr stays in a bounded 64 KiB local diagnostic ring and is never sent to the server.
 
-Convex owns authorization, commands, durable interaction answers and session metadata. The Worker claims commands before execution, retries lifecycle delivery without repeating agent work, normalizes agent notifications, and relays bounded frames only while a session is warm. Cold turns retain content locally; opening a session loads/replays or resumes the agent's own history. A Worker restart fails previously claimed work rather than resending prompts. Agent crashes fail active turns with `Agent process exited`; the next command starts the agent lazily with backoff.
+The server owns authorization, commands, durable interaction answers and session metadata, and stores only sealed content. The Worker follows its pending commands, warm Sessions, answered interactions, agent definitions and Gateway state by re-reading them on the matching downlink notice, on `sync` and every 30 s, claims commands before execution, verifies each one (and every definition, binding and chat key) against the paired owner's signatures, retries lifecycle delivery without repeating agent work (a tRPC 4xx refusal is final), normalizes agent notifications, and relays bounded sealed frames only while a session is warm. Cold turns retain content locally; opening a session loads/replays or resumes the agent's own history. A Worker restart fails previously claimed work rather than resending prompts. Agent crashes fail active turns with `Agent process exited`; the next command starts the agent lazily with backoff. Gateway-profile agents reach the Gateway at the server origin plus `/api/openai/v1`.
 
 Stable ACP v1 session/config/mode/list/load/resume/close/delete, permission and form/URL elicitation are supported; fork uses the SDK unstable method only when advertised. Filesystem/terminal client capabilities are disabled, MCP servers are empty, and prompts carry text/resource links only. Chatroom provides agent selection, Sessions and authentication; Gateway-profile agents are launched with the Worker's Gateway key (see below). Binary archive installation, terminal login and attachments remain outside this implementation.
 
@@ -270,11 +270,11 @@ keyring entry as a conflicting key. A genuinely different saved key is still rej
 
 Set `RADIUM_WORKER_CREDENTIAL_STORE` before initial setup:
 
-| Value               | Policy                                                                       |
-| ------------------- | ---------------------------------------------------------------------------- |
-| `keyring` (default) | Require the OS store; fail if unavailable.                                   |
-| `auto`              | Try the OS store; allow a protected-file fallback during creation.           |
-| `file`              | Explicitly use a local private-key file, without encryption at rest.         |
+| Value               | Policy                                                               |
+| ------------------- | -------------------------------------------------------------------- |
+| `keyring` (default) | Require the OS store; fail if unavailable.                           |
+| `auto`              | Try the OS store; allow a protected-file fallback during creation.   |
+| `file`              | Explicitly use a local private-key file, without encryption at rest. |
 
 For example, on a headless host:
 
@@ -291,8 +291,8 @@ These file protections use POSIX ownership/modes; Windows ACL hardening is not i
 When the owner turns on Gateway access for the Worker, its Gateway key is saved as
 `.worker-gateway-key.json` (`{keyId, key}`, mode `0600`) in the same directory,
 in every credential store mode. It is passed only to Gateway-profile ACP agents
-([Gateway mode](../../docs/ACP/Agents.md#worker-gateway-key)), deleted when Convex
-reports the key deleted or access off, and wiped by `forget`.
+([Gateway mode](../../docs/ACP/Agents.md#worker-gateway-key)), deleted when the server
+reports access off, and wiped by `forget`.
 
 Subsequent reads use the recorded backend; a missing or locked keyring
 credential never causes creation of a replacement key or a downgrade. Reading a
@@ -307,27 +307,27 @@ or copy-on-write storage. It does not revoke the remote identity.
 
 ### Source organization
 
-| Path                                                                        | Responsibility                                                               |
-| --------------------------------------------------------------------------- | ---------------------------------------------------------------------------- |
-| `src/cli.ts`                                                                | Executable entry point and sanitized command-error output.                   |
-| `src/cli/run.ts`                                                            | Lifecycle command dispatch and interactive menu.                             |
-| `src/cli/options.ts`                                                        | Command aliases, option validation and help text.                            |
-| `src/cli/input.ts`, `src/cli/prompt.ts`                                     | Protected setup input and terminal presentation.                             |
-| `src/cli/start.ts`                                                          | Startup, status reporting and signal-driven shutdown.                        |
-| `src/auth/enrollment.ts`                                                    | Initial enrollment and restart recovery using persisted keys.                |
-| `src/auth/proof.ts`                                                         | Challenge validation and Worker-key proof signing.                           |
-| `src/auth/token.ts`                                                         | Access-token exchange, cache and concurrent-refresh deduplication.           |
-| `src/auth/state.ts`, `src/auth/credentials.ts`, `src/auth/private-files.ts` | Recovery metadata, credential adapters and protected local file operations.  |
-| `src/client.ts`                                                             | tRPC endpoints, error codes and the bounded one-shot HTTP client.            |
-| `src/control.ts`                                                            | Server connection: token links, socket, downlink and identity checks.        |
-| `src/tasks.ts`                                                              | Serialized file/Bash claims, local execution and completion receipts.        |
-| `src/presence.ts`                                                           | Temp directory setup and connected-only presence heartbeats.                 |
-| `src/usage/`                                                                | Local CLI usage sync (not started until T9).                                 |
-| `src/acp/`                                                                  | ACP agent host (not started until T9).                                       |
-| `src/e2ee/`                                                                 | Pairing, trust anchor (roster/identity verification) and rollback marks.     |
-| `src/bash/`                                                                 | Native foreground shell sessions, deadlines and bounded output.              |
-| `src/edit/`                                                                 | Directory routing, native snapshot/preview sessions and local path policy.   |
-| `src/protocol.ts`                                                           | Setup/pairing code and origin validation, shared wire types.                 |
+| Path                                                                        | Responsibility                                                              |
+| --------------------------------------------------------------------------- | --------------------------------------------------------------------------- |
+| `src/cli.ts`                                                                | Executable entry point and sanitized command-error output.                  |
+| `src/cli/run.ts`                                                            | Lifecycle command dispatch and interactive menu.                            |
+| `src/cli/options.ts`                                                        | Command aliases, option validation and help text.                           |
+| `src/cli/input.ts`, `src/cli/prompt.ts`                                     | Protected setup input and terminal presentation.                            |
+| `src/cli/start.ts`                                                          | Startup, status reporting and signal-driven shutdown.                       |
+| `src/auth/enrollment.ts`                                                    | Initial enrollment and restart recovery using persisted keys.               |
+| `src/auth/proof.ts`                                                         | Challenge validation and Worker-key proof signing.                          |
+| `src/auth/token.ts`                                                         | Access-token exchange, cache and concurrent-refresh deduplication.          |
+| `src/auth/state.ts`, `src/auth/credentials.ts`, `src/auth/private-files.ts` | Recovery metadata, credential adapters and protected local file operations. |
+| `src/client.ts`                                                             | tRPC endpoints, error codes and the bounded one-shot HTTP client.           |
+| `src/control.ts`                                                            | Server connection: token links, socket, downlink and identity checks.       |
+| `src/tasks.ts`                                                              | Serialized file/Bash claims, local execution and completion receipts.       |
+| `src/presence.ts`                                                           | Temp directory setup and connected-only presence heartbeats.                |
+| `src/usage/`                                                                | Local CLI usage sync (not started until T9).                                |
+| `src/acp/`                                                                  | ACP agent host (not started until T9).                                      |
+| `src/e2ee/`                                                                 | Pairing, trust anchor (roster/identity verification) and rollback marks.    |
+| `src/bash/`                                                                 | Native foreground shell sessions, deadlines and bounded output.             |
+| `src/edit/`                                                                 | Directory routing, native snapshot/preview sessions and local path policy.  |
+| `src/protocol.ts`                                                           | Setup/pairing code and origin validation, shared wire types.                |
 
 `src/auth.ts` and `src/state.ts` retain small export facades for existing callers.
 Future tool implementations should have their own domain modules and use the
@@ -363,7 +363,7 @@ The Worker takes the server's router type (`import type { AppRouter } from "serv
 type-only dev dependency) and the shared `contracts/worker/*` schemas, so changes to the
 machine API are checked against the Worker at compile time. `@trpc/client`, `jose`,
 `@clack/prompts`, `@napi-rs/keyring`, and pinned `@oh-my-pi/pi-natives@18.8.3` are direct
-Worker dependencies; `backend` and `convex` remain only for the dormant ACP and usage modules.
+Worker dependencies.
 Native engine tests run in Bun; auth/control/consumer tests run in Vitest. Install them with
 `bun install --frozen-lockfile` from the repository root.
 

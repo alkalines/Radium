@@ -1,15 +1,11 @@
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { UIMessage } from "ai";
-import { convexQuery } from "@convex-dev/react-query";
 import { useQuery } from "@tanstack/react-query";
 import { Link, useNavigate } from "@tanstack/react-router";
-import { useMutation } from "convex/react";
 import { AnimatePresence } from "motion/react";
 import { ArchiveXIcon, KeyRoundIcon, ServerOffIcon } from "lucide-react";
 import { toast } from "sonner";
-import { api } from "backend/convex/_generated/api";
-import type { Id } from "backend/convex/_generated/dataModel";
-import type { AcpInteractionAnswer } from "backend/src/acp/contract";
+import type { AcpInteractionAnswer } from "contracts/acp/contract";
 import type { ProjectSummary } from "contracts/projects/project";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
@@ -24,7 +20,6 @@ import {
 import { Spinner } from "@/components/ui/spinner";
 import { modelDisplayName } from "@/components/models/model-options";
 import type { TabProjectHint } from "@/components/window/window-tabs";
-import { IssueGatewayKeyButton } from "@/components/workspaces/worker-management";
 import { useWorkspace } from "@/components/workspaces/workspace-provider";
 import {
   Composer,
@@ -46,8 +41,9 @@ import { AcpElicitationPrompt } from "./elicitation-prompt";
 import { AcpPermissionPrompt } from "./permission-prompt";
 import { useAcpSession } from "./use-acp-session";
 import { AcpSessionFolder } from "./session-folder";
-import { repairAcpBinding, serverBox } from "./acp-crypto";
+import { repairAcpBinding, signAcpBinding } from "./acp-crypto";
 import { openTitle } from "@/lib/crypto/chat-content";
+import { changeChatScope } from "@/lib/crypto/chat-keys";
 import { useDecryptedNames } from "@/lib/crypto/use-decrypted-names";
 import { useKeyStatus } from "@/lib/crypto/use-key-status";
 import { authClient } from "@/lib/auth-client";
@@ -71,7 +67,7 @@ export const AcpSessionScreen = memo(function AcpSessionScreen({
   onUnavailable,
 }: {
   tabId: string;
-  chatId: Id<"aisdk_chats">;
+  chatId: string;
   isActive: boolean;
   pendingPrompt?: string;
   onTabHint: (tabId: string, hint: SessionTabHint) => void;
@@ -80,29 +76,28 @@ export const AcpSessionScreen = memo(function AcpSessionScreen({
   const pageVisible = usePageVisible();
   const isVisible = isActive && pageVisible;
   const acp = useAcpSession({ chatId, isVisible });
-  const { session, timeline, messages, runState } = acp;
+  const { session, chat, timeline, messages, runState } = acp;
   const navigate = useNavigate();
   const { workspaces } = useWorkspace();
   const trpc = useTRPC();
-  const { data: chatResult, error: chatError } = useQuery(
-    convexQuery(api.aisdk.GetChat, { chatId }),
-  );
-  const chat = typeof chatResult === "string" ? undefined : chatResult;
   const keyStatus = useKeyStatus();
-  // A keyed chat without a binding (created before the workspace had keys) is bound by its creator
-  // once it has chat keys; the Worker refuses to run it until then.
+  // A Session without a binding (its creation stopped before the creator signed it) is bound by its
+  // creator once it has chat keys; the Worker refuses to run it until then. One that was opened
+  // from the agent's own list also needs the owner to authorize its session ID (below).
   const repairedBinding = useRef<string>(undefined);
-  const needsBinding = acp.signed && session?.e2eeId != null && session.binding === null;
-  const legacyNeedsImport = needsBinding && Boolean(session?.agent.sessionId);
+  const needsBinding = session !== undefined && session.binding === null;
+  const needsImport = session?.needsImportProof === true;
+  const canBind = chat?.canManageScope === true;
   useEffect(() => {
-    if (!isVisible || keyStatus.state !== "unlocked" || !needsBinding || legacyNeedsImport) return;
+    if (!isVisible || keyStatus.state !== "unlocked" || !needsBinding || needsImport || !canBind)
+      return;
     if (repairedBinding.current === chatId) return;
     repairedBinding.current = chatId;
-    void repairAcpBinding(chatId).catch(() => {
-      toast.error("Could not bind this Session to its Worker.");
+    void repairAcpBinding(chatId).catch((error: unknown) => {
+      toast.error(error instanceof Error ? error.message : "Could not bind this Session.");
     });
-  }, [chatId, isVisible, keyStatus, needsBinding, legacyNeedsImport]);
-  const unavailable = Boolean(chatError || acp.sessionError) || typeof chatResult === "string";
+  }, [canBind, chatId, isVisible, keyStatus, needsBinding, needsImport]);
+  const unavailable = acp.unavailable;
   const { data: projectsData } = useQuery(
     trpc.projects.list.queryOptions(
       { workspace: chat?.workspace ?? "" },
@@ -112,9 +107,9 @@ export const AcpSessionScreen = memo(function AcpSessionScreen({
   // The React Query cache keeps ciphertext; only these local rows carry decrypted names. A stable
   // array keeps the hook from re-opening names on every render.
   const projects = useDecryptedNames(projectsData ?? NO_PROJECTS, "projects", chat?.workspace);
-  // Radium's estimate of the recorded turns; subscribed only while the Session is on screen.
+  // Radium's estimate of the recorded turns; read only while the Session is on screen.
   const { data: estimate } = useQuery(
-    convexQuery(api.agent_usage.GetChatCost, isVisible ? { chat: chatId } : "skip"),
+    trpc.usage.chatCost.queryOptions({ chatId }, { enabled: isVisible }),
   );
   // Same workspace preference as built-in Sessions, so both threads render steps alike.
   const { data: workspaceDefaults } = useQuery(
@@ -124,17 +119,17 @@ export const AcpSessionScreen = memo(function AcpSessionScreen({
     ),
   );
   const chainOfThoughtEnabled = workspaceDefaults?.enableChainOfThought ?? true;
-  const setChatScope = useMutation(api.aisdk.SetChatScope);
-  const { data: keyState } = useQuery(convexQuery(api.e2ee.chatKeys, { chatId }));
+  const { data: keyState } = useQuery(trpc.e2ee.chatKeys.queryOptions({ chatId }));
   const { data: workspaceKeyState } = useQuery(
-    convexQuery(api.e2ee.workspaceKeyState, chat ? { workspace: chat.workspace } : "skip"),
+    trpc.e2ee.workspaceKeyState.queryOptions(
+      { workspace: chat?.workspace ?? "" },
+      { enabled: chat !== undefined },
+    ),
   );
   const { data: memberNames } = useQuery(
-    convexQuery(
-      api.e2ee.identityNames,
-      workspaceKeyState
-        ? { userIds: workspaceKeyState.members.map((member) => member.userId) }
-        : "skip",
+    trpc.e2ee.identityNames.queryOptions(
+      { userIds: workspaceKeyState?.members.map((member) => member.userId) ?? [] },
+      { enabled: workspaceKeyState !== undefined },
     ),
   );
   const { data: authSession } = authClient.useSession();
@@ -159,13 +154,13 @@ export const AcpSessionScreen = memo(function AcpSessionScreen({
       icon: selectedProject.icon,
     };
   }, [projectKnown, selectedProject]);
-  // Keyed Sessions carry a sealed title (like built-in chats); legacy ones a plaintext title.
-  const [openedTitle, setOpenedTitle] = useState<{ box: ArrayBuffer; title: string }>();
+  // Titles are sealed to the chat key like built-in chats'; they exist only after decryption.
+  const [openedTitle, setOpenedTitle] = useState<{ box: string; title: string }>();
   useEffect(() => {
     const sealed = chat?.sealedTitle;
-    if (!chat?.e2eeId || !sealed) return;
+    if (!chat || !sealed) return;
     let cancelled = false;
-    openTitle(serverBox(sealed), { chatId, workspaceId: chat.workspace, e2eeId: chat.e2eeId }).then(
+    openTitle(sealed, { chatId, workspaceId: chat.workspace, e2eeId: chat.e2eeId }).then(
       ({ title }) => {
         if (!cancelled) setOpenedTitle({ box: sealed.box, title });
       },
@@ -174,14 +169,15 @@ export const AcpSessionScreen = memo(function AcpSessionScreen({
     return () => {
       cancelled = true;
     };
-  }, [chat?.e2eeId, chat?.sealedTitle, chat?.workspace, chatId, keyStatus]);
-  const tabTitle = chat?.sealedTitle
-    ? openedTitle?.box === chat.sealedTitle.box
+  }, [chat, chatId, keyStatus]);
+  const submittedTitle = pendingPrompt?.split("\n")[0]?.trim() || undefined;
+  const encryptedFallback = keyStatus.state === "unlocked" ? "Encrypted session" : "Locked";
+  const tabTitle =
+    (chat?.sealedTitle && openedTitle?.box === chat.sealedTitle.box
       ? openedTitle.title
-      : undefined
-    : chat?.title;
+      : undefined) ?? (chat ? (submittedTitle ?? encryptedFallback) : undefined);
   useEffect(() => {
-    onTabHint(tabId, { title: tabTitle, runState, project: projectHint });
+    onTabHint(tabId, { title: tabTitle, encrypted: true, runState, project: projectHint });
   }, [onTabHint, projectHint, runState, tabId, tabTitle]);
 
   const textStore = useMemo<ComposerTextStore>(
@@ -207,10 +203,10 @@ export const AcpSessionScreen = memo(function AcpSessionScreen({
   const [hiddenInteractions, setHiddenInteractions] = useState<ReadonlySet<string>>(new Set());
   useEffect(() => {
     if (!isVisible) return;
-    const ids = new Set(acp.interactions.map((interaction) => interaction._id));
+    const ids = new Set(acp.interactions.map((interaction) => interaction.id));
     let changed = false;
     for (const id of submittedInteractions.current) {
-      if (!ids.has(id as Id<"acp_interactions">)) {
+      if (!ids.has(id)) {
         submittedInteractions.current.delete(id);
         changed = true;
       }
@@ -218,11 +214,11 @@ export const AcpSessionScreen = memo(function AcpSessionScreen({
     if (changed) setHiddenInteractions(new Set(submittedInteractions.current));
   }, [acp.interactions, isVisible]);
   const pendingInteractions = acp.interactions.filter(
-    (interaction) => interaction.status === "pending" && !hiddenInteractions.has(interaction._id),
+    (interaction) => interaction.status === "pending" && !hiddenInteractions.has(interaction.id),
   );
   const currentInteraction = pendingInteractions[0];
   const answeringInteractions = useRef(new Set<string>());
-  async function answer(interaction: Id<"acp_interactions">, response: AcpInteractionAnswer) {
+  async function answer(interaction: string, response: AcpInteractionAnswer) {
     if (
       answeringInteractions.current.has(interaction) ||
       submittedInteractions.current.has(interaction)
@@ -239,16 +235,12 @@ export const AcpSessionScreen = memo(function AcpSessionScreen({
     }
   }
 
-  const config = acp.signed
-    ? (acp.timeline.session.config ?? session?.defaultConfig)
-    : session?.agent.sessionId
-      ? session.config
-      : applyAcpDraft(session?.config ?? session?.defaultConfig, session?.draft);
+  const config = timeline.session.config ?? session?.defaults?.config;
   // Same `Lab: Model` label as built-in turns, without the agent's routing-provider prefix.
   const { models: modelOptions, selectedModel } = useMemo(() => acpModelConfig(config), [config]);
   const currentModel = modelOptions.find((option) => option.slug === selectedModel);
   const modelName = currentModel ? modelDisplayName(currentModel) : undefined;
-  const agentName = session?.agentName ?? session?.agent.agentId ?? chat?.agent?.agentId ?? "Agent";
+  const agentName = session?.agentName ?? session?.agentId ?? "Agent";
   const workerName = acp.workerName ?? "Worker";
   const running =
     session?.status === "starting" ||
@@ -282,16 +274,29 @@ export const AcpSessionScreen = memo(function AcpSessionScreen({
     acp.workerOnline;
 
   async function changeScope(scope: ChatScope, members: string[] = keyState?.members ?? []) {
-    if (!chat?.canManageScope || scopeSaving) return;
+    if (!chat?.canManageScope || !session || scopeSaving) return;
     setScopeSaving(true);
     try {
-      if (chat.e2eeId && session) {
-        // Keyed Sessions re-sign their binding with every key change; chat keys now live on
-        // packages/server, so this returns with ACP there (T9).
-        throw new Error("Changing an agent Session's visibility is unavailable until ACP moves.");
-      } else {
-        await setChatScope({ chatId, scope });
-      }
+      const audience = scope === "shared" ? members : [];
+      // Every audience change re-signs the binding; the server stores it with the new keys, so
+      // the Worker never sees one without the other.
+      await changeChatScope({
+        chatId,
+        scope,
+        members: scope === "shared" ? members : undefined,
+        acpBinding: await signAcpBinding({
+          workspaceId: session.workspace,
+          chatId,
+          e2eeId: chat.e2eeId,
+          workerId: session.workerId,
+          agentId: session.agentId,
+          profile: session.profile,
+          cwd: session.cwd,
+          scope,
+          members: audience,
+          version: (session.binding?.version ?? 0) + 1,
+        }),
+      });
     } catch (error) {
       toast.error(error instanceof Error ? error.message : "Failed to update Session visibility.");
     } finally {
@@ -321,7 +326,7 @@ export const AcpSessionScreen = memo(function AcpSessionScreen({
   const contextUsage = timeline.session.usage ?? session?.usage;
   const turnUsage = session?.turnUsage;
   return (
-    <AcpSessionFolder value={session?.agent.cwd}>
+    <AcpSessionFolder value={session?.cwd}>
       <div className="relative flex h-full flex-col">
         <div className="relative flex h-11 shrink-0 items-center justify-end gap-1 px-3">
           {contextUsage ? (
@@ -362,13 +367,13 @@ export const AcpSessionScreen = memo(function AcpSessionScreen({
             }}
           />
         </div>
-        {legacyNeedsImport ? (
+        {needsImport ? (
           <Alert className="mx-4 w-auto">
-            <AlertTitle>Legacy agent Session needs authorization</AlertTitle>
+            <AlertTitle>Agent Session needs authorization</AlertTitle>
             {isOwner && chat?.canManageScope ? (
               <AlertDescription>
-                This Session was started before encryption, so its Worker runs it only after you
-                confirm it is yours.
+                This Session was opened from the agent's own list, so its Worker runs it only after
+                you confirm it is yours.
                 <Button
                   size="sm"
                   className="mt-2"
@@ -376,7 +381,13 @@ export const AcpSessionScreen = memo(function AcpSessionScreen({
                   onClick={() => {
                     setAuthorizing(true);
                     repairAcpBinding(chatId, { authorizeSession: true })
-                      .catch(() => toast.error("Could not authorize this Session."))
+                      .catch((error: unknown) =>
+                        toast.error(
+                          error instanceof Error
+                            ? error.message
+                            : "Could not authorize this Session.",
+                        ),
+                      )
                       .finally(() => setAuthorizing(false));
                   }}
                 >
@@ -386,8 +397,8 @@ export const AcpSessionScreen = memo(function AcpSessionScreen({
               </AlertDescription>
             ) : (
               <AlertDescription>
-                This older Session can be authorized only by the workspace owner, and only if they
-                started it. Otherwise, start a new Session.
+                Only the workspace owner can authorize this Session, and only if they opened it.
+                Otherwise, start a new Session.
               </AlertDescription>
             )}
           </Alert>
@@ -482,37 +493,22 @@ export const AcpSessionScreen = memo(function AcpSessionScreen({
             <Alert>
               <KeyRoundIcon />
               <AlertTitle>
-                {gatewayAccess === "missing"
-                  ? "Gateway key deleted"
-                  : gatewayAccess === "pending"
-                    ? "Waiting for the Gateway key"
-                    : "Gateway access is off"}
+                {gatewayAccess === "pending"
+                  ? "Waiting for the Gateway key"
+                  : "Gateway access is off"}
               </AlertTitle>
               <AlertDescription>
                 <p>
-                  {gatewayAccess === "missing"
-                    ? `${workerName}'s Gateway key was deleted, so this Gateway session cannot run.`
-                    : gatewayAccess === "pending"
-                      ? `${workerName} creates its new Gateway key when it is online; this session continues once it has one.`
-                      : `Gateway access is off on ${workerName}, so this Gateway session cannot run.`}{" "}
-                  {isOwner
-                    ? gatewayAccess === "off"
+                  {gatewayAccess === "pending"
+                    ? `${workerName} creates its new Gateway key when it is online; this session continues once it has one.`
+                    : `Gateway access is off on ${workerName}, so this Gateway session cannot run.`}{" "}
+                  {gatewayAccess === "off"
+                    ? isOwner
                       ? "Turn it on in Settings → Workers."
-                      : null
-                    : gatewayAccess === "missing"
-                      ? "Ask the workspace owner to issue a new key."
-                      : gatewayAccess === "off"
-                        ? "Ask the workspace owner to turn Gateway access on."
-                        : null}
+                      : "Ask the workspace owner to turn Gateway access on."
+                    : null}
                 </p>
-                {isOwner && gatewayAccess === "missing" && chat?.agent ? (
-                  <div className="mt-2">
-                    <IssueGatewayKeyButton
-                      workspace={chat.workspace}
-                      workerId={chat.agent.worker}
-                    />
-                  </div>
-                ) : isOwner && gatewayAccess === "off" ? (
+                {isOwner && gatewayAccess === "off" ? (
                   <Button size="sm" variant="outline" className="mt-2" asChild>
                     <Link to="/chatroom/$section" params={{ section: "workers" }}>
                       Open Workers
@@ -547,7 +543,7 @@ export const AcpSessionScreen = memo(function AcpSessionScreen({
           ) : null}
           {chat?.interruption && !running && !currentInteraction ? (
             <RunInterruptionCard
-              interruption={chat.interruption}
+              interruption={{ kind: chat.interruption }}
               canRetry={false}
               shortcutsEnabled={isActive}
               onSwitchModel={() => setModelOpen(true)}
@@ -561,7 +557,7 @@ export const AcpSessionScreen = memo(function AcpSessionScreen({
               {trayTodos ? <TodoPanel key="todos" items={trayTodos} isRunning={running} /> : null}
             </AnimatePresence>
             {currentInteraction ? (
-              <div key={currentInteraction._id} className="flex flex-col gap-1">
+              <div key={currentInteraction.id} className="flex flex-col gap-1">
                 {currentInteraction.request.kind === "permission" ? (
                   <AcpPermissionPrompt
                     request={currentInteraction.request}
@@ -569,7 +565,7 @@ export const AcpSessionScreen = memo(function AcpSessionScreen({
                     total={pendingInteractions.length}
                     shortcutsEnabled={isActive}
                     onAnswer={(optionId) =>
-                      void answer(currentInteraction._id, { kind: "permission", optionId })
+                      void answer(currentInteraction.id, { kind: "permission", optionId })
                     }
                   />
                 ) : (
@@ -583,7 +579,7 @@ export const AcpSessionScreen = memo(function AcpSessionScreen({
                       request={currentInteraction.request}
                       agentName={agentName}
                       shortcutsEnabled={isActive}
-                      onAnswer={(response) => void answer(currentInteraction._id, response)}
+                      onAnswer={(response) => void answer(currentInteraction.id, response)}
                     />
                   </>
                 )}
@@ -600,9 +596,9 @@ export const AcpSessionScreen = memo(function AcpSessionScreen({
                 onStop={() => void acp.cancel()}
                 modelControl={
                   <AcpConfigControls
-                    agentId={session?.agent.agentId}
+                    agentId={session?.agentId}
                     config={config}
-                    defaults={session?.defaultConfig}
+                    defaults={session?.defaults?.config}
                     disabled={ended || !acp.workerOnline}
                     isOpen={modelOpen}
                     onOpenChange={setModelOpen}
@@ -611,13 +607,12 @@ export const AcpSessionScreen = memo(function AcpSessionScreen({
                   />
                 }
                 toolbarControls={<ToolsDialog disabledReason="The agent brings its own tools" />}
-                commands={acp.signed ? timeline.session.commands : session?.commands}
+                commands={timeline.session.commands ?? session?.defaults?.commands}
                 attachmentsDisabledReason="Attachments for agent Sessions are not supported yet."
                 menuItems={
                   <ConversationVisibilityMenu
                     scope={chat?.scope ?? "personal"}
                     isDraft={false}
-                    allowShared={acp.signed}
                     members={keyState?.members ?? []}
                     availableMembers={(workspaceKeyState?.members ?? [])
                       .filter((member) => member.userId !== authSession?.user.id)

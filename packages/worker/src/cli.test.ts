@@ -9,6 +9,8 @@ import { password } from "@clack/prompts";
 import { consumeEditTasks } from "./tasks.js";
 import { WorkerDirectoryEdits } from "./edit/directories.js";
 import { startPresenceReporter } from "./presence.js";
+import { AcpHost } from "./acp/host.js";
+import { startLocalUsageSync } from "./usage/local-usage.js";
 
 vi.mock("./auth/state.js", () => ({
   defaultStateDirectory: () => "/test/worker",
@@ -36,6 +38,17 @@ vi.mock("./presence.js", () => ({
   prepareTempDirectory: vi.fn().mockResolvedValue("/tmp/radium"),
   startPresenceReporter: vi.fn(() => ({ setAvailable: vi.fn(), close: vi.fn() })),
 }));
+vi.mock("./acp/transport.js", () => ({ serverAcpTransport: vi.fn(() => ({})) }));
+vi.mock("./acp/host.js", () => ({
+  AcpHost: vi.fn(function () {
+    return { setAvailable: vi.fn(), close: vi.fn().mockResolvedValue(undefined) };
+  }),
+}));
+vi.mock("./usage/local-usage.js", () => ({
+  serverLocalUsageTransport: vi.fn(() => ({})),
+  startLocalUsageSync: vi.fn(() => ({ setAvailable: vi.fn(), close: vi.fn() })),
+}));
+vi.mock("./auth/gateway.js", () => ({ createGatewayKeyStore: vi.fn(() => ({})) }));
 vi.mock("./e2ee/trust.js", () => ({
   serverTrustTransport: vi.fn(() => ({ refresh: vi.fn() })),
   WorkerTrust: { open: vi.fn(async () => ({ roster: vi.fn().mockResolvedValue(undefined) })) },
@@ -250,7 +263,7 @@ describe("Worker CLI credential lifecycle", () => {
     await expect(runCli(["start", "--allow-plaintext"])).rejects.toThrow("Unsupported");
   });
 
-  it("consumes sealed tasks on start, routes notices and drains tasks before closing control", async () => {
+  it("consumes sealed tasks, serves ACP and local usage on start, routes notices and drains them before closing control", async () => {
     vi.spyOn(console, "info").mockImplementation(() => undefined);
     vi.mocked(readWorkerState).mockResolvedValue(paired as never);
     vi.mocked(recoverPendingIdentity).mockResolvedValue(paired as never);
@@ -276,6 +289,14 @@ describe("Worker CLI credential lifecycle", () => {
     expect(tasks.setAvailable).toHaveBeenLastCalledWith(true);
     const presence = vi.mocked(startPresenceReporter).mock.results.at(-1)!.value;
     expect(presence.setAvailable).toHaveBeenLastCalledWith(true);
+    const acp = vi.mocked(AcpHost).mock.results.at(-1)!.value;
+    expect(acp.setAvailable).toHaveBeenLastCalledWith(true);
+    // Gateway-profile agents reach the Gateway at the Worker's server origin.
+    expect(vi.mocked(AcpHost).mock.calls.at(-1)?.[1]).toMatchObject({
+      gateway: { url: "https://radium.example/api/openai/v1" },
+    });
+    const localUsage = vi.mocked(startLocalUsageSync).mock.results.at(-1)!.value;
+    expect(localUsage.setAvailable).toHaveBeenLastCalledWith(true);
     await vi.mocked(startPresenceReporter).mock.calls.at(-1)![0]();
     expect(connection.client.worker.reportPresence.mutate).toHaveBeenCalledWith({
       tempDirectory: "/tmp/radium",
@@ -292,6 +313,11 @@ describe("Worker CLI credential lifecycle", () => {
     await running;
     expect(tasks.close).toHaveBeenCalledTimes(1);
     expect(presence.close).toHaveBeenCalledTimes(1);
+    expect(localUsage.close).toHaveBeenCalledTimes(1);
+    expect(acp.close).toHaveBeenCalledTimes(1);
+    expect(acp.close.mock.invocationCallOrder[0]).toBeLessThan(
+      connection.close.mock.invocationCallOrder[0]!,
+    );
     expect(tasks.close.mock.invocationCallOrder[0]).toBeLessThan(
       connection.close.mock.invocationCallOrder[0]!,
     );

@@ -936,6 +936,8 @@ export async function changeChatScope(input: {
   chatId: string;
   scope: ChatScope;
   members?: string[];
+  /** An ACP chat's next binding, signed for exactly the new audience (`signAcpBinding`). */
+  acpBinding?: RouterInputs["chats"]["setScope"]["acpBinding"];
 }): Promise<void> {
   const state = await cryptoClient().e2ee.chatKeys.query({ chatId: input.chatId });
   if (state.creatorId !== currentUserId())

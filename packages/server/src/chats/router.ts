@@ -1,4 +1,9 @@
 import { TRPCError } from "@trpc/server";
+import {
+  ACP_BUSY_STATUSES,
+  acpProfileSchema,
+  acpSignedBindingInputSchema,
+} from "contracts/acp/contract";
 import { chatInterruptionSchema, chatScopeSchema, MAX_CHAT_MEMBERS } from "contracts/chatroom/chat";
 import { keyIdSchema } from "contracts/e2ee/account";
 import {
@@ -21,10 +26,30 @@ import {
   chatWorkerSelectionSchema,
   workerIdSchema,
 } from "contracts/worker/chat-tools";
-import { and, asc, desc, eq, exists, isNotNull, isNull, lt, or, sql, type SQL } from "drizzle-orm";
+import {
+  and,
+  asc,
+  desc,
+  eq,
+  exists,
+  inArray,
+  isNotNull,
+  isNull,
+  lt,
+  or,
+  sql,
+  type SQL,
+} from "drizzle-orm";
 import { toBase64Url } from "radium-crypto";
 import { z } from "zod";
 
+import { acpDeletionInput, queueAcpDeletion } from "../acp/commands";
+import {
+  announceAcpChange,
+  bindingAudience,
+  findAcpSession,
+  verifyNextBinding,
+} from "../acp/policy";
 import { toBuffer } from "../db/bytes";
 import { newId } from "../db/id";
 import {
@@ -36,10 +61,12 @@ import {
   e2eeChatKeyWraps,
   type E2eeChatKeyWrapRow,
 } from "../db/schema/chats";
+import { acpAgents, acpSessions } from "../db/schema/acp";
 import { projects } from "../db/schema/projects";
 import { activeIdentity, lockWorkspace } from "../e2ee/policy";
 import { linkChatFiles } from "../files/chat-files";
 import type { Database } from "../ports/types";
+import { notifyWorkers } from "../workers/downlink";
 import { router } from "../trpc/init";
 import {
   attachChatWorkerGrant,
@@ -52,6 +79,7 @@ import {
 import { workspaceProcedure } from "../workspaces/procedures";
 import {
   canManageChat,
+  chatActorProcedure,
   chatProcedure,
   type ChatWorkspace,
   managedChatProcedure,
@@ -91,7 +119,7 @@ async function requireWorkspaceProject(db: Database, workspaceId: string, projec
   if (!project) throw new TRPCError({ code: "NOT_FOUND", message: "Project not found." });
 }
 
-const createInput = z.object({
+export const createInput = z.object({
   scope: chatScopeSchema,
   /** Picked members of a `shared` chat; only allowed for that scope. */
   members: z.array(userIdSchema).max(MAX_CHAT_MEMBERS).optional(),
@@ -105,9 +133,10 @@ const createInput = z.object({
 
 /**
  * Inserts a new chat with its first key epoch and members in the caller's transaction; validation
- * of keys and members rolls the insert back.
+ * of keys and members rolls the insert back. ACP Sessions (`src/acp/sessions.ts`) create their
+ * chats through it as well.
  */
-async function insertChat(
+export async function insertChat(
   tx: Database,
   input: z.output<typeof createInput> & {
     sealedQueue?: { epoch: number; box: Uint8Array };
@@ -186,7 +215,46 @@ const chatRowSchema = z.object({
   activeStream: z.boolean(),
   canManage: z.boolean(),
   project: z.string().nullable(),
+  /** The ACP agent running the chat (name from the workspace definition), `null` for Radium's. */
+  agent: z.object({ agentId: z.string(), name: z.string(), workerId: z.string() }).nullable(),
 });
+
+/**
+ * ACP bindings of `chatIds` with the agent's configured name (the agent id once its definition is
+ * gone) and whether a turn is in flight.
+ */
+async function acpRows(db: Database, chatIds: string[]) {
+  if (chatIds.length === 0)
+    return new Map<string, { agentId: string; name: string; workerId: string; busy: boolean }>();
+  const rows = await db
+    .select({
+      chatId: acpSessions.chatId,
+      agentId: acpSessions.agentId,
+      workerId: acpSessions.workerId,
+      status: acpSessions.status,
+      name: acpAgents.name,
+    })
+    .from(acpSessions)
+    .leftJoin(
+      acpAgents,
+      and(
+        eq(acpAgents.workspaceId, acpSessions.workspaceId),
+        eq(acpAgents.agentId, acpSessions.agentId),
+      ),
+    )
+    .where(inArray(acpSessions.chatId, chatIds));
+  return new Map(
+    rows.map((row) => [
+      row.chatId,
+      {
+        agentId: row.agentId,
+        name: row.name ?? row.agentId,
+        workerId: row.workerId,
+        busy: ACP_BUSY_STATUSES.includes(row.status),
+      },
+    ]),
+  );
+}
 
 /**
  * Home rows with the single wrap each needs to open its title: the caller's identity wrap of the
@@ -235,9 +303,14 @@ async function chatRows(
         (wrap.workspaceEpoch ?? 0) > (current.workspaceEpoch ?? 0));
     if (better) byChat.set(wrap.chatId, wrap);
   }
+  const agents = await acpRows(
+    db,
+    rows.map((chat) => chat.id),
+  );
   return rows.map((chat) => {
     const wrap = byChat.get(chat.id);
     const usable = wrap && (wrap.recipient === "identity" || chat.scope === "workspace");
+    const agent = agents.get(chat.id);
     return {
       id: chat.id,
       scope: chat.scope,
@@ -246,9 +319,11 @@ async function chatRows(
       wrap: usable ? wrapOutput(wrap) : null,
       pinnedAt: chat.pinnedAt?.getTime() ?? null,
       lastInteractionAt: chat.lastInteractionAt.getTime(),
-      activeStream: chat.activeStreamId !== null,
-      canManage: canManageChat(chat, workspace, userId),
+      activeStream: chat.activeStreamId !== null || !!agent?.busy,
+      // Everyone who sees an ACP chat may rename, pin and delete it.
+      canManage: canManageChat(chat, workspace, userId) || !!agent,
       project: chat.projectId,
+      agent: agent ? { agentId: agent.agentId, name: agent.name, workerId: agent.workerId } : null,
     };
   });
 }
@@ -367,26 +442,56 @@ export const chatsRouter = router({
         project: z.string().nullable(),
         /** The owner-set Worker selection, `null` when none. */
         worker: chatWorkerSelectionSchema.nullable(),
+        /**
+         * The ACP agent session the chat is bound to (`acp.session` has its state), `null` for
+         * Radium's built-in agent.
+         */
+        agent: z
+          .object({
+            workerId: z.string(),
+            agentId: z.string(),
+            profile: acpProfileSchema,
+            agentVersion: z.string(),
+            cwd: z.string(),
+            sessionId: z.string().nullable(),
+          })
+          .nullable(),
       }),
     )
-    .query(({ ctx }) => {
+    .query(async ({ ctx }) => {
       const { chat, workspace } = ctx;
+      const [acpSession = null] = await ctx.db
+        .select()
+        .from(acpSessions)
+        .where(eq(acpSessions.chatId, chat.id));
       return {
         id: chat.id,
         workspace: workspace.id,
         scope: chat.scope,
         creatorId: chat.userId,
-        canManage: canManageChat(chat, workspace, ctx.identity.id),
+        canManage: canManageChat(chat, workspace, ctx.identity.id) || acpSession !== null,
         canManageScope: chat.userId === ctx.identity.id,
         e2eeId: chat.e2eeId,
         keyEpoch: chat.keyEpoch,
         rekey: chat.rekey,
         sealedTitle: boxOutput(chat.sealedTitle, chat.sealedTitleEpoch),
         sealedQueue: boxOutput(chat.sealedQueue, chat.sealedQueueEpoch),
-        activeStream: chat.activeStreamId !== null,
+        activeStream:
+          chat.activeStreamId !== null ||
+          (acpSession !== null && ACP_BUSY_STATUSES.includes(acpSession.status)),
         interruption: chat.interruption,
         project: chat.projectId,
         worker: chatWorkerSelection(chat),
+        agent: acpSession
+          ? {
+              workerId: acpSession.workerId,
+              agentId: acpSession.agentId,
+              profile: acpSession.profile,
+              agentVersion: acpSession.agentVersion,
+              cwd: acpSession.cwd,
+              sessionId: acpSession.sessionId,
+            }
+          : null,
       };
     }),
 
@@ -534,6 +639,10 @@ export const chatsRouter = router({
     .input(z.object({ selection: chatWorkerSelectionInputSchema.nullable() }))
     .mutation(async ({ ctx, input }) => {
       requireWorkerConfigurationAuthority(ctx.workspace, ctx.identity.id);
+      // An ACP Session lives in its agent on its Worker; it cannot move.
+      if (await findAcpSession(ctx.db, ctx.chat.id)) {
+        throw new TRPCError({ code: "BAD_REQUEST", message: "Agent Sessions keep their Worker." });
+      }
       const worker = input.selection
         ? await resolveChatWorkerSelection(ctx.db, {
             requested: input.selection,
@@ -594,7 +703,8 @@ export const chatsRouter = router({
   /**
    * Changes who sees the chat. Creator only. Every audience change comes with the next key epoch
    * bound to the new audience (`keys.rotate`); widening also wraps every older epoch to the added
-   * readers (`keys.wraps`).
+   * readers (`keys.wraps`). An ACP chat also needs its next signed binding (`acpBinding`) for the
+   * new audience, stored in the same transaction so its Worker never sees the two disagree.
    */
   setScope: chatProcedure
     .input(
@@ -607,25 +717,67 @@ export const chatsRouter = router({
             wraps: z.array(wrapInputSchema).max(MAX_CHAT_WRAPS),
           })
           .optional(),
+        acpBinding: acpSignedBindingInputSchema.optional(),
       }),
     )
     .mutation(async ({ ctx, input }) => {
       const before = await chatAudience(ctx.db, ctx.chat, ctx.workspace);
+      const acpSession = await findAcpSession(ctx.db, ctx.chat.id);
+      if (!acpSession && input.acpBinding) invalidSealedContent();
       const chat = await ctx.db.transaction(async (tx) => {
         const workspace = await lockWorkspace(tx, ctx.workspace.id);
         const locked = await lockChat(tx, ctx.chat.id);
         await changeChatScope(tx, locked, workspace, ctx.identity.id, input);
-        return { ...locked, scope: input.scope };
+        const next = { ...locked, scope: input.scope };
+        if (acpSession) {
+          if (!input.acpBinding) {
+            throw new TRPCError({
+              code: "BAD_REQUEST",
+              message: "Sign the agent Session's new audience.",
+            });
+          }
+          const binding = await verifyNextBinding(tx, {
+            session: acpSession,
+            chat: next,
+            scope: next.scope,
+            members: await bindingAudience(tx, next),
+            binding: input.acpBinding,
+          });
+          const updated = await tx
+            .update(acpSessions)
+            .set({ ...binding, updatedAt: new Date() })
+            .where(
+              and(
+                eq(acpSessions.chatId, next.id),
+                sql`${acpSessions.bindingVersion} is not distinct from ${acpSession.bindingVersion}`,
+              ),
+            )
+            .returning({ chatId: acpSessions.chatId });
+          if (updated.length === 0) {
+            throw new TRPCError({
+              code: "CONFLICT",
+              message: "The Session binding changed meanwhile.",
+            });
+          }
+        }
+        return next;
       });
       const after = await chatAudience(ctx.db, chat, ctx.workspace);
       await announceChatChange(ctx.kv, [...before, ...after], {
         id: chat.id,
         workspaceId: ctx.workspace.id,
       });
+      if (acpSession) {
+        await announceAcpChange(ctx.db, ctx.kv, chat, ctx.workspace);
+        await notifyWorkers(ctx.kv, [acpSession.workerId], "acp-warm");
+      }
     }),
 
-  /** Replaces the sealed title (sealed to the current, non-stale epoch). Managers only. */
-  rename: managedChatProcedure
+  /**
+   * Replaces the sealed title (sealed to the current, non-stale epoch). Managers, and readers of
+   * ACP chats, whose rename then wins over the agent's titles.
+   */
+  rename: chatActorProcedure
     .input(z.object({ sealedTitle: sealedBoxSchema(MAX_SEALED_TITLE_BYTES) }))
     .mutation(async ({ ctx, input }) => {
       validateChatBox(input.sealedTitle, ctx.chat.keyEpoch);
@@ -645,14 +797,20 @@ export const chatsRouter = router({
         .returning({ id: chats.id });
       // A rotation or revocation since the client sealed it.
       if (updated.length === 0) invalidSealedContent();
+      if (ctx.acpSession) {
+        await ctx.db
+          .update(acpSessions)
+          .set({ userTitled: true })
+          .where(eq(acpSessions.chatId, ctx.chat.id));
+      }
       await announceChatChange(ctx.kv, await chatAudience(ctx.db, ctx.chat, ctx.workspace), {
         id: ctx.chat.id,
         workspaceId: ctx.workspace.id,
       });
     }),
 
-  /** Pins or unpins the chat for everyone who sees it. Managers only. */
-  setPinned: managedChatProcedure
+  /** Pins or unpins the chat for everyone who sees it. Managers, and readers of ACP chats. */
+  setPinned: chatActorProcedure
     .input(z.object({ pinned: z.boolean() }))
     .mutation(async ({ ctx, input }) => {
       await ctx.db
@@ -666,17 +824,35 @@ export const chatsRouter = router({
     }),
 
   /**
-   * Deletes the chat with everything hanging off it (messages, capsules, keys, wraps, members) in
-   * one statement. Managers only.
+   * Deletes the chat with everything hanging off it (messages, capsules, keys, wraps, members, its
+   * ACP session, commands and interactions) in one statement. Managers, and readers of ACP chats.
+   * For an ACP chat, `acp` carries the deleter's signed `close` (or, with `deleteInAgent` and an
+   * agent that supports it, `delete`) of the agent session, which outlives the chat.
    */
-  delete: managedChatProcedure.mutation(async ({ ctx }) => {
-    const audience = await chatAudience(ctx.db, ctx.chat, ctx.workspace);
-    await ctx.db.delete(chats).where(eq(chats.id, ctx.chat.id));
-    await announceChatChange(ctx.kv, audience, {
-      id: ctx.chat.id,
-      workspaceId: ctx.workspace.id,
-    });
-  }),
+  delete: chatActorProcedure
+    .input(z.object({ acp: acpDeletionInput.optional() }))
+    .mutation(async ({ ctx, input }) => {
+      const audience = await chatAudience(ctx.db, ctx.chat, ctx.workspace);
+      const { acpSession } = ctx;
+      const worker = await ctx.db.transaction(async (tx) => {
+        const queued =
+          acpSession && input.acp
+            ? await queueAcpDeletion(tx, {
+                chat: ctx.chat,
+                session: acpSession,
+                byUserId: ctx.identity.id,
+                request: input.acp,
+              })
+            : null;
+        await tx.delete(chats).where(eq(chats.id, ctx.chat.id));
+        return queued;
+      });
+      if (worker) await notifyWorkers(ctx.kv, [worker], "acp-commands");
+      await announceChatChange(ctx.kv, audience, {
+        id: ctx.chat.id,
+        workspaceId: ctx.workspace.id,
+      });
+    }),
 
   ...generationProcedures,
 });

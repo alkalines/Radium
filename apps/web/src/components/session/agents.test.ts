@@ -1,5 +1,4 @@
 import { describe, expect, test } from "bun:test";
-import type { Id } from "backend/convex/_generated/dataModel";
 import {
   agentAvailability,
   agentListed,
@@ -15,7 +14,7 @@ import {
 import { readTabState } from "./tab-state";
 
 const definition: SessionAgentDefinition = {
-  _id: "definition" as Id<"acp_agents">,
+  id: "definition",
   agentId: "codex",
   name: "Codex",
   command: "codex",
@@ -24,6 +23,7 @@ const definition: SessionAgentDefinition = {
   enabled: true,
   source: "custom",
   updatedAt: 0,
+  authorization: { issuedAt: 0, signerKeyId: "key", signature: "signature" },
 };
 const now = 100_000;
 function worker(
@@ -49,10 +49,7 @@ const gatewayDefinition: SessionAgentDefinition = {
 };
 function report(worker: string, status: SessionAgentRow["status"] = "ready"): SessionAgentRow {
   return {
-    _id: `${worker}-agent` as Id<"worker_agents">,
-    _creationTime: 0,
-    workspace: "workspace" as Id<"workspaces">,
-    worker,
+    workerId: worker,
     checkedAt: 0,
     agentId: "codex",
     name: "Codex",
@@ -114,7 +111,7 @@ describe("workspace ACP agent selection", () => {
       report("two", "needs_auth"),
     ]);
     expect(sessionAgentById("acp:codex", agents)).toMatchObject({
-      installation: { worker: "two", status: "needs_auth" },
+      installation: { workerId: "two", status: "needs_auth" },
     });
   });
 
@@ -219,7 +216,7 @@ describe("workspace ACP agent selection", () => {
       agentId: "codex",
       profile: "gateway",
       name: "Codex · Gateway",
-      installation: { worker: "one" },
+      installation: { workerId: "one" },
     });
     expect(sessionAgentById("acp:codex", agents)).toMatchObject({ profile: "native" });
     // The legacy Worker-qualified id still means the native profile.

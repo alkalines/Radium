@@ -3,6 +3,7 @@ import { MAX_CHAT_MEMBERS } from "contracts/chatroom/chat";
 import { and, eq, exists, inArray, isNull, or, sql } from "drizzle-orm";
 import { z } from "zod";
 
+import { acpSessions } from "../db/schema/acp";
 import { chatMembers, type ChatRow, chats } from "../db/schema/chats";
 import { workspaceMembers, workspaces } from "../db/schema/workspaces";
 import { invalidKeys } from "../e2ee/policy";
@@ -88,6 +89,22 @@ export const managedChatProcedure = chatProcedure.use(({ ctx, next }) => {
     throw new TRPCError({ code: "NOT_FOUND", message: "Chat not found." });
   }
   return next();
+});
+
+/**
+ * {@link chatProcedure} for renaming, pinning and deleting: managers, and for ACP chats everyone
+ * who can read them (docs/ACP.md "Who can use it"). Adds `ctx.acpSession` (the chat's ACP
+ * session, or `null`).
+ */
+export const chatActorProcedure = chatProcedure.use(async ({ ctx, next }) => {
+  const [acpSession] = await ctx.db
+    .select()
+    .from(acpSessions)
+    .where(eq(acpSessions.chatId, ctx.chat.id));
+  if (!acpSession && !canManageChat(ctx.chat, ctx.workspace, ctx.identity.id)) {
+    throw new TRPCError({ code: "NOT_FOUND", message: "Chat not found." });
+  }
+  return next({ ctx: { acpSession: acpSession ?? null } });
 });
 
 /** Picked members of a shared chat (never the creator), in insertion-independent order. */

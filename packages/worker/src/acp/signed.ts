@@ -6,6 +6,7 @@ import {
   createCapsule,
   encodeCapsule,
   equalBytes,
+  fromBase64Url,
   hkdf,
   hmacSha256,
   openBox,
@@ -19,40 +20,37 @@ import {
   ACP_COMMAND_EXPIRY_MS,
   ACP_WORKER_ERROR_CODES,
   acpAnswerError,
-  type AcpAgentDefinition,
+  type AcpAgentDefinitionWire,
+  type AcpChatE2ee,
+  type AcpCommandInfo,
   type AcpCommandPayload,
+  type AcpConfig,
   type AcpInteractionAnswer,
   type AcpInteractionRequest,
   type AcpProfile,
+  type AcpSealedBox,
   type AcpSessionProof,
   type AcpSignedBinding,
-} from "backend/src/acp/contract";
+  type AcpWorkerErrorCode,
+} from "contracts/acp/contract";
 import { WORKER_APPROVAL_CLOCK_SKEW_MS } from "contracts/worker/tasks";
 import { WorkerTrustError, type WorkerTrust } from "../e2ee/trust.js";
 import { verifyChatKey } from "../e2ee/chat-key.js";
 import type { AcpFrameSealer } from "./relay.js";
 import type {
   AcpAnsweredInteraction,
-  AcpChatE2ee,
   AcpClaim,
-  AcpSealedBox,
   AcpSealedRequest,
   AcpSessionPatch,
   AcpTransport,
 } from "./transport.js";
-
-/** Fixed reason a paired Worker reports for a command it refuses or could not run. */
-export type AcpWorkerErrorCode = (typeof ACP_WORKER_ERROR_CODES)[number];
 
 /** Commands older than this (other than `close`/`delete`) are refused as replays. */
 const COMMAND_WINDOW_MS = 15 * 60_000;
 /** Tolerated clock skew of a command's `issuedAt` into the future. */
 const COMMAND_SKEW_MS = 5 * 60_000;
 
-/**
- * A refusal with a fixed, content-free code. Its `code` starts with `ACP_`, so the relay treats it
- * as permanent rather than retrying it.
- */
+/** A refusal with a fixed, content-free code: permanent (`acpPermanent`), never retried. */
 export class AcpRefusal extends Error {
   public constructor(public readonly code: AcpWorkerErrorCode) {
     super(code);
@@ -72,10 +70,35 @@ export function fixedErrorCode(error: string | undefined): AcpWorkerErrorCode {
   return ACP_WORKER_ERROR_CODES.find((code) => code === error) ?? "ACP_FAILED";
 }
 
-/** Convex wire form (`v.bytes()`) of a byte array, detached from any larger backing buffer. */
-export function arrayBuffer(bytes: Uint8Array): ArrayBuffer {
-  return bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) as ArrayBuffer;
+/**
+ * Bytes of a base64url field the server served. Malformed text decodes to no bytes, which no
+ * signature, key or box check accepts, so it fails verification like any forged value.
+ */
+function servedBytes(text: string): Uint8Array {
+  try {
+    return fromBase64Url(text);
+  } catch {
+    return new Uint8Array();
+  }
 }
+
+/**
+ * A lifecycle patch as the host produces it: the wire patch's plain fields, plus free text the
+ * Worker seals (`title`, `error`; `error: null` clears the stored error) and the session's
+ * config and commands, which stay local because they travel in sealed frames only.
+ */
+export type AcpLocalPatch = Omit<
+  AcpSessionPatch,
+  "sealedTitle" | "sealedError" | "indexTitle" | "sessionProof"
+> & {
+  title?: string;
+  error?: string | null;
+  config?: AcpConfig;
+  commands?: AcpCommandInfo[];
+};
+
+/** The server's authority facts of a chat (live or deleted): creator, signed binding, proof. */
+type ChatAuthority = Pick<AcpChatE2ee, "e2eeId" | "creatorUserId" | "binding" | "sessionProof">;
 
 /**
  * A chat's binding after its creator's signature, pin and version were checked. `cwd`, `agentId`
@@ -233,13 +256,11 @@ function inAudience(binding: VerifiedBinding, userId: string): boolean {
 }
 
 /**
- * Everything a paired Worker must verify before acting on what Convex served (design: "Worker
- * authorization rules"). Convex is untrusted storage: a command, binding, chat key or answer
- * counts only after a signature from the roster verified here. Nothing here is used by an
- * unpaired Worker, whose host constructs no instance.
+ * Everything a paired Worker must verify before acting on what the server served (design:
+ * "Worker authorization rules"). The server is untrusted storage: a command, binding, chat key or
+ * answer counts only after a signature from the roster verified here.
  */
 export class AcpSigned {
-
   public constructor(
     private readonly trust: WorkerTrust,
     private readonly transport: Pick<AcpTransport, "chatKey">,
@@ -257,10 +278,9 @@ export class AcpSigned {
    * @throws WorkerTrustError, transport or state errors when trust cannot be established right now;
    *   callers retry instead of refusing the agent.
    */
-  public async verifyDefinition(definition: AcpAgentDefinition): Promise<boolean> {
+  public async verifyDefinition(definition: AcpAgentDefinitionWire): Promise<boolean> {
     const authorization = definition.authorization;
-    if (!authorization || !Number.isSafeInteger(authorization.issuedAt) || authorization.issuedAt <= 0)
-      return false;
+    if (!Number.isSafeInteger(authorization.issuedAt) || authorization.issuedAt <= 0) return false;
     // A far-future issue time must never advance the high-water and lock out later definitions.
     if (authorization.issuedAt > Date.now() + WORKER_APPROVAL_CLOCK_SKEW_MS) return false;
     const message = acpAgentDefinitionStatement({
@@ -271,12 +291,17 @@ export class AcpSigned {
     const signer = await this.trust.verifyUser({
       signerKeyId: authorization.signerKeyId,
       message,
-      signature: new Uint8Array(authorization.signature),
+      signature: servedBytes(authorization.signature),
     });
     if (signer?.role !== "owner") return false;
     const mark = `acp-agent:${definition.agentId}`;
     if (authorization.issuedAt < this.trust.highWater(mark)) return false;
-    if (!(await this.trust.pin(`${mark}:${authorization.issuedAt}`, toBase64Url(await sha256(message)))))
+    if (
+      !(await this.trust.pin(
+        `${mark}:${authorization.issuedAt}`,
+        toBase64Url(await sha256(message)),
+      ))
+    )
       return false;
     await this.trust.advanceHighWater(mark, authorization.issuedAt);
     return authorization.issuedAt >= this.trust.highWater(mark);
@@ -289,14 +314,14 @@ export class AcpSigned {
    */
   public async verifyBinding(input: {
     chat: string;
-    e2ee: AcpChatE2ee | null;
+    e2ee: ChatAuthority;
     agentId: string;
     profile: AcpProfile;
     cwd: string;
   }): Promise<VerifiedBinding> {
     const { chat, e2ee } = input;
-    const binding = e2ee?.binding;
-    if (!e2ee || !binding) throw new AcpRefusal("ACP_FORBIDDEN");
+    const binding = e2ee.binding;
+    if (!binding) throw new AcpRefusal("ACP_FORBIDDEN");
     const message = acpBindingStatement({
       workspaceId: this.workspace,
       chatId: chat,
@@ -310,7 +335,7 @@ export class AcpSigned {
       members: binding.members,
       version: binding.version,
     });
-    const signature = new Uint8Array(binding.signature);
+    const signature = servedBytes(binding.signature);
 
     const signer = await this.trust.verifyUser({
       signerKeyId: binding.signerKeyId,
@@ -323,7 +348,12 @@ export class AcpSigned {
     const mark = `acp-binding:${chat}`;
     if (binding.version < this.trust.highWater(mark)) throw new AcpRefusal("ACP_FORBIDDEN");
     // Do not accept two creator-signed audiences at the same version.
-    if (!(await this.trust.pin(`acp-binding:${chat}:${binding.version}`, toBase64Url(await sha256(message)))))
+    if (
+      !(await this.trust.pin(
+        `acp-binding:${chat}:${binding.version}`,
+        toBase64Url(await sha256(message)),
+      ))
+    )
       throw new AcpRefusal("ACP_FORBIDDEN");
     await this.trust.advanceHighWater(mark, binding.version);
     if (binding.version < this.trust.highWater(mark)) throw new AcpRefusal("ACP_FORBIDDEN");
@@ -360,7 +390,7 @@ export class AcpSigned {
         field: "sessionId",
         object: utf8(binding.agentId),
       });
-      return equalBytes(expected, new Uint8Array(proof.signature));
+      return equalBytes(expected, servedBytes(proof.signature));
     }
     const signer = await this.trust.verifyUser({
       signerKeyId: proof.signerKeyId,
@@ -372,7 +402,7 @@ export class AcpSigned {
         clientId: sessionId,
         payload: utf8(binding.agentId),
       }),
-      signature: new Uint8Array(proof.signature),
+      signature: servedBytes(proof.signature),
     });
     return signer?.role === "owner";
   }
@@ -384,7 +414,7 @@ export class AcpSigned {
    */
   public async verifySession(input: {
     chat: string;
-    e2ee: AcpChatE2ee | null;
+    e2ee: ChatAuthority;
     agentId: string;
     profile: AcpProfile;
     cwd: string;
@@ -392,21 +422,20 @@ export class AcpSigned {
   }): Promise<{ binding: VerifiedBinding; sessionId: string | null }> {
     const binding = await this.verifyBinding(input);
     if (input.sessionId === null) return { binding, sessionId: null };
-    if (!(await this.sessionProofValid(binding, input.sessionId, input.e2ee?.sessionProof ?? null)))
+    if (!(await this.sessionProofValid(binding, input.sessionId, input.e2ee.sessionProof)))
       throw new AcpRefusal("ACP_FORBIDDEN");
     return { binding, sessionId: input.sessionId };
   }
 
   /**
-   * Authorize one claimed command from its sealed, signed payload alone. `claim.payload`,
-   * `claim.by` and `session.draft` are never consulted.
+   * Authorize one claimed command from its sealed, signed payload alone. `claim.by` is never
+   * consulted.
    * @throws AcpRefusal with the fixed code to report; other errors are infrastructure failures.
    */
   public async verifyCommand(claim: AcpClaim): Promise<AuthorizedCommand> {
     const signed = claim.signed;
-    if (!signed) throw new AcpRefusal("ACP_UNSIGNED");
-    const chatId = claim.chat ?? claim.target?.chat ?? "";
-    const box = new Uint8Array(signed.payload);
+    const chatId = claim.chatId ?? claim.target?.chat ?? "";
+    const box = servedBytes(signed.payload);
     const signer = await this.trust.verifyUser({
       signerKeyId: signed.signerKeyId,
       message: acpCommandStatement({
@@ -417,7 +446,7 @@ export class AcpSigned {
         clientId: claim.clientId,
         payload: box,
       }),
-      signature: new Uint8Array(signed.signature),
+      signature: servedBytes(signed.signature),
     });
     if (!signer) throw new AcpRefusal("ACP_UNSIGNED");
 
@@ -461,10 +490,19 @@ export class AcpSigned {
     if (envelope.issuedAt > now + COMMAND_SKEW_MS || now - envelope.issuedAt > lifetime)
       throw new AcpRefusal("ACP_EXPIRED");
     // Persist the replay guard so restarting the Worker cannot re-execute a captured command.
-    if (!(await this.trust.claimOnce(`acp-command:${claim.clientId}`, envelope.issuedAt + lifetime + 1)))
+    if (
+      !(await this.trust.claimOnce(
+        `acp-command:${claim.clientId}`,
+        envelope.issuedAt + lifetime + 1,
+      ))
+    )
       throw new AcpRefusal("ACP_FORBIDDEN");
 
-    if (payload.kind === "sync_sessions" || payload.kind === "authenticate" || payload.kind === "logout") {
+    if (
+      payload.kind === "sync_sessions" ||
+      payload.kind === "authenticate" ||
+      payload.kind === "logout"
+    ) {
       if (signer.role !== "owner") throw new AcpRefusal("ACP_FORBIDDEN");
       return { payload, binding: null, sessionId: null };
     }
@@ -497,9 +535,9 @@ export class AcpSigned {
     }
 
     const session = claim.session;
-    if (!claim.chat || !session) throw new AcpRefusal("ACP_SESSION_DELETED");
+    if (!claim.chatId || !session) throw new AcpRefusal("ACP_SESSION_DELETED");
     const verified = await this.verifySession({
-      chat: claim.chat,
+      chat: claim.chatId,
       e2ee: session.e2ee,
       agentId: session.agentId,
       profile: session.profile,
@@ -509,7 +547,8 @@ export class AcpSigned {
     if (!inAudience(verified.binding, signer.userId)) throw new AcpRefusal("ACP_FORBIDDEN");
     // Do not start content-producing work while a removed recipient still holds the old key.
     if (payload.kind !== "cancel") await this.chatKey(verified.binding);
-    if (payload.kind === "fork") await this.verifyForkTarget(claim, payload.targetChat, verified.binding, signer);
+    if (payload.kind === "fork")
+      await this.verifyForkTarget(claim, payload.targetChat, verified.binding, signer);
     return { payload, ...verified };
   }
 
@@ -529,16 +568,15 @@ export class AcpSigned {
     const target = claim.forkTarget;
     if (
       !target ||
-      !target.e2ee ||
-      target.chat !== targetChat ||
-      target.chat === source.chat ||
+      target.chatId !== targetChat ||
+      target.chatId === source.chat ||
       target.agentId !== source.agentId ||
       target.profile !== source.profile ||
       target.cwd !== source.cwd
     )
       throw new AcpRefusal("ACP_FORBIDDEN");
     const binding = await this.verifyBinding({
-      chat: target.chat,
+      chat: target.chatId,
       e2ee: target.e2ee,
       agentId: target.agentId,
       profile: target.profile,
@@ -555,12 +593,12 @@ export class AcpSigned {
   public async chatKey(binding: VerifiedBinding): Promise<VerifiedChatKey> {
     if (binding.version < this.trust.highWater(`acp-binding:${binding.chat}`))
       throw new AcpRefusal("ACP_FORBIDDEN");
-    const key = await this.transport.chatKey({ chat: binding.chat });
+    const key = await this.transport.chatKey({ chatId: binding.chat });
     if (!key || key.e2eeId !== binding.e2eeId || key.rekey) throw new AcpRefusal("ACP_FORBIDDEN");
     if (!key.signature || !key.signerKeyId) throw new AcpRefusal("ACP_UNSIGNED");
     // An epoch without a binding predates recipient binding: readable, never sealed to.
     if (!key.bindingSignature) throw new AcpRefusal("ACP_FORBIDDEN");
-    const publicKey = new Uint8Array(key.publicKey);
+    const publicKey = servedBytes(key.publicKey);
     // The creator-signed ACP binding is the authority for scope, creator and members; the key's
     // own signed member list must equal it exactly. A narrower or wider list means the audience
     // changed since the epoch was bound, so it must rotate before anything new is sealed to it.
@@ -583,8 +621,8 @@ export class AcpSigned {
       suite: key.suite,
       publicKey,
       signerKeyId: key.signerKeyId,
-      signature: new Uint8Array(key.signature),
-      bindingSignature: new Uint8Array(key.bindingSignature),
+      signature: servedBytes(key.signature),
+      bindingSignature: servedBytes(key.bindingSignature),
       scope: binding.scope,
       creatorId: binding.creatorUserId,
       members,
@@ -624,11 +662,11 @@ export class AcpSigned {
         return {
           capsule: {
             chatEpoch: key.epoch,
-            capsule: arrayBuffer(encoded),
-            signature: arrayBuffer(signature),
+            capsule: toBase64Url(encoded),
+            signature: toBase64Url(signature),
           },
           seal: async ({ seqFrom, seqTo, kind, payload }) =>
-            arrayBuffer(
+            toBase64Url(
               await sealWithCapsule({
                 capsuleKey,
                 capsuleId: capsule.capsuleId,
@@ -671,8 +709,8 @@ export class AcpSigned {
     return {
       kind: request.kind,
       epoch: key.epoch,
-      box: arrayBuffer(box),
-      signature: arrayBuffer(signature),
+      box: toBase64Url(box),
+      signature: toBase64Url(signature),
     };
   }
 
@@ -688,18 +726,18 @@ export class AcpSigned {
   ): Promise<AcpInteractionAnswer | null> {
     if (binding.version < this.trust.highWater(`acp-binding:${binding.chat}`)) return null;
     const sealed = row.sealed;
-    if (!sealed || row.chat !== binding.chat) return null;
-    const box = new Uint8Array(sealed.answer);
+    if (row.chatId !== binding.chat) return null;
+    const box = servedBytes(sealed.answer);
     const signer = await this.trust.verifyUser({
       signerKeyId: sealed.signerKeyId,
       message: acpAnswerStatement({
         workspaceId: this.workspace,
         workerId: this.trust.workerId,
-        chatId: row.chat,
+        chatId: row.chatId,
         requestKey: row.requestKey,
         answer: box,
       }),
-      signature: new Uint8Array(sealed.signature),
+      signature: servedBytes(sealed.signature),
     });
     if (!signer || !inAudience(binding, signer.userId)) return null;
 
@@ -711,7 +749,7 @@ export class AcpSigned {
         aad: {
           table: "acp_interactions",
           workspace: this.workspace,
-          parent: row.chat,
+          parent: row.chatId,
           record: row.requestKey,
           field: "answer",
         },
@@ -744,7 +782,7 @@ export class AcpSigned {
       },
       pad: "short",
     });
-    return { epoch: key.epoch, box: arrayBuffer(box) };
+    return { epoch: key.epoch, box: toBase64Url(box) };
   }
 
   /** Owner-key sealing for the agent session index (Home); the title is raw UTF-8 text. */
@@ -765,7 +803,7 @@ export class AcpSigned {
       seal: async (agentId, sessionId, title) => ({
         epoch: owner.epoch,
         tag: await tag(agentId, sessionId, title),
-        box: arrayBuffer(
+        box: toBase64Url(
           await sealBox({
             recipientPublicKey: owner.publicKey,
             plaintext: utf8(title),
@@ -790,7 +828,7 @@ export class AcpSigned {
    */
   public async patchForWire(
     chat: string,
-    patch: AcpSessionPatch,
+    patch: AcpLocalPatch,
     context: PatchContext,
   ): Promise<AcpSessionPatch> {
     // Per-session config and command descriptions travel in sealed timeline frames only.
@@ -799,7 +837,7 @@ export class AcpSigned {
     // `short` padding bounds a sealed title at 500 characters.
     const title = rawTitle?.slice(0, 500);
     if (patch.sessionId) {
-      wire.sessionProof = arrayBuffer(
+      wire.sessionProof = toBase64Url(
         await this.trust.signObject({
           table: "acp_sessions",
           parent: chat,
@@ -809,10 +847,7 @@ export class AcpSigned {
         }),
       );
     }
-    if (error === null) {
-      wire.error = null;
-      wire.sealedError = null;
-    }
+    if (error === null) wire.sealedError = null;
     const { binding } = context;
     if (binding && typeof error === "string") {
       const sealed = await this.sealShort(
@@ -833,7 +868,9 @@ export class AcpSigned {
     const sessionId = patch.sessionId ?? context.sessionId;
     if (title && sessionId) {
       const sealer = await this.indexSealer().catch(() => undefined);
-      const indexTitle = await sealer?.seal(context.agentId, sessionId, title).catch(() => undefined);
+      const indexTitle = await sealer
+        ?.seal(context.agentId, sessionId, title)
+        .catch(() => undefined);
       if (indexTitle) wire.indexTitle = indexTitle;
     }
     return wire;

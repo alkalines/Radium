@@ -1,4 +1,13 @@
-import { type ReactNode, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import {
+  type ReactNode,
+  memo,
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from "react";
+import { useQuery } from "@tanstack/react-query";
 import { useNavigate, useParams, useRouterState, useSearch } from "@tanstack/react-router";
 import { AnimatePresence, Reorder } from "motion/react";
 import { HouseIcon, PlusIcon, SquarePenIcon, XIcon } from "lucide-react";
@@ -8,14 +17,17 @@ import { UserButton } from "@/components/auth/user/user-button";
 import { StripTab, TabEars, stripTabClassName } from "@/components/harness/strip-tab";
 import { NotificationCenter } from "@/components/notifications/notification-center";
 import { SessionProjectTile } from "@/components/session/run-target-picker";
+import { AcpSessionScreen } from "@/components/session/acp/acp-session-screen";
 import { SessionScreen, type SessionTabHint } from "@/components/session/session-screen";
 import { pruneTabStates, removeTabState } from "@/components/session/tab-state";
 import { SettingsLayout } from "@/components/settings/settings-layout";
 import { Button } from "@/components/ui/button";
+import { Spinner } from "@/components/ui/spinner";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { WorkspaceSwitcher } from "@/components/workspaces/workspace-switcher";
 import { EncryptionNotice } from "@/components/auth/encryption-notice";
 import { spring, transitions } from "@/lib/motion";
+import { useTRPC } from "@/lib/use-trpc";
 import { cn } from "@/lib/utils";
 import { keyManager } from "@/lib/crypto/key-manager";
 import {
@@ -404,7 +416,7 @@ export function HarnessWindow({ children }: { children: ReactNode }) {
 
           return (
             <div key={tab.id} role="tabpanel" hidden={!isActive} className="h-full">
-              <SessionScreen
+              <SessionTabScreen
                 tabId={tab.id}
                 chatId={tab.chatId}
                 isActive={isActive}
@@ -424,6 +436,61 @@ export function HarnessWindow({ children }: { children: ReactNode }) {
     </div>
   );
 }
+
+/**
+ * One Tab's screen. A chat bound to an ACP agent session (`chats.get` `agent`) renders
+ * `AcpSessionScreen`; everything else, including every draft, renders `SessionScreen`. A draft
+ * that starts an agent Session hands its first prompt over (`onAcpCreated`) so the new screen
+ * shows it until the agent's content arrives. Both screens share the `chats.get` cache entry.
+ */
+const SessionTabScreen = memo(function SessionTabScreen(props: {
+  tabId: string;
+  chatId: string | undefined;
+  isActive: boolean;
+  requestedModel?: string;
+  requestedProvider?: string;
+  requestedProject?: string;
+  onTabHint: (tabId: string, hint: SessionTabHint) => void;
+  onCreated: (tabId: string, chatId: string) => void;
+  onUnavailable: (tabId: string) => void;
+}) {
+  const { tabId, chatId, onCreated } = props;
+  const trpc = useTRPC();
+  const { data: chat, isPending } = useQuery(
+    trpc.chats.get.queryOptions({ chatId: chatId ?? "" }, { enabled: chatId !== undefined }),
+  );
+  const [handoff, setHandoff] = useState<{ chatId: string; prompt?: string }>();
+  const startedAsDraft = useRef(chatId === undefined);
+  const handleAcpCreated = useCallback(
+    (createdChatId: string, prompt?: string) => {
+      setHandoff({ chatId: createdChatId, prompt });
+      onCreated(tabId, createdChatId);
+    },
+    [onCreated, tabId],
+  );
+
+  if (chatId && (chat?.agent || handoff?.chatId === chatId)) {
+    return (
+      <AcpSessionScreen
+        tabId={tabId}
+        chatId={chatId}
+        isActive={props.isActive}
+        pendingPrompt={handoff?.chatId === chatId ? handoff.prompt : undefined}
+        onTabHint={props.onTabHint}
+        onUnavailable={props.onUnavailable}
+      />
+    );
+  }
+  // A failed read falls through: the built-in screen reports the unavailable chat to the Window.
+  if (chatId && isPending && !startedAsDraft.current) {
+    return (
+      <div className="flex h-full items-center justify-center">
+        <Spinner className="text-muted-foreground" />
+      </div>
+    );
+  }
+  return <SessionScreen {...props} onAcpCreated={handleAcpCreated} />;
+});
 
 function tabTitle(tab: SessionTab) {
   if (tab.title) return tab.title;

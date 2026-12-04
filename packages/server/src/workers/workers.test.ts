@@ -2,24 +2,19 @@ import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { createTRPCClient, createWSClient, wsLink } from "@trpc/client";
 import type { ToolSet } from "ai";
 import crossws from "crossws/adapters/bun";
-import { WORKER_PROOF_TYPE, WORKER_SOCKET_CLOSE_CODE } from "contracts/worker/auth";
+import { WORKER_SOCKET_CLOSE_CODE } from "contracts/worker/auth";
 import { workerTaskAad } from "contracts/worker/tasks";
 import { and, eq } from "drizzle-orm";
-import { exportJWK, generateKeyPair, type JWK, SignJWT } from "jose";
 import {
   buildAad,
   fingerprint,
   fromBase64Url,
-  generateEncryptionKeyPair,
-  generateSigningKeyPair,
   openRequestRecipient,
   randomBytes,
   sealSym,
-  sign,
   toBase64Url,
   unpad,
   utf8,
-  workerKeysStatement,
 } from "radium-crypto";
 
 import { authorizeChat } from "../chats/access";
@@ -31,6 +26,18 @@ import type { Database } from "../ports/types";
 import { createTestContext, getTestServices } from "../test/auth";
 import { createKeyedChat, keyedTeam, type KeyedTeam } from "../test/chats";
 import { fakeSealedKey } from "../test/e2ee";
+import {
+  accessToken,
+  AUDIENCE,
+  certifiedWorker,
+  enroll,
+  machineKey,
+  type MachineKey,
+  publishKeys,
+  randomKeyId,
+  type TestWorker,
+  workerCaller,
+} from "../test/workers";
 import { createContext } from "../trpc/context";
 import { type AppRouter, appRouter } from "../trpc/router";
 import { createTRPCWebSocketHooks } from "../trpc/ws-bridge";
@@ -125,152 +132,6 @@ function downlink(token: string) {
       void socket.close();
     },
   };
-}
-
-const AUDIENCE = "http://localhost:3000";
-const randomKeyId = () => toBase64Url(randomBytes(16));
-
-/** A Worker's machine key, signing challenge proofs as `packages/worker/src/auth/proof.ts` does. */
-async function machineKey() {
-  const { privateKey, publicKey } = await generateKeyPair("ES256", { extractable: true });
-  const jwk = (await exportJWK(publicKey)) as JWK & { x: string; y: string };
-  return {
-    publicKey: { kty: "EC" as const, crv: "P-256" as const, x: jwk.x, y: jwk.y },
-    prove: (challengeId: string, audience = AUDIENCE) =>
-      new SignJWT({ challengeId, aud: audience })
-        .setProtectedHeader({ alg: "ES256", typ: WORKER_PROOF_TYPE })
-        .setIssuedAt()
-        .setExpirationTime("60s")
-        .sign(privateKey),
-  };
-}
-
-type MachineKey = Awaited<ReturnType<typeof machineKey>>;
-
-/** An enrolled Worker: its identity, a caller authenticated with a fresh access token. */
-type TestWorker = {
-  id: string;
-  keyId: string;
-  workspaceId: string;
-  key: MachineKey;
-  token: string;
-  caller: Caller;
-};
-
-async function enroll(
-  setup: { owner: { caller: Caller }; workspace: string },
-  name = "Laptop",
-): Promise<TestWorker & { enrollmentId: string }> {
-  const bundle = await setup.owner.caller.workers.createEnrollment({
-    workspace: setup.workspace,
-    name,
-  });
-  const key = await machineKey();
-  const requestId = crypto.randomUUID();
-  const challenge = await anonymous.worker.auth.challenge({
-    kind: "enroll",
-    enrollmentId: bundle.enrollmentId,
-    requestId,
-    publicKey: key.publicKey,
-  });
-  expect(challenge.audience).toBe(AUDIENCE);
-  const identity = await anonymous.worker.auth.complete({
-    challengeId: challenge.challengeId,
-    proof: await key.prove(challenge.challengeId),
-    token: bundle.token,
-  });
-  if (!("workerId" in identity)) throw new Error("Expected an identity");
-  const token = await accessToken(identity, key);
-  return {
-    id: identity.workerId,
-    keyId: identity.keyId,
-    workspaceId: identity.workspaceId,
-    key,
-    token,
-    caller: await workerCaller(token),
-    enrollmentId: bundle.enrollmentId,
-  };
-}
-
-async function accessToken(
-  identity: { workerId: string; keyId: string; workspaceId: string },
-  key: MachineKey,
-): Promise<string> {
-  const challenge = await anonymous.worker.auth.challenge({
-    kind: "token",
-    workspaceId: identity.workspaceId,
-    workerId: identity.workerId,
-    keyId: identity.keyId,
-  });
-  const issued = await anonymous.worker.auth.complete({
-    challengeId: challenge.challengeId,
-    proof: await key.prove(challenge.challengeId),
-  });
-  if (!("token" in issued)) throw new Error("Expected a token");
-  return issued.token;
-}
-
-async function workerCaller(token: string): Promise<Caller> {
-  return appRouter.createCaller(
-    await createTestContext(new Headers({ authorization: `Bearer ${token}` })),
-  );
-}
-
-/** The Worker's E2EE keys published from a pairing, as `packages/worker/src/e2ee/pairing.ts` does. */
-async function publishKeys(worker: TestWorker, pairingId: string) {
-  const encryption = await generateEncryptionKeyPair();
-  const signing = await generateSigningKeyPair();
-  const keyId = randomKeyId();
-  const statement = workerKeysStatement({
-    workspaceId: worker.workspaceId,
-    workerId: worker.id,
-    keyId,
-    suite: 1,
-    encryptionPublicKey: encryption.publicKey,
-    signingPublicKey: signing.publicKey,
-  });
-  const input = {
-    pairingId,
-    keyId,
-    suite: 1 as const,
-    encryptionPublicKey: toBase64Url(encryption.publicKey),
-    signingPublicKey: toBase64Url(signing.publicKey),
-    selfSignature: toBase64Url(await sign(signing.seed, statement)),
-    pairingMac: toBase64Url(randomBytes(32)),
-  };
-  await worker.caller.worker.publishKeys(input);
-  return {
-    input,
-    encryptionSeed: encryption.seed,
-    rosterEntry: {
-      workerId: worker.id,
-      keyId,
-      fingerprint: await fingerprint({
-        encryptionPublicKey: encryption.publicKey,
-        signingPublicKey: signing.publicKey,
-      }),
-    },
-  };
-}
-
-/** An owner-certified Worker in a keyed team: enrolled, paired, listed in the roster. */
-async function certifiedWorker(setup: KeyedTeam) {
-  const pairingId = randomKeyId();
-  const worker = await enroll(setup);
-  await setup.owner.caller.e2ee.createWorkerPairing({
-    workspace: setup.workspace,
-    pairingId,
-    sealedSecret: fakeSealedKey(),
-    target: { kind: "worker", workerId: worker.id },
-  });
-  const keys = await publishKeys(worker, pairingId);
-  await setup.owner.caller.e2ee.publishRoster({
-    workspace: setup.workspace,
-    roster: await setup.workspaceKeys.roster([setup.member.identity, setup.other.identity], {
-      workers: [keys.rosterEntry],
-    }),
-  });
-  return { ...worker, keys };
 }
 
 describe("enrollment and machine authentication", () => {

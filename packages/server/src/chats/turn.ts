@@ -17,6 +17,7 @@ import { and, eq, isNull } from "drizzle-orm";
 import { ENCRYPTION_PUBLIC_KEY_BYTES } from "radium-crypto";
 import { z } from "zod";
 
+import { findAcpSession } from "../acp/policy";
 import { readSession } from "../auth/session";
 import { toBuffer } from "../db/bytes";
 import { newId } from "../db/id";
@@ -228,6 +229,10 @@ export async function handleChatTurn(services: Services, request: Request): Prom
     : null;
   if (!access || !workspace) return jsonError("Chat not found", 404);
   const { chat } = access;
+  // ACP turns go through `acp.prompt` to the agent on its Worker.
+  if (await findAcpSession(db, chat.id)) {
+    return jsonError("This chat runs an ACP agent.", 409);
+  }
 
   // Sealed only to the exact key the sender's client prepared, checked again when saving: a
   // rotation or audience change in between fails the turn instead of sealing to another key.

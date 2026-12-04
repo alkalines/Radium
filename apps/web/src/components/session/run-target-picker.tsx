@@ -1,7 +1,6 @@
 import { type ReactNode, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { ChevronDownIcon, ChevronLeftIcon, ChevronRightIcon, PlusIcon } from "lucide-react";
 
-import type { Id } from "backend/convex/_generated/dataModel";
 import type {
   ChatWorkerSelection,
   ChatWorkerSelectionInput,
@@ -88,7 +87,7 @@ export function SessionProjectTile({
  * - Inside a chat (the Panel's top-right corner, opening downward) only Worker and Agent show.
  *
  * Without `onAgentChange` the Agent row is a plain label: a Session keeps its harness and only
- * switches models within it, and ACP agents are not offered until their domain moves (T9).
+ * switches models within it.
  *
  * Only active Workers are listed, with their online state from the last heartbeat; revoked ones
  * never show. Every Worker change reports a complete selection without a directory (or `null` for
@@ -350,8 +349,7 @@ export function RunTargetPicker({
                           onKeyDown={(event) => event.stopPropagation()}
                         >
                           <AcpAgentAuth
-                            // ACP still runs on Convex (T9), which brands workspace ids.
-                            workspace={projectChoice.workspaceId as Id<"workspaces">}
+                            workspace={projectChoice.workspaceId}
                             worker={selectedWorker.workerId}
                             agentId={candidate.agentId}
                             name={candidate.name}

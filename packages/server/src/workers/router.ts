@@ -4,6 +4,8 @@ import { workerDirectorySchema, workerIdSchema } from "contracts/worker/chat-too
 import { and, asc, eq, sql } from "drizzle-orm";
 import { z } from "zod";
 
+import { workerAcpRouter } from "../acp/router";
+import { localUsageMachineProcedures } from "../usage/local";
 import { newId } from "../db/id";
 import { workerEnrollments, workers } from "../db/schema/workers";
 import { invalidate } from "../live/invalidations";
@@ -225,6 +227,8 @@ export const workerRouter = router({
   ),
 
   tasks: router(workerTaskProcedures),
+  acp: workerAcpRouter,
+  localUsage: router(localUsageMachineProcedures),
   ...workerTrustProcedures,
   ...workerGatewayMachineProcedures,
 });

@@ -17,10 +17,10 @@ import {
   acpAgentDefinitionError,
   type AcpAgentDefinition,
   type AcpAgentReport,
-} from "backend/src/acp/contract";
+} from "contracts/acp/contract";
 import { agentEnvironment, resolveAgentCommand } from "./config.js";
 
-/** Local protocol callbacks; raw requests never cross the Convex boundary. */
+/** Local protocol callbacks; raw requests never cross the server boundary. */
 export interface AcpProcessHandlers {
   update(notification: SessionNotification): void | Promise<void>;
   permission(request: RequestPermissionRequest): Promise<RequestPermissionResponse>;
@@ -123,7 +123,7 @@ export class AcpAgentProcess {
       .finally(() => clearTimeout(timer));
   }
 
-  /** Read diagnostics locally; callers must never relay this text to Convex or chat output. */
+  /** Read diagnostics locally; callers must never relay this text to the server or chat output. */
   diagnostics(): string {
     return this.stderr.toString("utf8");
   }
@@ -190,22 +190,19 @@ export function agentReport(
   };
 }
 
-/** Probe locally without leaving a long-lived agent running or contacting Convex. */
+/**
+ * Probe locally without leaving a long-lived agent running or contacting the server. A failed probe
+ * reports only its status: free-text reasons can carry local paths and are never sent.
+ */
 export async function probeAgent(
   definition: AcpAgentDefinition,
   signal?: AbortSignal,
 ): Promise<AcpAgentReport> {
   const report = agentReport(definition);
-  const invalid = acpAgentDefinitionError(definition);
-  if (invalid) return { ...report, status: "failed", error: invalid };
+  if (acpAgentDefinitionError(definition)) return { ...report, status: "failed" };
   const command = await resolveAgentCommand(definition.command);
-  if (!command)
-    return {
-      ...report,
-      status: "unavailable",
-      error: `${definition.command} was not found on this Worker's PATH`,
-    };
-  if (signal?.aborted) return { ...report, status: "failed", error: "ACP host stopped" };
+  if (!command) return { ...report, status: "unavailable" };
+  if (signal?.aborted) return { ...report, status: "failed" };
   const process = new AcpAgentProcess(definition, command, {
     update: () => undefined,
     exited: () => undefined,
@@ -220,7 +217,7 @@ export async function probeAgent(
   try {
     return agentReport(definition, await process.ready);
   } catch {
-    return { ...report, status: "failed", error: "Agent initialization failed" };
+    return { ...report, status: "failed" };
   } finally {
     signal?.removeEventListener("abort", abort);
     await process.stop();

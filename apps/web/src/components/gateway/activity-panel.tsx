@@ -398,12 +398,10 @@ export function ActivityPanel({
  * Where local CLI usage comes from: each Worker's last ccusage sync, or the error that stopped it.
  * Workers re-read their logs every 15 minutes, so Radium's own priced turns fill the gap until then.
  */
-function LocalUsageStatus({ workspaceId }: { workspaceId: Id<"workspaces"> }) {
+function LocalUsageStatus({ workspaceId }: { workspaceId: string }) {
   const now = useWorkerPresenceClock();
   const trpc = useTRPC();
-  const { data: syncs } = useQuery(
-    convexQuery(api.agent_usage.LocalUsageSyncs, { workspace: workspaceId }),
-  );
+  const { data: syncs } = useQuery(trpc.usage.localSyncs.queryOptions({ workspace: workspaceId }));
   const { data: workers } = useQuery(trpc.workers.list.queryOptions({ workspace: workspaceId }));
   if (!syncs || now === 0) return null;
   const names = new Map((workers ?? []).map((worker) => [worker.workerId, worker.name]));
@@ -420,8 +418,8 @@ function LocalUsageStatus({ workspaceId }: { workspaceId: Id<"workspaces"> }) {
         syncs.map((sync) => {
           const age = formatRelativeTime(sync.lastSyncAt, now);
           return (
-            <span key={sync.worker} title={sync.error}>
-              {names.get(sync.worker) ?? "Removed Worker"}:{" "}
+            <span key={sync.workerId} title={sync.error}>
+              {names.get(sync.workerId) ?? "Removed Worker"}:{" "}
               {sync.error ? "sync failed" : `synced ${age === "now" ? "just now" : `${age} ago`}`}
             </span>
           );

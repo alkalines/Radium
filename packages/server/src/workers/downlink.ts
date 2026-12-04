@@ -8,9 +8,19 @@ import type { Database } from "../ports/types";
 /**
  * What changed for a Worker; the Worker re-reads that state over HTTP. `tasks`: new work assigned.
  * `trust`: the workspace roster or key epoch changed. `gateway`: its Gateway access changed.
- * `worker`: its own metadata changed.
+ * `worker`: its own metadata changed. `acp-commands`: ACP commands are waiting. `acp-warm`: a chat
+ * started being watched (or its binding changed). `acp-answers`: an interaction was answered.
+ * `acp-definitions`: the workspace's ACP agent definitions changed.
  */
-export type WorkerNotice = "tasks" | "trust" | "gateway" | "worker";
+export type WorkerNotice =
+  | "tasks"
+  | "trust"
+  | "gateway"
+  | "worker"
+  | "acp-commands"
+  | "acp-warm"
+  | "acp-answers"
+  | "acp-definitions";
 
 /** Notices are tiny and idempotent; a Worker behind the cap gets a reset and re-reads everything. */
 const DOWNLINK_MAX_LEN = 100;

@@ -4,4 +4,4 @@
  * worker imports this file, so a process that drains has every handler even if no request has
  * touched the domain yet; a type missing here fails visibly on drain (`last_error`).
  */
-export {};
+import "../usage/pricing";

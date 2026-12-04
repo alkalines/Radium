@@ -1,18 +1,13 @@
-import type { FunctionReturnType } from "convex/server";
-
-import type { api } from "backend/convex/_generated/api";
-import type { AcpProfile } from "backend/src/acp/contract";
-import { acpGatewayProfileOffered } from "backend/src/acp/gateway";
+import type { AcpProfile } from "contracts/acp/contract";
+import { acpGatewayProfileOffered } from "contracts/acp/gateway";
 import { isWorkerOnline } from "contracts/worker/presence";
 import type { ProjectSummary } from "@/components/projects/project-glyph";
 import type { RouterOutputs } from "@/lib/trpc";
 
 /** Owner-only catalogs, shared by the draft and Run target picker. */
 export type SessionWorker = RouterOutputs["workers"]["list"][number];
-export type SessionAgentRow = FunctionReturnType<typeof api.acp.ListAgents>[number];
-export type SessionAgentDefinition = FunctionReturnType<
-  typeof api.acp.ListAgentDefinitions
->[number];
+export type SessionAgentRow = RouterOutputs["acp"]["agents"][number];
+export type SessionAgentDefinition = RouterOutputs["acp"]["definitions"][number];
 export type SessionProject = ProjectSummary;
 
 type BuiltInAgent = { id: string; name: string; protocol: "built-in" };
@@ -62,7 +57,7 @@ export function workspaceAgents(
           name: definition.name,
           icon: definition.icon,
           installation: agentRows?.find(
-            (row) => row.worker === workerId && row.agentId === definition.agentId,
+            (row) => row.workerId === workerId && row.agentId === definition.agentId,
           ),
         };
         if (!acpGatewayProfileOffered(definition)) return [native];
@@ -98,8 +93,8 @@ export function agentAvailability(
   }
   if (worker.status !== "active" || !isWorkerOnline(worker.lastSeenAt, now)) return "offline";
   const installation = agentRows
-    ? agentRows.find((row) => row.worker === worker.workerId && row.agentId === agent.agentId)
-    : agent.installation?.worker === worker.workerId
+    ? agentRows.find((row) => row.workerId === worker.workerId && row.agentId === agent.agentId)
+    : agent.installation?.workerId === worker.workerId
       ? agent.installation
       : undefined;
   if (installation?.status === "ready") return "ready";

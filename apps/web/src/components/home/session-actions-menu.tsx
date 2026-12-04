@@ -9,6 +9,7 @@ import {
   SparklesIcon,
   Trash2Icon,
 } from "lucide-react";
+import { useQuery } from "@tanstack/react-query";
 import { toast } from "sonner";
 
 import { ProjectGlyph, type ProjectSummary } from "@/components/projects/project-glyph";
@@ -52,7 +53,10 @@ import { openMessages, openQueue, sealTitle } from "@/lib/crypto/chat-content";
 import { writableChatKey } from "@/lib/crypto/chat-keys";
 import { getMessageText } from "@/components/session/message-parts";
 import { useKeyStatus } from "@/lib/crypto/use-key-status";
-import { useTRPCClient } from "@/lib/use-trpc";
+import { signAcpCommand } from "@/components/session/acp/acp-crypto";
+import { KeysLockedError } from "@/lib/crypto/key-manager";
+import { WorkerNotPairedError } from "@/lib/crypto/workers";
+import { useTRPC, useTRPCClient } from "@/lib/use-trpc";
 
 /** Matches the backend's title length limit for user-chosen titles. */
 const maxTitleLength = 32;
@@ -68,6 +72,8 @@ export type SessionActionsTarget = {
   title?: string;
   pinnedAt: number | null;
   project: string | null;
+  /** The agent of an ACP session; `null` for built-in sessions. */
+  agent: { agentId: string; name: string; workerId: string } | null;
 };
 
 /**
@@ -87,10 +93,18 @@ export function SessionActionsMenu({
   projects: ProjectSummary[];
 }) {
   const client = useTRPCClient();
+  const trpc = useTRPC();
   const keyStatus = useKeyStatus();
   const isUnlocked = keyStatus.state === "unlocked";
   const [isRenameOpen, setIsRenameOpen] = useState(false);
   const [isDeleteOpen, setIsDeleteOpen] = useState(false);
+  const [deleteInAgentStep, setDeleteInAgentStep] = useState(false);
+  const { data: acpSession, error: acpSessionError } = useQuery(
+    trpc.acp.session.queryOptions(
+      { chatId: session.id },
+      { enabled: isDeleteOpen && Boolean(session.agent) },
+    ),
+  );
   // The target outlives the open state so the dialog keeps its text while it animates closed.
   const [moveTarget, setMoveTarget] = useState<{ id: string | null; name: string } | null>(null);
   const [isMoveOpen, setIsMoveOpen] = useState(false);
@@ -201,12 +215,48 @@ export function SessionActionsMenu({
     }
   }
 
-  async function confirmDelete() {
-    // An open Tab for this session drops itself once the chat is gone (spec §4).
-    const succeeded = await run("delete", () => client.chats.delete.mutate({ chatId: session.id }));
+  async function confirmDelete(deleteInAgent = false) {
+    if (session.agent && acpSession?.capabilities?.delete && !deleteInAgentStep) {
+      setDeleteInAgentStep(true);
+      return;
+    }
+    // An open Tab for this session drops itself once the chat is gone (spec §4). The agent-side
+    // close/delete is a command signed here: the chat row is gone when the Worker sees it, so the
+    // command carries the session it targets. A session the agent never created has nothing to close.
+    // If the command cannot be signed (Worker not paired or revoked, keys locked) the chat is still
+    // deleted in Radium (the Worker's idle stop closes the agent session); "Delete in both" instead
+    // shows the error and keeps "Radium only" on offer.
+    const succeeded = await run("delete", async () => {
+      let signed = null;
+      if (acpSession?.sessionId) {
+        try {
+          signed = await signAcpCommand({
+            workspaceId: session.workspace,
+            workerId: acpSession.workerId,
+            chatId: session.id,
+            command: {
+              kind: deleteInAgent && acpSession.capabilities?.delete ? "delete" : "close",
+              agentId: acpSession.agentId,
+              profile: acpSession.profile,
+              sessionId: acpSession.sessionId,
+              cwd: acpSession.cwd,
+            },
+          });
+        } catch (error) {
+          const unavailable =
+            error instanceof WorkerNotPairedError || error instanceof KeysLockedError;
+          if (deleteInAgent || !unavailable) throw error;
+        }
+      }
+      await client.chats.delete.mutate({
+        chatId: session.id,
+        ...(signed ? { acp: { deleteInAgent, signed } } : {}),
+      });
+    });
     if (succeeded) {
       toast.success("Session deleted.");
       setIsDeleteOpen(false);
+      setDeleteInAgentStep(false);
     }
   }
 
@@ -236,10 +286,13 @@ export function SessionActionsMenu({
               <PencilIcon />
               Rename
             </DropdownMenuItem>
-            <DropdownMenuItem disabled={isBusy || !isUnlocked} onSelect={() => void regenerate()}>
-              <SparklesIcon />
-              Regenerate title
-            </DropdownMenuItem>
+            {/* ACP prompts are not stored in Radium, so there is no first message to title from. */}
+            {session.agent ? null : (
+              <DropdownMenuItem disabled={isBusy || !isUnlocked} onSelect={() => void regenerate()}>
+                <SparklesIcon />
+                Regenerate title
+              </DropdownMenuItem>
+            )}
             <DropdownMenuSub>
               <DropdownMenuSubTrigger disabled={isBusy}>
                 <FolderInputIcon />
@@ -315,28 +368,47 @@ export function SessionActionsMenu({
       <AlertDialog
         open={isDeleteOpen}
         onOpenChange={(open) => {
-          if (!isBusy) setIsDeleteOpen(open);
+          if (!isBusy) {
+            setIsDeleteOpen(open);
+            if (!open) setDeleteInAgentStep(false);
+          }
         }}
       >
         <AlertDialogContent size="sm">
           <AlertDialogHeader>
-            <AlertDialogTitle>Delete session?</AlertDialogTitle>
+            <AlertDialogTitle>
+              {deleteInAgentStep
+                ? `Also delete this session in ${acpSession?.agentName ?? "the agent"}?`
+                : "Delete session?"}
+            </AlertDialogTitle>
             <AlertDialogDescription>
-              {`This removes “${displayTitle}” and its messages. This cannot be undone.`}
+              {deleteInAgentStep
+                ? "This conversation will disappear from the agent and other clients such as Zed. You can instead remove it from Radium only."
+                : `This removes “${displayTitle}” and its messages. This cannot be undone.`}
+              {acpSessionError ? (
+                <span className="mt-2 block text-destructive">
+                  {`Could not load the agent session: ${acpSessionError.message}. Close this dialog and try again.`}
+                </span>
+              ) : null}
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>
             <AlertDialogCancel disabled={isBusy}>Cancel</AlertDialogCancel>
+            {deleteInAgentStep ? (
+              <Button variant="outline" disabled={isBusy} onClick={() => void confirmDelete(false)}>
+                Radium only
+              </Button>
+            ) : null}
             <AlertDialogAction
               variant="destructive"
-              disabled={isBusy}
+              disabled={isBusy || Boolean(acpSessionError) || Boolean(session.agent && !acpSession)}
               onClick={(event) => {
                 // Stay open until the mutation settles so a refusal is visible in context.
                 event.preventDefault();
-                void confirmDelete();
+                void confirmDelete(deleteInAgentStep);
               }}
             >
-              Delete
+              {deleteInAgentStep ? "Delete in both" : "Delete"}
             </AlertDialogAction>
           </AlertDialogFooter>
         </AlertDialogContent>

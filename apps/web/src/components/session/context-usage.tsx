@@ -53,7 +53,7 @@ export function ContextUsage({
   usage: Partial<LanguageModelUsage>;
   maxTokens: number;
   executions?: GatewayExecution[];
-  /** `agent_usage.GetChatCost`; absent until loaded or for a Session without priced steps. */
+  /** `usage.chatCost`; absent until loaded or for a Session without priced steps. */
   sessionCost?: { cost: number; steps: number; unknown: number; pending: number };
   /** Native cost reported by an external agent, without Gateway conversion. */
   cost?: { amount: number; currency: string };
