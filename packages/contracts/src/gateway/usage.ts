@@ -61,7 +61,9 @@ export function quoteAppliesToServedTier(
 ) {
   const requested = canonicalTier(requestedTier);
   const served = canonicalTier(servedTier);
-  return served === undefined || served === (requested && requested !== "auto" ? requested : "default");
+  return (
+    served === undefined || served === (requested && requested !== "auto" ? requested : "default")
+  );
 }
 
 /** Quote disjoint input buckets; an absent rate for consumed tokens makes the estimate unknown. */
@@ -95,10 +97,14 @@ export function estimateCompletionCost(
   const output = bucket(usage.completion_tokens, rates?.output);
   const cacheRead = bucket(read, rates?.cache_read);
   const cacheWrite5m =
-    cacheWriteTtlUnknown && written > 0 ? undefined : bucket(written - written1h, rates?.cache_write);
+    cacheWriteTtlUnknown && written > 0
+      ? undefined
+      : bucket(written - written1h, rates?.cache_write);
   const cacheWrite1h = bucket(written1h, rates?.cache_write_1h);
   const cacheWrite =
-    cacheWrite5m === undefined || cacheWrite1h === undefined ? undefined : cacheWrite5m + cacheWrite1h;
+    cacheWrite5m === undefined || cacheWrite1h === undefined
+      ? undefined
+      : cacheWrite5m + cacheWrite1h;
 
   let estimatedCost: number | undefined;
   if (

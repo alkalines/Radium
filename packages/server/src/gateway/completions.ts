@@ -8,7 +8,10 @@ import {
   StreamCompletion,
   type CompletionOptions,
 } from "./openai/translator";
-import type { ChatCompletions_RequestBody_Type, ChatCompletions_Streaming_Chunk_Type } from "./openai/types";
+import type {
+  ChatCompletions_RequestBody_Type,
+  ChatCompletions_Streaming_Chunk_Type,
+} from "./openai/types";
 import { GatewayRequestError } from "./routable";
 import { RoutingError, routeWithFailover, type RoutingRequest } from "./routing/execute";
 import {
@@ -90,7 +93,10 @@ export async function createCompletion(
           request,
           provider,
           async (settled) => {
-            await settle(request, context, provider, settled, { genId: generationId, canceled: () => false });
+            await settle(request, context, provider, settled, {
+              genId: generationId,
+              canceled: () => false,
+            });
           },
           context.signal,
           context.completionOptions,
@@ -238,7 +244,11 @@ async function settle(
     provider: provider.info.slug,
     model: request.model,
     costSource:
-      generation.reportedCost !== undefined ? "reported" : estimatedCost !== undefined ? "estimated" : undefined,
+      generation.reportedCost !== undefined
+        ? "reported"
+        : estimatedCost !== undefined
+          ? "estimated"
+          : undefined,
   });
 
   await recordCompletion(context.deps.db, {

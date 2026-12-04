@@ -47,7 +47,10 @@ export async function sanitizeSelection(
 }
 
 /** The workspace's effective default selection. */
-export async function loadDefaultSelection(db: Database, workspaceId: string): Promise<ToolSelection> {
+export async function loadDefaultSelection(
+  db: Database,
+  workspaceId: string,
+): Promise<ToolSelection> {
   const [[row], servers] = await Promise.all([
     db
       .select({

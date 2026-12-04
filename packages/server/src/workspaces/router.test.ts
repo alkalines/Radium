@@ -1,6 +1,5 @@
 import { beforeAll, describe, expect, test } from "bun:test";
 import { MAX_OWNED_WORKSPACES } from "contracts/workspaces/workspace";
-import { eq } from "drizzle-orm";
 import { fromBase64Url, toBase64Url } from "radium-crypto";
 
 import { newId } from "../db/id";

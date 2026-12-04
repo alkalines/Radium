@@ -239,7 +239,9 @@ for (const variant of variants) {
     });
 
     test("the size cap covers the envelope overhead, is exact and enforced before the body is read", async () => {
-      const atCap = await upload(owner, { bytes: new Uint8Array(MAX_ENCRYPTED_FILE_BYTES).fill(7) });
+      const atCap = await upload(owner, {
+        bytes: new Uint8Array(MAX_ENCRYPTED_FILE_BYTES).fill(7),
+      });
       expect(atCap.uploaded.size).toBe(MAX_ENCRYPTED_FILE_BYTES);
 
       // One byte over reaches the procedure, which refuses it.
@@ -250,7 +252,10 @@ for (const variant of variants) {
       // Far over the cap: refused from `Content-Length` alone, before tRPC buffers anything.
       const form = new FormData();
       form.set("workspace", workspace);
-      form.set("file", new File([new Uint8Array(MAX_ENCRYPTED_FILE_BYTES + 256 * 1024)], "big.bin"));
+      form.set(
+        "file",
+        new File([new Uint8Array(MAX_ENCRYPTED_FILE_BYTES + 256 * 1024)], "big.bin"),
+      );
       const response = await fetch(`${origin}/api/trpc/files.upload`, {
         method: "POST",
         headers: owner.headers,

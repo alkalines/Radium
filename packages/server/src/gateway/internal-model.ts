@@ -21,7 +21,10 @@ export type InternalModelSelection = {
 };
 
 /** Who the internal calls run for; identities come from the caller's authorization check. */
-export type InternalModelContext = Pick<CompletionContext, "workspaceId" | "chat" | "onGeneration"> & {
+export type InternalModelContext = Pick<
+  CompletionContext,
+  "workspaceId" | "chat" | "onGeneration"
+> & {
   deps: GatewayDeps;
 };
 

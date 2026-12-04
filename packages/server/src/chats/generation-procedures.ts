@@ -22,8 +22,14 @@ export const generationProcedures = {
   stop: chatProcedure.mutation(async ({ ctx }) => {
     const lease = await readLease(ctx.kv, ctx.chat.id);
     if (!lease) return;
-    if (lease.userId !== ctx.identity.id && !canManageChat(ctx.chat, ctx.workspace, ctx.identity.id)) {
-      throw new TRPCError({ code: "FORBIDDEN", message: "Only the sender or a chat manager can stop it." });
+    if (
+      lease.userId !== ctx.identity.id &&
+      !canManageChat(ctx.chat, ctx.workspace, ctx.identity.id)
+    ) {
+      throw new TRPCError({
+        code: "FORBIDDEN",
+        message: "Only the sender or a chat manager can stop it.",
+      });
     }
     await requestStop(ctx.bus, ctx.chat.id, lease.streamId);
   }),
@@ -43,7 +49,10 @@ export const generationProcedures = {
       if (!key || !workspace) invalidSealedContent();
       const slug = await titleModelFor(ctx.db, workspace);
       if (!slug) {
-        throw new TRPCError({ code: "PRECONDITION_FAILED", message: "No model can generate titles." });
+        throw new TRPCError({
+          code: "PRECONDITION_FAILED",
+          message: "No model can generate titles.",
+        });
       }
 
       let title;

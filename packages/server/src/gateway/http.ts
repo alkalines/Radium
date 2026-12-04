@@ -21,7 +21,10 @@ async function authenticate(
   if (!token) {
     return {
       ok: false,
-      response: Response.json({ error: { message: "The Authorization field is empty!", code: 401 } }, { status: 401 }),
+      response: Response.json(
+        { error: { message: "The Authorization field is empty!", code: 401 } },
+        { status: 401 },
+      ),
     };
   }
   const result = await authenticateGatewayKey(services.ports.db, token);
@@ -57,7 +60,12 @@ export function gatewayRoutes(services: () => Promise<Services>) {
 
     try {
       return await createCompletion(parsed.data, {
-        deps: { db: resolved.ports.db, kv: resolved.ports.kv, secrets: resolved.secrets, env: resolved.env },
+        deps: {
+          db: resolved.ports.db,
+          kv: resolved.ports.kv,
+          secrets: resolved.secrets,
+          env: resolved.env,
+        },
         workspaceId: auth.identity.workspaceId,
         apiKeyId: auth.identity.apiKeyId,
         headers: c.req.raw.headers,

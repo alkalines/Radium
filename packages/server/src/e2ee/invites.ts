@@ -301,7 +301,10 @@ export const inviteProcedures = {
         await tx
           .insert(e2eePhrases)
           .values({ id: newId(), workspaceId: workspace.id, epoch: input.epoch, ...fields })
-          .onConflictDoUpdate({ target: [e2eePhrases.workspaceId, e2eePhrases.epoch], set: fields });
+          .onConflictDoUpdate({
+            target: [e2eePhrases.workspaceId, e2eePhrases.epoch],
+            set: fields,
+          });
       });
       await announceKeyChange(ctx.db, ctx.kv, ctx.workspace);
     }),

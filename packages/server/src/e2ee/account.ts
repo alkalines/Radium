@@ -193,9 +193,7 @@ export const accountProcedures = {
     )
     .output(z.object({ sealedAmk: z.string() }).nullable())
     .mutation(async ({ ctx, input }) => {
-      const value = (await ctx.kv.command("GETDEL", [recoveryKey(input.slotId)])) as
-        | string
-        | null;
+      const value = (await ctx.kv.command("GETDEL", [recoveryKey(input.slotId)])) as string | null;
       if (!value) return null;
       const sealedAmk = value.slice(value.indexOf("\n") + 1);
       // Stored by `offerDeviceRecovery` after validation; decode only to fail closed on corruption.

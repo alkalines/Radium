@@ -133,7 +133,11 @@ export const routingRouter = router({
     .output(z.null())
     .mutation(async ({ ctx, input }) => {
       await writeWorkspaceSettings(ctx.db, ctx.workspace.id, { routing: input.settings });
-      await invalidate(ctx.kv, [ctx.workspace.ownerId], [routingConfigurationKey(ctx.workspace.id)]);
+      await invalidate(
+        ctx.kv,
+        [ctx.workspace.ownerId],
+        [routingConfigurationKey(ctx.workspace.id)],
+      );
       return null;
     }),
 
@@ -162,7 +166,9 @@ export const routingRouter = router({
     .mutation(async ({ ctx, input }) => {
       const workspaceId = ctx.workspace.id;
       await ctx.db.transaction(async (tx) => {
-        const provider = await requireWorkspaceProvider(tx, workspaceId, input.provider, { lock: true });
+        const provider = await requireWorkspaceProvider(tx, workspaceId, input.provider, {
+          lock: true,
+        });
         for (const placement of input.credentials ?? []) {
           const updated = await tx
             .update(workspaceCredentials)
@@ -185,7 +191,11 @@ export const routingRouter = router({
           .where(eq(workspaceProviders.id, provider.id));
       });
       // Placement also shows in the owner's credential lists.
-      await invalidate(ctx.kv, [ctx.workspace.ownerId], [{ path: ["gateway"], input: { workspace: workspaceId } }]);
+      await invalidate(
+        ctx.kv,
+        [ctx.workspace.ownerId],
+        [{ path: ["gateway"], input: { workspace: workspaceId } }],
+      );
       return null;
     }),
 
@@ -194,11 +204,17 @@ export const routingRouter = router({
    * `cooldown` is omitted, resetting their backoff; mirrors CLIProxyAPI's quota reset.
    */
   resetCooldown: ownedWorkspaceProcedure
-    .input(z.object({ provider: providerSlugInput, cooldown: z.string().min(1).max(1024).optional() }))
+    .input(
+      z.object({ provider: providerSlugInput, cooldown: z.string().min(1).max(1024).optional() }),
+    )
     .output(z.null())
     .mutation(async ({ ctx, input }) => {
       await resetCooldowns(ctx.kv, ctx.workspace.id, input.provider, input.cooldown);
-      await invalidate(ctx.kv, [ctx.workspace.ownerId], [routingConfigurationKey(ctx.workspace.id)]);
+      await invalidate(
+        ctx.kv,
+        [ctx.workspace.ownerId],
+        [routingConfigurationKey(ctx.workspace.id)],
+      );
       return null;
     }),
 });

@@ -216,7 +216,11 @@ async function recoveredIdentity(
     })
     .from(workers)
     .where(
-      and(eq(workers.id, workerId), eq(workers.thumbprint, thumbprint), eq(workers.status, "active")),
+      and(
+        eq(workers.id, workerId),
+        eq(workers.thumbprint, thumbprint),
+        eq(workers.status, "active"),
+      ),
     );
   return worker ?? workerAuthDenied();
 }
@@ -308,7 +312,14 @@ export const workerAuthProcedures = {
       const challenge = JSON.parse(raw) as StoredChallenge;
 
       // Verified against the key stored with the challenge, never a key from this request.
-      if (!(await verifyWorkerProof(input.proof, input.challengeId, challenge.material, issuer.origin))) {
+      if (
+        !(await verifyWorkerProof(
+          input.proof,
+          input.challengeId,
+          challenge.material,
+          issuer.origin,
+        ))
+      ) {
         return workerAuthDenied();
       }
       if ((challenge.kind === "enroll") !== (input.token !== undefined)) return workerAuthDenied();

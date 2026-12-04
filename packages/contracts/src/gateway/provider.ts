@@ -119,7 +119,10 @@ export const providerInfoSchema = z.object({
     .string()
     .min(1)
     .max(128)
-    .regex(/^[a-z0-9][a-z0-9._-]*$/, "Provider slugs use lowercase letters, digits, '.', '_' and '-'."),
+    .regex(
+      /^[a-z0-9][a-z0-9._-]*$/,
+      "Provider slugs use lowercase letters, digits, '.', '_' and '-'.",
+    ),
   name: z.string().min(1).max(128),
   npm: providerNpmSchema,
   /** Credential value names (environment variables) every credential must set. */

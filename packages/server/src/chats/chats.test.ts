@@ -51,9 +51,7 @@ describe("visibility", () => {
       code: "UNAUTHORIZED",
     });
     expect((await owner.caller.chats.list({ workspace })).page).toEqual([]);
-    expect((await member.caller.chats.list({ workspace })).page.map((row) => row.id)).toEqual([
-      id,
-    ]);
+    expect((await member.caller.chats.list({ workspace })).page.map((row) => row.id)).toEqual([id]);
   });
 
   test("a shared chat reaches picked members only; a workspace chat everyone", async () => {
@@ -67,9 +65,9 @@ describe("visibility", () => {
       code: "NOT_FOUND",
     });
     expect((await owner.caller.chats.get({ chatId: everyone.id })).canManage).toBe(true);
-    expect(
-      (await owner.caller.chats.list({ workspace })).page.map((row) => row.id),
-    ).toEqual([everyone.id]);
+    expect((await owner.caller.chats.list({ workspace })).page.map((row) => row.id)).toEqual([
+      everyone.id,
+    ]);
     expect(
       new Set((await other.caller.chats.list({ workspace })).page.map((row) => row.id)),
     ).toEqual(new Set([shared.id, everyone.id]));
@@ -84,7 +82,9 @@ describe("visibility", () => {
     expect(keys.epochs.map((row) => row.epoch)).toEqual([1, 2]);
     expect(keys.members).toEqual([other.id]);
     expect(new Set(keys.wraps.map((wrap) => wrap.userId))).toEqual(new Set([other.id]));
-    expect((await other.caller.e2ee.chatKeys({ chatId: shared.id, epoch: 1 })).epochs).toHaveLength(1);
+    expect((await other.caller.e2ee.chatKeys({ chatId: shared.id, epoch: 1 })).epochs).toHaveLength(
+      1,
+    );
   });
 });
 
@@ -273,7 +273,9 @@ describe("chat keys", () => {
       epoch: 2,
       publicKey: chat.keys.publicKeys.get(2)!,
     };
-    expect(await currentChatPublicKey(ports.db, access!.chat, access!.workspace, pinned)).toMatchObject({
+    expect(
+      await currentChatPublicKey(ports.db, access!.chat, access!.workspace, pinned),
+    ).toMatchObject({
       epoch: 2,
     });
     expect(
@@ -283,7 +285,12 @@ describe("chat keys", () => {
       }),
     ).toBeNull();
     expect(
-      await currentChatPublicKey(ports.db, { ...access!.chat, rekey: true }, access!.workspace, pinned),
+      await currentChatPublicKey(
+        ports.db,
+        { ...access!.chat, rekey: true },
+        access!.workspace,
+        pinned,
+      ),
     ).toBeNull();
   });
 
@@ -375,7 +382,9 @@ describe("generations", () => {
     const lease = { streamId: "stream-a", userId: other.id };
     const running = await acquireGeneration(ports, chat.id, lease);
     expect(running).not.toBeNull();
-    expect(await acquireGeneration(ports, chat.id, { streamId: "b", userId: member.id })).toBeNull();
+    expect(
+      await acquireGeneration(ports, chat.id, { streamId: "b", userId: member.id }),
+    ).toBeNull();
 
     // `member` created the workspace chat and manages it; `owner` manages it too.
     const aborted = new Promise((resolve) =>
@@ -416,4 +425,3 @@ describe("generations", () => {
     await generation!.release();
   });
 });
-

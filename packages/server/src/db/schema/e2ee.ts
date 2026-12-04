@@ -280,11 +280,7 @@ export const e2eeJoinRequests = pgTable(
     createdAt: createdAt(),
   },
   (table) => [
-    uniqueIndex("e2ee_join_requests_identity_key").on(
-      table.workspaceId,
-      table.userId,
-      table.keyId,
-    ),
+    uniqueIndex("e2ee_join_requests_identity_key").on(table.workspaceId, table.userId, table.keyId),
     check(
       "e2ee_join_requests_source_check",
       sql`${table.source} in ('invite', 'phrase', 'request')`,

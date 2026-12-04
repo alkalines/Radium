@@ -71,7 +71,11 @@ export const keysRouter = router({
 
       await ctx.db.transaction(async (tx) => {
         // The workspace row lock serializes creations against the key cap.
-        await tx.select({ id: workspaces.id }).from(workspaces).where(eq(workspaces.id, ctx.workspace.id)).for("update");
+        await tx
+          .select({ id: workspaces.id })
+          .from(workspaces)
+          .where(eq(workspaces.id, ctx.workspace.id))
+          .for("update");
         const [{ active } = { active: 0 }] = await tx
           .select({ active: count() })
           .from(apiKeys)
@@ -79,7 +83,9 @@ export const keysRouter = router({
         if (active >= MAX_API_KEYS) {
           throw new TRPCError({ code: "PRECONDITION_FAILED", message: "Key limit reached." });
         }
-        await tx.insert(apiKeys).values({ id, workspaceId: ctx.workspace.id, name: input.name, hash, preview });
+        await tx
+          .insert(apiKeys)
+          .values({ id, workspaceId: ctx.workspace.id, name: input.name, hash, preview });
       });
 
       await invalidate(ctx.kv, [ctx.workspace.ownerId], [keysKey(ctx.workspace.id)]);
@@ -94,10 +100,15 @@ export const keysRouter = router({
         .update(apiKeys)
         .set({ name: input.name })
         .where(
-          and(eq(apiKeys.id, input.key), eq(apiKeys.workspaceId, ctx.workspace.id), isNull(apiKeys.revokedAt)),
+          and(
+            eq(apiKeys.id, input.key),
+            eq(apiKeys.workspaceId, ctx.workspace.id),
+            isNull(apiKeys.revokedAt),
+          ),
         )
         .returning({ id: apiKeys.id });
-      if (renamed.length === 0) throw new TRPCError({ code: "NOT_FOUND", message: "Key not found." });
+      if (renamed.length === 0)
+        throw new TRPCError({ code: "NOT_FOUND", message: "Key not found." });
       await invalidate(ctx.kv, [ctx.workspace.ownerId], [keysKey(ctx.workspace.id)]);
     }),
 
@@ -111,7 +122,11 @@ export const keysRouter = router({
       .update(apiKeys)
       .set({ revokedAt: new Date() })
       .where(
-        and(eq(apiKeys.id, input.key), eq(apiKeys.workspaceId, ctx.workspace.id), isNull(apiKeys.revokedAt)),
+        and(
+          eq(apiKeys.id, input.key),
+          eq(apiKeys.workspaceId, ctx.workspace.id),
+          isNull(apiKeys.revokedAt),
+        ),
       );
     await invalidate(ctx.kv, [ctx.workspace.ownerId], [keysKey(ctx.workspace.id)]);
   }),
@@ -127,7 +142,11 @@ export const keysRouter = router({
         .select({ workerId: apiKeys.workerId })
         .from(apiKeys)
         .where(
-          and(eq(apiKeys.id, input.key), eq(apiKeys.workspaceId, ctx.workspace.id), isNull(apiKeys.revokedAt)),
+          and(
+            eq(apiKeys.id, input.key),
+            eq(apiKeys.workspaceId, ctx.workspace.id),
+            isNull(apiKeys.revokedAt),
+          ),
         )
         .limit(1);
       if (!key) throw new TRPCError({ code: "NOT_FOUND", message: "Key not found." });
@@ -138,7 +157,10 @@ export const keysRouter = router({
         });
       }
 
-      await ctx.db.update(apiKeys).set({ telemetry: input.telemetry }).where(eq(apiKeys.id, input.key));
+      await ctx.db
+        .update(apiKeys)
+        .set({ telemetry: input.telemetry })
+        .where(eq(apiKeys.id, input.key));
       await invalidate(ctx.kv, [ctx.workspace.ownerId], [keysKey(ctx.workspace.id)]);
     }),
 });

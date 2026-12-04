@@ -138,4 +138,3 @@ export async function titleModelFor(
   );
   return candidates.find((model) => routable.has(model.slug))?.slug ?? null;
 }
-

@@ -96,12 +96,16 @@ export const modelsRouter = router({
   }),
 
   /** Model preselected for new chats; must be routable. Owner only. */
-  setDefaultModel: ownedWorkspaceProcedure.input(modelChoiceInput).mutation(async ({ ctx, input }) => {
-    await writeModelSetting(ctx, ctx.workspace, "defaultModel", input.model);
-  }),
+  setDefaultModel: ownedWorkspaceProcedure
+    .input(modelChoiceInput)
+    .mutation(async ({ ctx, input }) => {
+      await writeModelSetting(ctx, ctx.workspace, "defaultModel", input.model);
+    }),
 
   /** Model used for chat titles; must be routable. Owner only. */
-  setTitleModel: ownedWorkspaceProcedure.input(modelChoiceInput).mutation(async ({ ctx, input }) => {
-    await writeModelSetting(ctx, ctx.workspace, "titleModel", input.model);
-  }),
+  setTitleModel: ownedWorkspaceProcedure
+    .input(modelChoiceInput)
+    .mutation(async ({ ctx, input }) => {
+      await writeModelSetting(ctx, ctx.workspace, "titleModel", input.model);
+    }),
 });

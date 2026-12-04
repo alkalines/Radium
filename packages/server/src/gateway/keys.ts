@@ -36,7 +36,9 @@ export type GatewayKeyIdentity = {
  * Why a key was refused. Only `worker_key_deleted` carries a message meant for the caller; every
  * other refusal answers the same generic error so keys cannot be probed.
  */
-export type GatewayKeyRefusal = { reason: "invalid" } | { reason: "worker_key_deleted"; message: string };
+export type GatewayKeyRefusal =
+  | { reason: "invalid" }
+  | { reason: "worker_key_deleted"; message: string };
 
 /**
  * Resolve a bearer key to its workspace in one indexed read (hash ⋈ workspace). Refuses unknown
@@ -60,7 +62,10 @@ export async function authenticateGatewayKey(
       ownerId: workspaces.ownerId,
     })
     .from(apiKeys)
-    .innerJoin(workspaces, and(eq(workspaces.id, apiKeys.workspaceId), isNull(workspaces.archivedAt)))
+    .innerJoin(
+      workspaces,
+      and(eq(workspaces.id, apiKeys.workspaceId), isNull(workspaces.archivedAt)),
+    )
     .where(eq(apiKeys.hash, await hashGatewayKey(key)))
     .limit(1);
 

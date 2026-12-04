@@ -77,7 +77,10 @@ export const workers = pgTable(
       "workers_gateway_access_check",
       sql`${table.gatewayAccess} in ('off', 'pending', 'active')`,
     ),
-    check("workers_gateway_telemetry_check", sql`${table.gatewayTelemetry} in ('workspace', 'off')`),
+    check(
+      "workers_gateway_telemetry_check",
+      sql`${table.gatewayTelemetry} in ('workspace', 'off')`,
+    ),
   ],
 );
 

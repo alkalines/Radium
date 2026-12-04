@@ -11,5 +11,7 @@ export const WORKER_ONLINE_WINDOW_MS = 60_000;
 
 /** Whether a Worker that last reported at `lastSeenAt` is online at `now` (both epoch ms). */
 export function isWorkerOnline(lastSeenAt: number | null | undefined, now: number): boolean {
-  return lastSeenAt !== undefined && lastSeenAt !== null && now - lastSeenAt <= WORKER_ONLINE_WINDOW_MS;
+  return (
+    lastSeenAt !== undefined && lastSeenAt !== null && now - lastSeenAt <= WORKER_ONLINE_WINDOW_MS
+  );
 }

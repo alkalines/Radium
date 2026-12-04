@@ -117,7 +117,10 @@ export async function dispatchSealedTask(
       .select()
       .from(workerChatCalls)
       .where(
-        and(eq(workerChatCalls.chatId, input.chatId), eq(workerChatCalls.toolCallId, input.toolCallId)),
+        and(
+          eq(workerChatCalls.chatId, input.chatId),
+          eq(workerChatCalls.toolCallId, input.toolCallId),
+        ),
       );
     if (
       stages.some(
@@ -375,7 +378,10 @@ export const workerTaskProcedures = {
     )
     .output(z.object({ status: z.enum(["completed", "acknowledged", "discarded"]) }))
     .mutation(async ({ ctx, input }) => {
-      if ((input.receipt !== undefined) !== (input.result !== undefined) || (input.ok && !input.result)) {
+      if (
+        (input.receipt !== undefined) !== (input.result !== undefined) ||
+        (input.ok && !input.result)
+      ) {
         return taskDenied();
       }
       const status = input.ok ? ("success" as const) : ("failed" as const);
@@ -423,7 +429,10 @@ export const workerTaskProcedures = {
         .select()
         .from(workerChatCalls)
         .where(
-          and(eq(workerChatCalls.taskId, input.taskId), eq(workerChatCalls.workerId, ctx.worker.id)),
+          and(
+            eq(workerChatCalls.taskId, input.taskId),
+            eq(workerChatCalls.workerId, ctx.worker.id),
+          ),
         );
       const [task] = await ctx.db
         .select({ id: workerTasks.id })

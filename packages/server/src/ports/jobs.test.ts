@@ -30,13 +30,12 @@ test("drains back-to-back while work remains, then idles until woken", async () 
 
 test("a wake during a drain triggers another drain instead of being lost", async () => {
   let drains = 0;
-  let runner: ReturnType<typeof startJobRunner> | undefined;
-  runner = startJobRunner({
+  const runner = startJobRunner({
     drain: async () => {
       drains++;
       // New work committed while this drain was already past its claim query.
       await Bun.sleep(1);
-      if (drains === 1) runner?.wake();
+      if (drains === 1) runner.wake();
       return false;
     },
     idleMs: 60_000,

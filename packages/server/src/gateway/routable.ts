@@ -161,7 +161,11 @@ export async function resolveRoutableProviders(
   if (bySlug.size > 0) {
     throw new GatewayRequestError(`No BYOK credentials configured for model ${modelSlug}.`);
   }
-  const [known] = await db.select({ id: models.id }).from(models).where(eq(models.slug, modelSlug)).limit(1);
+  const [known] = await db
+    .select({ id: models.id })
+    .from(models)
+    .where(eq(models.slug, modelSlug))
+    .limit(1);
   if (!known) throw new GatewayRequestError(`Unknown model: ${modelSlug}`, 404);
   throw new GatewayRequestError(`Model ${modelSlug} has no configured providers.`);
 }
@@ -184,7 +188,10 @@ export type RoutableModel = {
  * that has at least one enabled credential — the same condition {@link resolveRoutableProviders}
  * applies, so listing and routing never disagree. Ordered by model slug.
  */
-export async function listRoutableModels(db: Database, workspaceId: string): Promise<RoutableModel[]> {
+export async function listRoutableModels(
+  db: Database,
+  workspaceId: string,
+): Promise<RoutableModel[]> {
   const usable = db
     .select({ one: sql`1` })
     .from(workspaceCredentials)

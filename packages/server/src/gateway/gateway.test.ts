@@ -9,6 +9,10 @@ import { createApp } from "../http/app";
 import type { Database } from "../ports/types";
 import { createTestContext, createTestUser, getTestServices } from "../test/auth";
 import { appRouter } from "../trpc/router";
+import type {
+  ChatCompletions_NotStreaming_ResponseBody_Type,
+  ChatCompletions_Streaming_Chunk_Type,
+} from "./openai/types";
 
 type Caller = ReturnType<typeof appRouter.createCaller>;
 
@@ -71,7 +75,9 @@ beforeAll(async () => {
       }
       const text = behaviour.text ?? "Hello there";
       if (body.stream) {
-        return new Response(completionStream(text), { headers: { "content-type": "text/event-stream" } });
+        return new Response(completionStream(text), {
+          headers: { "content-type": "text/event-stream" },
+        });
       }
       return Response.json(completionJson(text));
     },
@@ -87,7 +93,11 @@ afterAll(() => {
 
 async function signedIn() {
   const created = await createTestUser();
-  return { id: created.id, email: created.email, caller: appRouter.createCaller(await createTestContext(created.headers)) };
+  return {
+    id: created.id,
+    email: created.email,
+    caller: appRouter.createCaller(await createTestContext(created.headers)),
+  };
 }
 
 function model(slug: string): ImportModel {
@@ -140,22 +150,26 @@ async function gateway(credentials: Behaviour[]) {
     const key = `sk-${crypto.randomUUID()}`;
     behaviours.set(key, behaviour);
     keys.push(key);
-    const { id } = await owner.caller.gateway.credentials.create({ workspace, provider: "p", values: { API_KEY: key } });
+    const { id } = await owner.caller.gateway.credentials.create({
+      workspace,
+      provider: "p",
+      values: { API_KEY: key },
+    });
     ids.push(id);
   }
   const apiKey = await owner.caller.gateway.keys.create({ workspace, name: "test" });
   return { owner, member, stranger, workspace, slug, keys, credentialIds: ids, apiKey };
 }
 
-function call(
-  apiKey: string,
-  body: Record<string, unknown>,
-  headers: Record<string, string> = {},
-) {
+function call(apiKey: string, body: Record<string, unknown>, headers: Record<string, string> = {}) {
   return app.fetch(
     new Request("http://localhost/api/openai/v1/chat/completions", {
       method: "POST",
-      headers: { authorization: `Bearer ${apiKey}`, "content-type": "application/json", ...headers },
+      headers: {
+        authorization: `Bearer ${apiKey}`,
+        "content-type": "application/json",
+        ...headers,
+      },
       body: JSON.stringify(body),
     }),
   );
@@ -163,7 +177,9 @@ function call(
 
 function listModels(apiKey: string) {
   return app.fetch(
-    new Request("http://localhost/api/openai/v1/models", { headers: { authorization: `Bearer ${apiKey}` } }),
+    new Request("http://localhost/api/openai/v1/models", {
+      headers: { authorization: `Bearer ${apiKey}` },
+    }),
   );
 }
 
@@ -176,12 +192,16 @@ const hello = { messages: [{ role: "user", content: "hi" }] };
 describe("chat completions", () => {
   test("JSON completion returns OpenAI shape and records one usage row", async () => {
     const setup = await gateway([{ kind: "ok", text: "Hi!" }]);
-    const response = await call(setup.apiKey.key, { ...hello, model: setup.slug }, { "x-session-id": "ses_1" });
+    const response = await call(
+      setup.apiKey.key,
+      { ...hello, model: setup.slug },
+      { "x-session-id": "ses_1" },
+    );
     expect(response.status).toBe(200);
-    const body = (await response.json()) as Record<string, any>;
+    const body = (await response.json()) as ChatCompletions_NotStreaming_ResponseBody_Type;
     expect(body.id).toStartWith("gen-");
     expect(body.provider).toBe("p");
-    expect(body.choices[0].message.content).toBe("Hi!");
+    expect(body.choices[0]?.message.content).toBe("Hi!");
 
     const rows = await completionsOf(setup.apiKey.id);
     expect(rows).toHaveLength(1);
@@ -208,36 +228,53 @@ describe("chat completions", () => {
     expect(response.status).toBe(200);
     expect(response.headers.get("content-type")).toStartWith("text/event-stream");
     const text = await response.text();
-    const events = text.split("\n\n").filter(Boolean).map((event) => event.replace(/^data: /, ""));
+    const events = text
+      .split("\n\n")
+      .filter(Boolean)
+      .map((event) => event.replace(/^data: /, ""));
     expect(events.at(-1)).toBe("[DONE]");
-    const chunks = events.slice(0, -1).map((event) => JSON.parse(event) as Record<string, any>);
-    expect(chunks.every((chunk) => chunk.id.startsWith("gen-") && chunk.provider === "p")).toBe(true);
+    const chunks = events
+      .slice(0, -1)
+      .map((event) => JSON.parse(event) as ChatCompletions_Streaming_Chunk_Type);
+    expect(chunks.every((chunk) => chunk.id.startsWith("gen-") && chunk.provider === "p")).toBe(
+      true,
+    );
     expect(chunks.map((chunk) => chunk.choices[0]?.delta?.content ?? "").join("")).toBe("Streamed");
 
     const rows = await completionsOf(setup.apiKey.id);
     expect(rows).toHaveLength(1);
-    expect(rows[0]).toMatchObject({ streamed: true, promptTokens: 10, completionTokens: 5, genId: chunks[0]!.id });
+    expect(rows[0]).toMatchObject({
+      streamed: true,
+      promptTokens: 10,
+      completionTokens: 5,
+      genId: chunks[0]!.id,
+    });
   });
 
   test("missing, invalid and revoked keys answer 401; revocation applies to the next call", async () => {
     const setup = await gateway([{ kind: "ok" }]);
-    const unauthenticated = await app.fetch(
-      new Request("http://localhost/api/openai/v1/models"),
-    );
+    const unauthenticated = await app.fetch(new Request("http://localhost/api/openai/v1/models"));
     expect(unauthenticated.status).toBe(401);
-    expect(await unauthenticated.json()).toEqual({ error: { message: "The Authorization field is empty!", code: 401 } });
+    expect(await unauthenticated.json()).toEqual({
+      error: { message: "The Authorization field is empty!", code: 401 },
+    });
     expect((await listModels(`${setup.apiKey.key}x`)).status).toBe(401);
 
     expect((await call(setup.apiKey.key, { ...hello, model: setup.slug })).status).toBe(200);
-    await setup.owner.caller.gateway.keys.revoke({ workspace: setup.workspace, key: setup.apiKey.id });
+    await setup.owner.caller.gateway.keys.revoke({
+      workspace: setup.workspace,
+      key: setup.apiKey.id,
+    });
     const revoked = await call(setup.apiKey.key, { ...hello, model: setup.slug });
     expect(revoked.status).toBe(401);
-    expect(await revoked.json()).toEqual({ error: { message: "The Authorization is invalid!", code: 401 } });
+    expect(await revoked.json()).toEqual({
+      error: { message: "The Authorization is invalid!", code: 401 },
+    });
   });
 
   test("disabled and tombstoned providers are not routable and leave /models", async () => {
     const setup = await gateway([{ kind: "ok" }]);
-    const listed = (await (await listModels(setup.apiKey.key)).json()) as Array<Record<string, any>>;
+    const listed: unknown = await (await listModels(setup.apiKey.key)).json();
     expect(listed).toMatchObject([
       {
         id: setup.slug,
@@ -248,19 +285,32 @@ describe("chat completions", () => {
       },
     ]);
 
-    await setup.owner.caller.gateway.providers.setEnabled({ workspace: setup.workspace, slug: "p", enabled: false });
+    await setup.owner.caller.gateway.providers.setEnabled({
+      workspace: setup.workspace,
+      slug: "p",
+      enabled: false,
+    });
     const disabled = await call(setup.apiKey.key, { ...hello, model: setup.slug });
     expect(disabled.status).toBe(400);
-    expect(await disabled.json()).toMatchObject({ error: { message: `Model ${setup.slug} has no configured providers.` } });
+    expect(await disabled.json()).toMatchObject({
+      error: { message: `Model ${setup.slug} has no configured providers.` },
+    });
     expect(await (await listModels(setup.apiKey.key)).json()).toEqual([]);
 
-    await setup.owner.caller.gateway.providers.setEnabled({ workspace: setup.workspace, slug: "p", enabled: true });
+    await setup.owner.caller.gateway.providers.setEnabled({
+      workspace: setup.workspace,
+      slug: "p",
+      enabled: true,
+    });
     expect((await call(setup.apiKey.key, { ...hello, model: setup.slug })).status).toBe(200);
     await setup.owner.caller.gateway.providers.remove({ workspace: setup.workspace, slug: "p" });
     expect((await call(setup.apiKey.key, { ...hello, model: setup.slug })).status).toBe(400);
     expect(await (await listModels(setup.apiKey.key)).json()).toEqual([]);
 
-    const unknown = await call(setup.apiKey.key, { ...hello, model: `missing-${crypto.randomUUID()}` });
+    const unknown = await call(setup.apiKey.key, {
+      ...hello,
+      model: `missing-${crypto.randomUUID()}`,
+    });
     expect(unknown.status).toBe(404);
   });
 });
@@ -289,7 +339,9 @@ describe("routing", () => {
     expect(hits.get(setup.keys[1]!)).toBe(1);
     expect((await completionsOf(setup.apiKey.id))[0]!.credentialId).toBe(setup.credentialIds[1]!);
 
-    const { cooldowns } = await setup.owner.caller.gateway.routing.configuration({ workspace: setup.workspace });
+    const { cooldowns } = await setup.owner.caller.gateway.routing.configuration({
+      workspace: setup.workspace,
+    });
     expect(cooldowns).toMatchObject([
       {
         provider: "p",
@@ -307,13 +359,23 @@ describe("routing", () => {
     expect((await call(setup.apiKey.key, { ...hello, model: setup.slug })).status).toBe(200);
     expect(hits.get(setup.keys[0]!)).toBe(1);
 
-    await setup.owner.caller.gateway.routing.resetCooldown({ workspace: setup.workspace, provider: "p" });
-    expect((await setup.owner.caller.gateway.routing.configuration({ workspace: setup.workspace })).cooldowns).toEqual([]);
+    await setup.owner.caller.gateway.routing.resetCooldown({
+      workspace: setup.workspace,
+      provider: "p",
+    });
+    expect(
+      (await setup.owner.caller.gateway.routing.configuration({ workspace: setup.workspace }))
+        .cooldowns,
+    ).toEqual([]);
   });
 
   test("a 5xx on every credential returns the upstream status after the retry rounds", async () => {
     const setup = await gateway([
-      { kind: "error", status: 503, body: JSON.stringify({ error: { message: "down", code: "overloaded" } }) },
+      {
+        kind: "error",
+        status: 503,
+        body: JSON.stringify({ error: { message: "down", code: "overloaded" } }),
+      },
     ]);
     await setup.owner.caller.gateway.routing.setSettings({
       workspace: setup.workspace,
@@ -334,7 +396,11 @@ describe("routing", () => {
       settings: { ...DEFAULT_ROUTING_SETTINGS, sessionAffinity: true },
     });
     for (let index = 0; index < 4; index++) {
-      const response = await call(setup.apiKey.key, { ...hello, model: setup.slug }, { "x-session-id": "conversation" });
+      const response = await call(
+        setup.apiKey.key,
+        { ...hello, model: setup.slug },
+        { "x-session-id": "conversation" },
+      );
       expect(response.status).toBe(200);
     }
     const counts = setup.keys.map((key) => hits.get(key) ?? 0).sort();
@@ -353,7 +419,11 @@ describe("routing", () => {
 
   test("error rules stop or continue failover", async () => {
     const setup = await gateway([
-      { kind: "error", status: 500, body: JSON.stringify({ error: { message: "fatal: broken prompt" } }) },
+      {
+        kind: "error",
+        status: 500,
+        body: JSON.stringify({ error: { message: "fatal: broken prompt" } }),
+      },
       { kind: "ok" },
     ]);
     await setup.owner.caller.gateway.routing.setSettings({
@@ -364,14 +434,21 @@ describe("routing", () => {
     await setup.owner.caller.gateway.routing.setProviderRouting({
       workspace: setup.workspace,
       provider: "p",
-      routing: { ...DEFAULT_PROVIDER_ROUTING, errorRules: [{ status: 500, match: ["fatal"], matchRegex: [], action: "stop" }] },
+      routing: {
+        ...DEFAULT_PROVIDER_ROUTING,
+        errorRules: [{ status: 500, match: ["fatal"], matchRegex: [], action: "stop" }],
+      },
       credentials: rank,
     });
     expect((await call(setup.apiKey.key, { ...hello, model: setup.slug })).status).toBe(500);
     expect(hits.get(setup.keys[1]!)).toBeUndefined();
 
     // 400 normally stops; a `continue` rule fails over instead.
-    behaviours.set(setup.keys[0]!, { kind: "error", status: 400, body: JSON.stringify({ error: { message: "try elsewhere" } }) });
+    behaviours.set(setup.keys[0]!, {
+      kind: "error",
+      status: 400,
+      body: JSON.stringify({ error: { message: "try elsewhere" } }),
+    });
     expect((await call(setup.apiKey.key, { ...hello, model: setup.slug })).status).toBe(400);
     expect(hits.get(setup.keys[1]!)).toBeUndefined();
     await setup.owner.caller.gateway.routing.setProviderRouting({
@@ -379,7 +456,9 @@ describe("routing", () => {
       provider: "p",
       routing: {
         ...DEFAULT_PROVIDER_ROUTING,
-        errorRules: [{ status: 400, match: [], matchRegex: ["try\\s+elsewhere"], action: "continue" }],
+        errorRules: [
+          { status: 400, match: [], matchRegex: ["try\\s+elsewhere"], action: "continue" },
+        ],
       },
     });
     expect((await call(setup.apiKey.key, { ...hello, model: setup.slug })).status).toBe(200);
@@ -393,12 +472,24 @@ describe("gateway.routing procedures", () => {
     const { workspace } = setup;
     const calls: Array<[string, (caller: Caller) => Promise<unknown>]> = [
       ["configuration", (caller) => caller.gateway.routing.configuration({ workspace })],
-      ["setSettings", (caller) => caller.gateway.routing.setSettings({ workspace, settings: DEFAULT_ROUTING_SETTINGS })],
+      [
+        "setSettings",
+        (caller) =>
+          caller.gateway.routing.setSettings({ workspace, settings: DEFAULT_ROUTING_SETTINGS }),
+      ],
       [
         "setProviderRouting",
-        (caller) => caller.gateway.routing.setProviderRouting({ workspace, provider: "p", routing: DEFAULT_PROVIDER_ROUTING }),
+        (caller) =>
+          caller.gateway.routing.setProviderRouting({
+            workspace,
+            provider: "p",
+            routing: DEFAULT_PROVIDER_ROUTING,
+          }),
       ],
-      ["resetCooldown", (caller) => caller.gateway.routing.resetCooldown({ workspace, provider: "p" })],
+      [
+        "resetCooldown",
+        (caller) => caller.gateway.routing.resetCooldown({ workspace, provider: "p" }),
+      ],
     ];
     for (const [name, run] of calls) {
       await expect(run(setup.member.caller), name).rejects.toMatchObject({ code: "FORBIDDEN" });
@@ -427,13 +518,19 @@ describe("gateway.routing procedures", () => {
     const other = await gateway([{ kind: "ok" }]);
     const { owner, workspace } = setup;
     await expect(
-      owner.caller.gateway.routing.setSettings({ workspace, settings: { ...DEFAULT_ROUTING_SETTINGS, requestRetry: 11 } }),
+      owner.caller.gateway.routing.setSettings({
+        workspace,
+        settings: { ...DEFAULT_ROUTING_SETTINGS, requestRetry: 11 },
+      }),
     ).rejects.toMatchObject({ code: "BAD_REQUEST" });
     await expect(
       owner.caller.gateway.routing.setProviderRouting({
         workspace,
         provider: "p",
-        routing: { ...DEFAULT_PROVIDER_ROUTING, errorRules: [{ status: 500, match: [], matchRegex: ["("], action: "stop" }] },
+        routing: {
+          ...DEFAULT_PROVIDER_ROUTING,
+          errorRules: [{ status: 500, match: [], matchRegex: ["("], action: "stop" }],
+        },
       }),
     ).rejects.toMatchObject({ code: "BAD_REQUEST" });
     await expect(
@@ -445,7 +542,11 @@ describe("gateway.routing procedures", () => {
       }),
     ).rejects.toMatchObject({ code: "NOT_FOUND" });
     await expect(
-      owner.caller.gateway.routing.setProviderRouting({ workspace, provider: "missing", routing: DEFAULT_PROVIDER_ROUTING }),
+      owner.caller.gateway.routing.setProviderRouting({
+        workspace,
+        provider: "missing",
+        routing: DEFAULT_PROVIDER_ROUTING,
+      }),
     ).rejects.toMatchObject({ code: "NOT_FOUND" });
 
     await owner.caller.gateway.routing.setProviderRouting({
@@ -455,7 +556,12 @@ describe("gateway.routing procedures", () => {
       credentials: [{ credential: setup.credentialIds[0]!, priority: 7, weight: 2 }],
     });
     expect(await owner.caller.gateway.routing.configuration({ workspace })).toMatchObject({
-      providers: [{ routing: { priority: 3, modelLevelCooling: true }, credentials: [{ priority: 7, weight: 2 }] }],
+      providers: [
+        {
+          routing: { priority: 3, modelLevelCooling: true },
+          credentials: [{ priority: 7, weight: 2 }],
+        },
+      ],
     });
   });
 });

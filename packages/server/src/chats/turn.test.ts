@@ -40,7 +40,9 @@ beforeAll(async () => {
       return new Response(
         new ReadableStream({
           async start(controller) {
-            controller.enqueue(encoder.encode(chunk({ role: "assistant", content: "Hello " }, null)));
+            controller.enqueue(
+              encoder.encode(chunk({ role: "assistant", content: "Hello " }, null)),
+            );
             await gate?.promise;
             controller.enqueue(encoder.encode(chunk({ content: "world" }, null)));
             controller.enqueue(
@@ -114,11 +116,7 @@ async function routedTeam() {
   return { ...setup, slug, gate };
 }
 
-function send(
-  user: ChatTestUser,
-  chat: Awaited<ReturnType<typeof createKeyedChat>>,
-  slug: string,
-) {
+function send(user: ChatTestUser, chat: Awaited<ReturnType<typeof createKeyedChat>>, slug: string) {
   const body = JSON.stringify({
     id: chat.id,
     model: slug,

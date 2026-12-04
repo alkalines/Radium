@@ -10,7 +10,11 @@
 
 import { z } from "zod";
 
-import type { ProviderNpm as AIProviderNpmPackage, ProviderPricing, ProviderSnapshot } from "./provider";
+import type {
+  ProviderNpm as AIProviderNpmPackage,
+  ProviderPricing,
+  ProviderSnapshot,
+} from "./provider";
 
 const experimentalBodySchema = z
   .object({

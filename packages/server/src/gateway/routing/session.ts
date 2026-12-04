@@ -161,7 +161,10 @@ async function messageHashSession(
   }
 
   if (!user) return undefined;
-  const first = JSON.stringify([truncateBytes(system ?? "", HASH_PART_BYTES), truncateBytes(user, HASH_PART_BYTES)]);
+  const first = JSON.stringify([
+    truncateBytes(system ?? "", HASH_PART_BYTES),
+    truncateBytes(user, HASH_PART_BYTES),
+  ]);
   const firstTurn = `msg:${await sessionHash(secret, workspace, first)}`;
   if (!assistant) return { primary: firstTurn, isSubagent: false };
   const withReply = `msg:${await sessionHash(secret, workspace, JSON.stringify([first, truncateBytes(assistant, HASH_PART_BYTES)]))}`;
@@ -181,7 +184,6 @@ function messageText(content: unknown): string | undefined {
   return texts.length > 0 ? texts.join(" ") : undefined;
 }
 
-
 /** Truncate to a byte budget without splitting a UTF-8 code point. */
 function truncateBytes(text: string, maxBytes: number) {
   const bytes = new TextEncoder().encode(text);
@@ -193,7 +195,7 @@ function truncateBytes(text: string, maxBytes: number) {
 function normalizeId(value: string | null | undefined) {
   const trimmed = value?.trim();
   if (!trimmed) return undefined;
-  // eslint-disable-next-line no-control-regex
+  // oxlint-disable-next-line eslint/no-control-regex -- Reject control characters in routing IDs.
   if (/[\u0000-\u001f\u007f]/.test(trimmed)) return undefined;
   if (new TextEncoder().encode(trimmed).length > MAX_ID_BYTES) return undefined;
   return trimmed;

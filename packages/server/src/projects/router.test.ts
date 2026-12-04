@@ -5,7 +5,6 @@ import { eq } from "drizzle-orm";
 import { user } from "../db/schema/auth";
 import { newId } from "../db/id";
 import { projects } from "../db/schema/projects";
-import { workspaces } from "../db/schema/workspaces";
 import type { Database } from "../ports/types";
 import { createTestContext, createTestUser } from "../test/auth";
 import { useKeyEpoch } from "../test/e2ee";

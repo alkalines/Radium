@@ -1,12 +1,6 @@
 import { beforeAll, describe, expect, test } from "bun:test";
 import { and, eq } from "drizzle-orm";
-import {
-  randomBytes,
-  recoveryWrapperStatement,
-  sha256,
-  sign,
-  toBase64Url,
-} from "radium-crypto";
+import { randomBytes, recoveryWrapperStatement, sha256, sign, toBase64Url } from "radium-crypto";
 
 import { e2eeIdentities, e2eeJoinRequests, e2eeWorkspaceGrants } from "../db/schema/e2ee";
 import { workspaces } from "../db/schema/workspaces";
@@ -146,9 +140,9 @@ describe("device recovery", () => {
     await expect(
       anonymous.e2ee.takeDeviceRecovery({ slotId: toBase64Url(randomBytes(16)) }),
     ).rejects.toMatchObject({ code: "BAD_REQUEST" });
-    await expect(
-      anonymous.e2ee.offerDeviceRecovery({ slotId, sealedAmk }),
-    ).rejects.toMatchObject({ code: "UNAUTHORIZED" });
+    await expect(anonymous.e2ee.offerDeviceRecovery({ slotId, sealedAmk })).rejects.toMatchObject({
+      code: "UNAUTHORIZED",
+    });
   });
 });
 
@@ -158,17 +152,17 @@ describe("identity directory", () => {
 
     const keys = await member.caller.e2ee.identityKeys({ userIds: [owner.id, member.id] });
     expect(keys.map((key) => key?.keyId)).toEqual([owner.identity.keyId, member.identity.keyId]);
-    await expect(
-      member.caller.e2ee.identityKeys({ userIds: [stranger.id] }),
-    ).rejects.toMatchObject({ code: "BAD_REQUEST" });
+    await expect(member.caller.e2ee.identityKeys({ userIds: [stranger.id] })).rejects.toMatchObject(
+      { code: "BAD_REQUEST" },
+    );
     expect(await stranger.caller.e2ee.identityKeys({ userIds: [stranger.id] })).toHaveLength(1);
 
     expect(await owner.caller.e2ee.identityNames({ userIds: [member.id] })).toEqual([
       { userId: member.id, name: "Test User" },
     ]);
-    await expect(
-      stranger.caller.e2ee.identityNames({ userIds: [owner.id] }),
-    ).rejects.toMatchObject({ code: "BAD_REQUEST" });
+    await expect(stranger.caller.e2ee.identityNames({ userIds: [owner.id] })).rejects.toMatchObject(
+      { code: "BAD_REQUEST" },
+    );
   });
 
   test("retired keys resolve by key id; pending keys never do", async () => {
@@ -217,9 +211,9 @@ describe("workspace keys", () => {
     ]);
     expect(state.invites).toEqual([]);
     expect(await owner.caller.workspaces.list()).toMatchObject([{ id: workspace, keyEpoch: 1 }]);
-    await expect(
-      stranger.caller.e2ee.workspaceKeyState({ workspace }),
-    ).rejects.toMatchObject({ code: "NOT_FOUND" });
+    await expect(stranger.caller.e2ee.workspaceKeyState({ workspace })).rejects.toMatchObject({
+      code: "NOT_FOUND",
+    });
   });
 
   test("forged, misdirected or uncovered key material is refused atomically", async () => {
@@ -383,9 +377,9 @@ describe("workspace keys", () => {
     await expect(member.caller.e2ee.createInvite(invite)).rejects.toMatchObject({
       code: "FORBIDDEN",
     });
-    await expect(
-      owner.caller.e2ee.createInvite({ ...invite, epoch: 2 }),
-    ).rejects.toMatchObject({ code: "BAD_REQUEST" });
+    await expect(owner.caller.e2ee.createInvite({ ...invite, epoch: 2 })).rejects.toMatchObject({
+      code: "BAD_REQUEST",
+    });
     await owner.caller.e2ee.createInvite(invite);
     expect((await owner.caller.e2ee.workspaceKeyState({ workspace })).invites).toMatchObject([
       { inviteId, invitedUserId: second.id },
@@ -464,9 +458,9 @@ describe("workspace keys", () => {
         recipient: second.identity,
       }),
     });
-    expect(
-      (await owner.caller.e2ee.workspaceKeyState({ workspace })).joinRequests,
-    ).toMatchObject([{ userId: second.id, source: "phrase", sourceId: phrase.phraseId }]);
+    expect((await owner.caller.e2ee.workspaceKeyState({ workspace })).joinRequests).toMatchObject([
+      { userId: second.id, source: "phrase", sourceId: phrase.phraseId },
+    ]);
 
     await owner.caller.e2ee.removePhrase({ workspace });
     expect((await second.caller.e2ee.workspaceKeyState({ workspace })).phrase).toBeNull();

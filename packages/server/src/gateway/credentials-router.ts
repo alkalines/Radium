@@ -25,10 +25,9 @@ const labelSchema = z
   .transform((label) => label || null);
 
 /** One value per provider environment variable. */
-const valuesSchema = z.record(z.string().min(1).max(128), z.string().max(16_384)).refine(
-  (values) => Object.keys(values).length <= 16,
-  "At most 16 credential values.",
-);
+const valuesSchema = z
+  .record(z.string().min(1).max(128), z.string().max(16_384))
+  .refine((values) => Object.keys(values).length <= 16, "At most 16 credential values.");
 
 const credentialIdInput = z.object({ credential: z.string().min(1).max(64) });
 
@@ -160,7 +159,8 @@ export const credentialsRouter = router({
             ),
           )
           .for("update");
-        if (!credential) throw new TRPCError({ code: "NOT_FOUND", message: "Credential not found." });
+        if (!credential)
+          throw new TRPCError({ code: "NOT_FOUND", message: "Credential not found." });
         const provider = await requireWorkspaceProvider(tx, ctx.workspace.id, credential.provider);
 
         let preview: Record<string, string> | undefined;
@@ -173,7 +173,12 @@ export const credentialsRouter = router({
           }
           assertRequiredCredentials(provider.snapshot.env, input.values);
           preview = maskCredentialValues(input.values);
-          await writeCredentialValues({ db: tx, secrets: ctx.secrets }, credential, input.values, preview);
+          await writeCredentialValues(
+            { db: tx, secrets: ctx.secrets },
+            credential,
+            input.values,
+            preview,
+          );
         }
 
         const patch = {
@@ -184,7 +189,10 @@ export const credentialsRouter = router({
           preview,
         };
         if (Object.values(patch).every((value) => value === undefined)) return;
-        await tx.update(workspaceCredentials).set(patch).where(eq(workspaceCredentials.id, credential.id));
+        await tx
+          .update(workspaceCredentials)
+          .set(patch)
+          .where(eq(workspaceCredentials.id, credential.id));
       });
 
       await invalidateGatewayConfiguration(ctx, ctx.workspace);

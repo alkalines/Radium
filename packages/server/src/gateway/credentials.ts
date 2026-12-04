@@ -14,7 +14,9 @@ import { subscriptionAdapter } from "../subscriptions/registry";
 export const MAX_PROVIDER_CREDENTIALS = 50;
 
 /** Display name: the owner label, else the first masked preview value. */
-export function credentialDisplayName(credential: Pick<WorkspaceCredentialRow, "label" | "preview">) {
+export function credentialDisplayName(
+  credential: Pick<WorkspaceCredentialRow, "label" | "preview">,
+) {
   return credential.label ?? Object.values(credential.preview)[0] ?? "Credential";
 }
 
@@ -44,7 +46,9 @@ export function parseCredentialValues(value: string): Record<string, string> {
     throw new Error("Stored provider credentials must be a JSON object.");
   }
   return Object.fromEntries(
-    Object.entries(parsed).filter((entry): entry is [string, string] => typeof entry[1] === "string"),
+    Object.entries(parsed).filter(
+      (entry): entry is [string, string] => typeof entry[1] === "string",
+    ),
   );
 }
 
@@ -94,7 +98,10 @@ export async function providerCredentialRows(
     .select()
     .from(workspaceCredentials)
     .where(
-      and(eq(workspaceCredentials.workspaceId, workspaceId), eq(workspaceCredentials.provider, provider)),
+      and(
+        eq(workspaceCredentials.workspaceId, workspaceId),
+        eq(workspaceCredentials.provider, provider),
+      ),
     )
     .orderBy(workspaceCredentials.createdAt, workspaceCredentials.id)
     .limit(MAX_PROVIDER_CREDENTIALS);
@@ -154,7 +161,12 @@ export async function insertCredential(
     namespace: workspaceProviderSecretNamespace(args.workspaceId, args.provider),
     name: id,
     value: JSON.stringify(args.values),
-    metadata: { kind: "provider", provider: args.provider, workspace: args.workspaceId, preview: args.preview },
+    metadata: {
+      kind: "provider",
+      provider: args.provider,
+      workspace: args.workspaceId,
+      preview: args.preview,
+    },
   });
   await createLimitRow(db, row!);
   return row!;

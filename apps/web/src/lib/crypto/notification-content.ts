@@ -3,7 +3,7 @@ import { notificationAad } from "backend/src/notifications/contract";
 import type { LegacyBox } from "backend/src/e2ee/legacy-contract";
 import type { Id } from "backend/convex/_generated/dataModel";
 import { openLegacyContent } from "./legacy-content";
-import { keyManager, useRememberedIdentity } from "./key-manager";
+import { keyManager, withRememberedIdentity } from "./key-manager";
 
 type SealedNotification = {
   _id: string;
@@ -31,7 +31,8 @@ export async function openNotificationBox(
       if (!value || typeof value !== "object") return null;
       const content = value as Record<string, unknown>;
       return typeof content.title === "string" && typeof content.body === "string"
-        ? { title: content.title, body: content.body } : null;
+        ? { title: content.title, body: content.body }
+        : null;
     } finally {
       plaintext.fill(0);
     }
@@ -49,18 +50,32 @@ export async function openNotification(
     const legacy = notification.legacyContent;
     if (remembered || legacy.kind !== "identity") return null;
     const before = keyManager.getSnapshot();
-    if (before.state !== "unlocked" || before.userId !== notification.userId || before.keyId !== legacy.keyId) return null;
+    if (
+      before.state !== "unlocked" ||
+      before.userId !== notification.userId ||
+      before.keyId !== legacy.keyId
+    )
+      return null;
     try {
       // Identity boxes never use a workspace key; the id only binds the AAD string.
       const value = await openLegacyContent<unknown>(legacy, {
-        table: "notifications", record: notification._id, workspace: notification.workspace as Id<"workspaces"> | undefined,
+        table: "notifications",
+        record: notification._id,
+        workspace: notification.workspace as Id<"workspaces"> | undefined,
       });
       const after = keyManager.getSnapshot();
-      if (after.state !== "unlocked" || after.userId !== before.userId || after.keyId !== before.keyId ||
-          !value || typeof value !== "object") return null;
+      if (
+        after.state !== "unlocked" ||
+        after.userId !== before.userId ||
+        after.keyId !== before.keyId ||
+        !value ||
+        typeof value !== "object"
+      )
+        return null;
       const content = value as Record<string, unknown>;
       return typeof content.title === "string" && typeof content.body === "string"
-        ? { title: content.title, body: content.body } : null;
+        ? { title: content.title, body: content.body }
+        : null;
     } catch {
       return null;
     }
@@ -70,13 +85,21 @@ export async function openNotification(
   try {
     const open = (identity: { encryption: { seed: Uint8Array } }) =>
       openNotificationBox(notification, identity.encryption.seed);
-    if (remembered) return await useRememberedIdentity(notification.userId, sealed.keyId, open);
+    if (remembered) return await withRememberedIdentity(notification.userId, sealed.keyId, open);
     const before = keyManager.getSnapshot();
-    if (before.state !== "unlocked" || before.userId !== notification.userId || before.keyId !== sealed.keyId) return null;
+    if (
+      before.state !== "unlocked" ||
+      before.userId !== notification.userId ||
+      before.keyId !== sealed.keyId
+    )
+      return null;
     const content = await keyManager.useAmk(async (_, identity) => open(identity));
     const after = keyManager.getSnapshot();
-    return after.state === "unlocked" && after.userId === before.userId && after.keyId === before.keyId
-      ? content : null;
+    return after.state === "unlocked" &&
+      after.userId === before.userId &&
+      after.keyId === before.keyId
+      ? content
+      : null;
   } catch {
     return null;
   }

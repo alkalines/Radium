@@ -30,7 +30,12 @@ export async function reportPresence(
     deps.db
       .update(workers)
       .set({ tempDirectory })
-      .where(and(eq(workers.id, workerId), sql`${workers.tempDirectory} is distinct from ${tempDirectory}`)),
+      .where(
+        and(
+          eq(workers.id, workerId),
+          sql`${workers.tempDirectory} is distinct from ${tempDirectory}`,
+        ),
+      ),
   ]);
 }
 

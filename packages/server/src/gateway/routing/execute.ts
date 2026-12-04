@@ -3,7 +3,12 @@ import type { LimitObservation } from "contracts/limits/meters";
 import { createRoutedProvider, type GatewayDeps, type RoutedProvider } from "../connector";
 import { readCredentialValues } from "../credentials";
 import { recordAttemptLimits } from "../../limits/store";
-import { boundedMessage, decideFailure, type FailureDecision, type UpstreamFailure } from "./failures";
+import {
+  boundedMessage,
+  decideFailure,
+  type FailureDecision,
+  type UpstreamFailure,
+} from "./failures";
 import type { RoutingSession } from "./session";
 import {
   pickTarget,
@@ -72,7 +77,9 @@ export async function routeWithFailover<T>(
   attempt: (provider: RoutedProvider) => Promise<AttemptOutcome<T>>,
 ): Promise<RoutedResult<T>> {
   const { settings } = request.plan;
-  let lastFailure: { failure: UpstreamFailure; decision: FailureDecision; provider: string } | undefined;
+  let lastFailure:
+    | { failure: UpstreamFailure; decision: FailureDecision; provider: string }
+    | undefined;
   let unavailable: { retryAfterMs: number; message: string } | undefined;
 
   for (let round = 0; ; round++) {
@@ -107,7 +114,10 @@ export async function routeWithFailover<T>(
         routed = createRoutedProvider(deps, target, values);
       } catch (error) {
         const message = boundedMessage(error instanceof Error ? error.message : String(error));
-        outcome = { ok: false, failure: { kind: "http", status: 401, message, outputStarted: false } };
+        outcome = {
+          ok: false,
+          failure: { kind: "http", status: 401, message, outputStarted: false },
+        };
       }
       outcome ??= await attempt(routed!);
 
@@ -154,7 +164,11 @@ export async function routeWithFailover<T>(
   }
 
   if (lastFailure) throw routingErrorFrom(lastFailure);
-  throw new RoutingError(unavailable?.message ?? "No provider is available.", 429, unavailable?.retryAfterMs);
+  throw new RoutingError(
+    unavailable?.message ?? "No provider is available.",
+    429,
+    unavailable?.retryAfterMs,
+  );
 }
 
 function failureReport(failure: UpstreamFailure, decision: FailureDecision): AttemptReport {
@@ -180,8 +194,13 @@ async function reportOutcome(
 ) {
   // Routing and limit state are advisory; a failed write must not fail the request itself.
   await Promise.all([
-    reportAttempt(deps.kv, request.plan, { target, dispatchedAt, session: request.session, outcome }).catch(
-      (error: unknown) => console.error("Failed to record routing outcome", { provider: target.slug, error }),
+    reportAttempt(deps.kv, request.plan, {
+      target,
+      dispatchedAt,
+      session: request.session,
+      outcome,
+    }).catch((error: unknown) =>
+      console.error("Failed to record routing outcome", { provider: target.slug, error }),
     ),
     recordAttemptLimits(deps.db, {
       workspaceId: request.plan.workspaceId,
@@ -191,14 +210,23 @@ async function reportOutcome(
       outcome:
         outcome.type === "success"
           ? outcome
-          : { type: "failure", status: outcome.status, reason: outcome.reason, message: outcome.message },
+          : {
+              type: "failure",
+              status: outcome.status,
+              reason: outcome.reason,
+              message: outcome.message,
+            },
     }).catch((error: unknown) =>
       console.error("Failed to record usage limits", { provider: target.slug, error }),
     ),
   ]);
 }
 
-function routingErrorFrom(last: { failure: UpstreamFailure; decision: FailureDecision; provider: string }) {
+function routingErrorFrom(last: {
+  failure: UpstreamFailure;
+  decision: FailureDecision;
+  provider: string;
+}) {
   const status = last.failure.status ?? (last.failure.kind === "empty_stream" ? 502 : 503);
   return new RoutingError(
     last.failure.message,

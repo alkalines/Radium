@@ -38,9 +38,7 @@ async function announceServerChange(
 ) {
   await invalidate(deps.kv, await workspaceAudience(deps.db, workspace), [
     mcpServersKey(workspace.id),
-    ...(deleted
-      ? [defaultsKey(workspace.id), settingsKey(workspace.id), ALL_CHAT_TOOLS_KEY]
-      : []),
+    ...(deleted ? [defaultsKey(workspace.id), settingsKey(workspace.id), ALL_CHAT_TOOLS_KEY] : []),
   ]);
 }
 
@@ -118,53 +116,55 @@ export const mcpServerProcedures = {
    * Edits an MCP server; omitted fields are kept. A given `secret` replaces the token, switching
    * away from `bearer` deletes it. Owner only.
    */
-  updateMcpServer: ownedWorkspaceProcedure.input(mcpServerUpdateSchema).mutation(async ({ ctx, input }) => {
-    await ctx.db.transaction(async (tx) => {
-      const [server] = await tx
-        .select()
-        .from(mcpServers)
-        .where(and(eq(mcpServers.id, input.server), eq(mcpServers.workspaceId, ctx.workspace.id)))
-        .for("no key update");
-      if (!server) throw new TRPCError({ code: "NOT_FOUND", message: "MCP server not found." });
+  updateMcpServer: ownedWorkspaceProcedure
+    .input(mcpServerUpdateSchema)
+    .mutation(async ({ ctx, input }) => {
+      await ctx.db.transaction(async (tx) => {
+        const [server] = await tx
+          .select()
+          .from(mcpServers)
+          .where(and(eq(mcpServers.id, input.server), eq(mcpServers.workspaceId, ctx.workspace.id)))
+          .for("no key update");
+        if (!server) throw new TRPCError({ code: "NOT_FOUND", message: "MCP server not found." });
 
-      const auth = input.auth ?? server.authType;
-      const secretRef = {
-        namespace: workspaceMcpSecretNamespace(ctx.workspace.id, server.id),
-        name: MCP_SECRET_NAME,
-      };
-      let preview = server.preview;
+        const auth = input.auth ?? server.authType;
+        const secretRef = {
+          namespace: workspaceMcpSecretNamespace(ctx.workspace.id, server.id),
+          name: MCP_SECRET_NAME,
+        };
+        let preview = server.preview;
 
-      if (auth !== "bearer") {
-        preview = null;
-        await ctx.secrets.remove(tx, secretRef);
-      } else if (input.secret !== undefined) {
-        preview = { [MCP_BEARER_SECRET_KEY]: credentialPreview(input.secret) };
-        await ctx.secrets.put(tx, {
-          ...secretRef,
-          value: input.secret,
-          metadata: { kind: "mcp", mcpServer: server.id, preview },
-        });
-      } else if (server.authType !== "bearer") {
-        throw new TRPCError({
-          code: "BAD_REQUEST",
-          message: "A bearer token is required for bearer authentication.",
-        });
-      }
+        if (auth !== "bearer") {
+          preview = null;
+          await ctx.secrets.remove(tx, secretRef);
+        } else if (input.secret !== undefined) {
+          preview = { [MCP_BEARER_SECRET_KEY]: credentialPreview(input.secret) };
+          await ctx.secrets.put(tx, {
+            ...secretRef,
+            value: input.secret,
+            metadata: { kind: "mcp", mcpServer: server.id, preview },
+          });
+        } else if (server.authType !== "bearer") {
+          throw new TRPCError({
+            code: "BAD_REQUEST",
+            message: "A bearer token is required for bearer authentication.",
+          });
+        }
 
-      await tx
-        .update(mcpServers)
-        .set({
-          name: input.name,
-          url: input.url,
-          codeMode: input.codeMode,
-          authType: auth,
-          preview,
-        })
-        .where(eq(mcpServers.id, server.id));
-    });
+        await tx
+          .update(mcpServers)
+          .set({
+            name: input.name,
+            url: input.url,
+            codeMode: input.codeMode,
+            authType: auth,
+            preview,
+          })
+          .where(eq(mcpServers.id, server.id));
+      });
 
-    await announceServerChange(ctx, ctx.workspace, false);
-  }),
+      await announceServerChange(ctx, ctx.workspace, false);
+    }),
 
   /**
    * Deletes an MCP server and its token. Workspace defaults and chat overrides lose it by cascade.

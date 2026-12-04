@@ -1,6 +1,10 @@
 import { createHash } from "node:crypto";
 
-import { MAX_ENCRYPTED_FILE_BYTES, type EncryptedFileFields, type FileUpload } from "contracts/files";
+import {
+  MAX_ENCRYPTED_FILE_BYTES,
+  type EncryptedFileFields,
+  type FileUpload,
+} from "contracts/files";
 import { fromBase64Url } from "radium-crypto";
 
 import { toBuffer } from "../db/bytes";

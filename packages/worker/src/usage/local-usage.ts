@@ -54,7 +54,7 @@ export function ccusageFailure(error: unknown) {
     reason = `timed out after ${CCUSAGE_TIMEOUT_MS / 1000}s`;
   else {
     const line = String(failure.stderr ?? "")
-      // eslint-disable-next-line no-control-regex -- ANSI colors in CLI output
+      // oxlint-disable-next-line eslint/no-control-regex -- Strip ANSI colors from CLI output.
       .replace(/\x1b\[[0-9;]*m/g, "")
       .split("\n")
       .map((part) => part.trim())

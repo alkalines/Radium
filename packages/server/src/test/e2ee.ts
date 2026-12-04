@@ -138,7 +138,11 @@ export class TestWorkspaceKeys {
         workspace: this.workspaceId,
         version: this.rosterVersion,
         epoch: this.epoch,
-        owner: { userId: this.owner.userId, keyId: this.owner.keyId, fingerprint: this.owner.fingerprint },
+        owner: {
+          userId: this.owner.userId,
+          keyId: this.owner.keyId,
+          fingerprint: this.owner.fingerprint,
+        },
         epochs: this.epochs,
         archive: EMPTY_ROSTER_ARCHIVE,
         members: members.map((member) => ({
@@ -188,7 +192,13 @@ export class TestWorkspaceKeys {
       ownerKeyHash: toBase64Url(await sha256(owner.publicKey)),
     });
     const grant = (purpose: WorkspaceKeyPurpose, recipient: TestIdentity) =>
-      signedGrant({ workspaceId: this.workspaceId, epoch, purpose, granter: this.owner, recipient });
+      signedGrant({
+        workspaceId: this.workspaceId,
+        epoch,
+        purpose,
+        granter: this.owner,
+        recipient,
+      });
     return {
       epoch: {
         epoch,

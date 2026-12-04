@@ -638,7 +638,10 @@ export async function changeChatScope(
   },
 ): Promise<void> {
   if (chat.userId !== userId) {
-    throw new TRPCError({ code: "FORBIDDEN", message: "Only the chat creator can change its scope." });
+    throw new TRPCError({
+      code: "FORBIDDEN",
+      message: "Only the chat creator can change its scope.",
+    });
   }
   if (input.scope !== "shared" && input.members !== undefined) invalidKeys();
   const oldScope = chat.scope;

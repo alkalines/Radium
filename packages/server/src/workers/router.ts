@@ -14,7 +14,11 @@ import { takeRateLimit } from "../rate-limit/limits";
 import { router } from "../trpc/init";
 import { ownedWorkspaceProcedure } from "../workspaces/procedures";
 import { workerDownlink, type WorkerNotice } from "./downlink";
-import { revokeWorkerGatewayKey, workerGatewayMachineProcedures, workerGatewayProcedures } from "./gateway";
+import {
+  revokeWorkerGatewayKey,
+  workerGatewayMachineProcedures,
+  workerGatewayProcedures,
+} from "./gateway";
 import { workerAuthProcedures } from "./identity";
 import { randomToken, tokenDigest, workerAuthUnavailable } from "./issuer";
 import { deleteWorkerKeys, workerKeyQueries, workerTrustProcedures } from "./keys";
@@ -177,10 +181,14 @@ export const workersRouter = router({
       await Promise.all([
         ctx.bus.publish(WORKER_REVOKED_CHANNEL, input.workerId),
         clearPresence(ctx.kv, input.workerId),
-        invalidate(ctx.kv, [ctx.workspace.ownerId], [
-          ...workerKeyQueries(ctx.workspace.id),
-          { path: ["gateway", "keys", "list"], input: { workspace: ctx.workspace.id } },
-        ]),
+        invalidate(
+          ctx.kv,
+          [ctx.workspace.ownerId],
+          [
+            ...workerKeyQueries(ctx.workspace.id),
+            { path: ["gateway", "keys", "list"], input: { workspace: ctx.workspace.id } },
+          ],
+        ),
       ]);
     }),
 

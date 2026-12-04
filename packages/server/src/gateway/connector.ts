@@ -88,7 +88,8 @@ const connectors: Record<ProviderNpm, (config: ConnectorConfig) => Connector> = 
     return (model, settings) => {
       const requested = settings?.reasoning?.effort;
       const effort = requested === "minimal" ? "low" : requested;
-      const supported = effort !== undefined && ["none", "low", "medium", "high", "xhigh"].includes(effort);
+      const supported =
+        effort !== undefined && ["none", "low", "medium", "high", "xhigh"].includes(effort);
       return createChatGPTProxyProvider({
         basePath: `https://radium.internal${CHATGPT_SUBSCRIPTION_PATH}`,
         fetch: upstream,
@@ -121,10 +122,16 @@ export function createRoutedProvider(
   const apiKey = target.env.map((name) => values[name]).find(Boolean);
   const subscription = target.npm === CHATGPT_SUBSCRIPTION_NPM;
   if (!apiKey && !subscription) {
-    throw new Error(`Missing API key credential for provider ${target.slug}: ${target.env.join(", ")}`);
+    throw new Error(
+      `Missing API key credential for provider ${target.slug}: ${target.env.join(", ")}`,
+    );
   }
 
-  const adapter = limitAdapter({ npm: target.npm, api: target.baseURL, oauth_flow: target.oauthFlow });
+  const adapter = limitAdapter({
+    npm: target.npm,
+    api: target.baseURL,
+    oauth_flow: target.oauthFlow,
+  });
   const limits = adapter ? createLimitCapture(adapter) : undefined;
 
   return {

@@ -195,8 +195,8 @@ curl "$VITE_CONVEX_SITE_URL/api/openai/v1/chat/completions" \
 | `bun run --cwd packages/backend dev` | Start and develop against Convex                                                          |
 | `bun run --cwd apps/web vite:build`  | Build the production application                                                          |
 | `bun run --cwd apps/web vite:start`  | Run the built application                                                                 |
-| `bun run lint`                       | Run ESLint                                                                                |
-| `bun run format`                     | Format supported files with oxfmt                                                         |
+| `bun run lint`                       | Lint with Oxlint                                                                          |
+| `bun run format`                     | Format supported files with Oxfmt                                                         |
 | `bun run format:check`               | Check formatting without writing changes                                                  |
 | `bun run test`                       | Run backend unit and Convex handler tests with Vitest                                     |
 
@@ -206,10 +206,12 @@ Use Bun and run the relevant checks before opening a pull request:
 
 ```bash
 bun run lint
-bun run format:check
+bun run format:check packages/server packages/contracts
 bun run --cwd apps/web vite:build
 bun run test
 ```
+
+Pass paths from the repository root to scope lint and formatting checks to the files you changed.
 
 The test script runs all backend unit and Convex handler tests through Vitest.
 Update the relevant documentation whenever behavior,

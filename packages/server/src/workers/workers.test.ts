@@ -7,7 +7,6 @@ import { workerTaskAad } from "contracts/worker/tasks";
 import { and, eq } from "drizzle-orm";
 import {
   buildAad,
-  fingerprint,
   fromBase64Url,
   openRequestRecipient,
   randomBytes,
@@ -269,9 +268,9 @@ describe("enrollment and machine authentication", () => {
     await expect(accessToken({ ...worker, workerId: worker.id }, worker.key)).rejects.toMatchObject(
       { code: "UNAUTHORIZED" },
     );
-    expect(
-      await setup.owner.caller.workers.list({ workspace: setup.workspace }),
-    ).toMatchObject([{ workerId: worker.id, status: "revoked", identityEpoch: 2 }]);
+    expect(await setup.owner.caller.workers.list({ workspace: setup.workspace })).toMatchObject([
+      { workerId: worker.id, status: "revoked", identityEpoch: 2 },
+    ]);
 
     const second = await enroll(setup, "Desktop");
     await db
@@ -423,7 +422,9 @@ describe("Project folders and chat selection", () => {
     const setup = await keyedTeam();
     const worker = await enroll(setup);
     await worker.caller.worker.reportPresence({ tempDirectory: "/tmp/radium" });
-    const { id: project } = await setup.owner.caller.projects.create({ workspace: setup.workspace });
+    const { id: project } = await setup.owner.caller.projects.create({
+      workspace: setup.workspace,
+    });
 
     await expect(
       setup.member.caller.projects.setWorkerFolders({
@@ -447,7 +448,11 @@ describe("Project folders and chat selection", () => {
       defaultWorkerId: worker.id,
     });
     expect(await setup.owner.caller.projects.list({ workspace: setup.workspace })).toMatchObject([
-      { id: project, folders: [{ workerId: worker.id, directory: "/srv/app" }], defaultWorkerId: worker.id },
+      {
+        id: project,
+        folders: [{ workerId: worker.id, directory: "/srv/app" }],
+        defaultWorkerId: worker.id,
+      },
     ]);
     expect(await setup.member.caller.projects.list({ workspace: setup.workspace })).toMatchObject([
       { id: project, folders: [], defaultWorkerId: null },
@@ -698,11 +703,7 @@ describe("sealed tasks", () => {
 
   test("Bash without the user's signature, other users' turns and revoked Workers dispatch nothing", async () => {
     const { setup, worker, chat, link } = await readyChat();
-    const { tools, toolApproval, approvalSecret } = await chatTools(
-      setup,
-      chat.id,
-      setup.owner.id,
-    );
+    const { tools, toolApproval, approvalSecret } = await chatTools(setup, chat.id, setup.owner.id);
     expect(toolApproval).toEqual({ worker_bash: "user-approval" });
     expect(approvalSecret).toBeInstanceOf(Uint8Array);
     expect(
@@ -727,9 +728,9 @@ describe("sealed tasks", () => {
     await expect(worker.caller.worker.tasks.assigned({ status: "sent" })).rejects.toMatchObject({
       code: "UNAUTHORIZED",
     });
-    expect(
-      await db.select().from(workerTasks).where(eq(workerTasks.chatId, chat.id)),
-    ).toHaveLength(0);
+    expect(await db.select().from(workerTasks).where(eq(workerTasks.chatId, chat.id))).toHaveLength(
+      0,
+    );
   });
 
   test("a Worker sees and completes only its own tasks", async () => {

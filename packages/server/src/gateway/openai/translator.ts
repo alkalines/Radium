@@ -966,7 +966,6 @@ export async function StreamCompletion(
   })();
   const createdDateUnix = Math.floor(requestStartedAt / 1000);
   let generationId: string;
-  let hasToolCalls = false;
   return new ReadableStream({
     async start(controller) {
       const writeOpenAIChunk = (response: ChatCompletions_Streaming_Chunk_Type) => {
@@ -1061,7 +1060,6 @@ export async function StreamCompletion(
             break;
           }
           case "tool-input-start": {
-            hasToolCalls = true;
             emittedToolCalls.add(chunk.toolCallId);
             const index = toolIndexes.size;
             toolIndexes.set(chunk.toolCallId, index);
@@ -1112,7 +1110,6 @@ export async function StreamCompletion(
             break;
           }
           case "tool-input-available": {
-            hasToolCalls = true;
             if (!timedToolCalls.has(chunk.toolCallId)) markOutput();
             if (!emittedToolCalls.has(chunk.toolCallId)) {
               const index = toolIndexes.size;

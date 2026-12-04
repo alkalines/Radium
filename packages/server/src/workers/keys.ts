@@ -85,7 +85,9 @@ const rosterWorkersBodySchema = z.object({
  * The Worker entries (workerId → keyId, fingerprint) of a stored roster body. Version 1 bodies
  * certify no Worker. The roster was signature-checked when stored; this is not a trust decision.
  */
-function rosterWorkers(body: Uint8Array | null): Map<string, { keyId: string; fingerprint: string }> {
+function rosterWorkers(
+  body: Uint8Array | null,
+): Map<string, { keyId: string; fingerprint: string }> {
   const listed = new Map<string, { keyId: string; fingerprint: string }>();
   if (!body) return listed;
   let parsed: z.infer<typeof rosterWorkersBodySchema>;
@@ -232,7 +234,11 @@ export function workerKeyQueries(workspace: string) {
 }
 
 /** Tells the workspace's users that Worker keys or pairings changed. Call after commit. */
-async function announceWorkerKeys(db: Database, kv: Kv, workspace: { id: string; ownerId: string }) {
+async function announceWorkerKeys(
+  db: Database,
+  kv: Kv,
+  workspace: { id: string; ownerId: string },
+) {
   await invalidate(kv, await workspaceUsers(db, workspace), workerKeyQueries(workspace.id));
 }
 

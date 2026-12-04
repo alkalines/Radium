@@ -99,7 +99,10 @@ export const workspaceProviders = pgTable(
   (table) => [
     // Target of the credentials' composite foreign key; also the per-workspace lookup.
     unique("workspace_providers_workspace_id_slug_key").on(table.workspaceId, table.slug),
-    check("workspace_providers_snapshot_slug_check", sql`${table.snapshot}->>'slug' = ${table.slug}`),
+    check(
+      "workspace_providers_snapshot_slug_check",
+      sql`${table.snapshot}->>'slug' = ${table.slug}`,
+    ),
   ],
 );
 

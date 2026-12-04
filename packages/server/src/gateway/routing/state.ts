@@ -18,7 +18,11 @@ import {
   type RoutableProvider,
 } from "../routable";
 import { nextCooldown, type FailureDecision } from "./failures";
-import { applyRoutingPreferences, type ProviderMetrics, type RoutingPreferences } from "./preferences";
+import {
+  applyRoutingPreferences,
+  type ProviderMetrics,
+  type RoutingPreferences,
+} from "./preferences";
 import {
   highestPriorityTier,
   pickFromTier,
@@ -220,7 +224,11 @@ async function applyWrites(
   };
   const op = {
     c: checks.map(([key, value]) => [slot(key), value ?? false]),
-    w: writes.map(([key, value, ttlMs]) => [slot(key), value ?? false, String(Math.max(1, Math.ceil(ttlMs)))]),
+    w: writes.map(([key, value, ttlMs]) => [
+      slot(key),
+      value ?? false,
+      String(Math.max(1, Math.ceil(ttlMs))),
+    ]),
     i: index ? slot(cooldownIndexKey(workspaceId)) : undefined,
     a: (index?.add ?? []).map(([member, expiresAt]) => [member, String(Math.ceil(expiresAt))]),
     r: index?.remove ?? [],
@@ -340,7 +348,11 @@ async function providerMetrics(
     return metrics;
   }
 
-  const rows = await db.execute<{ provider: string; throughput: number | null; latency: number | null }>(sql`
+  const rows = await db.execute<{
+    provider: string;
+    throughput: number | null;
+    latency: number | null;
+  }>(sql`
     select recent.provider,
       avg(recent.completion_tokens / (recent.gen_time_ms / 1000)) filter (where recent.gen_time_ms > 0) as throughput,
       avg(recent.ttft_ms) filter (where recent.ttft_ms > 0) as latency
@@ -410,11 +422,15 @@ async function decidePick(
   for (const provider of plan.providers) {
     for (const credential of provider.credentials) {
       for (const scope of [ALL_MODELS, model]) {
-        cooldownKeys.push(cooldownKey(workspaceId, cooldownId(provider.slug, credential.id, scope)));
+        cooldownKeys.push(
+          cooldownKey(workspaceId, cooldownId(provider.slug, credential.id, scope)),
+        );
       }
     }
   }
-  const stateKeys = [cursorKey(workspaceId, model), primaryKey ?? "", fallbackKey ?? ""].filter(Boolean);
+  const stateKeys = [cursorKey(workspaceId, model), primaryKey ?? "", fallbackKey ?? ""].filter(
+    Boolean,
+  );
   const values = await readKeys(kv, [...stateKeys, ...cooldownKeys]);
   const raw = new Map(stateKeys.map((key, index) => [key, values[index] ?? null]));
 
@@ -471,7 +487,10 @@ async function decidePick(
   };
 
   if (available.length === 0) {
-    return finish({ ok: false, ...unavailableDetails(plan.providers, blocks, request.excluded, now) });
+    return finish({
+      ok: false,
+      ...unavailableDetails(plan.providers, blocks, request.excluded, now),
+    });
   }
 
   const providerBySlug = new Map(plan.providers.map((provider) => [provider.slug, provider]));
@@ -489,7 +508,11 @@ async function decidePick(
     const state = cursor.credentials[slug] ?? { credits: [] };
     let picked: RoutableCredential;
     if (settings.strategy === "weighted-round-robin") {
-      const result = smoothWeightedStep(tierCredentials, (credential) => credential.id, state.credits);
+      const result = smoothWeightedStep(
+        tierCredentials,
+        (credential) => credential.id,
+        state.credits,
+      );
       picked = result.picked;
       cursor.credentials[slug] = { ...state, credits: result.credits };
     } else {
@@ -520,15 +543,22 @@ async function decidePick(
     checks.push([key, raw.get(key) ?? null]);
     writes.push([
       key,
-      JSON.stringify({ provider: pick.target.slug, credential: pick.target.credential.id } satisfies Binding),
+      JSON.stringify({
+        provider: pick.target.slug,
+        credential: pick.target.credential.id,
+      } satisfies Binding),
       ttlMs,
     ]);
   };
   const reuseBinding = (binding: Binding): RoutingPick | undefined => {
-    if (!highestPriorityTier(available).some((candidate) => candidate.provider === binding.provider)) {
+    if (
+      !highestPriorityTier(available).some((candidate) => candidate.provider === binding.provider)
+    ) {
       return undefined;
     }
-    const credential = usable.get(binding.provider)!.find((candidate) => candidate.id === binding.credential);
+    const credential = usable
+      .get(binding.provider)!
+      .find((candidate) => candidate.id === binding.credential);
     return credential ? target(binding.provider, credential) : undefined;
   };
 
@@ -544,8 +574,9 @@ async function decidePick(
     // Under `quota`, a transiently unavailable binding fails over for this request only.
     const block = blocks.get(targetKey(binding.provider, binding.credential));
     const configured =
-      providerBySlug.get(binding.provider)?.credentials.some((credential) => credential.id === binding.credential) ??
-      false;
+      providerBySlug
+        .get(binding.provider)
+        ?.credentials.some((credential) => credential.id === binding.credential) ?? false;
     const hardBlocked = !configured || (block !== undefined && HARD_BLOCK_REASONS[block.reason]);
     const picked = pickNew();
     if (settings.sessionAffinityRebindOn === "quota" && !hardBlocked) return finish(picked);
@@ -635,7 +666,10 @@ export async function reportAttempt(
 
     if (outcome.type === "success") {
       const ids = [ALL_MODELS, model].map((scope) => cooldownId(provider, credential, scope));
-      const values = await readKeys(kv, ids.map((id) => cooldownKey(workspaceId, id)));
+      const values = await readKeys(
+        kv,
+        ids.map((id) => cooldownKey(workspaceId, id)),
+      );
       ids.forEach((id, position) => {
         const value = values[position];
         if (!value) return;
@@ -708,7 +742,9 @@ export async function reportAttempt(
       return;
     }
     if (tries >= MAX_WRITE_ATTEMPTS) {
-      console.warn("[gateway] routing report contention; outcome not recorded", { workspace: workspaceId });
+      console.warn("[gateway] routing report contention; outcome not recorded", {
+        workspace: workspaceId,
+      });
       return;
     }
   }
@@ -731,7 +767,10 @@ export async function listCooldowns(kv: Kv, workspaceId: string): Promise<Cooldo
     "0",
     String(MAX_LISTED_COOLDOWNS),
   ])) as string[];
-  const values = await readKeys(kv, ids.map((id) => cooldownKey(workspaceId, id)));
+  const values = await readKeys(
+    kv,
+    ids.map((id) => cooldownKey(workspaceId, id)),
+  );
   return ids.flatMap((id, position) => {
     const value = values[position];
     return value ? [{ id, ...(JSON.parse(value) as StoredCooldown) }] : [];

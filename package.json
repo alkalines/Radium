@@ -24,11 +24,13 @@
     "test": "bun run --cwd packages/server test",
     "test:backend": "bun run build:components && bun run --cwd packages/backend test",
     "typecheck": "bun run --cwd packages/contracts typecheck && bun run --cwd packages/server typecheck",
-    "lint": "eslint",
+    "lint": "oxlint",
     "format": "oxfmt",
     "format:check": "oxfmt --check"
   },
   "devDependencies": {
-    "concurrently": "^10.0.5"
+    "concurrently": "^10.0.5",
+    "oxfmt": "^0.74.0",
+    "oxlint": "^1.96.0"
   }
 }

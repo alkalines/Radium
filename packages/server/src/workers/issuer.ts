@@ -1,9 +1,5 @@
 import { TRPCError } from "@trpc/server";
-import {
-  WORKER_PROOF_TYPE,
-  WORKER_TOKEN_TTL_MS,
-  type WorkerIdentity,
-} from "contracts/worker/auth";
+import { WORKER_PROOF_TYPE, WORKER_TOKEN_TTL_MS, type WorkerIdentity } from "contracts/worker/auth";
 import {
   calculateJwkThumbprint,
   createLocalJWKSet,

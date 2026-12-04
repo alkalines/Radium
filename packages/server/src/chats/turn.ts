@@ -453,7 +453,8 @@ export async function handleChatTurn(services: Services, request: Request): Prom
       const withDurations = ended.map((message) => ({
         ...message,
         parts: message.parts.map((part, index) => {
-          if (part.type !== "reasoning" || index < (originalParts.get(message.id) ?? 0)) return part;
+          if (part.type !== "reasoning" || index < (originalParts.get(message.id) ?? 0))
+            return part;
           const duration = reasoningDurations[reasoningIndex++];
           return duration === undefined ? part : { ...part, duration };
         }),
@@ -508,7 +509,6 @@ export async function handleChatTurn(services: Services, request: Request): Prom
       });
     },
   });
-
 }
 
 /**
@@ -561,7 +561,11 @@ async function finishTurn(
       });
       await tx
         .update(chats)
-        .set({ activeStreamId: null, interruption: turn.interruption, lastInteractionAt: new Date() })
+        .set({
+          activeStreamId: null,
+          interruption: turn.interruption,
+          lastInteractionAt: new Date(),
+        })
         .where(ours);
       return { sealing, chat };
     });

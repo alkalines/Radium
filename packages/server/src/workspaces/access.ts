@@ -75,7 +75,9 @@ export async function loadWorkspaceAccess(
 
   const defaultServers = db
     .select({
-      ids: sql<string[]>`coalesce(array_agg(${workspaceDefaultMcpServers.mcpServerId} order by ${workspaceDefaultMcpServers.mcpServerId}), '{}')`,
+      ids: sql<
+        string[]
+      >`coalesce(array_agg(${workspaceDefaultMcpServers.mcpServerId} order by ${workspaceDefaultMcpServers.mcpServerId}), '{}')`,
     })
     .from(workspaceDefaultMcpServers)
     .where(eq(workspaceDefaultMcpServers.workspaceId, workspaces.id));

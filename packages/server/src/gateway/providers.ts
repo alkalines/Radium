@@ -40,7 +40,9 @@ export async function listWorkspaceProviders(
   return await db
     .select()
     .from(workspaceProviders)
-    .where(and(eq(workspaceProviders.workspaceId, workspaceId), isNull(workspaceProviders.deletedAt)))
+    .where(
+      and(eq(workspaceProviders.workspaceId, workspaceId), isNull(workspaceProviders.deletedAt)),
+    )
     .orderBy(asc(workspaceProviders.createdAt), asc(workspaceProviders.id))
     .limit(MAX_WORKSPACE_PROVIDERS);
 }

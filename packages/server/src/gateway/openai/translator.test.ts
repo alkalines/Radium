@@ -40,7 +40,7 @@ test("settles streaming billing once when aborted after provider dispatch", asyn
   const provider = {
     connector: () => model,
     info: { modelId: "test-model" },
-  } as any;
+  } as unknown as RoutedProvider;
 
   const output = await StreamCompletion(
     {
@@ -165,7 +165,13 @@ test("non-streaming completion retains every parallel function call", async () =
 });
 
 test("inference mode overrides reach upstream and explicit service tiers win", async () => {
-  const calls: Array<Record<string, unknown> | undefined> = [];
+  const calls: Array<
+    | {
+        openai?: { serviceTier?: string; reasoningMode?: string };
+        anthropic?: { speed?: string };
+      }
+    | undefined
+  > = [];
   const headers: Array<Record<string, string> | undefined> = [];
   const provider = {
     info: {
@@ -178,9 +184,14 @@ test("inference mode overrides reach upstream and explicit service tiers win", a
       provider: "test",
       modelId: "test",
       supportedUrls: {},
-      doGenerate: async () => { throw new Error("unused"); },
-      doStream: async (options: { providerOptions?: Record<string, unknown>; headers?: Record<string, string> }) => {
-        calls.push(options.providerOptions);
+      doGenerate: async () => {
+        throw new Error("unused");
+      },
+      doStream: async (options: {
+        providerOptions?: Record<string, unknown>;
+        headers?: Record<string, string>;
+      }) => {
+        calls.push(options.providerOptions as (typeof calls)[number]);
         headers.push(options.headers);
         return {
           stream: new ReadableStream<LanguageModelV4StreamPart>({
@@ -190,7 +201,12 @@ test("inference mode overrides reach upstream and explicit service tiers win", a
                 type: "finish",
                 finishReason: { unified: "stop", raw: "stop" },
                 usage: {
-                  inputTokens: { total: 1, noCache: 1, cacheRead: undefined, cacheWrite: undefined },
+                  inputTokens: {
+                    total: 1,
+                    noCache: 1,
+                    cacheRead: undefined,
+                    cacheWrite: undefined,
+                  },
                   outputTokens: { total: 1, text: 1, reasoning: undefined },
                 },
               });
@@ -203,13 +219,17 @@ test("inference mode overrides reach upstream and explicit service tiers win", a
   } as unknown as RoutedProvider;
   const request = { model: "test", messages: [{ role: "user" as const, content: "hello" }] };
   await NonStreamingCompletion(request, provider, async () => undefined);
-  assert.equal((calls[0]?.openai as Record<string, unknown>).serviceTier, "priority");
-  await NonStreamingCompletion({ ...request, service_tier: "default" }, provider, async () => undefined);
-  assert.equal((calls[1]?.openai as Record<string, unknown>).serviceTier, "default");
+  assert.equal(calls[0]?.openai?.serviceTier, "priority");
+  await NonStreamingCompletion(
+    { ...request, service_tier: "default" },
+    provider,
+    async () => undefined,
+  );
+  assert.equal(calls[1]?.openai?.serviceTier, "default");
   provider.info.inferenceMode = { id: "pro", provider_body: { reasoning: { mode: "pro" } } };
   await NonStreamingCompletion(request, provider, async () => undefined);
-  assert.equal((calls[2]?.openai as Record<string, unknown>).reasoningMode, "pro");
-  assert.equal((calls[2]?.openai as Record<string, unknown>).serviceTier, undefined);
+  assert.equal(calls[2]?.openai?.reasoningMode, "pro");
+  assert.equal(calls[2]?.openai?.serviceTier, undefined);
   provider.info.npm = "@ai-sdk/anthropic";
   provider.info.inferenceMode = {
     id: "fast",
@@ -217,9 +237,13 @@ test("inference mode overrides reach upstream and explicit service tiers win", a
     provider_headers: { "anthropic-beta": "fast-mode-2026-02-01" },
   };
   await NonStreamingCompletion(request, provider, async () => undefined);
-  assert.equal((calls[3]?.anthropic as Record<string, unknown>).speed, "fast");
+  assert.equal(calls[3]?.anthropic?.speed, "fast");
   assert.equal(headers[3]?.["anthropic-beta"], "fast-mode-2026-02-01");
-  await NonStreamingCompletion({ ...request, service_tier: "default" }, provider, async () => undefined);
-  assert.equal((calls[4]?.anthropic as Record<string, unknown>).speed, "standard");
+  await NonStreamingCompletion(
+    { ...request, service_tier: "default" },
+    provider,
+    async () => undefined,
+  );
+  assert.equal(calls[4]?.anthropic?.speed, "standard");
   assert.equal(headers[4]?.["anthropic-beta"], undefined);
 });

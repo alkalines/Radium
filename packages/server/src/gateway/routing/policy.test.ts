@@ -278,10 +278,19 @@ describe("routing sessions", () => {
 
   test("chat context, then client headers, then body identifiers win", async () => {
     const headers = new Headers({ "X-Session-ID": "client-session" });
-    expect((await extractRoutingSession(request({ prompt_cache_key: "pck" }), headers, "chat-1"))?.primary).toBe("chat:chat-1");
-    expect((await extractRoutingSession(request({ prompt_cache_key: "pck" }), headers))?.primary).toBe("header:client-session");
-    expect((await extractRoutingSession(request({ session_id: "s", prompt_cache_key: "pck" })))?.primary).toBe("session:s");
-    expect((await extractRoutingSession(request({ prompt_cache_key: "pck" })))?.primary).toBe("pck:pck");
+    expect(
+      (await extractRoutingSession(request({ prompt_cache_key: "pck" }), headers, "chat-1"))
+        ?.primary,
+    ).toBe("chat:chat-1");
+    expect(
+      (await extractRoutingSession(request({ prompt_cache_key: "pck" }), headers))?.primary,
+    ).toBe("header:client-session");
+    expect(
+      (await extractRoutingSession(request({ session_id: "s", prompt_cache_key: "pck" })))?.primary,
+    ).toBe("session:s");
+    expect((await extractRoutingSession(request({ prompt_cache_key: "pck" })))?.primary).toBe(
+      "pck:pck",
+    );
   });
 
   test("a parent session header makes the request a subagent of the parent", async () => {
@@ -309,7 +318,10 @@ describe("routing sessions", () => {
           { role: "system", content: "sys" },
           { role: "user", content: "hi" },
         ],
-      }), undefined, undefined, { workspace: "workspace-a", secret },
+      }),
+      undefined,
+      undefined,
+      { workspace: "workspace-a", secret },
     ))!;
     const secondTurn = (await extractRoutingSession(
       request({
@@ -319,19 +331,29 @@ describe("routing sessions", () => {
           { role: "assistant", content: "hello" },
           { role: "user", content: "more" },
         ],
-      }), undefined, undefined, { workspace: "workspace-a", secret },
+      }),
+      undefined,
+      undefined,
+      { workspace: "workspace-a", secret },
     ))!;
     expect(firstTurn.primary).toMatch(/^msg:[0-9a-f]{64}$/);
     expect(secondTurn.fallback).toBe(firstTurn.primary);
     expect(secondTurn.primary).not.toBe(firstTurn.primary);
-    const sameInput = request({ messages: [
-      { role: "system", content: "sys" },
-      { role: "user", content: "hi" },
-    ] });
-    const other = await extractRoutingSession(sameInput, undefined, undefined, { workspace: "workspace-b", secret });
+    const sameInput = request({
+      messages: [
+        { role: "system", content: "sys" },
+        { role: "user", content: "hi" },
+      ],
+    });
+    const other = await extractRoutingSession(sameInput, undefined, undefined, {
+      workspace: "workspace-b",
+      secret,
+    });
     expect(other?.primary).not.toBe(firstTurn.primary);
     expect(await extractRoutingSession(sameInput)).toBeUndefined();
-    expect((await extractRoutingSession(request({ prompt_cache_key: "explicit" })))?.primary).toBe("pck:explicit");
+    expect((await extractRoutingSession(request({ prompt_cache_key: "explicit" })))?.primary).toBe(
+      "pck:explicit",
+    );
   });
 });
 

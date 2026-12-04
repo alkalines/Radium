@@ -137,7 +137,12 @@ export async function reapGenerations(db: Database, kv: Kv): Promise<ReapedChat[
       .where(and(eq(chats.id, chat.id), eq(chats.activeStreamId, chat.streamId)))
       .returning({ id: chats.id });
     if (cleared.length > 0) {
-      reaped.push({ id: chat.id, userId: chat.userId, scope: chat.scope, workspace: chat.workspace });
+      reaped.push({
+        id: chat.id,
+        userId: chat.userId,
+        scope: chat.scope,
+        workspace: chat.workspace,
+      });
     }
   }
   return reaped;

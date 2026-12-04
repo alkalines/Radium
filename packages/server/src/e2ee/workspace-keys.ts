@@ -383,10 +383,7 @@ export async function insertWorkspaceEpoch(
   const updated = { ...workspace, keyEpoch: epoch.epoch };
   await storeGrants(tx, updated, grants, workspace.ownerId);
   await storeRoster(tx, updated, roster, epoch.epoch);
-  await tx
-    .update(workspaces)
-    .set({ keyEpoch: epoch.epoch })
-    .where(eq(workspaces.id, workspace.id));
+  await tx.update(workspaces).set({ keyEpoch: epoch.epoch }).where(eq(workspaces.id, workspace.id));
 }
 
 /** Deletes every admission proof (invites, join requests) before the key epoch changes. */
@@ -454,144 +451,139 @@ export const workspaceKeyProcedures = {
    * owner-endorsed member grant, join proofs (owner) or key requests of listed members (members,
    * for re-grants), the current phrase wrapper and open invites (owner).
    */
-  workspaceKeyState: workspaceProcedure
-    .output(workspaceKeyStateSchema)
-    .query(async ({ ctx }) => {
-      const workspace = ctx.workspace;
-      const me = ctx.identity.id;
-      const owner = workspace.role === "owner";
+  workspaceKeyState: workspaceProcedure.output(workspaceKeyStateSchema).query(async ({ ctx }) => {
+    const workspace = ctx.workspace;
+    const me = ctx.identity.id;
+    const owner = workspace.role === "owner";
 
-      const newestFirst = await ctx.db
+    const newestFirst = await ctx.db
+      .select()
+      .from(e2eeWorkspaceEpochs)
+      .where(eq(e2eeWorkspaceEpochs.workspaceId, workspace.id))
+      .orderBy(desc(e2eeWorkspaceEpochs.epoch))
+      .limit(ROSTER_EPOCH_WINDOW);
+    const epochs = newestFirst.reverse();
+    const windowStart = epochs[0]?.epoch ?? 1;
+
+    const [roster, users, myGrants, endorsed, requests, invites, phrase] = await Promise.all([
+      latestRoster(ctx.db, workspace.id),
+      workspaceUsers(ctx.db, workspace),
+      ctx.db
         .select()
-        .from(e2eeWorkspaceEpochs)
-        .where(eq(e2eeWorkspaceEpochs.workspaceId, workspace.id))
-        .orderBy(desc(e2eeWorkspaceEpochs.epoch))
-        .limit(ROSTER_EPOCH_WINDOW);
-      const epochs = newestFirst.reverse();
-      const windowStart = epochs[0]?.epoch ?? 1;
+        .from(e2eeWorkspaceGrants)
+        .where(
+          and(
+            eq(e2eeWorkspaceGrants.workspaceId, workspace.id),
+            eq(e2eeWorkspaceGrants.userId, me),
+            gte(e2eeWorkspaceGrants.epoch, windowStart),
+          ),
+        )
+        .orderBy(asc(e2eeWorkspaceGrants.epoch)),
+      // Only owner-endorsed member grants count: a member's re-grant may be junk.
+      ctx.db
+        .select({
+          userId: e2eeWorkspaceGrants.userId,
+          keyId: e2eeWorkspaceGrants.recipientKeyId,
+          epoch: max(e2eeWorkspaceGrants.epoch),
+        })
+        .from(e2eeWorkspaceGrants)
+        .where(
+          and(
+            eq(e2eeWorkspaceGrants.workspaceId, workspace.id),
+            eq(e2eeWorkspaceGrants.purpose, "member"),
+            eq(e2eeWorkspaceGrants.granterUserId, workspace.ownerId),
+            gte(e2eeWorkspaceGrants.epoch, windowStart),
+          ),
+        )
+        .groupBy(e2eeWorkspaceGrants.userId, e2eeWorkspaceGrants.recipientKeyId),
+      ctx.db
+        .select()
+        .from(e2eeJoinRequests)
+        .where(eq(e2eeJoinRequests.workspaceId, workspace.id))
+        .orderBy(asc(e2eeJoinRequests.createdAt))
+        .limit(400),
+      owner
+        ? ctx.db
+            .select({
+              inviteId: e2eeInvites.inviteId,
+              invitedUserId: e2eeInvites.invitedUserId,
+              expiresAt: e2eeInvites.expiresAt,
+            })
+            .from(e2eeInvites)
+            .where(
+              and(eq(e2eeInvites.workspaceId, workspace.id), gt(e2eeInvites.expiresAt, sql`now()`)),
+            )
+        : Promise.resolve([]),
+      workspace.keyEpoch === null
+        ? Promise.resolve(undefined)
+        : ctx.db
+            .select()
+            .from(e2eePhrases)
+            .where(
+              and(
+                eq(e2eePhrases.workspaceId, workspace.id),
+                eq(e2eePhrases.epoch, workspace.keyEpoch),
+              ),
+            )
+            .then((rows) => rows[0]),
+    ]);
 
-      const [roster, users, myGrants, endorsed, requests, invites, phrase] = await Promise.all([
-        latestRoster(ctx.db, workspace.id),
-        workspaceUsers(ctx.db, workspace),
-        ctx.db
-          .select()
-          .from(e2eeWorkspaceGrants)
-          .where(
-            and(
-              eq(e2eeWorkspaceGrants.workspaceId, workspace.id),
-              eq(e2eeWorkspaceGrants.userId, me),
-              gte(e2eeWorkspaceGrants.epoch, windowStart),
-            ),
-          )
-          .orderBy(asc(e2eeWorkspaceGrants.epoch)),
-        // Only owner-endorsed member grants count: a member's re-grant may be junk.
-        ctx.db
-          .select({
-            userId: e2eeWorkspaceGrants.userId,
-            keyId: e2eeWorkspaceGrants.recipientKeyId,
-            epoch: max(e2eeWorkspaceGrants.epoch),
-          })
-          .from(e2eeWorkspaceGrants)
-          .where(
-            and(
-              eq(e2eeWorkspaceGrants.workspaceId, workspace.id),
-              eq(e2eeWorkspaceGrants.purpose, "member"),
-              eq(e2eeWorkspaceGrants.granterUserId, workspace.ownerId),
-              gte(e2eeWorkspaceGrants.epoch, windowStart),
-            ),
-          )
-          .groupBy(e2eeWorkspaceGrants.userId, e2eeWorkspaceGrants.recipientKeyId),
-        ctx.db
-          .select()
-          .from(e2eeJoinRequests)
-          .where(eq(e2eeJoinRequests.workspaceId, workspace.id))
-          .orderBy(asc(e2eeJoinRequests.createdAt))
-          .limit(400),
-        owner
-          ? ctx.db
-              .select({
-                inviteId: e2eeInvites.inviteId,
-                invitedUserId: e2eeInvites.invitedUserId,
-                expiresAt: e2eeInvites.expiresAt,
-              })
-              .from(e2eeInvites)
-              .where(
-                and(
-                  eq(e2eeInvites.workspaceId, workspace.id),
-                  gt(e2eeInvites.expiresAt, sql`now()`),
-                ),
-              )
-          : Promise.resolve([]),
-        workspace.keyEpoch === null
-          ? Promise.resolve(undefined)
-          : ctx.db
-              .select()
-              .from(e2eePhrases)
-              .where(
-                and(
-                  eq(e2eePhrases.workspaceId, workspace.id),
-                  eq(e2eePhrases.epoch, workspace.keyEpoch),
-                ),
-              )
-              .then((rows) => rows[0]),
-      ]);
-
-      const identities = await activeIdentities(ctx.db, users);
-      const listed = rosterMembers(roster);
-      const members = [...users].map((userId) => {
-        const keyId = identities.get(userId)?.keyId ?? null;
-        let grantedEpoch: number | null = null;
-        for (const row of endorsed) {
-          if (row.userId === userId && row.keyId === keyId && row.epoch !== null) {
-            grantedEpoch = Math.max(grantedEpoch ?? 0, row.epoch);
-          }
+    const identities = await activeIdentities(ctx.db, users);
+    const listed = rosterMembers(roster);
+    const members = [...users].map((userId) => {
+      const keyId = identities.get(userId)?.keyId ?? null;
+      let grantedEpoch: number | null = null;
+      for (const row of endorsed) {
+        if (row.userId === userId && row.keyId === keyId && row.epoch !== null) {
+          grantedEpoch = Math.max(grantedEpoch ?? 0, row.epoch);
         }
-        return {
-          userId,
-          role: userId === workspace.ownerId ? ("owner" as const) : ("member" as const),
-          keyId,
-          grantedEpoch,
-        };
-      });
-
+      }
       return {
-        role: workspace.role,
-        ownerId: workspace.ownerId,
-        keyEpoch: workspace.keyEpoch,
-        epochs: epochs.map(epochOutput),
-        roster: roster
-          ? {
-              version: roster.version,
-              body: toBase64Url(roster.body),
-              signature: toBase64Url(roster.signature),
-              signerKeyId: roster.signerKeyId,
-            }
-          : null,
-        myGrants: myGrants.map(grantOutput),
-        members,
-        joinRequests: requests
-          .filter((request) => owner || (request.source === "request" && listed.has(request.userId)))
-          .map((request) => ({
-            id: request.id,
-            userId: request.userId,
-            keyId: request.keyId,
-            source: request.source,
-            mac: request.mac ? toBase64Url(request.mac) : null,
-            ownerSecret: request.ownerSecret ? toBase64Url(request.ownerSecret) : null,
-            sourceId: request.sourceId,
-            epoch: request.epoch,
-            createdAt: request.createdAt.getTime(),
-          })),
-        phrase: phrase
-          ? { epoch: phrase.epoch, phraseId: phrase.phraseId, wrapper: toBase64Url(phrase.wrapper) }
-          : null,
-        invites: invites.map((invite) => ({
-          inviteId: invite.inviteId,
-          invitedUserId: invite.invitedUserId,
-          expiresAt: invite.expiresAt.getTime(),
-        })),
+        userId,
+        role: userId === workspace.ownerId ? ("owner" as const) : ("member" as const),
+        keyId,
+        grantedEpoch,
       };
-    }),
+    });
+
+    return {
+      role: workspace.role,
+      ownerId: workspace.ownerId,
+      keyEpoch: workspace.keyEpoch,
+      epochs: epochs.map(epochOutput),
+      roster: roster
+        ? {
+            version: roster.version,
+            body: toBase64Url(roster.body),
+            signature: toBase64Url(roster.signature),
+            signerKeyId: roster.signerKeyId,
+          }
+        : null,
+      myGrants: myGrants.map(grantOutput),
+      members,
+      joinRequests: requests
+        .filter((request) => owner || (request.source === "request" && listed.has(request.userId)))
+        .map((request) => ({
+          id: request.id,
+          userId: request.userId,
+          keyId: request.keyId,
+          source: request.source,
+          mac: request.mac ? toBase64Url(request.mac) : null,
+          ownerSecret: request.ownerSecret ? toBase64Url(request.ownerSecret) : null,
+          sourceId: request.sourceId,
+          epoch: request.epoch,
+          createdAt: request.createdAt.getTime(),
+        })),
+      phrase: phrase
+        ? { epoch: phrase.epoch, phraseId: phrase.phraseId, wrapper: toBase64Url(phrase.wrapper) }
+        : null,
+      invites: invites.map((invite) => ({
+        inviteId: invite.inviteId,
+        invitedUserId: invite.invitedUserId,
+        expiresAt: invite.expiresAt.getTime(),
+      })),
+    };
+  }),
 
   /**
    * Epochs `fromEpoch..toEpoch` (at most {@link ARCHIVED_EPOCH_PAGE}) older than the roster window,

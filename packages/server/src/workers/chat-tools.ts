@@ -163,7 +163,12 @@ async function resolveTransport(
       message: "This chat's key must be rotated before the Worker can be used.",
     };
   }
-  return { kind: "sealed", keyId: keys.keyId, encryptionPublicKey: keys.encryptionPublicKey, receipt };
+  return {
+    kind: "sealed",
+    keyId: keys.keyId,
+    encryptionPublicKey: keys.encryptionPublicKey,
+    receipt,
+  };
 }
 
 /**
@@ -174,14 +179,26 @@ async function resolveTransport(
  */
 async function approvalSecret(
   secret: string,
-  scope: { userId: string; workspaceId: string; chatId: string; workerId: string; directory: string; tools: string[] },
+  scope: {
+    userId: string;
+    workspaceId: string;
+    chatId: string;
+    workerId: string;
+    directory: string;
+    tools: string[];
+  },
 ): Promise<Uint8Array> {
   const encoder = new TextEncoder();
   const base = await crypto.subtle.importKey("raw", encoder.encode(secret), "HKDF", false, [
     "deriveKey",
   ]);
   const key = await crypto.subtle.deriveKey(
-    { name: "HKDF", hash: "SHA-256", salt: new Uint8Array(), info: encoder.encode(APPROVAL_REPLAY_GUARD_LABEL) },
+    {
+      name: "HKDF",
+      hash: "SHA-256",
+      salt: new Uint8Array(),
+      info: encoder.encode(APPROVAL_REPLAY_GUARD_LABEL),
+    },
     base,
     { name: "HMAC", hash: "SHA-256", length: 256 },
     false,
@@ -250,7 +267,9 @@ function toolOutput(result: WorkerEditResult): Record<string, unknown> {
       // A malformed receipt must never advance to apply.
     }
   }
-  return result.ok ? { ok: false, code: "INVALID_WORKER_OUTPUT" } : { ok: false, code: result.code };
+  return result.ok
+    ? { ok: false, code: "INVALID_WORKER_OUTPUT" }
+    : { ok: false, code: result.code };
 }
 
 function outcomeUnknown(taskId: string) {
@@ -399,7 +418,14 @@ export async function buildWorkerChatTools(
     try {
       const sealed = await sender.seal(
         pad(plaintext, "content"),
-        buildAad(workerTaskAad({ workspaceId: workspace.id, chatId: chat.id, requestId, field: "request" })),
+        buildAad(
+          workerTaskAad({
+            workspaceId: workspace.id,
+            chatId: chat.id,
+            requestId,
+            field: "request",
+          }),
+        ),
       );
       const { taskId, replay } = await dispatchSealedTask(deps, {
         chatId: chat.id,
@@ -429,9 +455,16 @@ export async function buildWorkerChatTools(
         const opened = await openSym({
           key: sender.responseKey,
           envelope: outcome.result,
-          aad: workerTaskAad({ workspaceId: workspace.id, chatId: chat.id, requestId, field: "result" }),
+          aad: workerTaskAad({
+            workspaceId: workspace.id,
+            chatId: chat.id,
+            requestId,
+            field: "result",
+          }),
         });
-        return toolOutput(workerEditResultSchema.parse(JSON.parse(new TextDecoder().decode(opened))));
+        return toolOutput(
+          workerEditResultSchema.parse(JSON.parse(new TextDecoder().decode(opened))),
+        );
       } catch {
         return { ok: false, code: "INVALID_WORKER_OUTPUT" };
       }

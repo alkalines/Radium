@@ -45,7 +45,9 @@ const workspaceProviderViewSchema = providerSnapshotSchema.extend({
 async function ensureGlobalModels(db: Database, entries: ImportModel[]): Promise<void> {
   if (entries.length === 0) return;
 
-  const newAuthors = new Map(entries.map((entry) => [entry.global.author.slug, entry.global.author]));
+  const newAuthors = new Map(
+    entries.map((entry) => [entry.global.author.slug, entry.global.author]),
+  );
   await db
     .insert(authors)
     .values([...newAuthors.values()].map((author) => ({ id: newId(), ...author })))
@@ -89,9 +91,11 @@ async function ensureGlobalModels(db: Database, entries: ImportModel[]): Promise
  */
 export const providersRouter = router({
   /** Configured providers in configuration order, tombstones excluded. Owner only. */
-  list: ownedWorkspaceProcedure.output(z.array(workspaceProviderViewSchema)).query(async ({ ctx }) => {
-    return (await listWorkspaceProviders(ctx.db, ctx.workspace.id)).map(workspaceProviderView);
-  }),
+  list: ownedWorkspaceProcedure
+    .output(z.array(workspaceProviderViewSchema))
+    .query(async ({ ctx }) => {
+      return (await listWorkspaceProviders(ctx.db, ctx.workspace.id)).map(workspaceProviderView);
+    }),
 
   /**
    * Store (or replace) a provider snapshot with its models. Importing a removed provider
@@ -121,7 +125,11 @@ export const providersRouter = router({
 
       const id = await ctx.db.transaction(async (tx) => {
         // The workspace row lock serializes imports against the provider cap.
-        await tx.select({ id: workspaces.id }).from(workspaces).where(eq(workspaces.id, ctx.workspace.id)).for("update");
+        await tx
+          .select({ id: workspaces.id })
+          .from(workspaces)
+          .where(eq(workspaces.id, ctx.workspace.id))
+          .for("update");
         const [{ configured } = { configured: 0 }] = await tx
           .select({ configured: count() })
           .from(workspaceProviders)
@@ -175,7 +183,9 @@ export const providersRouter = router({
     .input(providerSlugInput.extend({ models: importModelsSchema.min(1) }))
     .mutation(async ({ ctx, input }) => {
       await ctx.db.transaction(async (tx) => {
-        const row = await requireWorkspaceProvider(tx, ctx.workspace.id, input.slug, { lock: true });
+        const row = await requireWorkspaceProvider(tx, ctx.workspace.id, input.slug, {
+          lock: true,
+        });
         await ensureGlobalModels(tx, input.models);
 
         const byModel = new Map(row.snapshot.models.map((model) => [model.model, model]));
@@ -202,7 +212,9 @@ export const providersRouter = router({
     )
     .mutation(async ({ ctx, input }) => {
       await ctx.db.transaction(async (tx) => {
-        const row = await requireWorkspaceProvider(tx, ctx.workspace.id, input.slug, { lock: true });
+        const row = await requireWorkspaceProvider(tx, ctx.workspace.id, input.slug, {
+          lock: true,
+        });
         if (!row.snapshot.models.some((model) => model.model === input.model)) {
           throw new TRPCError({ code: "NOT_FOUND", message: "Provider model not found." });
         }
@@ -225,7 +237,9 @@ export const providersRouter = router({
     .input(providerSlugInput.extend({ model: z.string().min(1).max(256) }))
     .mutation(async ({ ctx, input }) => {
       await ctx.db.transaction(async (tx) => {
-        const row = await requireWorkspaceProvider(tx, ctx.workspace.id, input.slug, { lock: true });
+        const row = await requireWorkspaceProvider(tx, ctx.workspace.id, input.slug, {
+          lock: true,
+        });
         await writeProviderSnapshot(
           tx,
           row,

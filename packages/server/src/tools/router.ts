@@ -69,11 +69,7 @@ export const toolsRouter = router({
 
   /** The chat's effective selection: its override, else the workspace defaults. */
   chatTools: chatProcedure.output(chatToolsSchema).query(async ({ ctx }) => {
-    const { selection, source } = await loadEffectiveSelection(
-      ctx.db,
-      ctx.chat,
-      ctx.workspace.id,
-    );
+    const { selection, source } = await loadEffectiveSelection(ctx.db, ctx.chat, ctx.workspace.id);
     return { ...selection, source };
   }),
 
@@ -88,11 +84,9 @@ export const toolsRouter = router({
         await writeChatOverride(tx, ctx.chat, input.selection);
       });
 
-      await invalidate(
-        ctx.kv,
-        await chatAudience(ctx.db, ctx.chat, ctx.workspace),
-        [chatToolsKey(ctx.chat.id)],
-      );
+      await invalidate(ctx.kv, await chatAudience(ctx.db, ctx.chat, ctx.workspace), [
+        chatToolsKey(ctx.chat.id),
+      ]);
     }),
 
   /**

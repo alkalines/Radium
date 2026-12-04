@@ -34,7 +34,13 @@ export async function sealFile(
   const recipient = await generateEncryptionKeyPair();
   const { capsule, capsuleKey } = await createCapsule({
     recipientPublicKey: recipient.publicKey,
-    aad: { workspace: workspaceId, table: "e2ee_capsules", parent: e2eeParent, record: "1", field: "capsule" },
+    aad: {
+      workspace: workspaceId,
+      table: "e2ee_capsules",
+      parent: e2eeParent,
+      record: "1",
+      field: "capsule",
+    },
   });
   const objectKey = await deriveObjectKey({
     capsuleKey,
@@ -47,7 +53,13 @@ export async function sealFile(
     keyRef: capsule.capsuleId,
     plaintext,
     pad: "content",
-    aad: { workspace: workspaceId, table: "chat_files", parent: e2eeParent, record: fileId, field: "bytes" },
+    aad: {
+      workspace: workspaceId,
+      table: "chat_files",
+      parent: e2eeParent,
+      record: fileId,
+      field: "bytes",
+    },
   });
   return {
     envelope,
@@ -83,9 +95,11 @@ export async function insertChatRow(
     keyEpoch: 1,
   });
   if (input.members?.length) {
-    await db.insert(chatMembers).values(
-      input.members.map((userId) => ({ chatId: id, userId, workspaceId: input.workspaceId })),
-    );
+    await db
+      .insert(chatMembers)
+      .values(
+        input.members.map((userId) => ({ chatId: id, userId, workspaceId: input.workspaceId })),
+      );
   }
   return { id, e2eeId };
 }

@@ -37,7 +37,11 @@ export type CompletionRecord = {
  * was served as requested, else the served tier's snapshot price (`undefined` when unknown or the
  * provider reported no usage).
  */
-export function servedQuote(target: RoutableTarget, requestedServiceTier: string | undefined, generation: Generation) {
+export function servedQuote(
+  target: RoutableTarget,
+  requestedServiceTier: string | undefined,
+  generation: Generation,
+) {
   if (generation.usageUnavailable) return undefined;
   return servedTierQuote(
     !requestedServiceTier || requestedServiceTier === "auto"
@@ -59,12 +63,16 @@ export function servedQuote(target: RoutableTarget, requestedServiceTier: string
  * `null` when the model no longer exists (models are never deleted, so this does not happen in
  * practice). The caller authorized the workspace; chat attribution is checked by its caller (T6).
  */
-export async function recordCompletion(db: Database, record: CompletionRecord): Promise<string | null> {
+export async function recordCompletion(
+  db: Database,
+  record: CompletionRecord,
+): Promise<string | null> {
   const { generation, target } = record;
   const usage = generation.usage;
   const quote = servedQuote(target, record.requestedServiceTier, generation);
   const estimate = estimateCompletionCost(usage, quote, generation.cacheWriteTtlUnknown);
-  const requested = record.requestedServiceTier === "fast" ? "priority" : record.requestedServiceTier;
+  const requested =
+    record.requestedServiceTier === "fast" ? "priority" : record.requestedServiceTier;
   const quoteSource =
     target.service_tiers?.find((tier) => tier.id === requested)?.source ??
     (record.requestedServiceTier && !["auto", "default"].includes(record.requestedServiceTier)

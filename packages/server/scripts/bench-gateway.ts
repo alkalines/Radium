@@ -7,7 +7,12 @@
 import { DEFAULT_ROUTING_SETTINGS } from "contracts/routing/settings";
 
 import { resolveRoutableProviders } from "../src/gateway/routable";
-import { pickTarget, planRouting, reportAttempt, type RoutableTarget } from "../src/gateway/routing/state";
+import {
+  pickTarget,
+  planRouting,
+  reportAttempt,
+  type RoutableTarget,
+} from "../src/gateway/routing/state";
 import { recordCompletion } from "../src/gateway/usage";
 import { createTestContext, createTestUser, getTestServices } from "../src/test/auth";
 import { appRouter } from "../src/trpc/router";
@@ -22,7 +27,13 @@ const { id: workspace } = await caller.workspaces.create();
 const slug = `bench-${crypto.randomUUID()}`;
 await caller.gateway.providers.import({
   workspace,
-  provider: { slug: "p", name: "Bench", npm: "@ai-sdk/openai-compatible", env: ["API_KEY"], api: "http://127.0.0.1:9/v1" },
+  provider: {
+    slug: "p",
+    name: "Bench",
+    npm: "@ai-sdk/openai-compatible",
+    env: ["API_KEY"],
+    api: "http://127.0.0.1:9/v1",
+  },
   models: [
     {
       global: {
@@ -48,7 +59,11 @@ await caller.gateway.providers.import({
   ],
 });
 for (let index = 0; index < 3; index++) {
-  await caller.gateway.credentials.create({ workspace, provider: "p", values: { API_KEY: `k-${index}` } });
+  await caller.gateway.credentials.create({
+    workspace,
+    provider: "p",
+    values: { API_KEY: `k-${index}` },
+  });
 }
 await caller.gateway.routing.setSettings({
   workspace,
@@ -64,7 +79,8 @@ async function measure(name: string, run: (index: number) => Promise<unknown>) {
     samples.push(performance.now() - start);
   }
   samples.sort((left, right) => left - right);
-  const at = (q: number) => samples[Math.min(samples.length - 1, Math.floor(q * samples.length))]!.toFixed(3);
+  const at = (q: number) =>
+    samples[Math.min(samples.length - 1, Math.floor(q * samples.length))]!.toFixed(3);
   console.log(`${name.padEnd(42)} p50 ${at(0.5)} ms  p95 ${at(0.95)} ms  p99 ${at(0.99)} ms`);
 }
 
@@ -73,7 +89,9 @@ const plan = await planRouting(db, request);
 const excluded = new Set<string>();
 let target!: RoutableTarget;
 
-await measure("resolveRoutableProviders (1 SQL)", () => resolveRoutableProviders(db, workspace, slug));
+await measure("resolveRoutableProviders (1 SQL)", () =>
+  resolveRoutableProviders(db, workspace, slug),
+);
 await measure("planRouting (2 SQL in parallel)", () => planRouting(db, request));
 await measure("pick, round-robin, no session", async () => {
   const pick = await pickTarget(kv, plan, { excluded });
@@ -101,7 +119,11 @@ await measure("report 429 + success clearing it", async () => {
       message: "bench",
     },
   });
-  await reportAttempt(kv, plan, { target, dispatchedAt: Date.now() + 1, outcome: { type: "success" } });
+  await reportAttempt(kv, plan, {
+    target,
+    dispatchedAt: Date.now() + 1,
+    outcome: { type: "success" },
+  });
 });
 await measure("recordCompletion (1 statement)", () =>
   recordCompletion(db, {

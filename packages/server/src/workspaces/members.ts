@@ -104,7 +104,10 @@ export const memberProcedures = {
    */
   removeMember: ownedWorkspaceProcedure
     .input(
-      z.object({ userId: z.string().min(1).max(64), rotation: workspaceKeysInputSchema.optional() }),
+      z.object({
+        userId: z.string().min(1).max(64),
+        rotation: workspaceKeysInputSchema.optional(),
+      }),
     )
     .mutation(async ({ ctx, input }) => {
       if (input.userId === ctx.workspace.ownerId) {
