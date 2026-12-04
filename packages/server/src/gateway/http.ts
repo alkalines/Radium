@@ -1,6 +1,10 @@
+import { DEFAULT_TELEMETRY_SETTINGS, type TelemetrySettings } from "contracts/telemetry/settings";
+import { eq } from "drizzle-orm";
 import { Hono } from "hono";
 
+import { workspaceSettings } from "../db/schema/workspaces";
 import type { Services } from "../http/services";
+import type { Database } from "../ports/types";
 import { createCompletion } from "./completions";
 import { authenticateGatewayKey, bearerToken, type GatewayKeyIdentity } from "./keys";
 import type { Models_Response_Type } from "./openai/models";
@@ -8,6 +12,21 @@ import { ChatCompletions_RequestBody } from "./openai/types";
 import { listRoutableModels } from "./routable";
 
 const INVALID_KEY_MESSAGE = "The Authorization is invalid!";
+
+/** The workspace's capture settings (one primary-key read), only for keys that capture. */
+async function captureSettings(
+  db: Database,
+  identity: GatewayKeyIdentity,
+): Promise<TelemetrySettings | undefined> {
+  if (identity.telemetry === "off") return undefined;
+  const [row] = await db
+    .select({ telemetry: workspaceSettings.telemetry })
+    .from(workspaceSettings)
+    .where(eq(workspaceSettings.workspaceId, identity.workspaceId))
+    .limit(1);
+  const settings = row?.telemetry ?? DEFAULT_TELEMETRY_SETTINGS;
+  return settings.enabled ? settings : undefined;
+}
 
 /**
  * Authenticate the request's Gateway key. Every refusal is the generic 401 except a deleted
@@ -57,6 +76,8 @@ export function gatewayRoutes(services: () => Promise<Services>) {
 
     const auth = await authenticate(resolved, c.req.raw);
     if (!auth.ok) return auth.response;
+    const { identity } = auth;
+    const settings = await captureSettings(resolved.ports.db, identity);
 
     try {
       return await createCompletion(parsed.data, {
@@ -66,10 +87,13 @@ export function gatewayRoutes(services: () => Promise<Services>) {
           secrets: resolved.secrets,
           env: resolved.env,
         },
-        workspaceId: auth.identity.workspaceId,
-        apiKeyId: auth.identity.apiKeyId,
+        workspaceId: identity.workspaceId,
+        apiKeyId: identity.apiKeyId,
         headers: c.req.raw.headers,
         signal: c.req.raw.signal,
+        rawBody: body,
+        // Direct calls are attributed to the workspace owner, as their usage is.
+        telemetry: settings && { settings, userId: identity.ownerId, bus: resolved.ports.bus },
       });
     } catch (error) {
       if (c.req.raw.signal.aborted) return new Response(null, { status: 499 });

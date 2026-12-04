@@ -1,27 +1,29 @@
 # Gateway Telemetry
 
 Telemetry is opt-in request capture at the Radium Gateway. Every chat completion
-that passes through `createCompletion` (`src/http/chat_completion.ts`) — external
+that passes through `createCompletion` (`src/gateway/completions.ts`) — external
 OpenAI-compatible calls and the Chatroom's in-process Gateway calls alike — can be
-stored in Convex with its full request, routing attempts, output, usage, and
+stored in Postgres with its full request, routing attempts, output, usage, and
 session lineage. It is separate from [operational logging](../logging.md) and
 analytics, and it is not an audit ledger.
 
-Paths below are relative to `packages/backend/`.
+Paths below are relative to `packages/server/`.
 
 ## Settings
 
-`workspace_settings.telemetry` (owner-only, `convex/observability/telemetry.ts`):
+`workspace_settings.telemetry` (owner-only, `telemetry.settings` / `telemetry.setSettings`; `retentionDays` is 1–3650, `null` clears it, omitting it keeps the stored value):
 
-| Field           | Default | Effect                                                                                         |
-| --------------- | ------- | ---------------------------------------------------------------------------------------------- |
-| `enabled`       | `false` | Nothing is captured while off. Disabling also clears the two recording flags.                  |
+| Field           | Default | Effect                                                                                                                         |
+| --------------- | ------- | ------------------------------------------------------------------------------------------------------------------------------ |
+| `enabled`       | `false` | Nothing is captured while off. Disabling also clears the two recording flags.                                                  |
 | `recordInputs`  | `false` | Seal message, system, tool, parameter and allowlisted-header content to the owner key; off keeps keyed fingerprints and sizes. |
-| `recordOutputs` | `false` | Seal model output to the owner key; off keeps keyed fingerprints and sizes. |
-| `retentionDays` | absent  | Delete requests older than this many days. Absent keeps requests until deleted.                |
+| `recordOutputs` | `false` | Seal model output to the owner key; off keeps keyed fingerprints and sizes.                                                    |
+| `retentionDays` | absent  | Delete requests older than this many days. Absent keeps requests until deleted.                                                |
 
-Requests from a member's personal chat never record content, and are hidden from
-the owner's telemetry views (personal chats stay private even from owners).
+Chatroom requests never record content: every chat is end-to-end encrypted, so
+its model calls keep only fingerprints, timing and usage. Requests of chats the
+owner cannot see (members' personal chats) are hidden from the owner's telemetry
+views and exports (personal chats stay private even from owners).
 
 Structured reasoning, including signatures and encrypted continuation state, is message content subject to these same recording controls. Encryption does not exempt it from privacy rules. Output assembly preserves custom-tool strings and separate interleaved calls; opaque-only reasoning output is retained without being rendered as visible reasoning.
 
@@ -42,17 +44,17 @@ graph LR
   R -->|session| S[telemetry_sessions]
 ```
 
-- **Fingerprints.** RFC 8785 canonical JSON is hashed with HMAC-SHA-256 under a per-workspace key derived from `TELEMETRY_HASH_SECRET` (`src/telemetry/hash.ts`). Equality and deduplication never cross workspaces. Node chains and message-derived routing sessions use separate hash domains. Missing/invalid secrets disable capture and that fallback, not explicit routing session IDs.
-- **Blobs** (`telemetry_blobs`, unique per `(workspace, hash)`): messages, system/developer messages, tool definitions, ordered toolsets, raw parameters and allowlisted headers. New content and descriptive metadata (roles and tool names) are sealed to the workspace owner public key. Each capturing request generates one capsule; its descriptor is carried by each referring sealed object so deduplicated content survives deletion of the originating request. Large envelopes go to File Storage. Without keys, content is suppressed rather than stored plaintext. Legacy plaintext remains for phase 9.
+- **Fingerprints.** RFC 8785 canonical JSON (`src/telemetry/canonical.ts`) is hashed with HMAC-SHA-256 under a per-workspace key derived by HKDF from `BETTER_AUTH_SECRET` (salt = workspace id, info `radium/v1/telemetry-hash`, `src/telemetry/hash.ts`). Equality and deduplication never cross workspaces. Blobs and node chains use separate hash domains; message-derived routing sessions use their own key (`radium/v1/routing-session`). Rotating `BETTER_AUTH_SECRET` starts new fingerprints.
+- **Blobs** (`telemetry_blobs`, unique per `(workspace, hash)`): messages, system/developer messages, tool definitions, ordered toolsets, raw parameters and allowlisted headers. Recorded content and its descriptive metadata (roles, tool names, tool-call ids) are sealed together to the workspace owner public key of the current `workspaces.key_epoch`. Each capturing request generates one capsule; its descriptor (`sealed_epoch`, `sealed_request_id`, `sealed_capsule`) is stored with each sealed object, so deduplicated content survives deletion of the originating request. AAD: `contracts/telemetry/telemetry.ts`. Without an owner key, content is not stored (fingerprint and size only), never plaintext. A fingerprint-only blob is upgraded in place when a later request records its content.
 - **Conversation tree** (`telemetry_nodes`): one immutable node per message
   position; `hash = H(workspace, parent hash, message hash)`. A request points at
   its last input node and its output node. Shared prefixes are stored once. A
   rollback, edit, or retry adds a sibling under the shared prefix; nothing is
   replaced, so every branch stays readable.
 - **Sessions** (`telemetry_sessions`): keyed by the routing session
-  (`src/routing/session.ts`): Chatroom chat, client session headers, body
-  `session_id`/`prompt_cache_key`/`user`, else the first-turn message hash.
-  Subagents keep their parent session key.
+  (`src/gateway/routing/session.ts`): Chatroom chat, client session headers, body
+  `session_id`/`prompt_cache_key`/`user`, else the first-turn message hash (kept
+  stable across turns). Subagents record their parent session key.
 
 ### Lineage And Changes
 
@@ -74,55 +76,112 @@ param key diffs.
 
 ## Capture Flow
 
-1. The entry point loads settings through
-   `internal.observability.telemetry.getSettingsForWorkspace` and keeps the raw
-   JSON body before validation. A key whose **Telemetry** setting is _Off_
-   (`api_keys.telemetry`, set in Gateway → API keys, or on the Worker's row for
-   [Worker keys](../ACP/Agents.md#telemetry)) skips capture entirely.
-2. `src/telemetry/capture.ts` hashes the request in the background while routing
-   runs, finds the deepest stored prefix with a binary search (prefix existence is
-   monotone), and writes only missing blobs and nodes
-   (`convex/observability/telemetryIngest.ts`). Writes are ordered blobs → nodes →
-   request row, in idempotent batches sized under Convex transaction limits.
-3. Every routing attempt (provider, credential, model, timing, outcome, status)
-   is recorded. The committed output is assembled from the stream or JSON body.
-4. Once the output is complete (before the JSON response is returned or the stream closes), `finishRequest` inserts the request row once per
-   `(workspace, requestId)`, computes lineage and changes, links the
-   `chat_completions` usage record, and schedules metadata export. Explicit content destinations are sent from the active capture's memory, never scheduler arguments.
+1. `POST /api/openai/v1/chat/completions` (`src/gateway/http.ts`) reads the
+   workspace's settings (one primary-key read) after authenticating the key and
+   keeps the raw JSON body. Capture runs only when `enabled` is set and the key's
+   **Telemetry** setting is not _Off_ (`api_keys.telemetry`, set in Gateway → API
+   keys, or on the Worker's row for [Worker keys](../ACP/Agents.md#telemetry)).
+   Direct calls are attributed to the workspace owner. Chatroom turns
+   (`src/chats/turn.ts`) capture each model call of the turn, attributed to the
+   chat and its sender, with both recording flags forced off; title generation is
+   not captured.
+2. `TelemetryCapture` (`src/telemetry/capture.ts`) starts in `createCompletion`
+   before routing: it decomposes and canonicalizes the request and computes every
+   blob and node fingerprint in memory, without touching the database. The
+   request id is the Gateway response id (`gen-…`).
+3. Every routing attempt (provider, credential, model, timing, outcome, status,
+   error kind) is recorded in dispatch order; upstream error text stays in memory
+   and is only stored sealed. The committed output is assembled from the stream or
+   the JSON body; usage, timing and costs come from the settled generation.
+4. `finish` runs on every exit (JSON response, configuration or routing error,
+   stream end, stream error, client cancel) before the response is returned or the
+   stream closes. It reads which blobs and nodes already exist, seals only the
+   content that is new or upgrades a fingerprint, then `ingestRequest`
+   (`src/telemetry/ingest.ts`) writes everything in **one transaction** with
+   set-based statements: blob upserts, toolset membership (once per new toolset),
+   the missing conversation suffix, the session, lineage and changes, the request
+   row (idempotent by `(workspace, request_id)`), and the `telemetry:deliver` job
+   when an enabled metadata-only destination exists. API key and chat attribution
+   are re-checked against their rows in the same transaction. The capsule key is
+   zeroed afterwards.
 
-Capture failures log only fixed messages and never fail the client response. Content export is best-effort in the completion path: the response (or stream close) waits at most one second for it after the request row is written, and a slower destination may be cut off when the action ends; there is no durable plaintext replay.
-Concurrent ingestion is safe: Convex mutations are serializable, so two requests
-inserting the same hash cannot both succeed; the loser re-runs and reuses the row.
+Capture failures log only fixed messages and never fail the client response.
+Concurrent captures of the same history are safe: a request that loses a node
+insert to a parallel one (or links a row the collector removed before it took its
+shared lock, see below) fails its transaction and retries from the read, up to
+three times.
 
 ## Reads
 
-`convex/observability/telemetry.ts` (owner-only): settings, `listRequests`,
-`getRequest`, `getRequestMessages` (paged chain walk), `listSessions`,
-`getSession` (timeline and branch tree), and `getSummary`. Requests tied to a
-chat follow Chatroom visibility. UI: Gateway → Telemetry
-(`apps/web/src/components/gateway/telemetry-*`). A request page shows one
+`telemetry.*` in `packages/server/src/telemetry/router.ts` (owner-only; members get
+`FORBIDDEN`, everyone else `NOT_FOUND`): `settings`, `setSettings`, `listRequests`
+and `listSessions` (keyset pagination on `(startedAt, id)`, filters applied in SQL so
+pages are full), `getRequest`, `getRequestMessages` (one recursive query per page, with
+a cursor that must lie on the request's own chain), `getSession` (timeline window,
+branch lanes, parent and child sessions) and `getSummary` (counts, error rate, tokens,
+median and 95th percentile duration and time to first token, top models, computed in
+SQL). Requests and sessions tied to a chat the owner cannot see (`visibleIn`) are
+filtered in SQL and read as missing everywhere, including the summary and a request's
+lineage parent. Cost per request is `reportedCost ?? estimatedCost`. Blobs and the
+request error cross the wire sealed (base64url `capsule` and `envelope`, see
+`contracts/telemetry/telemetry.ts`); a blob without `sealed` is `redacted`. UI: Gateway →
+Telemetry (`apps/web/src/components/gateway/telemetry-*`). A request page shows one
 conversation in the order the model received it (tools, system instructions,
 messages, output). Messages already sent in earlier requests fold into an
 accordion, and each tool call shares a card with its result. A session page
 draws its requests as a left-to-right Mermaid flowchart (rendered with the
 `@streamdown/mermaid` plugin at its strict security level): clicking a request
 opens it, and clicking a grouped run of unchanged requests expands it. It also
-shows the latest request's conversation as "General messages". Sealed fields are opened locally with verified owner-key grants, including historical epochs. Decrypted views live only in memory and are cleared on lock, sign-out and trust changes; failures never fall back to plaintext siblings. System, parameter and tool diffs use decrypted content in the browser.
+shows the latest request's conversation as "General messages". Sealed fields are opened locally (`apps/web/src/lib/crypto/telemetry.ts`) with verified owner-key grants, including historical epochs. Decrypted views live only in memory and are cleared on lock, sign-out and trust changes; failures never fall back to plaintext siblings. System, parameter and tool diffs use decrypted content in the browser.
 
 ## Retention And Deletion
 
-`convex/observability/telemetryRetention.ts`: owners delete a request or a whole
-session; an hourly cron applies `retentionDays`. Deleted requests enqueue their
-blobs and nodes in `telemetry_gc`; `collectGarbage` deletes a row only when no
-request, child node, or toolset still references it, then walks up the tree.
+`packages/server/src/telemetry/retention.ts` and `gc.ts`. Owners delete a request
+(`telemetry.deleteRequest`) or a whole session (`telemetry.deleteSession`) in one
+set-based statement each; a request of a chat the owner cannot see is `NOT_FOUND`.
+The hourly task `telemetry:prune` applies each workspace's `retentionDays` with one
+`DELETE` of the requests started before the cutoff, then removes sessions past the
+cutoff that no longer have requests. Deleting a chat cascades its requests and
+sessions.
+
+Blobs and nodes are never deleted directly. Every request or session delete, retention
+run and chat deletion enqueues the job `telemetry:gc` for the workspace in the same
+transaction (`dedupeKey` per workspace, so a queued collection covers later deletes).
+`collectGarbage` is a per-workspace mark and sweep in SQL under an advisory lock: live
+nodes are the recursive ancestors of every request's input and output node; live blobs
+are the blobs of all nodes, the request's system, toolset, parameter and header blobs,
+and the tools of live toolsets. It deletes dead nodes, then dead toolsets' membership
+rows, then dead blobs, in that order because the foreign keys are `NO ACTION`. The
+daily task `telemetry:sweep` queues a collection for every workspace that holds blobs,
+which covers deletions that cascade without a writer (account deletion).
 
 ## Export
 
-`convex/observability/telemetryExport.ts`: owner-managed destinations per
-workspace, `otlp` (OTLP/HTTP JSON to `<endpoint>/v1/traces`) or `webhook` (same
-payload to the endpoint). New destinations default to privacy mode (metadata only), with session-stable sampling and API-key include/exclude filters (exclude wins). Header values are stored in Secret Store and never returned.
+`telemetry.destinations` (`src/telemetry/destinations-router.ts`, owner-only: `list`,
+`create`, `update`, `delete`, `test`): at most 20 destinations per workspace,
+`otlp` (OTLP/HTTP JSON to `<endpoint>/v1/traces`) or `webhook` (same payload to the
+endpoint). New destinations are enabled and default to privacy mode (metadata only),
+with session-stable sampling (0..1, decided per session key) and API-key
+include/exclude filters (exclude wins; both validated against the workspace's keys).
+Names are at most 80 characters. Header values are stored in Secret Store
+(`workspace:{ws}:telemetry:{destination}`, name `headers`) and never returned; the
+list only reports `hasHeaders`. On `update`, omitted headers are kept and `{}`
+removes them. `test` sends a synthetic metadata-only span.
 
-Scheduled delivery is metadata-only and cannot open stored ciphertext. Turning privacy mode off explicitly authorizes plaintext content delivery from the capturing request's memory once the response output is complete, subject to input/output recording settings and private-chat visibility. The response waits at most one second for it (`CONTENT_EXPORT_WAIT_MS` in `src/telemetry/capture.ts`); a crash or a slower destination can lose content delivery, and it cannot be replayed later from storage. The destination is a plaintext recipient by owner choice.
+Delivery (`src/telemetry/export.ts`) posts with `redirect: "manual"` and a 10 s
+timeout; errors record only `HTTP <status>`, a timeout or a generic failure, never
+header values. `last_delivery_at`/`last_error` are written in one statement, at
+most every 10 s for repeated successes, and the owner's list is told to refetch.
+
+Metadata-only destinations are served by the `telemetry:deliver` job from the stored
+row; it cannot open stored ciphertext. Turning privacy mode off explicitly
+authorizes plaintext content delivery from the capturing request's memory after its
+row is written, for each direction only when the request recorded it (never for
+Chatroom requests). The response waits at most one second for it
+(`CONTENT_EXPORT_WAIT_MS` in `src/telemetry/capture.ts`); a slower destination keeps
+sending in the background, but nothing is persisted or queued, so a crash loses it
+and it cannot be replayed from storage. The destination is a plaintext recipient by
+owner choice. Both paths skip requests of chats the owner cannot see.
 
 Spans use the OpenTelemetry GenAI semantic conventions
 (`gen_ai.request.*`, `gen_ai.usage.*`, `gen_ai.conversation.id`,
@@ -146,11 +205,9 @@ The older `migrations:runTelemetryTraces` is a plaintext representation conversi
 - Captured output is the OpenAI-format assistant message assembled by the
   Gateway; when a client echoes it back in a different shape, lineage reports
   `rewrite` instead of `continue`.
-- Large first-time histories are ingested in several mutations; a crash between
-  batches leaves unreferenced nodes that garbage collection does not see until a
-  later request references and deletes them.
 - Legacy rows are not re-encrypted by this change. Owner-key loss makes new captured content unreadable without another grant/recovery path; metadata remains usable.
-- Keyed Chatroom chats retain content-capture suppression. Gateway capture can seal content when configured and owner keys exist.
+- Chatroom requests never record content, because every chat is end-to-end
+  encrypted. Gateway capture seals content when configured and an owner key exists.
 
 ## Verification
 

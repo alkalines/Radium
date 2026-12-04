@@ -616,6 +616,96 @@ describe("interactions", () => {
   });
 });
 
+describe("notifications", () => {
+  test("turn ends and open requests notify the user who sent the prompt, once each", async () => {
+    const { setup, worker } = await acpTeam();
+    const { chatId, keys } = await createSession(setup, worker);
+    const base = { workspaceId: setup.workspace, workerId: worker.id, chatId };
+    const prompt = async () =>
+      setup.member.caller.acp.prompt({
+        chatId,
+        signed: await signedCommand(setup.member, { ...base, kind: "prompt" }),
+      });
+    const request = (kind: "permission" | "elicitation") => ({
+      kind,
+      epoch: keys.epoch,
+      box: toBase64Url(randomBytes(CAPSULE_BYTES + 100)),
+      signature: toBase64Url(randomBytes(64)),
+    });
+    const update = (patch: Parameters<Worker["caller"]["worker"]["acp"]["updateSession"]>[0]["patch"]) =>
+      worker.caller.worker.acp.updateSession({ chatId, patch });
+    const told = async (user: ChatTestUser) =>
+      (await user.caller.notifications.recent()).map((item) => item.kind).reverse();
+
+    // A turn the member started waits for an approval, then a question, then finishes.
+    await prompt();
+    await update({ status: "running" });
+    await worker.caller.worker.acp.openInteraction({
+      chatId,
+      requestKey: "r1",
+      sealed: request("permission"),
+    });
+    await worker.caller.worker.acp.openInteraction({
+      chatId,
+      requestKey: "r1",
+      sealed: request("permission"),
+    });
+    await worker.caller.worker.acp.openInteraction({
+      chatId,
+      requestKey: "r2",
+      sealed: request("elicitation"),
+    });
+    expect(await told(setup.member)).toEqual(["session_approval", "session_question"]);
+
+    await update({ status: "idle", stopReason: "end_turn" });
+    await update({ status: "idle", stopReason: "end_turn" });
+    expect(await told(setup.member)).toEqual([
+      "session_approval",
+      "session_question",
+      "session_finished",
+    ]);
+
+    // A cancelled turn is the user's own doing.
+    await prompt();
+    await update({ status: "running" });
+    await update({ status: "idle", stopReason: "cancelled" });
+    expect(await told(setup.member)).toHaveLength(3);
+
+    // A failure notifies once, however often it is reported.
+    await prompt();
+    await update({ status: "running" });
+    await update({ status: "failed" });
+    await update({ status: "failed" });
+    expect(await told(setup.member)).toEqual([
+      "session_approval",
+      "session_question",
+      "session_finished",
+      "session_failed",
+    ]);
+
+    // Other readers and the owner are not told about the member's turn.
+    expect(await told(setup.owner)).toEqual([]);
+    expect(await told(setup.other)).toEqual([]);
+    expect((await setup.member.caller.notifications.recent())[0]).toMatchObject({
+      chat: chatId,
+      workspace: setup.workspace,
+    });
+  });
+
+  test("a turn that was never prompted notifies nobody", async () => {
+    const { setup, worker } = await acpTeam();
+    const { chatId } = await createSession(setup, worker);
+    await worker.caller.worker.acp.updateSession({ chatId, patch: { status: "running" } });
+    await worker.caller.worker.acp.updateSession({
+      chatId,
+      patch: { status: "idle", stopReason: "end_turn" },
+    });
+    for (const user of [setup.owner, setup.member]) {
+      expect(await user.caller.notifications.recent()).toEqual([]);
+    }
+  });
+});
+
 describe("deletion and retention", () => {
   test("deleting a Session queues its signed close with the binding snapshot", async () => {
     const { setup, worker } = await acpTeam();

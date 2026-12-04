@@ -1,6 +1,5 @@
 import { TanStackDevtools } from "@tanstack/react-devtools";
 import { TanStackRouterDevtoolsPanel } from "@tanstack/react-router-devtools";
-import type { ConvexQueryClient } from "@convex-dev/react-query";
 import type { QueryClient } from "@tanstack/react-query";
 import {
   createRootRouteWithContext,
@@ -30,7 +29,6 @@ const BLOCK_SUBMIT_BEFORE_HYDRATION = `document.addEventListener("submit",functi
 
 export const Route = createRootRouteWithContext<{
   queryClient: QueryClient;
-  convexQueryClient: ConvexQueryClient;
   trpc: TRPC;
   trpcClient: ServerClient;
 }>()({
@@ -67,7 +65,7 @@ function RootRouteComponent() {
   }, []);
 
   return (
-    <Providers convexClient={context.convexQueryClient.convexClient} trpc={context.trpc}>
+    <Providers trpc={context.trpc}>
       <HarnessWindow>
         <Outlet />
       </HarnessWindow>

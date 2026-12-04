@@ -5,9 +5,11 @@ import { filesRouter } from "../files/router";
 import { gatewayRouter } from "../gateway/router";
 import { liveRouter } from "../live/router";
 import { loggingRouter } from "../logging/router";
+import { notificationsRouter } from "../notifications/router";
 import { preferencesRouter } from "../preferences/router";
 import { projectsRouter } from "../projects/router";
 import { systemRouter } from "../system/router";
+import { telemetryRouter } from "../telemetry/router";
 import { toolsRouter } from "../tools/router";
 import { usageRouter } from "../usage/router";
 import { workerRouter, workersRouter } from "../workers/router";
@@ -26,9 +28,11 @@ export const appRouter = router({
   gateway: gatewayRouter,
   live: liveRouter,
   logging: loggingRouter,
+  notifications: notificationsRouter,
   preferences: preferencesRouter,
   projects: projectsRouter,
   system: systemRouter,
+  telemetry: telemetryRouter,
   tools: toolsRouter,
   usage: usageRouter,
   workspaces: workspacesRouter,

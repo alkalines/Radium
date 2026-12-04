@@ -5,3 +5,6 @@
  * touched the domain yet; a type missing here fails visibly on drain (`last_error`).
  */
 import "../usage/pricing";
+import "../notifications/jobs";
+import "../telemetry/gc";
+import "../telemetry/export";

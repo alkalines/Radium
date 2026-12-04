@@ -17,6 +17,7 @@ import { newId } from "../db/id";
 import { acpInteractions, acpSessions } from "../db/schema/acp";
 import { chats } from "../db/schema/chats";
 import { workspaces } from "../db/schema/workspaces";
+import { announceNotification, notifyBestEffort } from "../notifications/notify";
 import type { Kv } from "../ports/kv";
 import type { Database } from "../ports/types";
 import { notifyWorkers } from "../workers/downlink";
@@ -215,7 +216,7 @@ export const acpInteractionMachineProcedures = {
         throw new TRPCError({ code: "BAD_REQUEST", message: "Invalid encrypted content." });
       }
 
-      const interactionId = await ctx.db.transaction(async (tx) => {
+      const opened = await ctx.db.transaction(async (tx) => {
         const [inserted] = await tx
           .insert(acpInteractions)
           .values({
@@ -242,17 +243,26 @@ export const acpInteractionMachineProcedures = {
                 eq(acpInteractions.requestKey, input.requestKey),
               ),
             );
-          return raced!.id;
+          return { id: raced!.id, notified: null };
         }
         await tx
           .update(acpSessions)
           .set({ status: "awaiting", updatedAt: new Date() })
           .where(and(eq(acpSessions.chatId, chat.id), eq(acpSessions.status, "running")));
-        return inserted.id;
+        // Tells the user whose turn waits; best effort, a failure rolls back only its savepoint.
+        const notified = session.turnBy
+          ? await notifyBestEffort(tx, {
+              userId: session.turnBy,
+              workspaceId: workspace.id,
+              chatId: chat.id,
+              kind: input.sealed.kind === "permission" ? "session_approval" : "session_question",
+            })
+          : null;
+        return { id: inserted.id, notified };
       });
-      // Notifying the user whose turn waits ("waiting for approval") belongs to T10.4.
+      await announceNotification(ctx.kv, opened.notified);
       await announceAcpChange(ctx.db, ctx.kv, chat, workspace);
-      return { interactionId };
+      return { interactionId: opened.id };
     }),
 
   /**

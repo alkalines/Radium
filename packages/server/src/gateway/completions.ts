@@ -1,5 +1,6 @@
 import { estimateCompletionCost } from "contracts/gateway/usage";
 
+import { type CaptureResult, TelemetryCapture, type TelemetryContext } from "../telemetry/capture";
 import type { GatewayDeps, RoutedProvider } from "./connector";
 import {
   CompletionRequestError,
@@ -13,7 +14,12 @@ import type {
   ChatCompletions_Streaming_Chunk_Type,
 } from "./openai/types";
 import { GatewayRequestError } from "./routable";
-import { RoutingError, routeWithFailover, type RoutingRequest } from "./routing/execute";
+import {
+  type AttemptOutcome,
+  RoutingError,
+  routeWithFailover,
+  type RoutingRequest,
+} from "./routing/execute";
 import {
   boundedMessage,
   gatewayErrorPayload,
@@ -36,7 +42,7 @@ export type SettledGeneration = Generation & {
 /**
  * A completion for a server-authorized workspace. `apiKeyId` attributes a direct Gateway call;
  * `chat` attributes a Chatroom turn (T6), whose caller derived the chat and user from its own
- * authorization check. Telemetry capture (T10.1) hooks in around routing here.
+ * authorization check. `telemetry` turns on capture (`src/telemetry/capture.ts`).
  */
 export type CompletionContext = {
   deps: GatewayDeps;
@@ -49,6 +55,10 @@ export type CompletionContext = {
   signal?: AbortSignal | null;
   /** Trusted in-process model call; never accepted from public request JSON. */
   completionOptions?: CompletionOptions;
+  /** Set when the workspace and key capture this request. */
+  telemetry?: TelemetryContext;
+  /** The request JSON as received (capture keeps fields the zod parse drops); else `request`. */
+  rawBody?: unknown;
 };
 
 const SSE_HEADERS = {
@@ -62,15 +72,37 @@ const SSE_HEADERS = {
  * Route the request and produce the OpenAI-compatible response. Streaming attempts commit on the
  * provider's first payload, so earlier failures fail over and later ones reach the client as an
  * SSE error event. Configuration errors answer their status; routing exhaustion maps to the last
- * upstream status.
+ * upstream status. Telemetry capture starts before routing and finishes on every exit path.
  */
 export async function createCompletion(
   request: ChatCompletions_RequestBody_Type,
   context: CompletionContext,
 ): Promise<Response> {
   const generationId = `gen-${crypto.randomUUID()}`;
+  const session = extractRoutingSession(request, context.headers, context.chat?.chatId, {
+    workspace: context.workspaceId,
+    secret: context.deps.env.BETTER_AUTH_SECRET,
+  });
+  const capture = context.telemetry
+    ? new TelemetryCapture(context.deps, {
+        workspaceId: context.workspaceId,
+        apiKeyId: context.apiKeyId,
+        chat: context.chat,
+        telemetry: context.telemetry,
+        // The response id the client sees, so a captured request can be matched to it.
+        requestId: generationId,
+        rawBody: context.rawBody ?? request,
+        headers: context.headers,
+        session: session.catch(() => undefined),
+        model: request.model,
+        requestedServiceTier: request.service_tier ?? undefined,
+        stream: request.stream ?? false,
+        startedAt: Date.now(),
+      })
+    : undefined;
+
   try {
-    const [plan, session] = await Promise.all([
+    const [plan, routingSession] = await Promise.all([
       planRouting(context.deps.db, {
         workspaceId: context.workspaceId,
         model: request.model,
@@ -78,40 +110,47 @@ export async function createCompletion(
         inferenceMode: request.inference_mode,
         preferences: routingPreferencesFromRequest(request.provider),
       }),
-      extractRoutingSession(request, context.headers, context.chat?.chatId, {
-        workspace: context.workspaceId,
-        secret: context.deps.env.BETTER_AUTH_SECRET,
-      }),
+      session,
     ]);
-    const routing: RoutingRequest = { plan, session, signal: context.signal };
+    const routing: RoutingRequest = { plan, session: routingSession, signal: context.signal };
 
-    if (request.stream) return await streamingCompletion(request, context, routing, generationId);
+    if (request.stream) {
+      return await streamingCompletion(request, context, routing, generationId, capture);
+    }
 
-    const routed = await routeWithFailover(context.deps, routing, async (provider) => {
-      try {
-        const generation = await NonStreamingCompletion(
-          request,
-          provider,
-          async (settled) => {
-            await settle(request, context, provider, settled, {
-              genId: generationId,
-              canceled: () => false,
-            });
-          },
-          context.signal,
-          context.completionOptions,
-        );
-        return { ok: true as const, value: generation };
-      } catch (error) {
-        return { ok: false as const, failure: completionFailure(error, false) };
-      }
-    });
+    const routed = await routeWithFailover(
+      context.deps,
+      routing,
+      withAttemptRecording(capture, context.signal, async (provider) => {
+        try {
+          const generation = await NonStreamingCompletion(
+            request,
+            provider,
+            async (settled) => {
+              await settle(request, context, provider, settled, {
+                genId: generationId,
+                canceled: () => false,
+                capture,
+              });
+            },
+            context.signal,
+            context.completionOptions,
+          );
+          return { ok: true as const, value: generation };
+        } catch (error) {
+          return { ok: false as const, failure: completionFailure(error, false) };
+        }
+      }),
+    );
 
     const generation = routed.value;
+    capture?.outputResponse(generation);
     generation.id = generationId;
     generation.provider = routed.provider.info.slug;
+    await capture?.finish({ status: "ok" });
     return Response.json(generation);
   } catch (error) {
+    await capture?.finish(captureFailure(error, context.signal));
     if (error instanceof GatewayRequestError) {
       return Response.json(
         { error: { message: error.message, code: error.status, status: error.status } },
@@ -128,47 +167,53 @@ async function streamingCompletion(
   context: CompletionContext,
   routing: RoutingRequest,
   generationId: string,
+  capture: TelemetryCapture | undefined,
 ): Promise<Response> {
   let providerGenerationId: string | undefined;
   let finishReason: string | undefined;
   let streamCanceled = false;
 
-  const routed = await routeWithFailover(context.deps, routing, async (provider) => {
-    // Only the committed attempt may record usage; failed attempts are retried elsewhere.
-    let committed = false;
-    try {
-      const stream = await StreamCompletion(
-        request,
-        provider,
-        async (settled) => {
-          if (!committed) return;
-          // The listener may synchronously cancel the stream; read its state afterwards.
-          await settle(request, context, provider, settled, {
-            genId: generationId,
-            providerGenId: providerGenerationId,
-            finishReason,
-            canceled: () => streamCanceled,
-          });
-        },
-        context.signal,
-        context.completionOptions,
-      );
-      const reader = stream.getReader();
-      const first = await reader.read();
-      if (first.done) {
-        const failure: UpstreamFailure = {
-          kind: "empty_stream",
-          message: "Upstream returned an empty stream.",
-          outputStarted: false,
-        };
-        return { ok: false as const, failure };
+  const routed = await routeWithFailover(
+    context.deps,
+    routing,
+    withAttemptRecording(capture, context.signal, async (provider) => {
+      // Only the committed attempt may record usage; failed attempts are retried elsewhere.
+      let committed = false;
+      try {
+        const stream = await StreamCompletion(
+          request,
+          provider,
+          async (settled) => {
+            if (!committed) return;
+            // The listener may synchronously cancel the stream; read its state afterwards.
+            await settle(request, context, provider, settled, {
+              genId: generationId,
+              providerGenId: providerGenerationId,
+              finishReason,
+              canceled: () => streamCanceled,
+              capture,
+            });
+          },
+          context.signal,
+          context.completionOptions,
+        );
+        const reader = stream.getReader();
+        const first = await reader.read();
+        if (first.done) {
+          const failure: UpstreamFailure = {
+            kind: "empty_stream",
+            message: "Upstream returned an empty stream.",
+            outputStarted: false,
+          };
+          return { ok: false as const, failure };
+        }
+        committed = true;
+        return { ok: true as const, value: { reader, first: first.value } };
+      } catch (error) {
+        return { ok: false as const, failure: completionFailure(error, false) };
       }
-      committed = true;
-      return { ok: true as const, value: { reader, first: first.value } };
-    } catch (error) {
-      return { ok: false as const, failure: completionFailure(error, false) };
-    }
-  });
+    }),
+  );
 
   const { reader, first } = routed.value;
   const providerSlug = routed.provider.info.slug;
@@ -185,6 +230,8 @@ async function streamingCompletion(
           // The translator's [DONE] marker is not a JSON chunk; the SSE sentinel is sent below.
           return;
         }
+        // Capture reads the provider's own chunk, before its id and provider are rewritten.
+        capture?.outputChunk(chunk);
         providerGenerationId ??= chunk.id;
         if (chunk.choices[0]?.finish_reason) finishReason = chunk.choices[0].finish_reason;
         chunk.id = generationId;
@@ -192,6 +239,7 @@ async function streamingCompletion(
         send(JSON.stringify(chunk));
       };
 
+      let result: CaptureResult = { status: "ok" };
       try {
         forward(first);
         while (true) {
@@ -206,20 +254,76 @@ async function streamingCompletion(
           const failure = completionFailure(error, true);
           await routed.reportLateFailure(failure);
           send(JSON.stringify({ error: gatewayErrorPayload(failure, providerSlug) }));
+          result =
+            failure.kind === "aborted" || context.signal?.aborted
+              ? { status: "aborted", canceled: true }
+              : { status: "error", error: { message: failure.message, status: failure.status } };
         }
       }
-      if (!streamCanceled) controller.close();
+      // A canceled stream is finished by `cancel`, after the translator settled usage.
+      if (streamCanceled) return;
+      await capture?.finish(result);
+      controller.close();
     },
     async cancel(reason) {
       streamCanceled = true;
       await reader.cancel(reason);
+      await capture?.finish({ status: "aborted", canceled: true });
     },
   });
 
   return new Response(body, { headers: SSE_HEADERS });
 }
 
-/** Notify the listener, then persist usage of the committed attempt. */
+/**
+ * Record each routing attempt on the capture, in dispatch order. A streaming attempt succeeds
+ * once its first payload arrives, so its duration is the time to first payload.
+ */
+function withAttemptRecording<T>(
+  capture: TelemetryCapture | undefined,
+  signal: AbortSignal | null | undefined,
+  attempt: (provider: RoutedProvider) => Promise<AttemptOutcome<T>>,
+) {
+  if (!capture) return attempt;
+  return async (provider: RoutedProvider) => {
+    const startedAt = Date.now();
+    const outcome = await attempt(provider);
+    const base = {
+      provider: provider.info.slug,
+      credential: provider.info.credential.id,
+      providerModel: provider.info.modelId,
+      startedAt,
+      durationMs: Date.now() - startedAt,
+    };
+    if (outcome.ok) {
+      capture.attempt({ ...base, outcome: "ok" });
+    } else {
+      const { failure } = outcome;
+      capture.attempt({
+        ...base,
+        outcome: failure.kind === "aborted" || signal?.aborted ? "aborted" : "error",
+        status: failure.status,
+        errorKind: failure.kind,
+        message: boundedMessage(failure.message),
+      });
+    }
+    return outcome;
+  };
+}
+
+/** Capture result of a request that failed before any response was committed. */
+function captureFailure(error: unknown, signal: AbortSignal | null | undefined): CaptureResult {
+  if (error instanceof RoutingError || error instanceof GatewayRequestError) {
+    return { status: "error", error: { message: error.message, status: error.status } };
+  }
+  if (signal?.aborted) return { status: "aborted", canceled: true };
+  return {
+    status: "error",
+    error: { message: error instanceof Error ? error.message : String(error) },
+  };
+}
+
+/** Notify the listener and the capture, then persist usage of the committed attempt. */
 async function settle(
   request: ChatCompletions_RequestBody_Type,
   context: CompletionContext,
@@ -231,6 +335,7 @@ async function settle(
     finishReason?: string;
     /** Read after the listener ran: it may cancel the stream synchronously. */
     canceled: () => boolean;
+    capture: TelemetryCapture | undefined;
   },
 ) {
   const estimatedCost = estimateCompletionCost(
@@ -238,7 +343,7 @@ async function settle(
     servedQuote(provider.info, request.service_tier ?? undefined, generation),
     generation.cacheWriteTtlUnknown,
   ).estimatedCost;
-  context.onGeneration?.({
+  const settled: SettledGeneration = {
     ...generation,
     estimatedCost,
     provider: provider.info.slug,
@@ -249,7 +354,9 @@ async function settle(
         : estimatedCost !== undefined
           ? "estimated"
           : undefined,
-  });
+  };
+  details.capture?.recordGeneration(settled);
+  context.onGeneration?.(settled);
 
   await recordCompletion(context.deps.db, {
     workspaceId: context.workspaceId,

@@ -8,6 +8,14 @@ import { acpUsage, localUsage, localUsageSyncs } from "../db/schema/usage";
 import { router } from "../trpc/init";
 import { sessionProcedure } from "../trpc/procedures";
 import { ownedWorkspaceProcedure } from "../workspaces/procedures";
+import {
+  activityInputSchema,
+  activityOutputSchema,
+  generationSchema,
+  generationsInputSchema,
+  listGenerations,
+  loadActivity,
+} from "./activity";
 
 /** Rows read per cost source; a Session past this is summed over its newest rows only. */
 const COST_ROWS_PER_SOURCE = 1000;
@@ -150,6 +158,25 @@ export const usageRouter = router({
       }
       return summary;
     }),
+
+  /**
+   * Owner-only Activity: Gateway traffic plus, unless `sources` is `gateway`, ACP turns and local
+   * CLI usage, by day, model, harness, Project and API key (see `loadActivity`). Project names are
+   * sealed, so Projects come as ids for the client to name.
+   */
+  activity: ownedWorkspaceProcedure
+    .input(activityInputSchema)
+    .output(activityOutputSchema)
+    .query(({ ctx, input }) => loadActivity(ctx.db, ctx.workspace, input)),
+
+  /**
+   * Owner-only per-request Gateway metadata (newest first, default 100, at most 200) for the logs
+   * panel. Chats the owner cannot read are excluded, like in Activity.
+   */
+  generations: ownedWorkspaceProcedure
+    .input(generationsInputSchema)
+    .output(z.array(generationSchema))
+    .query(({ ctx, input }) => listGenerations(ctx.db, ctx.workspace, input.limit)),
 
   /** Owner-only sync state of each Worker that has uploaded local usage, for Activity. */
   localSyncs: ownedWorkspaceProcedure.output(z.array(localSyncSchema)).query(async ({ ctx }) => {

@@ -1,6 +1,6 @@
 import { TRPCError } from "@trpc/server";
 import { MAX_CHAT_MEMBERS } from "contracts/chatroom/chat";
-import { and, eq, exists, inArray, isNull, or, sql } from "drizzle-orm";
+import { and, eq, exists, inArray, isNull, or, type SQL, sql } from "drizzle-orm";
 import { z } from "zod";
 
 import { acpSessions } from "../db/schema/acp";
@@ -59,6 +59,24 @@ export async function authorizeChat(
     )
     .limit(1);
   return found ?? null;
+}
+
+/**
+ * Condition on `chats`: rows of `workspaceId` that `userId` sees (`personal` only their own,
+ * `shared` when picked, `workspace` always). Same rule as {@link authorizeChat}, for set-based
+ * reads; the caller has already established workspace access. Owners of a workspace see exactly
+ * this, so owner-only reads (telemetry, usage) pass the owner's id.
+ */
+export function visibleIn(workspaceId: string, userId: string): SQL | undefined {
+  const picked = sql`(select 1 from ${chatMembers} where ${chatMembers.chatId} = ${chats.id} and ${chatMembers.userId} = ${userId})`;
+  return and(
+    eq(chats.workspaceId, workspaceId),
+    or(
+      eq(chats.userId, userId),
+      eq(chats.scope, "workspace"),
+      and(eq(chats.scope, "shared"), exists(picked)),
+    ),
+  );
 }
 
 /**

@@ -52,6 +52,16 @@ const envSchema = z
     WORKER_AUTH_PRIVATE_JWK: optionalText,
     WORKER_AUTH_JWKS: optionalText,
 
+    /**
+     * Web Push (docs/Notifications.md): the VAPID key pair (`bunx web-push generate-vapid-keys`)
+     * and the contact push services require (`mailto:` or `https:`; defaults to `SITE_URL`).
+     * Both keys or neither; without them notifications still reach open Tabs but no device is
+     * pushed to.
+     */
+    WEB_PUSH_VAPID_PUBLIC_KEY: optionalText,
+    WEB_PUSH_VAPID_PRIVATE_KEY: optionalText,
+    WEB_PUSH_SUBJECT: optionalText,
+
     /** Blob storage driver: a local directory (`fs`) or an S3-compatible bucket (`s3`). */
     BLOBS_DRIVER: z.enum(["fs", "s3"]).default("fs"),
     /** `fs` driver: directory holding blobs (a compose volume in production). */
@@ -69,6 +79,17 @@ const envSchema = z
         code: "custom",
         path: ["WORKER_AUTH_JWKS"],
         message: "WORKER_AUTH_PRIVATE_JWK and WORKER_AUTH_JWKS are set together",
+      });
+    }
+
+    if (
+      (env.WEB_PUSH_VAPID_PUBLIC_KEY === undefined) !==
+      (env.WEB_PUSH_VAPID_PRIVATE_KEY === undefined)
+    ) {
+      issues.addIssue({
+        code: "custom",
+        path: ["WEB_PUSH_VAPID_PRIVATE_KEY"],
+        message: "WEB_PUSH_VAPID_PUBLIC_KEY and WEB_PUSH_VAPID_PRIVATE_KEY are set together",
       });
     }
 

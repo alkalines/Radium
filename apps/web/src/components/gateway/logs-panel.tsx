@@ -1,13 +1,10 @@
-import { convexQuery } from "@convex-dev/react-query";
 import { useQuery } from "@tanstack/react-query";
-import type { FunctionReturnType } from "convex/server";
 import { CalendarIcon, CheckIcon, CopyIcon, ScrollTextIcon } from "lucide-react";
 import { useMemo, useState } from "react";
 import type { DateRange } from "react-day-picker";
 
 import { WorkspacePageHeader } from "@/components/settings/workspace-page-header";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
-import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Calendar } from "@/components/ui/calendar";
 import {
@@ -43,22 +40,19 @@ import {
   TableRow,
 } from "@/components/ui/table";
 import { cn } from "@/lib/utils";
-import { api } from "backend/convex/_generated/api";
+import { useTRPC } from "@/lib/use-trpc";
+import type { RouterOutputs } from "@/lib/trpc";
 import { useWorkspace } from "@/components/workspaces/workspace-provider";
 import { ProviderLogo } from "./provider-logo";
 import { DataSection } from "./data-section";
 
-type Generation = FunctionReturnType<typeof api.observability.usage.getGenerations>[number];
+type Generation = RouterOutputs["usage"]["generations"][number];
 const DAY_IN_MS = 86_400_000;
 
-function formatCost(value: number | undefined): string {
-  if (value === undefined) return "Unknown";
+function formatCost(value: number | null): string {
+  if (value === null) return "Unknown";
   if (value > 0 && value < 0.0001) return "<$0.0001";
   return `$${value.toFixed(Math.abs(value) < 1 ? 4 : 2)}`;
-}
-
-function formatUsageType(byok: boolean): string {
-  return byok ? "BYOK" : "Historical credits";
 }
 
 function formatDate(timestamp: number): string {
@@ -92,10 +86,11 @@ type RangePreset = keyof typeof RANGE_PRESETS;
 
 export function LogsPanel() {
   const { workspaceId } = useWorkspace();
+  const trpc = useTRPC();
   const { data: generations } = useQuery(
-    convexQuery(
-      api.observability.usage.getGenerations,
-      workspaceId ? { workspace: workspaceId } : "skip",
+    trpc.usage.generations.queryOptions(
+      { workspace: workspaceId ?? "" },
+      { enabled: workspaceId !== undefined },
     ),
   );
 
@@ -119,8 +114,8 @@ export function LogsPanel() {
     }
 
     return generations.filter((generation) => {
-      if (from != null && generation._creationTime < from) return false;
-      if (to != null && generation._creationTime >= to) return false;
+      if (from != null && generation.createdAt < from) return false;
+      if (to != null && generation.createdAt >= to) return false;
       return true;
     });
   }, [generations, preset, customRange]);
@@ -231,7 +226,6 @@ export function LogsPanel() {
                   <TableHead className="text-right">Input</TableHead>
                   <TableHead className="text-right">Output</TableHead>
                   <TableHead className="text-right">Cost</TableHead>
-                  <TableHead>Usage Type</TableHead>
                   <TableHead className="text-right">Speed</TableHead>
                   <TableHead>Finish Reason</TableHead>
                   <TableHead>API Key</TableHead>
@@ -240,7 +234,7 @@ export function LogsPanel() {
               <TableBody>
                 {filtered.map((generation) => (
                   <GenerationRow
-                    key={generation._id}
+                    key={generation.id}
                     generation={generation}
                     onSelect={() => setSelected(generation)}
                   />
@@ -257,41 +251,31 @@ export function LogsPanel() {
 }
 
 function GenerationRow({ generation, onSelect }: { generation: Generation; onSelect: () => void }) {
-  const { request, response } = generation;
-  const tps = tokensPerSecond(response.usage.completion_tokens, response.gen_time);
+  const tps = tokensPerSecond(generation.completionTokens, generation.genTimeMs);
 
   return (
     <TableRow className="cursor-pointer" onClick={onSelect}>
-      <TableCell className="text-muted-foreground">
-        {formatDate(generation._creationTime)}
-      </TableCell>
+      <TableCell className="text-muted-foreground">{formatDate(generation.createdAt)}</TableCell>
       <TableCell className="max-w-28 truncate font-mono text-xs text-muted-foreground">
-        {response.genId}
+        {generation.genId}
       </TableCell>
-      <TableCell className="font-medium">
-        {request.model?.name ?? request.model?.slug ?? "Unknown"}
-      </TableCell>
+      <TableCell className="font-medium">{generation.model.name}</TableCell>
       <TableCell>
         <span className="flex items-center gap-1.5">
-          <ProviderLogo slug={request.provider} className="size-4" />
-          {request.provider}
-          {request.credentialName ? (
-            <span className="truncate text-muted-foreground">· {request.credentialName}</span>
+          <ProviderLogo slug={generation.provider} className="size-4" />
+          {generation.provider}
+          {generation.credentialName ? (
+            <span className="truncate text-muted-foreground">· {generation.credentialName}</span>
           ) : null}
         </span>
       </TableCell>
-      <TableCell className="text-right tabular-nums">{response.usage.prompt_tokens}</TableCell>
-      <TableCell className="text-right tabular-nums">{response.usage.completion_tokens}</TableCell>
+      <TableCell className="text-right tabular-nums">{generation.promptTokens}</TableCell>
+      <TableCell className="text-right tabular-nums">{generation.completionTokens}</TableCell>
       <TableCell className="text-right font-mono tabular-nums">
-        {formatCost(response.pricing.cost)}
-      </TableCell>
-      <TableCell>
-        <Badge variant={request.byok ? "outline" : "secondary"}>
-          {formatUsageType(request.byok)}
-        </Badge>
+        {formatCost(generation.cost)}
       </TableCell>
       <TableCell className="text-right tabular-nums">{tps.toFixed(1)} tok/s</TableCell>
-      <TableCell className="text-muted-foreground">{response.finish_reason}</TableCell>
+      <TableCell className="text-muted-foreground">{generation.finishReason}</TableCell>
       <TableCell className="text-muted-foreground">
         {generation.apiKey?.name ?? generation.apiKey?.preview ?? "Radium Chatroom"}
       </TableCell>
@@ -316,22 +300,19 @@ function GenerationSheet({
 }
 
 function GenerationDetail({ generation }: { generation: Generation }) {
-  const { request, response } = generation;
-  const tps = tokensPerSecond(response.usage.completion_tokens, response.gen_time);
+  const tps = tokensPerSecond(generation.completionTokens, generation.genTimeMs);
 
   return (
     <>
       <SheetHeader className="gap-2 border-b">
         <div className="flex items-center gap-2">
-          <ProviderLogo slug={request.provider} className="size-7" />
+          <ProviderLogo slug={generation.provider} className="size-7" />
           <div className="flex min-w-0 flex-col">
-            <SheetTitle className="truncate">
-              {request.model?.name ?? request.model?.slug ?? "Unknown model"}
-            </SheetTitle>
+            <SheetTitle className="truncate">{generation.model.name}</SheetTitle>
             <SheetDescription>
-              {request.provider}
-              {request.credentialName ? ` · ${request.credentialName}` : ""} ·{" "}
-              {formatDate(generation._creationTime)}
+              {generation.provider}
+              {generation.credentialName ? ` · ${generation.credentialName}` : ""} ·{" "}
+              {formatDate(generation.createdAt)}
             </SheetDescription>
           </div>
         </div>
@@ -339,44 +320,34 @@ function GenerationDetail({ generation }: { generation: Generation }) {
 
       <div className="flex flex-col gap-6 overflow-y-auto p-6">
         <DetailSection title="Identifiers">
-          <DetailRow label="Model ID" value={request.model?.id ?? "—"} mono copyable />
-          <DetailRow label="Canonical ID" value={request.model?.slug ?? "—"} mono copyable />
-          <DetailRow label="Request ID" value={response.genId} mono copyable />
-          <DetailRow label="Provider gen ID" value={response.providerGenId} mono copyable />
+          <DetailRow label="Model ID" value={generation.model.id} mono copyable />
+          <DetailRow label="Canonical ID" value={generation.model.slug} mono copyable />
+          <DetailRow label="Request ID" value={generation.genId} mono copyable />
+          <DetailRow label="Provider gen ID" value={generation.providerGenId} mono copyable />
         </DetailSection>
 
         <DetailSection title="Performance">
-          <DetailRow label="TTFT" value={formatDuration(response.ttft)} />
+          <DetailRow label="TTFT" value={formatDuration(generation.ttftMs)} />
           <DetailRow label="TPS" value={`${tps.toFixed(1)} tok/s`} />
-          <DetailRow label="Provider Latency" value={formatDuration(response.gen_time)} />
-          {response.moderation_latency !== undefined && (
-            <DetailRow label="Moderation" value={formatDuration(response.moderation_latency)} />
-          )}
+          <DetailRow label="Provider Latency" value={formatDuration(generation.genTimeMs)} />
         </DetailSection>
 
         <DetailSection title="Tokens & cost">
-          <DetailRow label="Input tokens" value={String(response.usage.prompt_tokens)} />
-          <DetailRow label="Output tokens" value={String(response.usage.completion_tokens)} />
-          {response.usage.completion_tokens_details.reasoning_tokens != null && (
-            <DetailRow
-              label="Reasoning tokens"
-              value={String(response.usage.completion_tokens_details.reasoning_tokens)}
-            />
+          <DetailRow label="Input tokens" value={String(generation.promptTokens)} />
+          <DetailRow label="Output tokens" value={String(generation.completionTokens)} />
+          {generation.reasoningTokens !== null && (
+            <DetailRow label="Reasoning tokens" value={String(generation.reasoningTokens)} />
           )}
-          {response.usage.prompt_tokens_details.cached_tokens != null && (
-            <DetailRow
-              label="Cached tokens"
-              value={String(response.usage.prompt_tokens_details.cached_tokens)}
-            />
+          {generation.cachedTokens !== null && (
+            <DetailRow label="Cached tokens" value={String(generation.cachedTokens)} />
           )}
-          <DetailRow label="Cost" value={formatCost(response.pricing.cost)} mono />
+          <DetailRow label="Cost" value={formatCost(generation.cost)} mono />
         </DetailSection>
 
         <DetailSection title="Request">
-          <DetailRow label="Usage type" value={formatUsageType(request.byok)} />
-          <DetailRow label="Finish reason" value={response.finish_reason} />
-          <DetailRow label="Streamed" value={request.streamed ? "Yes" : "No"} />
-          <DetailRow label="Canceled" value={request.canceled ? "Yes" : "No"} />
+          <DetailRow label="Finish reason" value={generation.finishReason} />
+          <DetailRow label="Streamed" value={generation.streamed ? "Yes" : "No"} />
+          <DetailRow label="Canceled" value={generation.canceled ? "Yes" : "No"} />
           <DetailRow
             label="API key"
             value={generation.apiKey?.name ?? generation.apiKey?.preview ?? "Radium Chatroom"}

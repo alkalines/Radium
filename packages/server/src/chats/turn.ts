@@ -32,6 +32,7 @@ import {
   upstreamFailureFromError,
 } from "../gateway/routing/failures";
 import type { Services } from "../http/services";
+import { notifySession, sessionNotificationKind } from "../notifications/session";
 import { buildChatTools, type ChatTools } from "../tools/runtime";
 import { loadWorkspaceAccess, type WorkspaceContext } from "../workspaces/access";
 import { authorizeChat } from "./access";
@@ -355,6 +356,15 @@ export async function handleChatTurn(services: Services, request: Request): Prom
     deps: { db, kv, secrets, env },
     workspaceId: workspace.id,
     chat: { chatId: chat.id, userId },
+    // Every chat is end-to-end encrypted: telemetry keeps fingerprints, timing and usage of its
+    // model calls, never their content.
+    telemetry: workspace.settings.telemetry.enabled
+      ? {
+          settings: { ...workspace.settings.telemetry, recordInputs: false, recordOutputs: false },
+          userId,
+          bus,
+        }
+      : undefined,
     onGeneration(generationResult: SettledGeneration) {
       generations.push({
         completionTokens: generationResult.usage.completion_tokens,
@@ -463,8 +473,9 @@ export async function handleChatTurn(services: Services, request: Request): Prom
         { isAborted, isCancelled, outcome, failed: streamFailure !== undefined },
         stepLimitReached,
       );
+      let saved = false;
       try {
-        await finishTurn(services, {
+        saved = await finishTurn(services, {
           chatId: chat.id,
           workspace,
           userId,
@@ -478,6 +489,18 @@ export async function handleChatTurn(services: Services, request: Request): Prom
         });
       } finally {
         await Promise.all([generation.release(), closeTools()]);
+      }
+
+      // Notifications are a side channel: they never fail the turn, and only a saved reply
+      // (the Session the notification opens shows it) notifies.
+      const kind = saved
+        ? sessionNotificationKind({ interruption, outcomeStatus: outcome.status, responseMessage })
+        : undefined;
+      if (kind) {
+        await notifySession(
+          { db, kv },
+          { userId, workspaceId: workspace.id, chatId: chat.id, kind },
+        );
       }
     },
   });
@@ -515,7 +538,7 @@ export async function handleChatTurn(services: Services, request: Request): Prom
  * Seals the finished turn to the chat's current key (still the pinned one) and clears the
  * stream in one transaction. A reply that can no longer be sealed (the key changed mid-run) is
  * dropped and the chat marked `failed`. A first turn's title is stored once generated, without
- * holding the stream open for it.
+ * holding the stream open for it. Resolves whether the reply was saved.
  */
 async function finishTurn(
   services: Services,
@@ -531,7 +554,7 @@ async function finishTurn(
     interruption: ChatInterruption | null;
     title: Promise<ChatTitle | null> | null;
   },
-): Promise<void> {
+): Promise<boolean> {
   const { db, kv } = services.ports;
   const workspace = {
     id: turn.workspace.id,
@@ -572,11 +595,11 @@ async function finishTurn(
   } catch (error) {
     console.error("[chats] the reply could not be saved", error);
     await db.update(chats).set({ activeStreamId: null, interruption: "failed" }).where(ours);
-    return;
+    return false;
   }
 
   const pending = turn.title;
-  if (!pending) return;
+  if (!pending) return true;
   void (async () => {
     const title = await pending;
     if (!title) return;
@@ -600,6 +623,7 @@ async function finishTurn(
       });
     }
   })().catch((error: unknown) => console.error("[chats] storing the title failed", error));
+  return true;
 }
 
 /**

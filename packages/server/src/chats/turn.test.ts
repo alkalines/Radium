@@ -1,7 +1,8 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import type { ImportModel } from "contracts/gateway/models";
+import { notificationAad } from "contracts/notifications/contract";
 import type { Server } from "bun";
-import { toBase64Url } from "radium-crypto";
+import { fromBase64Url, openBox, toBase64Url } from "radium-crypto";
 
 import { createApp } from "../http/app";
 import { getTestServices } from "../test/auth";
@@ -220,6 +221,23 @@ describe("chat streams", () => {
     const done = await settled(member, left.id);
     expect(done.interruption).toBeNull();
     expect((await member.caller.chats.messages({ chatId: left.id })).entries).toHaveLength(2);
+
+    // The user who sent the turn is told, with the content sealed to their identity.
+    const notices = await member.caller.notifications.recent();
+    expect(notices).toMatchObject([
+      { kind: "session_finished", chat: left.id, workspace: setup.workspace, path: `/chat/${left.id}` },
+    ]);
+    const opened = await openBox({
+      seed: member.identity.encryption.seed,
+      box: fromBase64Url(notices[0]!.sealed!.box),
+      aad: notificationAad(member.id, setup.workspace, notices[0]!.id),
+      pad: "short",
+    });
+    expect(JSON.parse(new TextDecoder().decode(opened))).toEqual({
+      title: "Session finished",
+      body: "Session",
+    });
+    expect(await setup.owner.caller.notifications.recent()).toEqual([]);
   });
 
   test("stop interrupts the running generation", async () => {
@@ -234,6 +252,8 @@ describe("chat streams", () => {
     await sender.all();
     const done = await settled(member, chat.id);
     expect(done.interruption).toBe("interrupted");
+    // A stopped turn notifies nobody.
+    expect(await member.caller.notifications.recent()).toEqual([]);
     setup.gate.resolve();
   });
 

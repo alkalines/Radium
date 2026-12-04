@@ -1,6 +1,8 @@
 import { afterEach, beforeAll, describe, expect, test } from "bun:test";
 import type { ImportModel } from "contracts/gateway/models";
+import { limitNotificationBody, notificationAad } from "contracts/notifications/contract";
 import { and, eq, inArray, notInArray } from "drizzle-orm";
+import { fromBase64Url, openBox } from "radium-crypto";
 
 import { newId } from "../db/id";
 import {
@@ -10,10 +12,13 @@ import {
   models,
   workspaceCredentials,
 } from "../db/schema/gateway";
+import { jobs } from "../db/schema/jobs";
 import { secrets } from "../db/schema/secrets";
+import { ANNOUNCE_NOTIFICATIONS_JOB } from "../notifications/jobs";
 import type { Database } from "../ports/types";
 import { workspaceProviderSecretNamespace } from "../secrets/namespaces";
 import { createTestContext, createTestUser, getTestServices } from "../test/auth";
+import { createIdentity } from "../test/e2ee";
 import { appRouter } from "../trpc/router";
 import { pruneLimitEvents } from "./events";
 import {
@@ -445,6 +450,86 @@ describe("attempt limits and events", () => {
     expect(events[0]!.message).toBe(
       "Work: OpenRouter rejected the credential (401); reconnect or replace it: invalid key",
     );
+  });
+
+  test("events notify the workspace owner only, sealed; archived workspaces stay quiet", async () => {
+    const { owner, member, stranger, workspace, credential } = await setup();
+    const identity = await createIdentity(db, owner.id);
+    await recordAttemptLimits(db, {
+      workspaceId: workspace,
+      provider: "openrouter",
+      credentialId: credential,
+      observation: { meters: [weekly(50)] },
+      outcome: { type: "success" },
+    });
+    await recordAttemptLimits(db, {
+      workspaceId: workspace,
+      provider: "openrouter",
+      credentialId: credential,
+      observation: { meters: [weekly(85)] },
+      outcome: { type: "success" },
+    });
+
+    const [told] = await owner.caller.notifications.recent();
+    expect(told).toMatchObject({
+      kind: "limit_low",
+      category: "limits",
+      workspace,
+      path: "/gateway/limits",
+      title: "Usage limit low",
+    });
+    const opened = await openBox({
+      seed: identity.encryption.seed,
+      box: fromBase64Url(told!.sealed!.box),
+      aad: notificationAad(owner.id, workspace, told!.id),
+      pad: "short",
+    });
+    expect(JSON.parse(new TextDecoder().decode(opened))).toEqual({
+      title: "Usage limit low",
+      body: limitNotificationBody({
+        credential: "Work",
+        provider: "OpenRouter",
+        meter: weekly(85).label,
+      }),
+    });
+    expect(await member.caller.notifications.recent()).toEqual([]);
+    expect(await stranger.caller.notifications.recent()).toEqual([]);
+
+    // Open Tabs are told through a job: the callers' commit is the first moment the row shows.
+    const announced = await db
+      .select()
+      .from(jobs)
+      .where(
+        and(
+          eq(jobs.type, ANNOUNCE_NOTIFICATIONS_JOB),
+          eq(jobs.dedupeKey, `${ANNOUNCE_NOTIFICATIONS_JOB}:${owner.id}`),
+        ),
+      );
+    expect(announced).toMatchObject([{ state: "queued", payload: { userId: owner.id } }]);
+
+    // The owner turned limit alerts off: the event is still recorded, nobody is told.
+    await owner.caller.notifications.setPreference({ category: "limits", enabled: false, sound: false });
+    await recordAttemptLimits(db, {
+      workspaceId: workspace,
+      provider: "openrouter",
+      credentialId: credential,
+      outcome: { type: "failure", status: 401, message: "bad key" },
+    });
+    expect((await eventsOf(workspace)).at(-1)?.kind).toBe("credential_expired");
+    expect(await owner.caller.notifications.recent()).toHaveLength(1);
+
+    // An archived workspace stays quiet even with alerts on.
+    await owner.caller.notifications.setPreference({ category: "limits", enabled: true, sound: false });
+    await owner.caller.workspaces.create();
+    await owner.caller.workspaces.archive({ workspace });
+    await recordAttemptLimits(db, {
+      workspaceId: workspace,
+      provider: "openrouter",
+      credentialId: credential,
+      outcome: { type: "success" },
+    });
+    expect((await eventsOf(workspace)).at(-1)?.kind).toBe("credential_restored");
+    expect(await owner.caller.notifications.recent()).toHaveLength(1);
   });
 
   test("listEvents paginates newest first by keyset", async () => {

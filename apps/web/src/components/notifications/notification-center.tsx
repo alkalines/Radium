@@ -1,16 +1,13 @@
 import { useEffect, useLayoutEffect, useRef } from "react";
-import { convexQuery } from "@convex-dev/react-query";
-import { useQuery } from "@tanstack/react-query";
+import { useMutation, useQuery } from "@tanstack/react-query";
 import { useNavigate } from "@tanstack/react-router";
-import { useMutation } from "convex/react";
-import type { FunctionReturnType } from "convex/server";
 
 import { useSignedIn } from "@/lib/use-signed-in";
-import { api } from "backend/convex/_generated/api";
-import type { Id } from "backend/convex/_generated/dataModel";
 import { keyManager } from "@/lib/crypto/key-manager";
 import { openNotification } from "@/lib/crypto/notification-content";
 import { useKeyStatus } from "@/lib/crypto/use-key-status";
+import type { RouterOutputs } from "@/lib/trpc";
+import { useTRPC } from "@/lib/use-trpc";
 import { toast } from "sonner";
 import { useWorkspace } from "@/components/workspaces/workspace-provider";
 import {
@@ -24,7 +21,7 @@ import {
 import { playNotificationSound, primeNotificationAudio } from "./notification-sounds";
 import { NotificationToaster, showNotificationToast } from "./notification-toast";
 
-type NotificationView = FunctionReturnType<typeof api.notifications.recent>[number];
+type NotificationView = RouterOutputs["notifications"]["recent"][number];
 
 /**
  * A tab without focus waits this long before claiming, so a focused tab (where the user is
@@ -42,7 +39,7 @@ function isViewing(notification: NotificationView, activeChatId: string | undefi
 }
 
 /**
- * The open-tab channel of notification delivery (`backend/src/notifications/notify.ts`). Every
+ * The open-tab channel of notification delivery (`packages/server/src/notifications/notify.ts`). Every
  * open tab watches the user's recent notifications and, for each one that arrives while it is
  * open, shows a toast (top right, newest first) unless the user is looking at that very session.
  * Then one tab claims it: the claim winner plays the category's sound (when enabled) and, if it
@@ -53,18 +50,19 @@ function isViewing(notification: NotificationView, activeChatId: string | undefi
  * Mounted once by the Window; renders the notifications Toaster.
  */
 export function NotificationCenter({ activeChatId }: { activeChatId?: string }) {
+  const trpc = useTRPC();
   const keyStatus = useKeyStatus();
   const { isAuthenticated } = useSignedIn();
   const navigate = useNavigate();
   const { setWorkspace, workspaces } = useWorkspace();
   const { data: notifications } = useQuery(
-    convexQuery(api.notifications.recent, isAuthenticated ? {} : "skip"),
+    trpc.notifications.recent.queryOptions(undefined, { enabled: isAuthenticated }),
   );
   const { data: preferences } = useQuery(
-    convexQuery(api.notifications.getPreferences, isAuthenticated ? {} : "skip"),
+    trpc.notifications.preferences.queryOptions(undefined, { enabled: isAuthenticated }),
   );
-  const claim = useMutation(api.notifications.claim);
-  const subscribe = useMutation(api.notifications.subscribe);
+  const { mutateAsync: claim } = useMutation(trpc.notifications.claim.mutationOptions());
+  const { mutateAsync: subscribe } = useMutation(trpc.notifications.subscribe.mutationOptions());
 
   // Rows present at load are history; only rows that arrive afterwards notify.
   const known = useRef<Set<string> | null>(null);
@@ -78,7 +76,7 @@ export function NotificationCenter({ activeChatId }: { activeChatId?: string }) 
   function open(target: { path: string; workspace?: string; chat?: string }) {
     // Limit events belong to a workspace; Gateway pages show the current one.
     if (target.chat === undefined && target.workspace) {
-      setWorkspace(target.workspace as Id<"workspaces">);
+      setWorkspace(target.workspace);
     }
     void navigate({ href: target.path });
   }
@@ -138,14 +136,14 @@ export function NotificationCenter({ activeChatId }: { activeChatId?: string }) 
   useEffect(() => {
     if (!notifications) return;
     if (known.current === null) {
-      known.current = new Set(notifications.map((notification) => notification._id));
+      known.current = new Set(notifications.map((notification) => notification.id));
       return;
     }
 
     const seen = known.current;
-    const arrived = notifications.filter((notification) => !seen.has(notification._id)).reverse();
+    const arrived = notifications.filter((notification) => !seen.has(notification.id)).reverse();
     for (const notification of arrived) {
-      seen.add(notification._id);
+      seen.add(notification.id);
       // Pushed while this tab was asleep or disconnected: the device already showed it.
       if (notification.pushed) continue;
 
@@ -153,7 +151,7 @@ export function NotificationCenter({ activeChatId }: { activeChatId?: string }) 
         if (!latest.current.isAuthenticated) return;
         const status = keyManager.getSnapshot();
         const canShow = status.state === "unlocked" && status.userId === notification.userId &&
-          status.keyId === (notification.sealed?.keyId ?? notification.legacyContent?.keyId);
+          status.keyId === notification.sealed?.keyId;
         let display = canShow && content ? { ...notification, ...content } : notification;
         if (status.state === "unlocked" && status.userId === notification.userId &&
             notification.category === "limits" && notification.workspace) {
@@ -163,14 +161,14 @@ export function NotificationCenter({ activeChatId }: { activeChatId?: string }) 
           }
         }
         if (!isViewing(notification, latest.current.activeChatId)) {
-          displayed.current.add(notification._id);
+          displayed.current.add(notification.id);
           showNotificationToast(display, () => latest.current.open(notification));
         }
         if (notification.claimed) return;
 
         const delay = document.hasFocus() ? 0 : BACKGROUND_CLAIM_DELAY_MS;
         window.setTimeout(() => {
-          void claim({ notification: notification._id })
+          void claim({ notification: notification.id })
             .then((won) => {
               if (!latest.current.isAuthenticated) return;
               const { activeChatId: chatId, preferences: current } = latest.current;
@@ -181,8 +179,8 @@ export function NotificationCenter({ activeChatId }: { activeChatId?: string }) 
               if (!isForeground) {
                 const now = keyManager.getSnapshot();
                 const safe = now.state === "unlocked" && now.userId === notification.userId &&
-                  now.keyId === (notification.sealed?.keyId ?? notification.legacyContent?.keyId) ? display : notification;
-                void showSystemNotification({ ...safe, id: notification._id }, () =>
+                  now.keyId === notification.sealed?.keyId ? display : notification;
+                void showSystemNotification({ ...safe, id: notification.id }, () =>
                   latest.current.open(notification),
                 );
               }

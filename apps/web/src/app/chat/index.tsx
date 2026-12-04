@@ -1,7 +1,5 @@
-import { convexQuery } from "@convex-dev/react-query";
 import { createFileRoute } from "@tanstack/react-router";
 
-import { api } from "backend/convex/_generated/api";
 import { requireSession } from "@/lib/require-session";
 
 /**
@@ -22,9 +20,6 @@ export const Route = createFileRoute("/chat/")({
   async beforeLoad({ context: { queryClient }, location }) {
     const session = await requireSession({ queryClient, location });
     return { session };
-  },
-  loader: ({ context: { queryClient } }) => {
-    void queryClient.prefetchQuery(convexQuery(api.auth.userInfo, {}));
   },
   component: () => null,
 });

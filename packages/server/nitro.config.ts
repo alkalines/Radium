@@ -27,9 +27,19 @@ export default defineConfig({
     // `next_poll_at`); chats whose generation process died are reaped every minute. Expired
     // ChatGPT sessions, old limit events, expired invites and unreferenced files are pruned hourly.
     "* * * * *": ["limits:poll", "chats:reap"],
-    "23 * * * *": ["limits:prune", "subscriptions:prune", "files:sweep", "e2ee:prune"],
+    "23 * * * *": [
+      "limits:prune",
+      "subscriptions:prune",
+      "files:sweep",
+      "e2ee:prune",
+      "notifications:prune",
+    ],
     // Finished Worker tasks (kept five minutes), expired setup codes and old pairing secrets;
     // finished ACP commands, expired ACP intent and resolved ACP interactions.
     "*/5 * * * *": ["workers:prune", "acp:prune"],
+    // Telemetry: retention and garbage collection hourly; a daily sweep queues a collection for
+    // every workspace that holds telemetry (covers deletions that cascade without a writer).
+    "41 * * * *": ["telemetry:prune"],
+    "47 3 * * *": ["telemetry:sweep"],
   },
 });

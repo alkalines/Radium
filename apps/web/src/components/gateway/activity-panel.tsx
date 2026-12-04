@@ -1,6 +1,4 @@
-import { convexQuery } from "@convex-dev/react-query";
 import { useQuery } from "@tanstack/react-query";
-import type { FunctionReturnType } from "convex/server";
 import {
   ActivityIcon,
   ArrowUpRightIcon,
@@ -14,18 +12,7 @@ import {
   TerminalIcon,
 } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
-import {
-  Area,
-  AreaChart,
-  Bar,
-  BarChart,
-  CartesianGrid,
-  Cell,
-  Pie,
-  PieChart,
-  XAxis,
-  YAxis,
-} from "recharts";
+import { Area, AreaChart, Bar, BarChart, CartesianGrid, XAxis, YAxis } from "recharts";
 
 import { GroupList, Row } from "@/components/harness/group-list";
 import { ProjectGlyph } from "@/components/projects/project-glyph";
@@ -50,18 +37,17 @@ import {
 } from "@/components/ui/select";
 import { Skeleton } from "@/components/ui/skeleton";
 import { useWorkspace } from "@/components/workspaces/workspace-provider";
-import { api } from "backend/convex/_generated/api";
-import type { Id } from "backend/convex/_generated/dataModel";
+import { useTRPC } from "@/lib/use-trpc";
+import type { RouterOutputs } from "@/lib/trpc";
 import { formatRelativeTime } from "@/components/home/recency";
 import { useWorkerPresenceClock } from "@/components/workspaces/worker-presence";
 import { DataSection } from "./data-section";
 import { formatCurrency } from "./telemetry-utils";
-import { useTRPC } from "@/lib/use-trpc";
 import type { ProjectSummary } from "contracts/projects/project";
 
 const NO_PROJECTS: ProjectSummary[] = [];
 
-type Activity = FunctionReturnType<typeof api.observability.usage.getActivity>;
+type Activity = RouterOutputs["usage"]["activity"];
 
 /**
  * `all` adds the ACP agent turns Workers report to the Gateway's own traffic; `gateway` shows only
@@ -84,11 +70,11 @@ const dailyCostConfig = {
   agentCost: { label: "ACP", color: "var(--chart-1)" },
 } satisfies ChartConfig;
 
-const usageTypeConfig = {
-  requests: { label: "Requests" },
-  byok: { label: "BYOK", color: "var(--chart-2)" },
-  legacyCredits: { label: "Historical credits", color: "var(--chart-4)" },
-} satisfies ChartConfig;
+/** Buckets besides real Projects: sessions with no Project, Gateway calls without a chat. */
+const PROJECT_BUCKETS: Record<string, string | undefined> = {
+  none: "No project",
+  outside: "Outside Chatroom",
+};
 
 const tokenConfig = {
   prompt: { label: "Prompt", color: "var(--chart-1)" },
@@ -161,22 +147,20 @@ export function ActivityPanel({
     ),
   );
   const projects = useDecryptedNames(projectsData ?? NO_PROJECTS, "projects", workspaceId);
-  // Usage is still on Convex, which types Project IDs as `Id<"projects">`.
-  const projectFilter =
-    project === "none" || projects.some((candidate) => candidate.id === project)
-      ? (project as Id<"projects"> | "none")
-      : undefined;
+  const projectsById = useMemo(
+    () => new Map(projects.map((candidate) => [candidate.id, candidate])),
+    [projects],
+  );
+  const projectFilter = project === "none" || projectsById.has(project ?? "") ? project : undefined;
   const { data: activity } = useQuery(
-    convexQuery(
-      api.observability.usage.getActivity,
-      workspaceId
-        ? {
-            workspace: workspaceId,
-            since,
-            sources,
-            ...(projectFilter ? { project: projectFilter } : {}),
-          }
-        : "skip",
+    trpc.usage.activity.queryOptions(
+      {
+        workspace: workspaceId ?? "",
+        since,
+        sources,
+        ...(projectFilter ? { project: projectFilter } : {}),
+      },
+      { enabled: workspaceId !== undefined },
     ),
   );
 
@@ -318,10 +302,7 @@ export function ActivityPanel({
             />
           </DataSection>
 
-          <div className="grid gap-6 xl:grid-cols-5">
-            <DailyCostChart data={activity.daily} includeAgents={includeAgents} />
-            <UsageTypeChart usageTypes={activity.usageTypes} />
-          </div>
+          <DailyCostChart data={activity.daily} includeAgents={includeAgents} />
 
           <div className="grid gap-6 xl:grid-cols-2">
             <BreakdownCard
@@ -340,21 +321,24 @@ export function ActivityPanel({
               title="Cost by project"
               description="Sessions follow their current Project; CLI sessions their folder"
               empty="Usage will appear here once a session runs."
-              rows={activity.projects.map((entry) => ({
-                id: entry.id,
-                leading:
-                  entry.id === "none" || entry.id === "outside" ? (
+              rows={activity.projects.map((entry) => {
+                const bucket = PROJECT_BUCKETS[entry.id];
+                const named = projectsById.get(entry.id);
+                return {
+                  id: entry.id,
+                  leading: bucket ? (
                     <FolderIcon />
                   ) : (
                     <ProjectGlyph
-                      project={{ color: entry.color, icon: entry.icon }}
+                      project={{ color: entry.color, icon: named?.icon }}
                       className="size-4"
                     />
                   ),
-                name: entry.name,
-                cost: entry.cost,
-                detail: countLabel(entry.requests, entry.turns, entry.sessions),
-              }))}
+                  name: bucket ?? named?.name ?? "Unknown project",
+                  cost: entry.cost,
+                  detail: countLabel(entry.requests, entry.turns, entry.sessions),
+                };
+              })}
             />
           </div>
 
@@ -491,7 +475,6 @@ function DailyCostChart({
 }) {
   return (
     <DataSection
-      className="xl:col-span-3"
       contentClassName="p-4"
       title="Known daily cost"
       description={
@@ -542,57 +525,6 @@ function DailyCostChart({
           )}
         </AreaChart>
       </ChartContainer>
-    </DataSection>
-  );
-}
-
-function UsageTypeChart({
-  usageTypes,
-}: {
-  usageTypes: {
-    byok: { requests: number };
-    legacyCredits?: { requests: number };
-  };
-}) {
-  const data = [
-    { type: "byok", requests: usageTypes.byok.requests, fill: "var(--color-byok)" },
-    {
-      type: "legacyCredits",
-      requests: usageTypes.legacyCredits?.requests ?? 0,
-      fill: "var(--color-legacyCredits)",
-    },
-  ].filter((entry) => entry.requests > 0);
-  const total = data.reduce((sum, entry) => sum + entry.requests, 0);
-
-  return (
-    <DataSection
-      className="xl:col-span-2"
-      contentClassName="flex items-center gap-4 p-4"
-      title="Usage source"
-      description="All Gateway requests use credentials configured in this workspace."
-    >
-      <ChartContainer config={usageTypeConfig} className="h-56 min-w-0 flex-1">
-        <PieChart accessibilityLayer>
-          <ChartTooltip content={<ChartTooltipContent nameKey="type" hideLabel />} />
-          <Pie data={data} dataKey="requests" nameKey="type" innerRadius={54} outerRadius={78}>
-            {data.map((entry) => (
-              <Cell key={entry.type} fill={entry.fill} />
-            ))}
-          </Pie>
-        </PieChart>
-      </ChartContainer>
-      <div className="flex min-w-28 flex-col gap-3 text-sm">
-        {data.map((entry) => (
-          <div key={entry.type} className="flex flex-col gap-0.5">
-            <span className="text-muted-foreground">
-              {entry.type === "byok" ? "BYOK" : "Historical credits"}
-            </span>
-            <span className="font-medium tabular-nums">
-              {total ? ((entry.requests / total) * 100).toFixed(1) : "0.0"}%
-            </span>
-          </div>
-        ))}
-      </div>
     </DataSection>
   );
 }

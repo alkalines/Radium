@@ -1,9 +1,7 @@
-import type { ConvexReactClient } from "convex/react";
 import { CryptoError, fromBase64Url, randomBytes, toBase64Url } from "radium-crypto";
 import type { ServerClient } from "@/lib/trpc";
 import { keyManager, KeysLockedError } from "./key-manager";
 let client: ServerClient | null = null;
-let convex: ConvexReactClient | null = null;
 const clearers = new Set<() => void>();
 let previousUser: string | null = null;
 let subscribed = false;
@@ -35,17 +33,6 @@ export function cryptoClient(): ServerClient {
   if (!client) throw new CryptoError("BAD_INPUT", "Encryption client is not mounted");
   return client;
 }
-/**
- * The Convex client, for crypto of domains that have not moved yet (ACP until T9, telemetry and
- * notifications until T10).
- */
-export function configureConvexCryptoClient(value: ConvexReactClient): void {
-  convex = value;
-}
-export function convexCryptoClient(): ConvexReactClient {
-  if (!convex) throw new CryptoError("BAD_INPUT", "Encryption client is not mounted");
-  return convex;
-}
 /** Returns the key manager's signed-in identity, including while locked. */
 export function currentUserId(): string {
   const status = keyManager.getSnapshot();
@@ -64,7 +51,7 @@ export function secretGeneration(): number {
 export function newKeyId(): string {
   return toBase64Url(randomBytes(16));
 }
-/** Bytes from the wire (base64url from packages/server, `ArrayBuffer` from Convex) as a view. */
+/** Bytes from the wire (base64url from packages/server) as a view. */
 export function bytes(value: string | ArrayBuffer | Uint8Array): Uint8Array {
   if (typeof value === "string") return fromBase64Url(value);
   return value instanceof Uint8Array ? value : new Uint8Array(value);
@@ -72,10 +59,6 @@ export function bytes(value: string | ArrayBuffer | Uint8Array): Uint8Array {
 /** Bytes as packages/server expects them on the wire: unpadded base64url. */
 export function wire(value: Uint8Array): string {
   return toBase64Url(value);
-}
-/** Produces an exact ArrayBuffer for Convex's bytes validator (domains still on Convex). */
-export function buffer(value: Uint8Array): ArrayBuffer {
-  return value.slice().buffer as ArrayBuffer;
 }
 /** Reads a non-secret monotonic device marker. */
 export function highWater(name: string): number {

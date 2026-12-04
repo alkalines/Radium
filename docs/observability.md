@@ -2,42 +2,33 @@
 
 ## Implemented Organization
 
-Radium's registered observability APIs live under
-`packages/backend/convex/observability/`. This is a shared namespace with
-purpose-specific owners:
+Observability lives in `packages/server` as ordinary domains, each owning its router, policy and
+persistence:
 
-| Module                  | Responsibility                                                                                                                                               | Persistence / shared code                                                                                                       |
-| ----------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------- |
-| `events.ts`             | Authenticated browser operational-event ingestion and per-actor rate limiting                                                                                | Isolated logging Component; `packages/backend/src/logging/` owns the generic v1 envelope and best-effort backend console logger |
-| `usage.ts`              | Generation history (`getGenerations`), activity aggregation (`getActivity`, implemented in `src/usage/activity.ts`), and recent usage estimates (`getUsage`) | `chat_completions` and `acp_usage`; one bounded workspace/legacy read and chat-visibility policy feeds all three queries        |
-| `../agent_usage.ts`     | ACP turn pricing, models.dev matching, per-Session estimated cost (`GetChatCost`, built-in and ACP)                                                          | `acp_usage`, `acp_model_prices`, `chat_completions.by_chatId`; `packages/backend/src/usage/acp.ts` and `agent_usage.ts`         |
-| `telemetry.ts`          | Opt-in Gateway capture settings, request/session reads, change and branch views, summaries                                                                   | `telemetry_*` tables; `packages/backend/src/telemetry/` owns canonical hashing, decomposition, capture, and read helpers        |
-| `telemetryIngest.ts`    | Internal content-addressed ingestion, lineage, and change detection                                                                                          | Called only by the Gateway capture in `src/telemetry/capture.ts`                                                                |
-| `telemetryRetention.ts` | Owner deletes, retention cron, and reference-checked garbage collection                                                                                      | `telemetry_gc` queue                                                                                                            |
-| `telemetryExport.ts`    | Owner-managed OTLP/webhook destinations and scheduled delivery                                                                                               | `telemetry_destinations`; header secrets in Secret Store                                                                        |
+| Domain               | Responsibility                                                                                                                                                                           | Persistence                                                                             |
+| -------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------- |
+| `src/logging/`       | Browser operational events (`logging.ingest`), per-user rate limit                                                                                                                       | `log_events`                                                                            |
+| `src/usage/`         | Owner-only Activity (`usage.activity`) and Logs (`usage.generations`), Session cost (`usage.chatCost`), ACP turn pricing, local usage syncs                                              | `chat_completions`, `acp_usage`, `acp_model_prices`, `local_usage`, `local_usage_syncs` |
+| `src/telemetry/`     | Opt-in Gateway capture (`capture.ts`, `ingest.ts`), owner reads and settings (`telemetry.*`), retention and garbage collection, export (`telemetry.destinations.*`, `telemetry:deliver`) | `telemetry_*` tables; destination headers in the Secret Store                           |
+| `src/notifications/` | Inbox, claims, Web Push fallback, preferences, devices (`notifications.*`)                                                                                                               | `notifications`, `push_subscriptions`, `user_preferences.notifications`                 |
 
-The old `logging`, `logs`, and `usage` modules re-export their original
-functions for compatibility with existing clients and in-flight function
-references. They own no independent implementations. The former `telemetry` and
-`observability/aiTraces` trace APIs were removed with the AI SDK collector; see
-[Gateway telemetry](Radium_Gateway/Telemetry.md).
+Shared wire schemas and pure helpers are in `packages/contracts/src/{telemetry,notifications,usage}/`.
 
 ## Data And Authorization Flow
 
-- Browser operational events pass through Better Auth session validation in
-  `events.ingest`. The app derives the actor and applies the limiter before calling
-  the isolated Component. This policy belongs in the app wrapper: Components do
-  not inherit application auth. See [operational logging](logging.md) for envelope
-  bounds, failure behavior, and the console-only backend sink.
-- Usage queries require the workspace owner, merge bounded workspace and legacy
-  reads, deduplicate completion IDs, and exclude other users' personal chats.
-  Costs are historical operational estimates, never charges or balances.
+- Browser operational events pass through the Better Auth session in `logging.ingest`; the server
+  derives the actor and applies the limiter. See [operational logging](logging.md).
+- Usage queries require the workspace owner, read bounded windows per source, and
+  exclude chats the owner cannot see (`visibleIn`: other users' personal chats and
+  unpicked shared chats), including the Gateway calls and local rows of an agent
+  session bound to such a chat. Costs are historical operational estimates, never
+  charges or balances.
 - Agent usage rows follow their chat's visibility the same way, so the owner never
   sees another user's personal ACP Session in Activity.
 - Gateway telemetry is owner-only and hides requests from other users' personal
-  chats. Internal ingestion revalidates server-derived workspace, key, and chat
-  associations. Capture is disabled by default and input/output recording remains
-  independently controlled. See [Gateway telemetry](Radium_Gateway/Telemetry.md).
+  chats. Capture is disabled by default and input/output recording remains
+  independently controlled; Chatroom turns never record content. See
+  [Gateway telemetry](Radium_Gateway/Telemetry.md).
 
 ## Agent Usage
 
@@ -63,7 +54,7 @@ sequenceDiagram
 - **Normalizing tokens.** ACP does not say whether cache tokens are inside `inputTokens` or whether thought tokens are inside `outputTokens`; `normalizeAcpUsage` picks the reading whose implied total matches the agent's `totalTokens`, then the Gateway's `estimateCompletionCost` prices it.
 - **Pricing order.** The workspace's enabled providers first (the agent's routed provider by upstream id, else any provider with the same Radium model by normalized slug); else a cached models.dev match (`acp_model_prices`, per workspace, agent and model choice). A model never looked up queues one lookup, and its turns wait as `pending` until the resolver stores the match. Matches refresh weekly, misses and failed fetches daily, in the background. Matching is conservative: exact `provider/model` (OpenCode uses models.dev ids), then an ID equal within the inferred lab's provider, then the longest versioned catalogue name inside the choice's name or description; a versionless alias (`opus`) stays unpriced.
 - **Cost.** `cost = estimatedCost ?? reportedCost`: the list-price estimate wins even when the agent reports its own cost, because subscription and subsidized plans report 0 or a discount and owners compare harnesses at API rates. The agent's figure stays on the row (`reportedCost`, `agentCost`) and fills in only when no estimate is possible; other currencies are never converted. Historical rows are not repriced when rates change.
-- **Reads.** `getActivity` merges Gateway completions, ACP turns and local CLI usage (`sources: "gateway"` leaves the last two out; the Activity menu reads _Gateway, ACP and CLIs_ / _Gateway only_) and breaks them down by day, model (agent usage joins Radium models through a model slug), harness (Radium agent, Gateway API, each agent) and Project (read from the chat now; `none` for unfiled sessions, `outside` for Gateway calls without a chat). Agent usage is one harness row and one cost figure whether a session ran through Radium or in a terminal: a CLI session joins the ACP agent that indexed it, else the agent whose definition runs that CLI (`agentForSource`), else its own row. `project` narrows every figure. The Activity page keeps the sources choice in `localStorage`; Home's Project header opens an owner-only 30-day summary that subscribes only while open. `agent_usage.GetChatCost` gives every Session's estimated total (built-in Gateway completions, or an ACP Session's local rows plus uncovered turns) to anyone who can open it; the context meter shows it as _Session estimate_, next to the agent's own figure for ACP Sessions, and subscribes only while the Session is on screen.
+- **Reads.** `usage.activity` (`packages/server/src/usage/activity.ts`, owner-only) reads each source (Gateway completions, ACP turns, local rows) from Postgres as its newest 2,000 rows, with a `truncated` flag when a window held more, and merges them (`sources: "gateway"` leaves the last two out; the Activity menu reads _Gateway, ACP and CLIs_ / _Gateway only_). It breaks them down by day, model (agent usage joins Radium models through a model slug), harness (Radium agent, Gateway API, each agent) and Project (read from the chat now; `none` for unfiled sessions, `outside` for Gateway calls without a chat). Project names are sealed, so Projects come back as ids and colors and the page names them from `projects.list`. Agent usage is one harness row and one cost figure whether a session ran through Radium or in a terminal: a CLI session joins the ACP agent that indexed it, else the agent whose definition runs that CLI (`agentForSource`), else its own row. `project` narrows every figure. The Activity page keeps the sources choice in `localStorage`; Home's Project header opens an owner-only 30-day summary that queries only while open. `usage.chatCost` gives every Session's estimated total (built-in Gateway completions, or an ACP Session's local rows plus uncovered turns) to anyone who can open it; the context meter shows it as _Session estimate_, next to the agent's own figure for ACP Sessions, and queries only while the Session is on screen. `usage.generations` (owner-only) lists the newest 100 to 200 owner-visible completions for the Logs page, one joined read with API key, credential display name, model and usage; there is no balance or "recent usage" read.
 
 ### Local CLI Usage (ccusage)
 
@@ -78,55 +69,26 @@ Coding CLIs log every model call on their own machine, including sessions run in
 ## Extending Operational Events
 
 Non-AI backend events belong to the operational-event contract, not Gateway
-telemetry or completion usage. Existing Convex code can emit bounded operational
-events with `logger` from `packages/backend/src/logging/server.ts`. It currently
-writes to the Convex console only. New event names do not require an envelope or
-table change; keep metadata non-sensitive and reuse opaque correlation fields.
+telemetry or completion usage. Server code logs bounded operational events with
+`packages/server/src/logging/server.ts` (console only). New event names do not
+require an envelope or table change; keep metadata non-sensitive and reuse opaque
+correlation fields.
 
 Persistent backend events are **planned**, not implemented. A future server-owned
 adapter must derive actor/workspace attribution at its authorized entry point;
-the browser wrapper still accepts only the frontend source. Workspace-owned
+the browser procedure still accepts only the frontend source. Workspace-owned
 events need an explicit workspace authorization/retention design before adding a
-read API. Do not infer workspace access from the current actor-only Component
-rows.
+read API.
 
 ## Known Limitations And Verification
 
-Operational events have no read API or automatic retention. Gateway telemetry
-retention is a per-workspace setting. Usage and telemetry summaries are bounded
-windows, not complete accounting or analytics pipelines. There is no required
-hosted collector.
+Operational events have no read API. Gateway telemetry retention is a per-workspace
+setting. Activity reads bounded windows (2,000 rows per source, flagged when
+truncated); it is not a complete accounting pipeline. There is no required hosted
+collector.
 
-Run local regressions from the repository root:
+Run the regressions against the compose Postgres and Valkey:
 
 ```bash
-bun run --cwd packages/backend test convex/ownership-review.test.ts src/logging src/telemetry
+cd packages/server && bun test src/logging src/usage src/telemetry src/notifications
 ```
-
-Handler coverage checks canonical/compatibility usage reads, duplicate legacy
-attribution, owner/member boundaries, and personal-chat filtering for usage and
-AI traces. Logging unit coverage does not prove authenticated Component ingestion
-or rate limiting; the [observability follow-up](tasks/08_Local_Observability.md)
-tracks that integration coverage and persistence expansion. Local tests do not
-verify a deployment.
-
-### Refactor Checks
-
-- `bun run --cwd packages/backend test convex/ownership-review.test.ts src/logging src/telemetry`: 31 tests passed.
-- `bun run --cwd packages/backend test src/http`: 17 tests passed.
-- Offline API-only generation completed with the guarded command in
-  [deployment configuration](deployment.md#offline-api-binding-codegen). It writes
-  the local generated declaration, which is ignored in this checkout; no functions
-  were uploaded and no deployment data was changed.
-- Changed files were formatted with `apps/web/node_modules/.bin/oxfmt`; the root
-  `bun run format` script could not resolve that executable.
-- Scoped ESLint was blocked because the root `eslint.config.mjs` cannot resolve
-  its `eslint` import from the workspace root.
-- `apps/web/node_modules/.bin/tsc --noEmit -p packages/backend/tsconfig.json`
-  was blocked by the backend's `rootDir: src` excluding its Convex files. Retrying
-  with `--rootDir packages/backend` exposed strict/test typing issues elsewhere;
-  the canonical observability modules and new regression-test calls produced no
-  diagnostics.
-- `apps/web/node_modules/.bin/tsc --noEmit -p apps/web/tsconfig.json` reported
-  workspace alias, AI SDK version, and auth/UI type errors. Neither package has a
-  clean typecheck result; these checks are not deployment verification.

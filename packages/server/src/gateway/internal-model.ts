@@ -20,10 +20,13 @@ export type InternalModelSelection = {
   reasoningBudget?: number;
 };
 
-/** Who the internal calls run for; identities come from the caller's authorization check. */
+/**
+ * Who the internal calls run for; identities come from the caller's authorization check.
+ * `telemetry` captures every model call (one Gateway request each) of the caller.
+ */
 export type InternalModelContext = Pick<
   CompletionContext,
-  "workspaceId" | "chat" | "onGeneration"
+  "workspaceId" | "chat" | "onGeneration" | "telemetry"
 > & {
   deps: GatewayDeps;
 };
@@ -90,6 +93,8 @@ export function createInternalModel(
               ...context,
               completionOptions: options,
               signal,
+              // Capture fingerprints the SDK prompt and tools the upstream actually receives.
+              rawBody: { ...request, messages: call.prompt, tools: call.tools ?? [] },
             });
             if (!response.ok) {
               const body: unknown = await response.json().catch(() => undefined);

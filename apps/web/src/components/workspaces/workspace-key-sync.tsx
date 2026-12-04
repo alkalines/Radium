@@ -1,8 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
-import { useConvex } from "convex/react";
 import { useKeyStatus } from "@/lib/crypto/use-key-status";
-import { configureConvexCryptoClient, configureCryptoClient } from "@/lib/crypto/runtime";
+import { configureCryptoClient } from "@/lib/crypto/runtime";
 import { refreshOwnPublicKey } from "@/lib/crypto/public-keys";
 import { signUnsignedChatKeys } from "@/lib/crypto/chat-keys";
 import { syncWorkspaceKeys, TrustRequiredError } from "@/lib/crypto/workspace-keys";
@@ -19,8 +18,6 @@ import { useWorkspace } from "./workspace-provider";
 /** Mounted once under WorkspaceProvider; shares the router's server client with crypto. */
 export function WorkspaceKeySync() {
   configureCryptoClient(useTRPCClient());
-  // ACP, telemetry and notification crypto still read Convex until T9/T10.
-  configureConvexCryptoClient(useConvex());
   const status = useKeyStatus();
   const { workspaces } = useWorkspace();
   useEffect(() => {

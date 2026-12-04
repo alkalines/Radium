@@ -1,11 +1,8 @@
 import { Link, useNavigate } from "@tanstack/react-router";
 import { useSession } from "@better-auth-ui/react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { ConvexProvider, type ConvexReactClient } from "convex/react";
-import { ConvexQueryCacheProvider } from "convex-helpers/react/cache";
-import { ConvexQueryCacheContext } from "convex-helpers/react/cache/provider";
 import { ThemeProvider, useTheme } from "next-themes";
-import { useContext, useEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 
 import { authClient } from "@/lib/auth-client";
 import { useFrontendLogger } from "@/lib/logging";
@@ -22,46 +19,35 @@ import { WorkspaceKeySync } from "./workspaces/workspace-key-sync";
 import { TooltipProvider } from "./ui/tooltip";
 
 /**
- * App-wide providers. Convex stays unauthenticated: its data moves to packages/server domain by
- * domain, and until then Convex functions that need an identity answer "Unauthenticated". The
- * identity itself is the Better Auth session cookie, read through `authClient` and `trpc`.
+ * App-wide providers. The identity is the Better Auth session cookie, read through `authClient`
+ * and `trpc`; every read and write goes to packages/server.
  */
-export function Providers({
-  children,
-  convexClient,
-  trpc,
-}: {
-  children: ReactNode;
-  convexClient: ConvexReactClient;
-  trpc: TRPC;
-}) {
+export function Providers({ children, trpc }: { children: ReactNode; trpc: TRPC }) {
   const navigate = useNavigate();
 
   return (
-    <ConvexProvider client={convexClient}>
-      <ThemeProvider attribute="class" defaultTheme="system" enableSystem>
-        <AuthProvider
-          authClient={authClient}
-          redirectTo="/"
-          navigate={navigate}
-          plugins={[themePlugin({ useTheme })]}
-          Link={Link}
-        >
-          <IdentityQueryCache trpc={trpc}>
-            <OperationalLogging>
-              <WorkspaceProvider>
-                <MotionProvider>
-                  <TooltipProvider>
-                    <WorkspaceKeySync />
-                    {children}
-                  </TooltipProvider>
-                </MotionProvider>
-              </WorkspaceProvider>
-            </OperationalLogging>
-          </IdentityQueryCache>
-        </AuthProvider>
-      </ThemeProvider>
-    </ConvexProvider>
+    <ThemeProvider attribute="class" defaultTheme="system" enableSystem>
+      <AuthProvider
+        authClient={authClient}
+        redirectTo="/"
+        navigate={navigate}
+        plugins={[themePlugin({ useTheme })]}
+        Link={Link}
+      >
+        <IdentityQueryCache trpc={trpc}>
+          <OperationalLogging>
+            <WorkspaceProvider>
+              <MotionProvider>
+                <TooltipProvider>
+                  <WorkspaceKeySync />
+                  {children}
+                </TooltipProvider>
+              </MotionProvider>
+            </WorkspaceProvider>
+          </OperationalLogging>
+        </IdentityQueryCache>
+      </AuthProvider>
+    </ThemeProvider>
   );
 }
 
@@ -80,12 +66,9 @@ function OperationalLogging({ children }: { children: ReactNode }) {
 }
 
 /**
- * Query keys do not include the Better Auth identity, so discard the client cache (Convex and
- * tRPC data alike) before a different user can reuse the previous user's data, and replace the
- * Tab's socket, which carries the previous identity's cookie. The
- * convex-helpers subscription cache (Home's paginated lists) stays mounted with
- * its descendants hidden, and `ReleaseCachedQueries` ends the subscriptions they
- * left idle at once instead of after the cache's expiration.
+ * Query keys do not include the Better Auth identity, so discard the client cache before a
+ * different user can reuse the previous user's data, and replace the Tab's socket, which carries
+ * the previous identity's cookie. Descendants stay hidden until that is done.
  */
 function IdentityQueryCache({ children, trpc }: { children: ReactNode; trpc: TRPC }) {
   const queryClient = useQueryClient();
@@ -112,7 +95,6 @@ function IdentityQueryCache({ children, trpc }: { children: ReactNode; trpc: TRP
     if (cacheIdentity.userId) void keyManager.forget(cacheIdentity.userId);
 
     // Hide descendants until the previous user's identity-scoped data is gone.
-    queryClient.removeQueries({ queryKey: ["convexQuery"] });
     queryClient.removeQueries({ queryKey: trpc.pathKey() });
     reconnectTabSocket();
     setCacheIdentity({ initialized: true, userId });
@@ -125,18 +107,15 @@ function IdentityQueryCache({ children, trpc }: { children: ReactNode; trpc: TRP
     trpc,
   ]);
 
-  // Unmounted subscriptions stay open five minutes, so a quick return to Home reuses its pages.
+  if (identityChanged) return null;
   return (
-    <ConvexQueryCacheProvider expiration={5 * 60_000}>
-      {identityChanged ? <ReleaseCachedQueries /> : children}
-      {/* Absent while the previous user's cached key status is being purged. */}
-      {identityChanged ? null : (
-        <EncryptionKeysLifecycle trpc={trpc} userId={userId} isSessionPending={isPending} />
-      )}
-      {identityChanged || !userId ? null : (
+    <>
+      {children}
+      <EncryptionKeysLifecycle trpc={trpc} userId={userId} isSessionPending={isPending} />
+      {userId ? (
         <LiveInvalidations trpc={trpc} onSessionEnded={() => void refetchSession()} />
-      )}
-    </ConvexQueryCacheProvider>
+      ) : null}
+    </>
   );
 }
 
@@ -177,24 +156,5 @@ function EncryptionKeysLifecycle({
     if (serverKeyId && unlockedKeyId && serverKeyId !== unlockedKeyId) void keyManager.lock();
   }, [serverKeyId, unlockedKeyId]);
 
-  return null;
-}
-
-/**
- * Ends every idle cached subscription now. Rendered in place of the hidden descendants, so it runs
- * after their unmount has left all of the previous identity's subscriptions idle.
- */
-function ReleaseCachedQueries() {
-  const { registry } = useContext(ConvexQueryCacheContext);
-  useEffect(() => {
-    if (!registry) return;
-    for (const [key, entry] of registry.queries) {
-      if (entry.evictTimer === null) continue;
-      clearTimeout(entry.evictTimer);
-      entry.unsub();
-      registry.queries.delete(key);
-      registry.idle -= 1;
-    }
-  }, [registry]);
   return null;
 }

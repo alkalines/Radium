@@ -1,9 +1,12 @@
 import type { LimitEventKind, Meter } from "contracts/limits/meters";
 import type { LimitSettings } from "contracts/limits/settings";
-import { lt } from "drizzle-orm";
+import { limitNotificationBody } from "contracts/notifications/contract";
+import { and, eq, isNull, lt } from "drizzle-orm";
 
 import { newId } from "../db/id";
 import { limitEvents } from "../db/schema/gateway";
+import { workspaces } from "../db/schema/workspaces";
+import { notifyBestEffort } from "../notifications/notify";
 import type { Database } from "../ports/types";
 import { meterFraction } from "./meters";
 
@@ -31,12 +34,13 @@ export type LimitEvent = {
 };
 
 /**
- * Record one limit event with its complete payload. This is the single trigger point for limit
- * events: threshold crossings, resets, credential expiry and restoration, and poll failures all
- * come through here, so notification delivery attaches in one place. T10.4 adds the owner's
- * notification (`notify(db, …)` with this event's id, skipped for archived workspaces) right
- * after the insert, in the caller's transaction; limits and credentials are owner-managed, so
- * only the owner is told.
+ * Record one limit event with its complete payload and notify the workspace owner. This is the
+ * single trigger point for limit events: threshold crossings, resets, credential expiry and
+ * restoration, and poll failures all come through here, so notification delivery attaches in one
+ * place. Limits and credentials are owner-managed, so only the owner is told, and an archived
+ * workspace stays quiet. Callers pass their transaction: the event and its notification commit
+ * together, and a failed notification rolls back only its savepoint (`notifyBestEffort`). The
+ * owner's open Tabs are told by a job, since no hook runs after the callers' commit.
  */
 export async function recordLimitEvent(db: Database, event: LimitEvent): Promise<string> {
   const id = newId();
@@ -57,6 +61,23 @@ export async function recordLimitEvent(db: Database, event: LimitEvent): Promise
     settings: event.settings,
     occurredAt: new Date(event.occurredAt),
   });
+  const [workspace] = await db
+    .select({ ownerId: workspaces.ownerId })
+    .from(workspaces)
+    .where(and(eq(workspaces.id, event.workspaceId), isNull(workspaces.archivedAt)));
+  if (workspace) {
+    await notifyBestEffort(db, {
+      userId: workspace.ownerId,
+      workspaceId: event.workspaceId,
+      kind: event.kind,
+      body: limitNotificationBody({
+        credential: event.credential.name,
+        provider: event.provider.name,
+        meter: event.meter?.label,
+      }),
+      announceByJob: true,
+    });
+  }
   return id;
 }
 

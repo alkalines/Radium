@@ -7,12 +7,11 @@ import {
   type SealedName,
   type SealedNameContent,
 } from "contracts/workspaces/names";
-import { fromBase64Url, sealBox, toBase64Url, utf8 } from "radium-crypto";
+import { fromBase64Url, openBox, sealBox, toBase64Url, utf8 } from "radium-crypto";
 import type { ServerClient } from "@/lib/trpc";
-import { getCurrentMemberPublicKey } from "./workspace-keys";
-import { buffer } from "./runtime";
+import { getCurrentMemberPublicKey, getMemberKey } from "./workspace-keys";
+import { secretGeneration } from "./runtime";
 import { keyManager, KeysLockedError } from "./key-manager";
-import { openLegacyContent } from "./legacy-content";
 
 type NameTable = "workspaces" | "projects";
 
@@ -21,16 +20,24 @@ export async function openSealedName(
   sealed: SealedName,
   context: { table: NameTable; record: string; workspace: string },
 ): Promise<SealedNameContent> {
-  const value = await openLegacyContent(
-    {
-      kind: "workspace_member",
-      keyId: sealed.keyId,
-      epoch: sealed.epoch,
-      box: buffer(fromBase64Url(sealed.box)),
-    },
-    { table: context.table, record: context.record, workspace: context.workspace as string },
-  );
-  return sealedNameContentSchema.parse(value);
+  if (keyManager.getSnapshot().state !== "unlocked") throw new KeysLockedError();
+  const generation = secretGeneration();
+  const key = await getMemberKey(context.workspace, sealed.epoch);
+  if (key.keyId !== sealed.keyId) throw new Error("Workspace key changed");
+  const plaintext = await openBox({
+    seed: key.seed,
+    box: fromBase64Url(sealed.box),
+    aad: sealedNameAad(context.table, context.record, context.workspace),
+    pad: "content",
+  });
+  try {
+    if (generation !== secretGeneration() || keyManager.getSnapshot().state !== "unlocked")
+      throw new KeysLockedError();
+    const value: unknown = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(plaintext));
+    return sealedNameContentSchema.parse(value);
+  } finally {
+    plaintext.fill(0);
+  }
 }
 
 /**

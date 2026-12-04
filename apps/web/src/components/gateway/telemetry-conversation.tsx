@@ -1,8 +1,5 @@
-import { convexQuery } from "@convex-dev/react-query";
 import { useQueries } from "@tanstack/react-query";
-import type { FunctionReturnType } from "convex/server";
-import type { Id } from "backend/convex/_generated/dataModel";
-import { blobValue } from "backend/src/telemetry/store";
+import { blobValue } from "contracts/telemetry/reads";
 import { ChevronDownIcon, HistoryIcon } from "lucide-react";
 import { useMemo, useState } from "react";
 
@@ -10,15 +7,27 @@ import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
 import { Skeleton } from "@/components/ui/skeleton";
-import { api } from "backend/convex/_generated/api";
+import type { RouterOutputs } from "@/lib/trpc";
+import { useTRPC } from "@/lib/use-trpc";
 import { DataSection } from "./data-section";
-import { MessageView, ToolItem, type TelemetryBlob, type ToolResultView } from "./telemetry-parts";
-import { asRecord, messageToolCalls, telemetryToolChanges, telemetryToolName } from "./telemetry-utils";
+import {
+  MessageView,
+  ToolItem,
+  type Opened,
+  type OpenedRequestData,
+  type TelemetryBlob,
+  type ToolResultView,
+} from "./telemetry-parts";
+import {
+  asRecord,
+  messageToolCalls,
+  telemetryToolChanges,
+  telemetryToolName,
+} from "./telemetry-utils";
 import { TelemetryContentNotice, useTelemetryContent } from "./telemetry-content";
 
-type RequestResult = FunctionReturnType<typeof api.observability.telemetry.getRequest>;
-type MessagePage = FunctionReturnType<typeof api.observability.telemetry.getRequestMessages>;
-type ConversationNode = MessagePage["nodes"][number];
+type RequestResult = OpenedRequestData;
+type ConversationNode = Opened<RouterOutputs["telemetry"]["getRequestMessages"]["nodes"][number]>;
 
 const PAGE_SIZE = 20;
 
@@ -28,10 +37,12 @@ export function RequestConversation(props: {
   title?: React.ReactNode;
   description?: React.ReactNode;
 }) {
-  const content = useTelemetryContent(props.data, props.data.request.workspace);
-  return content.data
-    ? <OpenedRequestConversation {...props} data={content.data} />
-    : <TelemetryContentNotice state={content.state} />;
+  const content = useTelemetryContent<RequestResult>(props.data, props.data.request.workspace);
+  return content.data ? (
+    <OpenedRequestConversation {...props} data={content.data} />
+  ) : (
+    <TelemetryContentNotice state={content.state} />
+  );
 }
 
 /**
@@ -48,7 +59,7 @@ function OpenedRequestConversation({
   title?: React.ReactNode;
   description?: React.ReactNode;
 }) {
-  const { request, summary, tools, system, output } = data;
+  const { request, tools, system, output } = data;
   const changedTools = data.changes?.tools
     ? telemetryToolChanges(data.changes.tools.from, data.changes.tools.to)
     : undefined;
@@ -101,13 +112,19 @@ function OpenedRequestConversation({
       <Part
         label="Messages"
         detail={
-          summary.inputDepth > 0
-            ? `${summary.inputDepth} · ${Math.max(0, summary.inputDepth - data.prefixDepth)} new${request.recordsInputs ? "" : " · content not recorded"}`
+          request.inputDepth > 0
+            ? `${request.inputDepth} · ${Math.max(0, request.inputDepth - data.prefixDepth)} new${request.recordsInputs ? "" : " · content not recorded"}`
             : undefined
         }
         empty="This request carried no conversation messages."
       >
-        {summary.inputDepth > 0 && <ConversationMessages key={request._id} requestId={request._id} workspace={request.workspace} />}
+        {request.inputDepth > 0 && (
+          <ConversationMessages
+            key={request.id}
+            requestId={request.id}
+            workspace={request.workspace}
+          />
+        )}
       </Part>
 
       <Part label="Output" empty={outputNote(data)}>
@@ -162,15 +179,19 @@ function Part({
  * The request's message chain, newest page first, with earlier pages loaded on demand. Pages are
  * merged before rendering so a tool result pairs with its call even across a page boundary.
  */
-function ConversationMessages({ requestId, workspace }: {
-  requestId: Id<"telemetry_requests">;
-  workspace: Id<"workspaces">;
-}) {
+function ConversationMessages({ requestId, workspace }: { requestId: string; workspace: string }) {
+  const trpc = useTRPC();
   // Cursors of the loaded pages, newest page first.
-  const [cursors, setCursors] = useState<(Id<"telemetry_nodes"> | undefined)[]>([undefined]);
-  const { error, loaded, oldest, nodes: sealedNodes } = useQueries({
+  const [cursors, setCursors] = useState<(string | undefined)[]>([undefined]);
+  const {
+    error,
+    loaded,
+    oldest,
+    nodes: sealedNodes,
+  } = useQueries({
     queries: cursors.map((cursor) =>
-      convexQuery(api.observability.telemetry.getRequestMessages, {
+      trpc.telemetry.getRequestMessages.queryOptions({
+        workspace,
         request: requestId,
         cursor,
         limit: PAGE_SIZE,
@@ -188,7 +209,7 @@ function ConversationMessages({ requestId, workspace }: {
       };
     },
   });
-  const content = useTelemetryContent(sealedNodes, workspace);
+  const content = useTelemetryContent<ConversationNode[]>(sealedNodes, workspace);
   const nodes = content.data;
   const { items, results } = useMemo(() => pairToolResults(nodes ?? []), [nodes]);
 

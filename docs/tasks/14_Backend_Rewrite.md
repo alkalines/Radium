@@ -442,14 +442,39 @@ Cutover machinery (`e2ee_migration_*`, legacy custody) is not ported.
 
 ### T10 Telemetry, notifications, usage
 
-- [ ] **T10.1 Capture.** Telemetry capture/ingest as one transaction per request.
-- [ ] **T10.2 Retention and GC.** Set-based retention and garbage collection.
-- [ ] **T10.3 Export.** OTLP/webhook destinations and delivery jobs.
-- [ ] **T10.4 Notifications.** Inbox, sealing, Web Push, device subscriptions. From T4: notification preferences as a column of `user_preferences`.
-- [ ] **T10.5 Usage reads.** Activity and usage reads, operational logs screen.
-- [ ] **T10.6 Web.** Telemetry, notifications and activity screens on tRPC.
+- [x] **T10.1 Capture.** Telemetry capture/ingest as one transaction per request.
+- [x] **T10.2 Retention and GC.** Set-based retention and garbage collection.
+- [x] **T10.3 Export.** OTLP/webhook destinations and delivery jobs.
+- [x] **T10.4 Notifications.** Inbox, sealing, Web Push, device subscriptions. From T4: notification preferences as a column of `user_preferences`.
+- [x] **T10.5 Usage reads.** Activity and usage reads, operational logs screen.
+- [x] **T10.6 Web.** Telemetry, notifications and activity screens on tRPC.
 
 **Done when:** with capture on, the owner sees a request and a member does not; a test export destination receives data; a push notification is delivered.
+
+**T10 notes:**
+
+- Decided with the user: the telemetry fingerprint key is derived (HKDF, info `radium/v1/telemetry-hash`, salt = workspace) from `BETTER_AUTH_SECRET`; `TELEMETRY_HASH_SECRET` is gone, so imported Convex trees will not deduplicate with new requests. The web app no longer creates a Convex client (`ConvexProvider`, `ConvexQueryClient`, `convexCryptoClient`, `legacy-content.ts`, the `/api/backend` proxy and `VITE_CONVEX_*` are removed); type-only imports from `backend/*` and the package dependencies stay for T12.1.
+- Layout:
+  - Schema: `src/db/schema/telemetry.ts` (`telemetry_blobs`, `telemetry_toolset_tools`, `telemetry_nodes`, `telemetry_sessions`, `telemetry_requests`, `telemetry_destinations`), `src/db/schema/notifications.ts` (`notifications`, `push_subscriptions`), `user_preferences.notifications`. Migration `drizzle/*_telemetry_notifications`.
+  - `src/telemetry/`: `canonical.ts`, `hash.ts`, `decompose.ts`, `capture.ts`, `ingest.ts`, `otlp.ts`, `export.ts`, `reads.ts`, `retention.ts`, `gc.ts`, `router.ts` (`telemetry.*`), `destinations-router.ts` (`telemetry.destinations.*`). Jobs `telemetry:deliver`, `telemetry:gc`; tasks `telemetry:prune` (hourly), `telemetry:sweep` (daily).
+  - `src/notifications/`: `notify.ts`, `sealing.ts`, `session.ts`, `push.ts`, `jobs.ts` (`notifications:push`, `notifications:announce`), `retention.ts`, `router.ts` (`notifications.*`); task `notifications:prune` (hourly).
+  - `src/usage/activity.ts`: `usage.activity`, `usage.generations`.
+  - Contracts: `contracts/telemetry/{telemetry,reads}.ts`, `contracts/notifications/contract.ts`. `visibleIn` moved to `src/chats/access.ts` and is the owner-visibility filter of every telemetry and usage read.
+- Telemetry:
+  - Capture starts in `createCompletion` (config errors are captured too) and finishes on every exit path; the request id is the Gateway response id. Inputs are hashed without database access; the ingest is one transaction (blob upserts that only fill in content of a fingerprint-only blob, toolset members, nodes, session, lineage and changes, request row), retried up to 3 times on a lost insert race. It takes `lockTelemetryWrites` (shared advisory lock) so a concurrent collection cannot delete what it links.
+  - Content is sealed to the owner key of the current epoch, one capsule per request, AAD byte-identical to Convex; no owner key means fingerprints only. No File Storage split: envelopes are `bytea` columns. Chatroom turns are captured with content recording forced off (every chat is end-to-end encrypted). Title generation is not captured.
+  - Retention is one `DELETE` per workspace; garbage collection is a per-workspace mark-and-sweep in SQL (nodes reachable from requests, their blobs, request blobs, tools of live toolsets), replacing the `telemetry_gc` queue. Request/session deletes and chat deletion enqueue it in their transaction; the daily sweep covers cascades with no writer (account deletion). Request → node/blob FKs are `NO ACTION`.
+  - Export: privacy-mode destinations from the `telemetry:deliver` job (metadata only, enqueued in the ingest transaction only when such a destination exists); content destinations from memory inside the capturing request after commit. Privacy mode now also hides error and attempt text. Destination writes are capped at 20 per workspace under an advisory lock; headers are write-only Secret Store rows.
+  - Reads paginate by keyset on `(started_at, id)`; the message chain is one recursive CTE with an ancestor-proof cursor; the summary is SQL (`percentile_disc`) and no longer capped at 2,000 requests. Cost is `reported ?? estimated` (no `chat_completions` link column).
+- Notifications: content is sealed to the recipient identity before the insert (no `sealingPending`/resume machinery; Convex mutations could not use randomness). The push fallback is a job run 10 s later, enqueued with the row (invariant 6), and a CAS on `pushed_at` so a retry never pushes twice; `claim` is one conditional `UPDATE`. Web Push uses `web-push` on Bun/Node with optional `WEB_PUSH_VAPID_PUBLIC_KEY`/`WEB_PUSH_VAPID_PRIVATE_KEY`/`WEB_PUSH_SUBJECT`. Producers: Chatroom turn end (after the reply is saved), ACP lifecycle and interactions (in their transactions), `recordLimitEvent` (owner only, not for archived workspaces; announced to Tabs by a job since it runs inside its callers' transactions). A failing notification rolls back only its savepoint (`notifyBestEffort`).
+- Usage: Activity reads each source's newest 2,000 rows in parallel, resolves agent sessions in bulk and returns Project ids and colors (names are sealed; the page opens them). `usageTypes` and the legacy key prefixes are gone; `getUsage` had no caller and is dropped. Logs (`usage.generations`) is one joined read and, as in Convex, still lists a direct Gateway call tagged with the session id of another member's private ACP chat (Activity hides it).
+- Web: telemetry, destinations, notifications (center, toast, settings, service worker), Activity, Logs, Project usage and operational logging are on tRPC. The imported-payloads section of the request page is gone.
+- Verified:
+  - `bun run --cwd packages/server typecheck`, `bun run --cwd packages/contracts typecheck`; `bun test` in `packages/server` (525 pass, 11 skip: the `s3` variant), including `src/telemetry/{capture,decompose,otlp,reads,retention}.test.ts`, `src/notifications/notifications.test.ts`, `src/usage/activity.test.ts` and producer assertions in `turn`, `acp` and `limits` tests.
+  - Web: `bunx tsc --noEmit -p apps/web` (errors only in the 11 files that already failed), `bun test src` (121 pass).
+  - `web-push` 4.0.0 under Bun sent `aes128gcm` requests with VAPID headers to a local HTTPS receiver, and a 410 surfaced as `WebPushError`.
+  - Browser (Tern, dev server + `vite dev`, a fresh OPAQUE sign-up, a local fake OpenAI-compatible upstream and OTLP receiver): JSON and SSE Gateway calls appeared on Gateway → Telemetry with summary, `continue` lineage and "Params changed"; the request page opened the sealed system prompt, message and output with the owner key; a privacy-mode OTLP destination received both traces (metadata attributes only, stored header sent); a Chatroom turn was captured as `chatroom` and created a sealed `session_finished` notification claimed by the open Tab; Activity and Logs rendered the traffic.
+  - Not verified: a real browser push delivery (the Tern browser has no `PushManager`; Settings shows push `Unavailable`), the member/stranger views in a browser (covered by the authorization-matrix tests), export to a webhook destination in a browser, and the Node runtime.
 
 ### T11 Importer
 

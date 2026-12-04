@@ -1,8 +1,5 @@
-import { useId, useMemo, useState, type FormEvent } from "react";
-import { convexQuery } from "@convex-dev/react-query";
-import { useQuery } from "@tanstack/react-query";
-import { useAction, useMutation } from "convex/react";
-import type { FunctionReturnType } from "convex/server";
+import { useId, useState, type FormEvent } from "react";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { PencilIcon, PlusIcon, SendIcon, Trash2Icon } from "lucide-react";
 import { toast } from "sonner";
 
@@ -29,17 +26,21 @@ import {
 import { Skeleton } from "@/components/ui/skeleton";
 import { Spinner } from "@/components/ui/spinner";
 import { Switch } from "@/components/ui/switch";
+import type { RouterOutputs } from "@/lib/trpc";
 import { useTRPC } from "@/lib/use-trpc";
-import { api } from "backend/convex/_generated/api";
-import type { Id } from "backend/convex/_generated/dataModel";
 
-type Destination = FunctionReturnType<
-  typeof api.observability.telemetryExport.listDestinations
->[number];
-// Destinations stay on Convex until T10; their key filters hold `gateway.keys.list` ids.
-type KeyId = Id<"api_keys">;
+type Destination = RouterOutputs["telemetry"]["destinations"]["list"][number];
 type Kind = Destination["kind"];
 type HeaderRow = { name: string; value: string };
+
+/** Mutation options that refetch the destination list once a change lands. */
+function useDestinationsRefresh() {
+  const trpc = useTRPC();
+  const queryClient = useQueryClient();
+  return {
+    onSuccess: () => queryClient.invalidateQueries(trpc.telemetry.destinations.pathFilter()),
+  };
+}
 
 const kindLabels: Record<Kind, string> = { otlp: "OTLP/HTTP", webhook: "Webhook" };
 
@@ -61,31 +62,37 @@ function deliveryStatus(destination: Destination) {
  * through the OTLP/HTTP path or posted as-is to a webhook. Header values are write-only: the
  * list only reports that headers are stored.
  */
-export function TelemetryDestinations({ workspaceId }: { workspaceId: Id<"workspaces"> }) {
+export function TelemetryDestinations({ workspaceId }: { workspaceId: string }) {
+  const trpc = useTRPC();
+  const refresh = useDestinationsRefresh();
   const { data: destinations } = useQuery(
-    convexQuery(api.observability.telemetryExport.listDestinations, { workspace: workspaceId }),
+    trpc.telemetry.destinations.list.queryOptions({ workspace: workspaceId }),
   );
-  const updateDestination = useMutation(api.observability.telemetryExport.updateDestination);
-  const testDestination = useAction(api.observability.telemetryExport.testDestination);
+  const { mutateAsync: updateDestination } = useMutation(
+    trpc.telemetry.destinations.update.mutationOptions(refresh),
+  );
+  const { mutateAsync: testDestination } = useMutation(
+    trpc.telemetry.destinations.test.mutationOptions(refresh),
+  );
 
   const [editing, setEditing] = useState<Destination | "new" | null>(null);
   const [deleting, setDeleting] = useState<Destination | null>(null);
-  const [testing, setTesting] = useState<Id<"telemetry_destinations"> | null>(null);
+  const [testing, setTesting] = useState<string | null>(null);
 
   async function toggle(destination: Destination, enabled: boolean) {
     try {
-      await updateDestination({ workspace: workspaceId, destination: destination._id, enabled });
+      await updateDestination({ workspace: workspaceId, destination: destination.id, enabled });
     } catch (error) {
       toast.error(errorMessage(error, "Failed to update the destination."));
     }
   }
 
   async function test(destination: Destination) {
-    setTesting(destination._id);
+    setTesting(destination.id);
     try {
       const result = await testDestination({
         workspace: workspaceId,
-        destination: destination._id,
+        destination: destination.id,
       });
       if (result.ok) toast.success(`Test span delivered to ${destination.name}.`);
       else toast.error(`Test failed: ${result.error}`);
@@ -119,7 +126,7 @@ export function TelemetryDestinations({ workspaceId }: { workspaceId: Id<"worksp
         ) : (
           destinations.map((destination) => (
             <Row
-              key={destination._id}
+              key={destination.id}
               title={destination.name}
               tag={kindLabels[destination.kind]}
               description={
@@ -141,10 +148,10 @@ export function TelemetryDestinations({ workspaceId }: { workspaceId: Id<"worksp
                 variant="ghost"
                 size="icon-xs"
                 aria-label={`Send a test span to ${destination.name}`}
-                disabled={testing === destination._id}
+                disabled={testing === destination.id}
                 onClick={() => void test(destination)}
               >
-                {testing === destination._id ? <Spinner /> : <SendIcon />}
+                {testing === destination.id ? <Spinner /> : <SendIcon />}
               </Button>
               <Button
                 variant="ghost"
@@ -170,7 +177,7 @@ export function TelemetryDestinations({ workspaceId }: { workspaceId: Id<"worksp
 
       <DestinationDialog
         // Remount per target so form state always starts from the destination being edited.
-        key={editing === null ? "closed" : editing === "new" ? "new" : editing._id}
+        key={editing === null ? "closed" : editing === "new" ? "new" : editing.id}
         workspaceId={workspaceId}
         target={editing}
         onOpenChange={(open) => !open && setEditing(null)}
@@ -189,15 +196,20 @@ function DestinationDialog({
   target,
   onOpenChange,
 }: {
-  workspaceId: Id<"workspaces">;
+  workspaceId: string;
   target: Destination | "new" | null;
   onOpenChange: (open: boolean) => void;
 }) {
   const existing = target !== null && target !== "new" ? target : null;
   const fieldId = useId();
-  const createDestination = useMutation(api.observability.telemetryExport.createDestination);
-  const updateDestination = useMutation(api.observability.telemetryExport.updateDestination);
   const trpc = useTRPC();
+  const refresh = useDestinationsRefresh();
+  const { mutateAsync: createDestination } = useMutation(
+    trpc.telemetry.destinations.create.mutationOptions(refresh),
+  );
+  const { mutateAsync: updateDestination } = useMutation(
+    trpc.telemetry.destinations.update.mutationOptions(refresh),
+  );
   const { data: keys } = useQuery(trpc.gateway.keys.list.queryOptions({ workspace: workspaceId }));
   const apiKeys = keys ?? [];
 
@@ -207,8 +219,8 @@ function DestinationDialog({
   const [enabled, setEnabled] = useState(existing?.enabled ?? true);
   const [privacyMode, setPrivacyMode] = useState(existing?.privacyMode ?? true);
   const [sampling, setSampling] = useState(String(Math.round((existing?.samplingRate ?? 1) * 100)));
-  const [include, setInclude] = useState<KeyId[]>(existing?.includeApiKeys ?? []);
-  const [exclude, setExclude] = useState<KeyId[]>(existing?.excludeApiKeys ?? []);
+  const [include, setInclude] = useState<string[]>(existing?.includeApiKeys ?? []);
+  const [exclude, setExclude] = useState<string[]>(existing?.excludeApiKeys ?? []);
   const [replaceHeaders, setReplaceHeaders] = useState(!existing?.hasHeaders);
   const [headers, setHeaders] = useState<HeaderRow[]>([]);
   const [submitting, setSubmitting] = useState(false);
@@ -221,7 +233,7 @@ function DestinationDialog({
     samplingPercent <= 100;
   const canSubmit = name.trim() !== "" && endpoint.trim() !== "" && samplingValid;
 
-  function toggleKey(list: "include" | "exclude", id: KeyId, checked: boolean) {
+  function toggleKey(list: "include" | "exclude", id: string, checked: boolean) {
     const [setThis, setOther] =
       list === "include" ? [setInclude, setExclude] : [setExclude, setInclude];
     setThis((current) => (checked ? [...current, id] : current.filter((item) => item !== id)));
@@ -257,7 +269,7 @@ function DestinationDialog({
       if (existing) {
         await updateDestination({
           workspace: workspaceId,
-          destination: existing._id,
+          destination: existing.id,
           ...settings,
           ...(replaceHeaders ? { headers: headerMap } : {}),
         });
@@ -468,7 +480,7 @@ function DestinationDialog({
                       <span className="w-14 text-center">Skip</span>
                     </li>
                     {apiKeys.map((key) => {
-                      const keyId = key.id as KeyId;
+                      const keyId = key.id;
                       return (
                         <li
                           key={key.id}
@@ -530,18 +542,21 @@ function DeleteDestinationDialog({
   target,
   onOpenChange,
 }: {
-  workspaceId: Id<"workspaces">;
+  workspaceId: string;
   target: Destination | null;
   onOpenChange: (open: boolean) => void;
 }) {
-  const deleteDestination = useMutation(api.observability.telemetryExport.deleteDestination);
+  const trpc = useTRPC();
+  const { mutateAsync: deleteDestination } = useMutation(
+    trpc.telemetry.destinations.delete.mutationOptions(useDestinationsRefresh()),
+  );
   const [submitting, setSubmitting] = useState(false);
 
   async function confirm() {
     if (!target) return;
     setSubmitting(true);
     try {
-      await deleteDestination({ workspace: workspaceId, destination: target._id });
+      await deleteDestination({ workspace: workspaceId, destination: target.id });
       toast.success(`Deleted ${target.name}.`);
       onOpenChange(false);
     } catch (error) {

@@ -11,6 +11,7 @@ import {
   acpUsageSchema,
 } from "contracts/acp/contract";
 import { bytesField } from "contracts/e2ee/account";
+import type { SessionNotificationKind } from "contracts/notifications/contract";
 import { and, eq, ne, sql } from "drizzle-orm";
 import { CAPSULE_BYTES, SIGNATURE_BYTES } from "radium-crypto";
 import { z } from "zod";
@@ -21,6 +22,7 @@ import { toBuffer } from "../db/bytes";
 import { acpAgentSessions, type AcpSessionRow, acpSessions } from "../db/schema/acp";
 import { type ChatRow, chats } from "../db/schema/chats";
 import { wakeJobRunners } from "../jobs/enqueue";
+import { announceNotification, notifyBestEffort } from "../notifications/notify";
 import type { Database } from "../ports/types";
 import { recordAcpTurn } from "../usage/acp";
 import { workerProcedure } from "../workers/procedures";
@@ -83,18 +85,33 @@ function chatTransition(
       return session.status === "running" ? {} : { interruption: null };
     case "idle": {
       const reason = stopReason ?? session.stopReason;
-      // A finished turn ("session finished" notification) belongs to T10.4.
       return {
         lastInteractionAt: now,
         interruption: reason === "cancelled" ? "interrupted" : null,
       };
     }
     case "failed":
-      // A failed turn ("session failed" notification) belongs to T10.4.
       return { lastInteractionAt: now, interruption: "failed" };
     default:
       return {};
   }
+}
+
+/**
+ * The notification a status reported at a turn boundary deserves for the user who sent the
+ * prompt: a turn that ended normally after running (or waiting), or the first failure.
+ */
+function turnNotification(
+  session: AcpSessionRow,
+  status: AcpSessionRow["status"] | undefined,
+  stopReason: AcpSessionRow["stopReason"] | undefined,
+): SessionNotificationKind | undefined {
+  if (status === "idle") {
+    const reason = stopReason ?? session.stopReason;
+    const active = session.status === "running" || session.status === "awaiting";
+    return reason === "end_turn" && active ? "session_finished" : undefined;
+  }
+  return status === "failed" && session.status !== "failed" ? "session_failed" : undefined;
 }
 
 /** Machine procedures of the `worker.acp` router for lifecycle reports. */
@@ -158,7 +175,7 @@ export const acpLifecycleMachineProcedures = {
       const boundSessionId = newSessionId ?? session.sessionId;
       const indexChanged = boundSessionId !== null && (newSessionId !== null || !!patch.indexTitle);
 
-      const recorded = await ctx.db.transaction(async (tx) => {
+      const outcome = await ctx.db.transaction(async (tx) => {
         if (newSessionId !== null) {
           // A session id binds one chat per (Worker, agent).
           const [taken] = await tx
@@ -213,18 +230,30 @@ export const acpLifecycleMachineProcedures = {
               set: { chatId: sql`excluded.chat_id`, ...title },
             });
         }
-        if (patch.turn && (patch.status === "idle" || patch.status === "failed")) {
-          return recordAcpTurn(tx, {
-            session,
-            report: patch.turn,
-            tokens: patch.turnUsage,
-            stopReason: patch.stopReason,
-          });
-        }
-        return false;
+        // The alert is best effort: a failure rolls back only its savepoint.
+        const kind = session.turnBy ? turnNotification(session, patch.status, patch.stopReason) : undefined;
+        const notified = kind
+          ? await notifyBestEffort(tx, {
+              userId: session.turnBy!,
+              workspaceId: workspace.id,
+              chatId: chat.id,
+              kind,
+            })
+          : null;
+        const recorded =
+          patch.turn && (patch.status === "idle" || patch.status === "failed")
+            ? await recordAcpTurn(tx, {
+                session,
+                report: patch.turn,
+                tokens: patch.turnUsage,
+                stopReason: patch.stopReason,
+              })
+            : false;
+        return { recorded, notified };
       });
 
-      if (recorded) await wakeJobRunners(ctx.bus);
+      if (outcome.recorded) await wakeJobRunners(ctx.bus);
+      await announceNotification(ctx.kv, outcome.notified);
       if (indexChanged) await announceAgentSessions(ctx.kv, workspace);
       await announceAcpChange(ctx.db, ctx.kv, chat, workspace, {
         lists: Object.keys(chatColumns).length > 0,

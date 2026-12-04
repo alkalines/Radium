@@ -63,8 +63,11 @@ import {
 } from "../db/schema/chats";
 import { acpAgents, acpSessions } from "../db/schema/acp";
 import { projects } from "../db/schema/projects";
+import { telemetryRequests } from "../db/schema/telemetry";
 import { activeIdentity, lockWorkspace } from "../e2ee/policy";
 import { linkChatFiles } from "../files/chat-files";
+import { wakeJobRunners } from "../jobs/enqueue";
+import { enqueueTelemetryGc } from "../telemetry/gc";
 import type { Database } from "../ports/types";
 import { notifyWorkers } from "../workers/downlink";
 import { router } from "../trpc/init";
@@ -84,6 +87,7 @@ import {
   type ChatWorkspace,
   managedChatProcedure,
   setChatMembers,
+  visibleIn,
 } from "./access";
 import { announceChatChange, chatAudience } from "./audience";
 import { generationProcedures } from "./generation-procedures";
@@ -183,19 +187,6 @@ export async function insertChat(
     fileIds: input.files,
   });
   return chat;
-}
-
-/** Rows of `chats` the caller sees in a workspace (`personal` only their own). */
-function visibleIn(workspaceId: string, userId: string): SQL | undefined {
-  const picked = sql`(select 1 from ${chatMembers} where ${chatMembers.chatId} = ${chats.id} and ${chatMembers.userId} = ${userId})`;
-  return and(
-    eq(chats.workspaceId, workspaceId),
-    or(
-      eq(chats.userId, userId),
-      eq(chats.scope, "workspace"),
-      and(eq(chats.scope, "shared"), exists(picked)),
-    ),
-  );
 }
 
 function projectFilter(project: string | null | undefined): SQL | undefined {
@@ -834,7 +825,7 @@ export const chatsRouter = router({
     .mutation(async ({ ctx, input }) => {
       const audience = await chatAudience(ctx.db, ctx.chat, ctx.workspace);
       const { acpSession } = ctx;
-      const worker = await ctx.db.transaction(async (tx) => {
+      const { worker, collect } = await ctx.db.transaction(async (tx) => {
         const queued =
           acpSession && input.acp
             ? await queueAcpDeletion(tx, {
@@ -844,9 +835,18 @@ export const chatsRouter = router({
                 request: input.acp,
               })
             : null;
+        // The chat's telemetry requests cascade with it; their blobs and nodes are collected by
+        // the workspace's `telemetry:gc` job, queued in this transaction.
+        const [telemetry] = await tx
+          .select({ one: sql`1` })
+          .from(telemetryRequests)
+          .where(eq(telemetryRequests.chatId, ctx.chat.id))
+          .limit(1);
         await tx.delete(chats).where(eq(chats.id, ctx.chat.id));
-        return queued;
+        if (telemetry) await enqueueTelemetryGc(tx, ctx.workspace.id);
+        return { worker: queued, collect: telemetry !== undefined };
       });
+      if (collect) await wakeJobRunners(ctx.bus);
       if (worker) await notifyWorkers(ctx.kv, [worker], "acp-commands");
       await announceChatChange(ctx.kv, audience, {
         id: ctx.chat.id,
