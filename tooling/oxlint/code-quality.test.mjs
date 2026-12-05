@@ -111,7 +111,7 @@ export const ok = [s, w];
     );
     await writeFile(
       join(src, "e2ee/router.ts"),
-      `import { k } from "../chats/keys";
+      `import { k } from "../workers/keys";
 export const router = k;
 `,
     );

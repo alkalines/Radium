@@ -9,7 +9,7 @@ Server side of machine Workers: enrollment/pairing, machine authentication (chal
 
 ## Allowed upstream imports
 
-- **Allowed (tier 4 → tiers 0–4):** `acp/router` (nested machine surface), `chats`, `tools/code-mode-runtime`, `gateway/keys`, `e2ee/policy`, `usage/local`, `workspaces`, `db`, `ports`, `trpc`, `live`, `rate-limit`, and root `env.ts`. No upward imports are allowlisted for this domain.
+- **Allowed (tier 4 → tiers 0–4):** `acp/router` (nested machine surface), `chatroom/chats/*`, `chatroom/tools/code-mode-runtime` (type), `gateway/keys`, `platform/e2ee/policy`, `usage/local`, `platform/workspaces`, `platform/db`, `platform/ports`, `platform/trpc`, `platform/live`, `platform/rate-limit`, and root `env.ts`. No upward imports are allowlisted for this domain. Chatroom reaches this domain only through the host-wired ports (`ChatToolsPort`, `WorkerSelectionPort`, downlink notifier in `http/services.ts`).
 
 ## Spec
 

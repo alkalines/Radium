@@ -8,9 +8,9 @@ import type {
 import { and, eq } from "drizzle-orm";
 import { acpBindingStatement, acpCommandStatement, toBase64Url, utf8, verify } from "radium-crypto";
 
-import { chatMemberIds, chatProcedure, type ChatWorkspace } from "../chats/access";
-import { chatAudience } from "../chats/audience";
-import { chatKeyIsStale } from "../chats/keys";
+import { chatMemberIds, chatProcedure, type ChatWorkspace } from "chatroom/chats/access";
+import { chatAudience } from "chatroom/chats/audience";
+import { chatKeyIsStale } from "chatroom/chats/keys";
 import { toBuffer } from "platform/db/bytes";
 import { newId } from "platform/db/id";
 import { acpCommands, type AcpSessionRow, acpSessions } from "platform/db/schema/acp";
@@ -190,8 +190,16 @@ export async function insertCommand(
   return { id: existing.id, created: false };
 }
 
-/** The signed binding of a session as clients and Workers read it, or `null` before the first. */
-export function storedBinding(session: AcpSessionRow): AcpSignedBinding | null {
+/**
+ * The signed binding of a session as clients and Workers read it, or `null` before the first.
+ * Takes only the binding columns, so the `chat.deleted` handler's snapshot serves as well as a row.
+ */
+export function storedBinding(
+  session: Pick<
+    AcpSessionRow,
+    "bindingVersion" | "bindingScope" | "bindingMembers" | "bindingSignerKeyId" | "bindingSignature"
+  >,
+): AcpSignedBinding | null {
   if (
     session.bindingVersion === null ||
     session.bindingScope === null ||
@@ -209,8 +217,13 @@ export function storedBinding(session: AcpSessionRow): AcpSignedBinding | null {
   };
 }
 
-/** Who bound the session id, as Workers verify it before reopening. */
-export function storedSessionProof(session: AcpSessionRow): AcpChatE2ee["sessionProof"] {
+/** Who bound the session id, as Workers verify it before reopening (proof columns only). */
+export function storedSessionProof(
+  session: Pick<
+    AcpSessionRow,
+    "sessionProofKind" | "sessionProofSignerKeyId" | "sessionProofSignature"
+  >,
+): AcpChatE2ee["sessionProof"] {
   if (session.sessionProofKind === null || session.sessionProofSignature === null) return null;
   const signature = toBase64Url(session.sessionProofSignature);
   return session.sessionProofKind === "worker"

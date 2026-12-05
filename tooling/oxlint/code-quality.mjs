@@ -440,15 +440,8 @@ const SERVER_EXEMPT_DOMAINS = {
 const SERVER_BOUNDARY_ALLOWLIST = {
   "acp/interactions.ts>notifications": true,
   "acp/lifecycle.ts>notifications": true,
-  "chats/router.ts>acp": true,
-  "chats/router.ts>telemetry": true,
-  "chats/router.ts>workers": true,
-  "chats/turn.ts>acp": true,
-  "chats/turn.ts>notifications": true,
-  "e2ee/router.ts>chats": true,
   "e2ee/router.ts>workers": true,
   "limits/limits.test.ts>notifications": true,
-  "tools/runtime.ts>workers": true,
   "usage/local.ts>workers": true,
 };
 

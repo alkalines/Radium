@@ -1,5 +1,5 @@
 import { acpRouter } from "../acp/router";
-import { chatsRouter } from "../chats/router";
+import { chatsRouter } from "chatroom/chats/router";
 import { e2eeRouter } from "../e2ee/router";
 import { filesRouter } from "../files/router";
 import { gatewayRouter } from "gateway/gateway/router";
@@ -10,7 +10,7 @@ import { preferencesRouter } from "platform/preferences/router";
 import { projectsRouter } from "platform/projects/router";
 import { systemRouter } from "platform/system/router";
 import { telemetryRouter } from "../telemetry/router";
-import { toolsRouter } from "../tools/router";
+import { toolsRouter } from "chatroom/tools/router";
 import { usageRouter } from "../usage/router";
 import { workerRouter, workersRouter } from "../workers/router";
 import { workspacesRouter } from "platform/workspaces/router";

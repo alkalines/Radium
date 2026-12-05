@@ -3,7 +3,7 @@ import { isTurnCovered, localAgentName, utcDay } from "contracts/usage/local";
 import { and, asc, desc, eq, gte, inArray, isNull, or, type SQL, sql } from "drizzle-orm";
 import { z } from "zod";
 
-import { visibleIn } from "../chats/access";
+import { visibleIn } from "chatroom/chats/access";
 import { acpAgents, acpAgentSessions, acpSessions } from "platform/db/schema/acp";
 import { chats } from "platform/db/schema/chats";
 import { apiKeys, chatCompletions, models, workspaceCredentials } from "gateway/db/schema/gateway";

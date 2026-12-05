@@ -10,7 +10,7 @@ Inbox notifications with sealed content, Web Push delivery, and per-user prefere
 
 ## Allowed upstream imports
 
-- **Allowed (sink tier 5 → tiers 0–5):** `db`, `ports`, `jobs`, `live`, `trpc`, and root `env.ts`. As a sink it consumes events from providers; direct producer calls into it from lower tiers (`chats/turn.ts`, `acp/*`, `limits/events.ts`) are allowlisted exceptions removed when production moves fully behind the jobs outbox, as recorded in the boundary-maps design.
+- **Allowed (sink tier 5 → tiers 0–5):** `platform/db`, `platform/ports`, `platform/jobs`, `platform/live`, `platform/trpc`, and root `env.ts`. As a sink it consumes events from providers; chatroom session notifications arrive through its `NotifyPort` (host-wired in `http/services.ts` to `session.ts`'s `notifySession`). Direct producer calls still allowlisted: `acp/*` until the observability extraction moves production behind the jobs outbox.
 
 ## Spec
 

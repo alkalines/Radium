@@ -6,7 +6,7 @@ import { fromBase64Url, openBox, toBase64Url } from "radium-crypto";
 
 import { createApp } from "../http/app";
 import { getTestServices } from "../test/auth";
-import { titleFromText } from "./titles";
+import { titleFromText } from "chatroom/chats/titles";
 import { type ChatTestUser, createKeyedChat, keyedTeam } from "../test/chats";
 
 /*

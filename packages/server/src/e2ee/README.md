@@ -4,14 +4,14 @@ The E2EE key authority: sealed identities, workspace keys/epochs, grants and ros
 
 ## Start here
 
-- **Entry router:** `router.ts` (`e2eeRouter`, which merges chat-key procedures from `chats/keys.ts`).
+- **Entry router:** `router.ts` (`e2eeRouter`, the host assembly that merges chat-key procedures from the chatroom package's `chats/keys.ts` into the flat `e2ee.*` namespace).
 - **Policy:** `policy.ts` (`lockWorkspace`, `workspaceUsers`, `invalidKeys`) — locking and roster invariants live here.
 - **Services:** `records.ts` (`commitBundle`/`activateBundle`), `workspace-keys.ts`, `directory.ts`, `account.ts`, `invites.ts`, `hooks.ts` (OPAQUE sign-up hooks consumed by `auth`).
 
 ## Allowed upstream imports
 
-- **Allowed (tier 1 → tier 0):** `auth/transaction`, `workspaces/{access,procedures}`, `db`, `ports`, `trpc`, `live`, `rate-limit`.
-- **Allowlisted exceptions:** `chats/access` (`directory.ts`, chat authorization for the identity directory) and `chats/keys` (`router.ts`, chat-key procedures), plus `workers/keys` and `workers/downlink` (roster changes must reach Workers) — removed by the `extract-chatroom-package` / `extract-platform-package` changes recorded in the boundary-maps design.
+- **Allowed (to platform):** `platform/auth/transaction`, `platform/workspaces/{access,procedures}`, `platform/db`, `platform/ports`, `platform/trpc`, `platform/live`, `platform/rate-limit`; the identity directory reads chats through the platform context's `canReadChat` port.
+- **Host assembly:** `router.ts` imports the chatroom package's chat-key procedures (bare package specifier, outside the server tiers); `workers/keys` stays an allowlisted upward edge until the workers extraction.
 
 ## Spec
 

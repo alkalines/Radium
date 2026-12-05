@@ -12,8 +12,12 @@ import {
 import { getTestServices, createTestContext, createTestUser } from "../test/auth";
 import { appRouter } from "../trpc/router";
 import { loadWorkspaceAccess } from "platform/workspaces/access";
-import { closeInteraction, interactionResponse, openInteraction } from "./interactions";
-import { resolveChatTools } from "./resolve";
+import {
+  closeInteraction,
+  interactionResponse,
+  openInteraction,
+} from "chatroom/tools/interactions";
+import { resolveChatTools } from "chatroom/tools/resolve";
 
 type Caller = ReturnType<typeof appRouter.createCaller>;
 type User = { id: string; email: string; caller: Caller };

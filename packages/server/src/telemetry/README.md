@@ -9,7 +9,7 @@ Owner-only Gateway request capture: canonicalization/fingerprinting, deduplicate
 
 ## Allowed upstream imports
 
-- **Allowed (sink tier 5 → tiers 0–5):** `gateway`, `chats/access` (privacy filtering), `workspaces`, `secrets`, `db`, `ports`, `trpc`, `live`, `jobs`; `export.ts` also uses `http/services` (`getServices`) at runtime. As a sink it may read from providers, but providers must not import it back except the one allowlisted edge in `gateway/completions.ts` (removed by the extract-gateway/extract-observability changes).
+- **Allowed (sink tier 5 → tiers 0–5):** `gateway`, `chatroom/chats/access` (privacy filtering), `platform/workspaces`, `platform/secrets`, `platform/db`, `platform/ports`, `platform/trpc`, `platform/live`, `platform/jobs`; `export.ts` also uses `http/services` (`getServices`) at runtime. As a sink it may read from providers, but providers must not import it back: chatroom enqueues `telemetry:gc` as a jobs-outbox event (producer registration in `chatroom/chats/deletion.ts`), and Gateway capture arrives through its capture port.
 
 ## Spec
 

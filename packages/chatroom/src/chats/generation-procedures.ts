@@ -4,8 +4,6 @@ import { z } from "zod";
 
 import { toBuffer } from "platform/db/bytes";
 import { chats } from "platform/db/schema/chats";
-import { createGatewayDeps, gatewayConfig } from "gateway";
-import { createInternalModel } from "gateway/internal-model";
 import { loadWorkspaceAccess } from "platform/workspaces/access";
 import { canManageChat, chatProcedure, managedChatProcedure } from "./access";
 import { announceChatChange, chatAudience } from "./audience";
@@ -56,19 +54,17 @@ export const generationProcedures = {
         });
       }
 
+      if (!ctx.completionModel) {
+        throw new TRPCError({
+          code: "INTERNAL_SERVER_ERROR",
+          message: "Completions are not wired.",
+        });
+      }
       let title;
       try {
         title = await generateChatTitle(
-          createInternalModel(
+          ctx.completionModel(
             {
-              deps: createGatewayDeps({
-                db: ctx.db,
-                kv: ctx.kv,
-                secrets: ctx.secrets,
-                auth: ctx.auth,
-                config: gatewayConfig(ctx.env),
-                notify: ctx.notifyBestEffort ?? undefined,
-              }),
               workspaceId: workspace.id,
               chat: { chatId: ctx.chat.id, userId: ctx.identity.id },
             },

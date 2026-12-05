@@ -1,3 +1,4 @@
+import { createChatroom, type ChatroomService } from "chatroom";
 import { createGateway, createGatewayDeps, gatewayConfig, type GatewayService } from "gateway";
 import { type Auth, createAuth } from "platform/auth/auth";
 import { newId } from "platform/db/id";
@@ -10,21 +11,36 @@ import type { Ports } from "platform/ports/types";
 import { loadSecretKeyring } from "platform/secrets/keys";
 import { SecretStore } from "platform/secrets/store";
 import type {
+  AcpChatPort,
   AdmitRosterWorkers,
   ChatReader,
+  ChatWorkerNotifier,
+  CompletionPort,
   NotificationPort,
   NotifyWorkspaceWorkers,
   RoutableModels,
+  WorkerSelectionPort,
 } from "platform/trpc/context";
 import { loadWorkspaceAccess } from "platform/workspaces/access";
-import { authorizeChat } from "../chats/access";
+import { authorizeChat } from "chatroom/chats/access";
+import { createAcpChatPort } from "../acp/chat-port";
 import { createOpaqueHooks } from "../e2ee/hooks";
 import { routableModelSlugs } from "gateway/routable";
 import { notifyBestEffort } from "../notifications/notify";
+import { notifySession } from "../notifications/session";
 import { TelemetryCapture } from "../telemetry/capture";
-import { notifyWorkspaceWorkers } from "../workers/downlink";
+import { buildWorkerChatTools, workerCodeModeInteractions } from "../workers/chat-tools";
+import { notifyWorkers, notifyWorkspaceWorkers } from "../workers/downlink";
 import { loadWorkerIssuer, type WorkerIssuer } from "../workers/issuer";
 import { admitRosterWorkers } from "../workers/keys";
+import {
+  attachChatWorkerGrant,
+  chatWorkerSelection,
+  NO_WORKER_SELECTION,
+  rederiveForProject,
+  requireWorkerConfigurationAuthority,
+  resolveChatWorkerSelection,
+} from "../workers/selection";
 import { createWorkerSockets, type WorkerSockets } from "../workers/sockets";
 
 /** Everything a request handler needs, created once per process. */
@@ -43,12 +59,22 @@ export interface Services {
   workerSockets: WorkerSockets;
   /** The extracted gateway package, bound to this process's ports, secrets and capture/notify sinks. */
   gateway: GatewayService;
+  /** The extracted chatroom package, bound to the gateway/workers/ACP/notify adapters below. */
+  chatroom: ChatroomService;
   /** Platform extension ports to the remaining domains, copied onto every request context. */
   routableModels: RoutableModels;
   canReadChat: ChatReader;
   admitRosterWorkers: AdmitRosterWorkers;
   notifyWorkspaceWorkers: NotifyWorkspaceWorkers;
   notifyBestEffort: NotificationPort;
+  /** Gateway internal-model creation for chatroom turns/titles (see `CompletionPort`). */
+  completionModel: CompletionPort;
+  /** Workers chat-selection policy for chatroom (see `WorkerSelectionPort`). */
+  workerSelection: WorkerSelectionPort;
+  /** ACP chat reads/bindings for chatroom (see `AcpChatPort`). */
+  acpChat: AcpChatPort;
+  /** Workers downlink notices for chatroom lifecycle changes (see `ChatWorkerNotifier`). */
+  notifyChatWorkers: ChatWorkerNotifier;
 }
 
 /**
@@ -101,14 +127,50 @@ export async function createServices(env: ServerEnv, ports: Ports): Promise<Serv
       notify: (db, input) => notifyBestEffort(db, input),
     }),
   );
+  // Composition root for the chatroom package: the adapters its ports name — gateway internal
+  // model (over the service above), the workers selection policy and chat tools (the approval
+  // secret stays here), the ACP chat port, and the notifications session delivery. Chatroom
+  // imports none of those domains.
+  const completionModel: CompletionPort = (context, modelId, selection) =>
+    gateway.createInternalModel(context, modelId, selection);
+  const workerSelection: WorkerSelectionPort = {
+    none: NO_WORKER_SELECTION,
+    selectionOf: chatWorkerSelection,
+    requireConfigurationAuthority: requireWorkerConfigurationAuthority,
+    resolve: resolveChatWorkerSelection,
+    rederiveForProject,
+    attachGrant: attachChatWorkerGrant,
+  };
+  const acpChat = createAcpChatPort();
+  const notifyChatWorkers: ChatWorkerNotifier = (kv, workerIds, notice) =>
+    notifyWorkers(kv, workerIds, notice);
+  const chatStreams = createChatStreams(ports);
+  const chatroom = createChatroom({
+    auth,
+    db: ports.db,
+    kv: ports.kv,
+    bus: ports.bus,
+    blobs: ports.blobs,
+    secrets,
+    chatStreams,
+    completion: completionModel,
+    chatTools: {
+      buildWorkerTools: (deps, scope) =>
+        buildWorkerChatTools({ ...deps, authSecret: env.BETTER_AUTH_SECRET }, scope),
+      codeModeInteractions: workerCodeModeInteractions,
+    },
+    acpChat,
+    notifySession: (deps, input) => notifySession(deps, input),
+  });
   return {
     env,
     ports,
     auth,
     secrets,
     gateway,
+    chatroom,
     sockets: createSocketSessions({ auth, bus: ports.bus }),
-    chatStreams: createChatStreams(ports),
+    chatStreams,
     workerIssuer,
     workerSockets: createWorkerSockets({ bus: ports.bus, issuer: workerIssuer }),
     routableModels: routableModelSlugs,
@@ -117,6 +179,10 @@ export async function createServices(env: ServerEnv, ports: Ports): Promise<Serv
     notifyWorkspaceWorkers: (db, kv, workspaceId) =>
       notifyWorkspaceWorkers(db, kv, workspaceId, "trust"),
     notifyBestEffort: (db, input) => notifyBestEffort(db, input),
+    completionModel,
+    workerSelection,
+    acpChat,
+    notifyChatWorkers,
   };
 }
 

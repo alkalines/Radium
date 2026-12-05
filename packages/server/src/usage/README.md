@@ -9,7 +9,7 @@ Owner-only, privacy-filtered usage and cost estimates: Gateway usage, ACP turn u
 
 ## Allowed upstream imports
 
-- **Allowed (tier 3 → tiers 0–3):** `chats/access`, `gateway/credentials`, `workspaces`, `db`, `ports`, `trpc`, `jobs/enqueue`.
+- **Allowed (tier 3 → tiers 0–3):** `chatroom/chats/access`, `gateway/gateway/credentials`, `platform/workspaces`, `platform/db`, `platform/ports`, `platform/trpc`, `platform/jobs/enqueue`.
 - **Allowlisted exception:** `workers/procedures` from `local.ts` — local CLI usage is reported by machines, so the report procedures are machine procedures; removed/re-homed by the `extract-agent-runtime-package` change recorded in the boundary-maps design.
 
 ## Spec

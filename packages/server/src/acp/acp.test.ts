@@ -12,11 +12,15 @@ import {
   toBase64Url,
 } from "radium-crypto";
 
+import { CHAT_DELETED_JOB, chatDeletedPayloadSchema } from "chatroom/chats/deletion";
 import { acpCommands, acpSessions } from "platform/db/schema/acp";
+import { drainJobs } from "platform/jobs/drain";
+import { defineJob } from "platform/jobs/registry";
 import type { Services } from "../http/services";
 import { getTestServices } from "../test/auth";
 import { type ChatTestUser, keyedTeam, type KeyedTeam, TestChatKeys } from "../test/chats";
 import { certifiedWorker, type TestWorker } from "../test/workers";
+import { createChatDeletedHandler } from "./chat-deleted";
 import { pruneAcp } from "./retention";
 import type { AcpStreamEvent } from "./stream";
 
@@ -24,6 +28,16 @@ let services: Services;
 
 beforeAll(async () => {
   services = await getTestServices();
+  // The `chat.deleted` handler over the test ports (production wires the same factory over the
+  // process ports in `jobs/handlers.ts`); deletion enqueues it in the chat's transaction now.
+  defineJob(
+    CHAT_DELETED_JOB,
+    chatDeletedPayloadSchema,
+    createChatDeletedHandler(
+      async () => services.ports.db,
+      async () => services.ports.kv,
+    ),
+  );
 });
 
 const capabilities = {
@@ -722,6 +736,9 @@ describe("deletion and retention", () => {
       kind: "delete",
     });
     await setup.member.caller.chats.delete({ chatId, acp: { deleteInAgent: true, signed } });
+    // The signed close/delete is queued by the `chat.deleted` job handler after the deletion
+    // commits; drain it (production's job worker picks it up on the wake signal).
+    while (await drainJobs(services.ports.db)) {}
 
     const [assigned] = await worker.caller.worker.acp.commands();
     expect(assigned).toMatchObject({ kind: "delete", chatId: null });

@@ -17,8 +17,13 @@ import { createTestUser } from "../test/auth";
 import { migrateTestDatabase } from "../test/database";
 import { testEnv } from "../test/services";
 import { insertChatRow, sealFile } from "./fixtures";
-import { inlineStoredFiles, linkChatFiles, parseStoredFileUrl, storedFileIds } from "./chat-files";
-import { PENDING_UPLOAD_TTL_MS, sweepFiles } from "./sweep";
+import {
+  inlineStoredFiles,
+  linkChatFiles,
+  parseStoredFileUrl,
+  storedFileIds,
+} from "chatroom/files/chat-files";
+import { PENDING_UPLOAD_TTL_MS, sweepFiles } from "chatroom/files/sweep";
 import { saveFile } from "platform/files/store";
 
 const ORIGIN = "https://radium.test";

@@ -41,6 +41,7 @@
     "ai": "^7.0.165",
     "aws4fetch": "^1.0.20",
     "better-auth": "1.7.18",
+    "chatroom": "workspace:*",
     "contracts": "workspace:*",
     "crossws": "^0.4.17",
     "drizzle-orm": "1.0.0-rc.6",

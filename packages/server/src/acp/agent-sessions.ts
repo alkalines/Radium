@@ -20,9 +20,9 @@ import { and, asc, desc, eq, exists, inArray, isNull, or, sql, type SQL } from "
 import { toBase64Url } from "radium-crypto";
 import { z } from "zod";
 
-import { announceChatChange, chatAudience } from "../chats/audience";
-import { insertChat } from "../chats/router";
-import { validateChatBox } from "../chats/sealing";
+import { announceChatChange, chatAudience } from "chatroom/chats/audience";
+import { insertChat } from "chatroom/chats/router";
+import { validateChatBox } from "chatroom/chats/sealing";
 import { toBuffer } from "platform/db/bytes";
 import {
   acpAgents,

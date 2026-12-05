@@ -20,7 +20,7 @@ import { migrateTestDatabase } from "../test/database";
 import { testEnv } from "../test/services";
 import type { AppRouter } from "../trpc/router";
 import { insertChatRow, sealFile, type SealedFile } from "./fixtures";
-import { linkChatFiles } from "./chat-files";
+import { linkChatFiles } from "chatroom/files/chat-files";
 
 /*
  * One suite, run once per blob driver. `fs` always runs. `s3` needs an S3-compatible endpoint

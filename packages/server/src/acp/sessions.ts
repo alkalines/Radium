@@ -33,11 +33,11 @@ import { and, eq, inArray, isNull, sql } from "drizzle-orm";
 import { toBase64Url } from "radium-crypto";
 import { z } from "zod";
 
-import { authorizeChat } from "../chats/access";
-import { announceChatChange, chatAudience } from "../chats/audience";
-import { chatKeyIsStale } from "../chats/keys";
-import { createInput, insertChat } from "../chats/router";
-import { validateChatBox } from "../chats/sealing";
+import { authorizeChat } from "chatroom/chats/access";
+import { announceChatChange, chatAudience } from "chatroom/chats/audience";
+import { chatKeyIsStale } from "chatroom/chats/keys";
+import { createInput, insertChat } from "chatroom/chats/router";
+import { validateChatBox } from "chatroom/chats/sealing";
 import { toBuffer } from "platform/db/bytes";
 import { acpSessions } from "platform/db/schema/acp";
 import { chats, e2eeChatKeys } from "platform/db/schema/chats";

@@ -1,7 +1,7 @@
 import { defineTask } from "nitro/task";
 
-import { announceChatChange, chatAudience } from "../../src/chats/audience";
-import { reapGenerations } from "../../src/chats/generation";
+import { announceChatChange, chatAudience } from "chatroom/chats/audience";
+import { reapGenerations } from "chatroom/chats/generation";
 import { getPorts } from "platform/ports";
 
 /**

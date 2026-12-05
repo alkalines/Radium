@@ -9,8 +9,8 @@ Chat tool and MCP selection/resolution, the Code Mode runtime and its interactio
 
 ## Allowed upstream imports
 
-- **Allowed (tier 3 → tiers 0–3):** `chats/{access,audience}`, `workspaces`, `secrets`, `logging/server`, `db`, `ports`, `trpc`, `live`.
-- **Allowlisted exception:** `workers/chat-tools` from `runtime.ts` — a turn's Worker-provided tools (owner turns only) are part of the assembled set; removed/re-homed by the `extract-agent-runtime-package` change recorded in the boundary-maps design.
+- **Allowed:** `chats/{access,audience}`, `platform/*` (workspaces, secrets, logging, db/schema, ports, trpc, live), `contracts/*`, and the downward gateway catalogue read (`workspaceProviders` in `runtime.ts`).
+- **Port, never an import:** a turn's Worker-provided tools (owner turns only) arrive through `ChatToolsPort` (`../deps` — `buildWorkerTools` plus the Code Mode approval tracking), wired by the host to the workers domain; `runtime.ts` assembles them but never imports workers.
 
 ## Spec
 
@@ -18,7 +18,7 @@ Chat tool and MCP selection/resolution, the Code Mode runtime and its interactio
 
 ## Tests
 
-- **Primary:** `tools.test.ts`; **also:** `aisdk-tools.test.ts`, `code-mode-runtime.test.ts`, `session-tools.test.ts`.
+- **Primary:** `tools.test.ts` (stays with the server suites in `packages/server/src/tools/` as a host-composition test); **also:** `aisdk-tools.test.ts`, `code-mode-runtime.test.ts`, `session-tools.test.ts` (pure units, moved with this package).
 
 ## Start here, not there
 

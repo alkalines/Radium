@@ -64,7 +64,7 @@
       }
     },
     {
-      "files": ["packages/{server,contracts,platform,gateway}/**/*.ts"],
+      "files": ["packages/{server,contracts,platform,gateway,chatroom}/**/*.ts"],
       "rules": {
         "eslint/no-unsafe-optional-chaining": "error",
         "typescript/no-explicit-any": "error"

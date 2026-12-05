@@ -1,7 +1,17 @@
+import type { LanguageModelV4 } from "@ai-sdk/provider";
+import type { AcpProfile } from "contracts/acp/contract";
+import type { CompletionUsage } from "contracts/gateway/usage";
 import type { NotificationKind } from "contracts/notifications/contract";
+import type { TelemetrySettings } from "contracts/telemetry/settings";
+import type {
+  ChatWorkerGrant,
+  ChatWorkerSelection,
+  ChatWorkerSelectionInput,
+} from "contracts/worker/chat-tools";
 import type { WorkerIdentity } from "contracts/worker/auth";
 
 import type { Auth } from "../auth/auth";
+import type { ChatRow } from "../db/schema/chats";
 import type { ServerEnv } from "../env";
 import { clientAddress } from "../http/client-address";
 import type { Blobs } from "../ports/blobs";
@@ -90,6 +100,171 @@ export type NotificationPort = (db: Database, input: NotificationPortInput) => P
  */
 export type NotifyWorkspaceWorkers = (db: Database, kv: Kv, workspaceId: string) => Promise<void>;
 
+/** Provider pin, tier, mode and reasoning chosen for one internal completion (Chatroom model picker). */
+export type CompletionModelSelection = {
+  provider?: string;
+  serviceTier?: string;
+  inferenceMode?: string;
+  reasoningEffort?: string;
+  reasoningBudget?: number;
+};
+
+/** One settled generation's facts a Chatroom turn records; the gateway settles more, turns keep these. */
+export type CompletionGeneration = {
+  usage: CompletionUsage;
+  genTime: number;
+  serviceTier?: string;
+  reportedCost?: number;
+  upstreamInferenceCost?: number;
+  estimatedCost?: number;
+  costSource?: "reported" | "estimated";
+  provider?: string;
+  model?: string;
+};
+
+/** Who an internal completion runs for, as the caller's authorization check derived it. */
+export type CompletionModelContext = {
+  workspaceId: string;
+  chat?: { chatId: string; userId: string };
+  capture?: { settings: TelemetrySettings; userId: string };
+  onGeneration?: (generation: CompletionGeneration) => void;
+};
+
+/**
+ * Trusted in-process model creation over the gateway pipeline, owned by the gateway domain and
+ * injected by the host so the chatroom package never builds gateway deps itself (Chatroom turns
+ * and title generation are the callers).
+ */
+export type CompletionPort = (
+  context: CompletionModelContext,
+  modelId: string,
+  selection: CompletionModelSelection,
+) => LanguageModelV4;
+
+/** The Worker-selection columns of a chat row, as written together (chatroom edits them in place). */
+export type StoredWorkerSelection = Pick<
+  ChatRow,
+  "workerId" | "workerDirectory" | "workerTools" | "workerGrant"
+>;
+
+/**
+ * A chat's Worker selection policy, owned by the workers domain (active Worker, directory
+ * derivation, standing-grant checks) and injected by the host so the chatroom package never
+ * imports workers. The authority check, serialization and grant attachment are the same rules
+ * the workers domain applies to its own machine calls.
+ */
+export type WorkerSelectionPort = {
+  /** No selection. */
+  none: StoredWorkerSelection;
+  /** A chat's stored selection as served, or `null` when it has none. */
+  selectionOf(chat: StoredWorkerSelection): ChatWorkerSelection | null;
+  /** Only the workspace owner configures a chat's Worker; throws otherwise. */
+  requireConfigurationAuthority(workspace: { ownerId: string }, userId: string): void;
+  /** Validates an owner's requested selection and returns the columns to store. */
+  resolve(
+    db: Database,
+    input: {
+      requested: ChatWorkerSelectionInput;
+      userId: string;
+      workspace: { id: string; ownerId: string };
+      projectId: string | null;
+      current: StoredWorkerSelection;
+    },
+  ): Promise<StoredWorkerSelection>;
+  /** Selection columns to change after the chat moved to `projectId` (directory re-derived). */
+  rederiveForProject(
+    db: Database,
+    chat: StoredWorkerSelection,
+    projectId: string | null,
+  ): Promise<Partial<StoredWorkerSelection>>;
+  /** The selection with the owner's signed standing grant attached; refuses a stale selection. */
+  attachGrant(
+    chat: StoredWorkerSelection,
+    signed: { workerId: string; directory: string; grant: ChatWorkerGrant },
+  ): StoredWorkerSelection;
+};
+
+/** The ACP facts about one chat the chatroom reads in-band; `null` session means Radium's own agent. */
+export type AcpSessionInfo = {
+  workspaceId: string;
+  workerId: string;
+  agentId: string;
+  profile: AcpProfile;
+  agentVersion: string;
+  cwd: string;
+  sessionId: string | null;
+  /** A turn is in flight in the agent session. */
+  busy: boolean;
+  /** The signed audience binding only, for the `chat.deleted` snapshot a job handler consumes. */
+  bindingVersion: number | null;
+  bindingScope: ChatRow["scope"] | null;
+  bindingMembers: string[] | null;
+  bindingSignerKeyId: string | null;
+  bindingSignature: Uint8Array | null;
+  sessionProofKind: "worker" | "import" | null;
+  sessionProofSignerKeyId: string | null;
+  sessionProofSignature: Uint8Array | null;
+};
+
+/** One ACP binding as chat lists show it (agent display name, whether a turn is in flight). */
+export type AcpSessionSummary = {
+  chatId: string;
+  agentId: string;
+  name: string;
+  workerId: string;
+  busy: boolean;
+};
+
+/**
+ * The ACP read/write surface chatroom needs synchronously (session presence and binding checks
+ * decide whose agent a chat is), owned by the ACP domain and injected by the host. Lifecycle
+ * reactions to a deleted chat ride the `chat.deleted` outbox job instead of a direct call.
+ */
+export type AcpChatPort = {
+  sessionForChat(db: Database, chatId: string): Promise<AcpSessionInfo | null>;
+  sessionsForChats(db: Database, chatIds: string[]): Promise<AcpSessionSummary[]>;
+  /**
+   * Verifies the next signed binding for `chat` in the caller's transaction and stores it
+   * (compare-and-set on the stored version). `false` means the binding changed meanwhile;
+   * an invalid binding throws the ACP refusal, as before extraction.
+   */
+  verifyAndApplyNextBinding(
+    tx: Database,
+    input: {
+      chatId: string;
+      chat: { id: string; e2eeId: string; userId: string };
+      scope: ChatRow["scope"];
+      members: string[];
+      binding: {
+        version: number;
+        scope: ChatRow["scope"];
+        members: string[];
+        signerKeyId: string;
+        signature: Uint8Array;
+      };
+    },
+  ): Promise<boolean>;
+  /** Marks the chat user-titled, so agent titles stop replacing the reader's rename. */
+  markUserTitled(tx: Database, chatId: string): Promise<void>;
+  /** Tells the chat's readers to refetch its ACP state. Call after commit. */
+  announceChange(
+    db: Database,
+    kv: Kv,
+    chat: { id: string; userId: string; scope: ChatRow["scope"]; workspaceId: string },
+    workspace: { id: string; ownerId: string },
+  ): Promise<void>;
+};
+
+/** The downlink notices chatroom sends Workers (they re-read the named state over HTTP). */
+export type ChatWorkerNotice = "acp-commands" | "acp-warm";
+
+/** Tells Workers to re-read state, after the write committed. Owned by the workers domain. */
+export type ChatWorkerNotifier = (
+  kv: Kv,
+  workerIds: Iterable<string>,
+  notice: ChatWorkerNotice,
+) => Promise<void>;
+
 /**
  * What every procedure receives. Middleware (`sessionProcedure`, `workspaceProcedure`, …) adds the
  * verified identity on top; nothing here is authenticated yet. The trailing ports are
@@ -134,6 +309,14 @@ export type Context = {
    * wires no notifications domain, so producers record their event without notifying.
    */
   notifyBestEffort: NotificationPort | null;
+  /** Gateway-owned internal model creation; see {@link CompletionPort}. Chatroom turns/titles. */
+  completionModel: CompletionPort | null;
+  /** Workers-owned chat Worker-selection policy; see {@link WorkerSelectionPort}. */
+  workerSelection: WorkerSelectionPort | null;
+  /** ACP-owned chat session reads and binding writes; see {@link AcpChatPort}. */
+  acpChat: AcpChatPort | null;
+  /** Workers-owned downlink notice for chatroom lifecycle changes; see {@link ChatWorkerNotifier}. */
+  notifyChatWorkers: ChatWorkerNotifier | null;
 };
 
 /**
@@ -151,6 +334,10 @@ export interface ContextDependencies {
   admitRosterWorkers?: AdmitRosterWorkers | null;
   notifyWorkspaceWorkers?: NotifyWorkspaceWorkers | null;
   notifyBestEffort?: NotificationPort | null;
+  completionModel?: CompletionPort | null;
+  workerSelection?: WorkerSelectionPort | null;
+  acpChat?: AcpChatPort | null;
+  notifyChatWorkers?: ChatWorkerNotifier | null;
 }
 
 export interface ContextSource {
@@ -181,5 +368,9 @@ export async function createContext(
     admitRosterWorkers: services.admitRosterWorkers ?? null,
     notifyWorkspaceWorkers: services.notifyWorkspaceWorkers ?? null,
     notifyBestEffort: services.notifyBestEffort ?? null,
+    completionModel: services.completionModel ?? null,
+    workerSelection: services.workerSelection ?? null,
+    acpChat: services.acpChat ?? null,
+    notifyChatWorkers: services.notifyChatWorkers ?? null,
   };
 }

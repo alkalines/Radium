@@ -1,6 +1,6 @@
 import { defineTask } from "nitro/task";
 
-import { sweepFiles } from "../../src/files/sweep";
+import { sweepFiles } from "chatroom/files/sweep";
 import { getPorts } from "platform/ports";
 
 /**

@@ -1,4 +1,4 @@
-import type { CodeModeInteractions } from "../tools/code-mode-runtime";
+import type { CodeModeInteractions } from "chatroom/tools/code-mode-runtime";
 import { type ToolApprovalConfiguration, type ToolSet, tool } from "ai";
 import { type ChatWorkerGrant, validChatWorkerDirectory } from "contracts/worker/chat-tools";
 import {
@@ -19,8 +19,8 @@ import {
 import { and, eq } from "drizzle-orm";
 import { buildAad, openRequestSender, openSym, pad, toBase64Url, utf8 } from "radium-crypto";
 
-import { chatMemberIds, type ChatWorkspace } from "../chats/access";
-import { chatKeyIsStale } from "../chats/keys";
+import { chatMemberIds, type ChatWorkspace } from "chatroom/chats/access";
+import { chatKeyIsStale } from "chatroom/chats/keys";
 import { e2eeChatKeys, type ChatRow } from "platform/db/schema/chats";
 import { workers } from "platform/db/schema/workers";
 import type { Bus } from "platform/ports/bus";

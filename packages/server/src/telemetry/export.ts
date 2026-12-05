@@ -2,7 +2,7 @@ import type { TelemetryAttempt, TelemetryDestinationKind } from "contracts/telem
 import { and, eq, sql } from "drizzle-orm";
 import { z } from "zod";
 
-import { visibleIn } from "../chats/access";
+import { visibleIn } from "chatroom/chats/access";
 import { chats } from "platform/db/schema/chats";
 import {
   telemetryDestinations,

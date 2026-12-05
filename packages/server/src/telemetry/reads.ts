@@ -30,7 +30,7 @@ import {
 } from "drizzle-orm";
 import { toBase64Url } from "radium-crypto";
 
-import { visibleIn } from "../chats/access";
+import { visibleIn } from "chatroom/chats/access";
 import { chats } from "platform/db/schema/chats";
 import {
   telemetryBlobs,

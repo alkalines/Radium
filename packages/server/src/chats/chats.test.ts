@@ -18,10 +18,10 @@ import {
   TestChatKeys,
 } from "../test/chats";
 import { appRouter } from "../trpc/router";
-import { authorizeChat } from "./access";
-import { acquireGeneration, reapGenerations } from "./generation";
-import { currentChatPublicKey } from "./keys";
-import { createMemberRemovedHandler } from "./member-removal";
+import { authorizeChat } from "chatroom/chats/access";
+import { acquireGeneration, reapGenerations } from "chatroom/chats/generation";
+import { currentChatPublicKey } from "chatroom/chats/keys";
+import { createMemberRemovedHandler } from "chatroom/chats/member-removal";
 
 type Caller = ChatTestUser["caller"];
 

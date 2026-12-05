@@ -10,8 +10,8 @@ import { and, asc, eq, inArray, notExists, sql } from "drizzle-orm";
 import { acpAnswerStatement, toBase64Url } from "radium-crypto";
 import { z } from "zod";
 
-import { authorizeChat } from "../chats/access";
-import { chatKeyIsStale } from "../chats/keys";
+import { authorizeChat } from "chatroom/chats/access";
+import { chatKeyIsStale } from "chatroom/chats/keys";
 import { toBuffer } from "platform/db/bytes";
 import { newId } from "platform/db/id";
 import { acpInteractions, acpSessions } from "platform/db/schema/acp";

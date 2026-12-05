@@ -17,22 +17,22 @@ import { and, eq, isNull } from "drizzle-orm";
 import { ENCRYPTION_PUBLIC_KEY_BYTES } from "radium-crypto";
 import { z } from "zod";
 
-import { findAcpSession } from "../acp/policy";
+import type { SessionNotificationKind } from "contracts/notifications/contract";
+
 import { readSession } from "platform/auth/session";
 import { toBuffer } from "platform/db/bytes";
 import { newId } from "platform/db/id";
 import { type ChatRow, chats } from "platform/db/schema/chats";
+import type { CompletionGeneration, CompletionModelContext } from "platform/trpc/context";
 import { inlineStoredFiles, linkChatFiles, storedFileIds } from "../files/chat-files";
-import type { SettledGeneration } from "gateway/completions";
-import { createInternalModel, type InternalModelContext } from "gateway/internal-model";
 import {
   type GatewayErrorPayload,
   GatewayInferenceError,
   gatewayErrorPayload,
   upstreamFailureFromError,
 } from "gateway/routing/failures";
-import type { Services } from "../http/services";
-import { notifySession, sessionNotificationKind } from "../notifications/session";
+
+import type { ChatroomDeps } from "../deps";
 import { buildChatTools, type ChatTools } from "../tools/runtime";
 import { loadWorkspaceAccess, type WorkspaceContext } from "platform/workspaces/access";
 import { authorizeChat } from "./access";
@@ -182,6 +182,45 @@ function jsonError(message: string, status: number) {
   return Response.json({ error: { message, code: status } }, { status });
 }
 
+type MessagePart = { type: string; state?: unknown; toolName?: unknown };
+
+/** What the end of one Chatroom request reports (`toUIMessageStream`'s `onEnd`). */
+export type ChatRequestEnd = {
+  /** How the request left its chat (`interrupted` when stopped, `failed` on an error). */
+  interruption: ChatInterruption | null;
+  outcomeStatus: string;
+  responseMessage: { role: string; parts: readonly MessagePart[] };
+};
+
+function toolName(part: MessagePart): string | undefined {
+  if (part.type === "dynamic-tool") {
+    return typeof part.toolName === "string" ? part.toolName : undefined;
+  }
+  return part.type.startsWith("tool-") ? part.type.slice("tool-".length) : undefined;
+}
+
+/**
+ * Which notification, if any, the end of one Chatroom request deserves. A stopped or abandoned
+ * request notifies nobody: the user stopped it or closed the Tab running it. Pending approvals
+ * and questions mirror the web client's `getPendingApprovals`/`getPendingQuestions`
+ * (`apps/web/src/components/session/message-parts.ts`), so the notification matches the prompt
+ * the Session shows. Reaching the step cap counts as a normal end. (Moved here from the
+ * notifications domain on extraction: this is turn-end interpretation, delivery is the port's.)
+ */
+export function sessionNotificationKind(end: ChatRequestEnd): SessionNotificationKind | undefined {
+  if (end.interruption === "interrupted") return undefined;
+  if (end.interruption === "failed") return "session_failed";
+
+  const parts = end.responseMessage.role === "assistant" ? end.responseMessage.parts : [];
+  if (parts.some((part) => toolName(part) !== undefined && part.state === "approval-requested")) {
+    return "session_approval";
+  }
+  if (parts.some((part) => toolName(part) === "question" && part.state === "input-available")) {
+    return "session_question";
+  }
+  return end.outcomeStatus === "completed" ? "session_finished" : undefined;
+}
+
 /**
  * `POST /api/chat`: runs one Chatroom turn of an encrypted chat as a resumable stream
  * (docs/deprecated/tasks/14_Backend_Rewrite.md "Chat streams").
@@ -195,9 +234,8 @@ function jsonError(message: string, status: number) {
  * 3. On end, seals the reply and clears `active_stream_id` in one transaction, then the stream
  *    ends, then readers are told to refetch.
  */
-export async function handleChatTurn(services: Services, request: Request): Promise<Response> {
-  const { ports, auth, chatStreams, secrets, env } = services;
-  const { db, kv, bus } = ports;
+export async function handleChatTurn(deps: ChatroomDeps, request: Request): Promise<Response> {
+  const { auth, db, kv, bus, blobs, secrets, chatStreams } = deps;
 
   const session = await readSession(auth, request.headers);
   if (!session) return jsonError("Unauthorized", 401);
@@ -231,7 +269,7 @@ export async function handleChatTurn(services: Services, request: Request): Prom
   if (!access || !workspace) return jsonError("Chat not found", 404);
   const { chat } = access;
   // ACP turns go through `acp.prompt` to the agent on its Worker.
-  if (await findAcpSession(db, chat.id)) {
+  if (await deps.acpChat.sessionForChat(db, chat.id)) {
     return jsonError("This chat runs an ACP agent.", 409);
   }
 
@@ -257,7 +295,7 @@ export async function handleChatTurn(services: Services, request: Request): Prom
   let chatTools: ChatTools;
   try {
     chatTools = await buildChatTools(
-      { db, kv, bus, secrets, authSecret: env.BETTER_AUTH_SECRET },
+      { db, kv, bus, secrets, chatTools: deps.chatTools },
       {
         chat,
         workspace: access.workspace,
@@ -275,7 +313,7 @@ export async function handleChatTurn(services: Services, request: Request): Prom
   let modelMessages: ModelMessage[];
   try {
     modelMessages = await inlineStoredFiles(
-      ports,
+      { db, blobs },
       workspace.id,
       await convertToModelMessages(messages, { tools }),
     );
@@ -336,9 +374,7 @@ export async function handleChatTurn(services: Services, request: Request): Prom
   await announceChatChange(kv, audience, { id: chat.id, workspaceId: workspace.id });
 
   const titlePromise =
-    chat.sealedTitle === null
-      ? generateTitle(services, workspace, chat.id, userId, messages)
-      : null;
+    chat.sealedTitle === null ? generateTitle(deps, workspace, chat.id, userId, messages) : null;
 
   const generations: Array<{ completionTokens: number; generationTimeMs: number }> = [];
   const last = messages.at(-1);
@@ -352,8 +388,7 @@ export async function handleChatTurn(services: Services, request: Request): Prom
       ? last.metadata.gatewayExecutions
       : [];
   const gatewayExecutions: unknown[] = [...previousExecutions];
-  const modelContext: InternalModelContext = {
-    deps: services.gateway.deps,
+  const modelContext: CompletionModelContext = {
     workspaceId: workspace.id,
     chat: { chatId: chat.id, userId },
     // Every chat is end-to-end encrypted: telemetry keeps fingerprints, timing and usage of its
@@ -364,7 +399,7 @@ export async function handleChatTurn(services: Services, request: Request): Prom
           userId,
         }
       : undefined,
-    onGeneration(generationResult: SettledGeneration) {
+    onGeneration(generationResult: CompletionGeneration) {
       generations.push({
         completionTokens: generationResult.usage.completion_tokens,
         generationTimeMs: generationResult.genTime,
@@ -393,7 +428,7 @@ export async function handleChatTurn(services: Services, request: Request): Prom
   let stepCount = 0;
   let stepLimitReached = false;
   const result = streamText({
-    model: createInternalModel(modelContext, input.model, {
+    model: deps.completion(modelContext, input.model, {
       provider: input.provider,
       serviceTier: input.serviceTier,
       inferenceMode: input.inferenceMode,
@@ -474,7 +509,7 @@ export async function handleChatTurn(services: Services, request: Request): Prom
       );
       let saved = false;
       try {
-        saved = await finishTurn(services, {
+        saved = await finishTurn(deps, {
           chatId: chat.id,
           workspace,
           userId,
@@ -496,7 +531,7 @@ export async function handleChatTurn(services: Services, request: Request): Prom
         ? sessionNotificationKind({ interruption, outcomeStatus: outcome.status, responseMessage })
         : undefined;
       if (kind) {
-        await notifySession(
+        await deps.notifySession(
           { db, kv },
           { userId, workspaceId: workspace.id, chatId: chat.id, kind },
         );
@@ -540,7 +575,7 @@ export async function handleChatTurn(services: Services, request: Request): Prom
  * holding the stream open for it. Resolves whether the reply was saved.
  */
 async function finishTurn(
-  services: Services,
+  deps: ChatroomDeps,
   turn: {
     chatId: string;
     workspace: WorkspaceContext;
@@ -554,7 +589,7 @@ async function finishTurn(
     title: Promise<ChatTitle | null> | null;
   },
 ): Promise<boolean> {
-  const { db, kv } = services.ports;
+  const { db, kv } = deps;
   const workspace = {
     id: turn.workspace.id,
     ownerId: turn.workspace.ownerId,
@@ -630,7 +665,7 @@ async function finishTurn(
  * model, provider errors that may echo the prompt) yield `null` and are logged without detail.
  */
 async function generateTitle(
-  services: Services,
+  deps: ChatroomDeps,
   workspace: WorkspaceContext,
   chatId: string,
   userId: string,
@@ -638,12 +673,10 @@ async function generateTitle(
 ): Promise<ChatTitle | null> {
   try {
     const prompt = firstUserMessageText(messages);
-    const slug = prompt ? await titleModelFor(services.ports.db, workspace) : null;
+    const slug = prompt ? await titleModelFor(deps.db, workspace) : null;
     if (!slug) return null;
-    const { db, kv } = services.ports;
-    const model = createInternalModel(
+    const model = deps.completion(
       {
-        deps: services.gateway.deps,
         workspaceId: workspace.id,
         chat: { chatId, userId },
       },

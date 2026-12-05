@@ -124,6 +124,28 @@
         "typescript": "^7",
       },
     },
+    "packages/chatroom": {
+      "name": "chatroom",
+      "dependencies": {
+        "@ai-sdk/mcp": "^2.0.93",
+        "@exalabs/ai-sdk": "^2.1.0",
+        "@opencode/codemode": "2.2.6",
+        "@trpc/server": "^11.32.2",
+        "ai": "^7.0.165",
+        "contracts": "workspace:*",
+        "drizzle-orm": "1.0.0-rc.6",
+        "effect": "4.1.0",
+        "gateway": "workspace:*",
+        "hono": "^4.13.23",
+        "platform": "workspace:*",
+        "radium-crypto": "workspace:*",
+        "zod": "^4.6.7",
+      },
+      "devDependencies": {
+        "@types/bun": "^1.4.5",
+        "typescript": "^7.0.2",
+      },
+    },
     "packages/contracts": {
       "name": "contracts",
       "dependencies": {
@@ -177,6 +199,7 @@
     "packages/platform": {
       "name": "platform",
       "dependencies": {
+        "@ai-sdk/provider": "^4.0.37",
         "@alkalines/better-auth-opaque": "0.2.2",
         "@better-auth/core": "1.7.18",
         "@trpc/server": "^11.32.2",
@@ -218,6 +241,7 @@
         "ai": "^7.0.165",
         "aws4fetch": "^1.0.20",
         "better-auth": "1.7.18",
+        "chatroom": "workspace:*",
         "contracts": "workspace:*",
         "crossws": "^0.4.17",
         "drizzle-orm": "1.0.0-rc.6",
@@ -1276,6 +1300,8 @@
     "character-entities-legacy": ["character-entities-legacy@3.0.0", "", {}, "sha512-RpPp0asT/6ufRm//AJVwpViZbGM/MkjQFxJccQRHmISF/22NBtsHqAWmL+/pmkPWoIUJdWyeVleTl1wydHATVQ=="],
 
     "character-reference-invalid": ["character-reference-invalid@2.0.1", "", {}, "sha512-iBZ4F4wRbyORVsu0jPV7gXkOsGYjGHPmAyv+HiHG8gi5PtC9KI2j1+v8/tlibRvjoWX027ypmG/n0HtO5t7unw=="],
+
+    "chatroom": ["chatroom@workspace:packages/chatroom"],
 
     "chevrotain": ["chevrotain@12.0.0", "", { "dependencies": { "@chevrotain/cst-dts-gen": "12.0.0", "@chevrotain/gast": "12.0.0", "@chevrotain/regexp-to-ast": "12.0.0", "@chevrotain/types": "12.0.0", "@chevrotain/utils": "12.0.0" } }, "sha512-csJvb+6kEiQaqo1woTdSAuOWdN0WTLIydkKrBnS+V5gZz0oqBrp4kQ35519QgK6TpBThiG3V1vNSHlIkv4AglQ=="],
 
@@ -2560,6 +2586,8 @@
     "better-call/rou3": ["rou3@0.9.2", "", {}, "sha512-3SOzvaAg8rkHrXtRjpCvCvbyO5to9oOO27Z/XqHEYXfMRVSw/qMIVdmaOk9W2lcRLtR6dlqTjo9hDeJk70QBYQ=="],
 
     "c12/defu": ["defu@6.1.7", "", {}, "sha512-7z22QmUWiQ/2d0KkdYmANbRUVABpZ9SNYyH5vx6PZ+nE5bcC0l7uFvEfHlyld/HcGBFTL536ClDt3DEcSlEJAQ=="],
+
+    "chatroom/hono": ["hono@4.13.23", "", {}, "sha512-OS90dj7dcsftEEWCOef8jRbnHE5lbrOq0hNRqjSyPsOnaGZvvfof1KS05hQNb4kUOCfDq1mG3PmHoX37DMnHQg=="],
 
     "conf/semver": ["semver@7.7.3", "", { "bin": { "semver": "bin/semver.js" } }, "sha512-SdsKMrI9TdgjdweUSR9MweHA4EJ8YxHn8DFaDisvhVlUOe4BF1tLD7GAj0lIqWVl+dPb/rExr0Btby5loQm20Q=="],
 

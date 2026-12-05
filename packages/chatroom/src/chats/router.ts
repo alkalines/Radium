@@ -1,9 +1,5 @@
 import { TRPCError } from "@trpc/server";
-import {
-  ACP_BUSY_STATUSES,
-  acpProfileSchema,
-  acpSignedBindingInputSchema,
-} from "contracts/acp/contract";
+import { acpProfileSchema, acpSignedBindingInputSchema } from "contracts/acp/contract";
 import { chatInterruptionSchema, chatScopeSchema, MAX_CHAT_MEMBERS } from "contracts/chatroom/chat";
 import { keyIdSchema } from "contracts/e2ee/account";
 import {
@@ -26,34 +22,13 @@ import {
   chatWorkerSelectionSchema,
   workerIdSchema,
 } from "contracts/worker/chat-tools";
-import {
-  and,
-  asc,
-  desc,
-  eq,
-  exists,
-  inArray,
-  isNotNull,
-  isNull,
-  lt,
-  or,
-  sql,
-  type SQL,
-} from "drizzle-orm";
+import { and, asc, desc, eq, isNotNull, isNull, lt, or, sql, type SQL } from "drizzle-orm";
 import { toBase64Url } from "radium-crypto";
 import { z } from "zod";
 
-import { acpDeletionInput, queueAcpDeletion } from "../acp/commands";
-import {
-  announceAcpChange,
-  bindingAudience,
-  findAcpSession,
-  verifyNextBinding,
-} from "../acp/policy";
 import { toBuffer } from "platform/db/bytes";
 import { newId } from "platform/db/id";
 import {
-  chatMembers,
   chatMessages,
   type ChatRow,
   chats,
@@ -61,28 +36,19 @@ import {
   e2eeChatKeyWraps,
   type E2eeChatKeyWrapRow,
 } from "platform/db/schema/chats";
-import { acpAgents, acpSessions } from "platform/db/schema/acp";
 import { projects } from "platform/db/schema/projects";
 import { telemetryRequests } from "platform/db/schema/telemetry";
 import { activeIdentity, lockWorkspace } from "platform/e2ee/policy";
 import { linkChatFiles } from "../files/chat-files";
-import { wakeJobRunners } from "platform/jobs/enqueue";
-import { enqueueTelemetryGc } from "../telemetry/gc";
+import { enqueue, wakeJobRunners } from "platform/jobs/enqueue";
 import type { Database } from "platform/ports/types";
-import { notifyWorkers } from "../workers/downlink";
 import { router } from "platform/trpc/init";
-import {
-  attachChatWorkerGrant,
-  chatWorkerSelection,
-  NO_WORKER_SELECTION,
-  rederiveForProject,
-  requireWorkerConfigurationAuthority,
-  resolveChatWorkerSelection,
-} from "../workers/selection";
+import type { AcpChatPort, AcpSessionInfo, WorkerSelectionPort } from "platform/trpc/context";
 import { workspaceProcedure } from "platform/workspaces/procedures";
 import {
   canManageChat,
   chatActorProcedure,
+  chatMemberIds,
   chatProcedure,
   type ChatWorkspace,
   managedChatProcedure,
@@ -90,6 +56,13 @@ import {
   visibleIn,
 } from "./access";
 import { announceChatChange, chatAudience } from "./audience";
+import {
+  acpDeletionInput,
+  CHAT_DELETED_JOB,
+  TELEMETRY_GC_JOB,
+  type AcpDeletionInput,
+  type ChatDeletedPayload,
+} from "./deletion";
 import { generationProcedures } from "./generation-procedures";
 import { changeChatScope, insertChatKeysSetup, lockChat, wrapOutput } from "./keys";
 import {
@@ -135,10 +108,30 @@ export const createInput = z.object({
   worker: chatWorkerSelectionInputSchema.optional(),
 });
 
+/** No Worker selection; the fallback for embedders that wire no selection port (drafts pick none). */
+const noWorkerSelection = {
+  workerId: null,
+  workerDirectory: null,
+  workerTools: null,
+  workerGrant: null,
+} satisfies WorkerSelectionPort["none"];
+
+/** The host-wired Worker-selection policy, or an internal error when the host wired none. */
+function requireWorkerSelection(port: WorkerSelectionPort | null): WorkerSelectionPort {
+  if (!port) {
+    throw new TRPCError({
+      code: "INTERNAL_SERVER_ERROR",
+      message: "Worker selection is not wired.",
+    });
+  }
+  return port;
+}
+
 /**
  * Inserts a new chat with its first key epoch and members in the caller's transaction; validation
- * of keys and members rolls the insert back. ACP Sessions (`src/acp/sessions.ts`) create their
- * chats through it as well.
+ * of keys and members rolls the insert back. ACP session creation (the host's acp domain) creates
+ * its chats through it as well, always without a Worker selection; the browser `create`/`fork`
+ * procedures pass the context's selection port for drafts that pick a Worker.
  */
 export async function insertChat(
   tx: Database,
@@ -147,20 +140,22 @@ export async function insertChat(
   },
   workspace: ChatWorkspace,
   userId: string,
+  workerSelection?: WorkerSelectionPort | null,
 ): Promise<ChatRow> {
   const members = input.members ?? [];
   if (input.scope !== "shared" && input.members !== undefined) invalidSealedContent();
   if (input.sealedQueue) validateChatBox(input.sealedQueue, 1);
   if (input.project) await requireWorkspaceProject(tx, workspace.id, input.project);
+  const selection = workerSelection ?? null;
   const worker = input.worker
-    ? await resolveChatWorkerSelection(tx, {
+    ? await requireWorkerSelection(selection).resolve(tx, {
         requested: input.worker,
         userId,
         workspace,
         projectId: input.project ?? null,
-        current: NO_WORKER_SELECTION,
+        current: selection?.none ?? noWorkerSelection,
       })
-    : NO_WORKER_SELECTION;
+    : (selection?.none ?? noWorkerSelection);
 
   const [chat] = await tx
     .insert(chats)
@@ -212,39 +207,14 @@ const chatRowSchema = z.object({
 
 /**
  * ACP bindings of `chatIds` with the agent's configured name (the agent id once its definition is
- * gone) and whether a turn is in flight.
+ * gone) and whether a turn is in flight, through the host-wired AcpChatPort. Without a port no
+ * chat is an ACP chat.
  */
-async function acpRows(db: Database, chatIds: string[]) {
-  if (chatIds.length === 0)
+async function acpRows(db: Database, chatIds: string[], acpChat: AcpChatPort | null) {
+  if (!acpChat || chatIds.length === 0)
     return new Map<string, { agentId: string; name: string; workerId: string; busy: boolean }>();
-  const rows = await db
-    .select({
-      chatId: acpSessions.chatId,
-      agentId: acpSessions.agentId,
-      workerId: acpSessions.workerId,
-      status: acpSessions.status,
-      name: acpAgents.name,
-    })
-    .from(acpSessions)
-    .leftJoin(
-      acpAgents,
-      and(
-        eq(acpAgents.workspaceId, acpSessions.workspaceId),
-        eq(acpAgents.agentId, acpSessions.agentId),
-      ),
-    )
-    .where(inArray(acpSessions.chatId, chatIds));
-  return new Map(
-    rows.map((row) => [
-      row.chatId,
-      {
-        agentId: row.agentId,
-        name: row.name ?? row.agentId,
-        workerId: row.workerId,
-        busy: ACP_BUSY_STATUSES.includes(row.status),
-      },
-    ]),
-  );
+  const rows = await acpChat.sessionsForChats(db, chatIds);
+  return new Map(rows.map((row) => [row.chatId, row]));
 }
 
 /**
@@ -256,6 +226,7 @@ async function chatRows(
   workspace: ChatWorkspace,
   userId: string,
   rows: ChatRow[],
+  acpChat: AcpChatPort | null,
 ): Promise<z.infer<typeof chatRowSchema>[]> {
   const identity = rows.length > 0 ? await activeIdentity(db, userId) : undefined;
   const titleEpoch = (chat: ChatRow) => chat.sealedTitleEpoch ?? chat.keyEpoch;
@@ -297,6 +268,7 @@ async function chatRows(
   const agents = await acpRows(
     db,
     rows.map((chat) => chat.id),
+    acpChat,
   );
   return rows.map((chat) => {
     const wrap = byChat.get(chat.id);
@@ -319,6 +291,66 @@ async function chatRows(
   });
 }
 
+/**
+ * The `chat.deleted` payload for one deletion: the chat and session snapshots the handler needs
+ * after the rows cascade away, with signed bytes as base64url (job payloads are JSON). The
+ * binding/proof nulling matches what the inline queue checked before extraction: no complete
+ * binding or proof, nothing is queued for the Worker.
+ */
+function chatDeletedPayload(
+  chat: ChatDeletedPayload["chat"],
+  session: AcpSessionInfo,
+  byUserId: string,
+  request: AcpDeletionInput,
+): ChatDeletedPayload {
+  let sessionProof: ChatDeletedPayload["session"]["sessionProof"] = null;
+  if (session.sessionProofKind === "worker" && session.sessionProofSignature !== null) {
+    sessionProof = { kind: "worker", signature: toBase64Url(session.sessionProofSignature) };
+  } else if (session.sessionProofKind === "import" && session.sessionProofSignature !== null) {
+    sessionProof = {
+      kind: "import",
+      signerKeyId: session.sessionProofSignerKeyId ?? "",
+      signature: toBase64Url(session.sessionProofSignature),
+    };
+  }
+  return {
+    workspaceId: session.workspaceId,
+    chat,
+    byUserId,
+    request: {
+      deleteInAgent: request.deleteInAgent,
+      signed: {
+        clientId: request.signed.clientId,
+        payload: toBase64Url(request.signed.payload),
+        signature: toBase64Url(request.signed.signature),
+        signerKeyId: request.signed.signerKeyId,
+      },
+    },
+    session: {
+      workspaceId: session.workspaceId,
+      workerId: session.workerId,
+      agentId: session.agentId,
+      profile: session.profile,
+      cwd: session.cwd,
+      sessionId: session.sessionId,
+      binding:
+        session.bindingVersion === null ||
+        session.bindingScope === null ||
+        session.bindingSignature === null ||
+        session.bindingSignerKeyId === null
+          ? null
+          : {
+              version: session.bindingVersion,
+              scope: session.bindingScope,
+              members: session.bindingMembers ?? [],
+              signerKeyId: session.bindingSignerKeyId,
+              signature: toBase64Url(session.bindingSignature),
+            },
+      sessionProof,
+    },
+  };
+}
+
 const cursorSchema = z.object({ at: z.number(), id: z.string().max(64) });
 
 export const chatsRouter = router({
@@ -332,7 +364,7 @@ export const chatsRouter = router({
     .output(z.object({ id: z.string() }))
     .mutation(async ({ ctx, input }) => {
       const chat = await ctx.db.transaction(async (tx) =>
-        insertChat(tx, input, ctx.workspace, ctx.identity.id),
+        insertChat(tx, input, ctx.workspace, ctx.identity.id, ctx.workerSelection),
       );
       await announceChatChange(ctx.kv, await chatAudience(ctx.db, chat, ctx.workspace), {
         id: chat.id,
@@ -379,7 +411,13 @@ export const chatsRouter = router({
       }
 
       const chat = await ctx.db.transaction(async (tx) => {
-        const created = await insertChat(tx, input, ctx.workspace, ctx.identity.id);
+        const created = await insertChat(
+          tx,
+          input,
+          ctx.workspace,
+          ctx.identity.id,
+          ctx.workerSelection,
+        );
         if (input.capsules.length > 0) {
           await tx.insert(e2eeCapsules).values(
             input.capsules.map((capsule) => ({
@@ -451,10 +489,7 @@ export const chatsRouter = router({
     )
     .query(async ({ ctx }) => {
       const { chat, workspace } = ctx;
-      const [acpSession = null] = await ctx.db
-        .select()
-        .from(acpSessions)
-        .where(eq(acpSessions.chatId, chat.id));
+      const acpSession = ctx.acpChat ? await ctx.acpChat.sessionForChat(ctx.db, chat.id) : null;
       return {
         id: chat.id,
         workspace: workspace.id,
@@ -467,12 +502,10 @@ export const chatsRouter = router({
         rekey: chat.rekey,
         sealedTitle: boxOutput(chat.sealedTitle, chat.sealedTitleEpoch),
         sealedQueue: boxOutput(chat.sealedQueue, chat.sealedQueueEpoch),
-        activeStream:
-          chat.activeStreamId !== null ||
-          (acpSession !== null && ACP_BUSY_STATUSES.includes(acpSession.status)),
+        activeStream: chat.activeStreamId !== null || acpSession?.busy === true,
         interruption: chat.interruption,
         project: chat.projectId,
-        worker: chatWorkerSelection(chat),
+        worker: ctx.workerSelection?.selectionOf(chat) ?? null,
         agent: acpSession
           ? {
               workerId: acpSession.workerId,
@@ -571,7 +604,7 @@ export const chatsRouter = router({
       const page = rows.slice(0, input.limit);
       const last = page.at(-1);
       return {
-        page: await chatRows(ctx.db, ctx.workspace, ctx.identity.id, page),
+        page: await chatRows(ctx.db, ctx.workspace, ctx.identity.id, page, ctx.acpChat),
         continueCursor:
           rows.length > input.limit && last
             ? { at: last.lastInteractionAt.getTime(), id: last.id }
@@ -596,7 +629,7 @@ export const chatsRouter = router({
         )
         .orderBy(desc(chats.pinnedAt), desc(chats.id))
         .limit(MAX_PINNED);
-      return chatRows(ctx.db, ctx.workspace, ctx.identity.id, rows);
+      return chatRows(ctx.db, ctx.workspace, ctx.identity.id, rows, ctx.acpChat);
     }),
 
   /**
@@ -608,9 +641,13 @@ export const chatsRouter = router({
     .mutation(async ({ ctx, input }) => {
       if (input.project) await requireWorkspaceProject(ctx.db, ctx.workspace.id, input.project);
       const worker =
-        input.project === ctx.chat.projectId
+        input.project === ctx.chat.projectId || ctx.chat.workerId === null
           ? {}
-          : await rederiveForProject(ctx.db, ctx.chat, input.project);
+          : await requireWorkerSelection(ctx.workerSelection).rederiveForProject(
+              ctx.db,
+              ctx.chat,
+              input.project,
+            );
       await ctx.db
         .update(chats)
         .set({ projectId: input.project, ...worker })
@@ -629,20 +666,21 @@ export const chatsRouter = router({
   setWorker: managedChatProcedure
     .input(z.object({ selection: chatWorkerSelectionInputSchema.nullable() }))
     .mutation(async ({ ctx, input }) => {
-      requireWorkerConfigurationAuthority(ctx.workspace, ctx.identity.id);
+      const selection = requireWorkerSelection(ctx.workerSelection);
+      selection.requireConfigurationAuthority(ctx.workspace, ctx.identity.id);
       // An ACP Session lives in its agent on its Worker; it cannot move.
-      if (await findAcpSession(ctx.db, ctx.chat.id)) {
+      if (ctx.acpChat && (await ctx.acpChat.sessionForChat(ctx.db, ctx.chat.id))) {
         throw new TRPCError({ code: "BAD_REQUEST", message: "Agent Sessions keep their Worker." });
       }
       const worker = input.selection
-        ? await resolveChatWorkerSelection(ctx.db, {
+        ? await selection.resolve(ctx.db, {
             requested: input.selection,
             userId: ctx.identity.id,
             workspace: ctx.workspace,
             projectId: ctx.chat.projectId,
             current: ctx.chat,
           })
-        : NO_WORKER_SELECTION;
+        : selection.none;
       await ctx.db.update(chats).set(worker).where(eq(chats.id, ctx.chat.id));
       await announceChatChange(ctx.kv, await chatAudience(ctx.db, ctx.chat, ctx.workspace), {
         id: ctx.chat.id,
@@ -664,8 +702,9 @@ export const chatsRouter = router({
       }),
     )
     .mutation(async ({ ctx, input }) => {
-      requireWorkerConfigurationAuthority(ctx.workspace, ctx.identity.id);
-      const worker = attachChatWorkerGrant(ctx.chat, input);
+      const selection = requireWorkerSelection(ctx.workerSelection);
+      selection.requireConfigurationAuthority(ctx.workspace, ctx.identity.id);
+      const worker = selection.attachGrant(ctx.chat, input);
       // Compare-and-set against the selection the grant was attached to.
       const updated = await ctx.db
         .update(chats)
@@ -713,7 +752,7 @@ export const chatsRouter = router({
     )
     .mutation(async ({ ctx, input }) => {
       const before = await chatAudience(ctx.db, ctx.chat, ctx.workspace);
-      const acpSession = await findAcpSession(ctx.db, ctx.chat.id);
+      const acpSession = ctx.acpChat ? await ctx.acpChat.sessionForChat(ctx.db, ctx.chat.id) : null;
       if (!acpSession && input.acpBinding) invalidSealedContent();
       const chat = await ctx.db.transaction(async (tx) => {
         const workspace = await lockWorkspace(tx, ctx.workspace.id);
@@ -727,24 +766,22 @@ export const chatsRouter = router({
               message: "Sign the agent Session's new audience.",
             });
           }
-          const binding = await verifyNextBinding(tx, {
-            session: acpSession,
-            chat: next,
+          if (!ctx.acpChat) {
+            throw new TRPCError({
+              code: "INTERNAL_SERVER_ERROR",
+              message: "Agent Sessions are not wired.",
+            });
+          }
+          // The binding must name exactly the new audience: the picked members for a shared
+          // chat, nobody otherwise (what `bindingAudience` derived inline before extraction).
+          const applied = await ctx.acpChat.verifyAndApplyNextBinding(tx, {
+            chatId: next.id,
+            chat: { id: next.id, e2eeId: next.e2eeId, userId: next.userId },
             scope: next.scope,
-            members: await bindingAudience(tx, next),
+            members: next.scope === "shared" ? await chatMemberIds(tx, next.id) : [],
             binding: input.acpBinding,
           });
-          const updated = await tx
-            .update(acpSessions)
-            .set({ ...binding, updatedAt: new Date() })
-            .where(
-              and(
-                eq(acpSessions.chatId, next.id),
-                sql`${acpSessions.bindingVersion} is not distinct from ${acpSession.bindingVersion}`,
-              ),
-            )
-            .returning({ chatId: acpSessions.chatId });
-          if (updated.length === 0) {
+          if (!applied) {
             throw new TRPCError({
               code: "CONFLICT",
               message: "The Session binding changed meanwhile.",
@@ -759,8 +796,8 @@ export const chatsRouter = router({
         workspaceId: ctx.workspace.id,
       });
       if (acpSession) {
-        await announceAcpChange(ctx.db, ctx.kv, chat, ctx.workspace);
-        await notifyWorkers(ctx.kv, [acpSession.workerId], "acp-warm");
+        await ctx.acpChat?.announceChange(ctx.db, ctx.kv, chat, ctx.workspace);
+        await ctx.notifyChatWorkers?.(ctx.kv, [acpSession.workerId], "acp-warm");
       }
     }),
 
@@ -789,10 +826,7 @@ export const chatsRouter = router({
       // A rotation or revocation since the client sealed it.
       if (updated.length === 0) invalidSealedContent();
       if (ctx.acpSession) {
-        await ctx.db
-          .update(acpSessions)
-          .set({ userTitled: true })
-          .where(eq(acpSessions.chatId, ctx.chat.id));
+        await ctx.acpChat?.markUserTitled(ctx.db, ctx.chat.id);
       }
       await announceChatChange(ctx.kv, await chatAudience(ctx.db, ctx.chat, ctx.workspace), {
         id: ctx.chat.id,
@@ -825,16 +859,24 @@ export const chatsRouter = router({
     .mutation(async ({ ctx, input }) => {
       const audience = await chatAudience(ctx.db, ctx.chat, ctx.workspace);
       const { acpSession } = ctx;
-      const { worker, collect } = await ctx.db.transaction(async (tx) => {
-        const queued =
-          acpSession && input.acp
-            ? await queueAcpDeletion(tx, {
-                chat: ctx.chat,
-                session: acpSession,
-                byUserId: ctx.identity.id,
-                request: input.acp,
-              })
-            : null;
+      const { enqueued } = await ctx.db.transaction(async (tx) => {
+        let enqueued = false;
+        if (acpSession && input.acp) {
+          // The agent-runtime handles `chat.deleted` after commit (queue the signed
+          // close/delete for the Worker and wake it); the snapshot rides the payload because
+          // the session row cascades away with the chat. See `deletion.ts`.
+          await enqueue(tx, {
+            type: CHAT_DELETED_JOB,
+            payload: chatDeletedPayload(
+              { id: ctx.chat.id, e2eeId: ctx.chat.e2eeId, userId: ctx.chat.userId },
+              acpSession,
+              ctx.identity.id,
+              input.acp,
+            ),
+            dedupeKey: `${CHAT_DELETED_JOB}:${ctx.chat.id}`,
+          });
+          enqueued = true;
+        }
         // The chat's telemetry requests cascade with it; their blobs and nodes are collected by
         // the workspace's `telemetry:gc` job, queued in this transaction.
         const [telemetry] = await tx
@@ -843,11 +885,17 @@ export const chatsRouter = router({
           .where(eq(telemetryRequests.chatId, ctx.chat.id))
           .limit(1);
         await tx.delete(chats).where(eq(chats.id, ctx.chat.id));
-        if (telemetry) await enqueueTelemetryGc(tx, ctx.workspace.id);
-        return { worker: queued, collect: telemetry !== undefined };
+        if (telemetry) {
+          await enqueue(tx, {
+            type: TELEMETRY_GC_JOB,
+            payload: { workspaceId: ctx.workspace.id },
+            dedupeKey: `${TELEMETRY_GC_JOB}:${ctx.workspace.id}`,
+          });
+          enqueued = true;
+        }
+        return { enqueued };
       });
-      if (collect) await wakeJobRunners(ctx.bus);
-      if (worker) await notifyWorkers(ctx.kv, [worker], "acp-commands");
+      if (enqueued) await wakeJobRunners(ctx.bus);
       await announceChatChange(ctx.kv, audience, {
         id: ctx.chat.id,
         workspaceId: ctx.workspace.id,

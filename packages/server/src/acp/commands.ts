@@ -17,10 +17,13 @@ import { and, asc, eq, inArray, like, or } from "drizzle-orm";
 import { toBase64Url } from "radium-crypto";
 import { z } from "zod";
 
+import type { AcpDeletionInput } from "chatroom/chats/deletion";
+
 import {
   acpAgentSessions,
   acpCommands,
   acpInteractions,
+  type AcpSessionRow,
   acpSessions,
 } from "platform/db/schema/acp";
 import { chats } from "platform/db/schema/chats";
@@ -384,27 +387,44 @@ export const acpCommandProcedures = {
     }),
 };
 
-/** What a chat deletion asks of the agent: close the session, or delete it in the agent too. */
-export const acpDeletionInput = z.object({
-  deleteInAgent: z.boolean(),
-  /** The deleter's signed `close` or `delete` command (statement chat: the deleted chat). */
-  signed: acpSignedCommandInputSchema,
-});
+/**
+ * The session facts a deletion queues against: the identity fields plus the binding and proof
+ * the Worker authorizes the close/delete with. A snapshot (not the row) because the chat — and
+ * its session row — is already gone when the `chat.deleted` handler runs.
+ */
+export type AcpDeletionSession = Pick<
+  AcpSessionRow,
+  | "workspaceId"
+  | "workerId"
+  | "agentId"
+  | "profile"
+  | "cwd"
+  | "sessionId"
+  | "bindingVersion"
+  | "bindingScope"
+  | "bindingMembers"
+  | "bindingSignerKeyId"
+  | "bindingSignature"
+  | "sessionProofKind"
+  | "sessionProofSignerKeyId"
+  | "sessionProofSignature"
+>;
 
 /**
- * Queues the signed `close`/`delete` of a deleted ACP chat's agent session in the deletion's
+ * Queues the signed `close`/`delete` of a deleted ACP chat's agent session in the caller's
  * transaction, with the binding snapshot the Worker authorizes it against (the chat is gone by
  * then). Nothing is queued for a chat without a bound session, binding or proof: the Worker
  * would refuse it. `delete` also drops the session from the owner's index. Returns the Worker to
- * wake after commit, or `null`.
+ * wake after commit, or `null`. Called by the `chat.deleted` job handler (`chat-deleted.ts`);
+ * the request shape is the chatroom deletion input (`chatroom/chats/deletion`).
  */
 export async function queueAcpDeletion(
   tx: Database,
   input: {
     chat: { id: string; e2eeId: string; userId: string };
-    session: typeof acpSessions.$inferSelect;
+    session: AcpDeletionSession;
     byUserId: string;
-    request: z.output<typeof acpDeletionInput>;
+    request: AcpDeletionInput;
   },
 ): Promise<string | null> {
   const { chat, session, request } = input;

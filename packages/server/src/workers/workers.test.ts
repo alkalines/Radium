@@ -16,7 +16,7 @@ import {
   utf8,
 } from "radium-crypto";
 
-import { authorizeChat } from "../chats/access";
+import { authorizeChat } from "chatroom/chats/access";
 import { e2eeWorkerPairings, workerChatCalls, workerTasks } from "platform/db/schema/workers";
 import { workspaces } from "platform/db/schema/workspaces";
 import type { Services } from "../http/services";

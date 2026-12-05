@@ -3,7 +3,6 @@ import { MAX_CHAT_MEMBERS } from "contracts/chatroom/chat";
 import { and, eq, exists, inArray, isNull, or, type SQL, sql } from "drizzle-orm";
 import { z } from "zod";
 
-import { acpSessions } from "platform/db/schema/acp";
 import { chatMembers, type ChatRow, chats } from "platform/db/schema/chats";
 import { workspaceMembers, workspaces } from "platform/db/schema/workspaces";
 import { invalidKeys } from "platform/e2ee/policy";
@@ -115,14 +114,13 @@ export const managedChatProcedure = chatProcedure.use(({ ctx, next }) => {
  * session, or `null`).
  */
 export const chatActorProcedure = chatProcedure.use(async ({ ctx, next }) => {
-  const [acpSession] = await ctx.db
-    .select()
-    .from(acpSessions)
-    .where(eq(acpSessions.chatId, ctx.chat.id));
+  // The ACP session lookup rides the host-wired AcpChatPort; without one (an embedder with no
+  // ACP domain) every chat reads as Radium's own and only managers may act.
+  const acpSession = ctx.acpChat ? await ctx.acpChat.sessionForChat(ctx.db, ctx.chat.id) : null;
   if (!acpSession && !canManageChat(ctx.chat, ctx.workspace, ctx.identity.id)) {
     throw new TRPCError({ code: "NOT_FOUND", message: "Chat not found." });
   }
-  return next({ ctx: { acpSession: acpSession ?? null } });
+  return next({ ctx: { acpSession } });
 });
 
 /** Picked members of a shared chat (never the creator), in insertion-independent order. */

@@ -20,11 +20,8 @@ import type { Bus } from "platform/ports/bus";
 import type { Kv } from "platform/ports/kv";
 import type { Database } from "platform/ports/types";
 import type { SecretStore } from "platform/secrets/store";
-import {
-  buildWorkerChatTools,
-  workerCodeModeInteractions,
-  type WorkerChatTools,
-} from "../workers/chat-tools";
+
+import type { ChatToolsPort, WorkerChatToolsResult } from "../deps";
 import { type CodeModeInventory, createCodeMode } from "./code-mode-runtime";
 import { closeInteraction, interactionResponse, openInteraction } from "./interactions";
 import { resolveChatTools } from "./resolve";
@@ -44,7 +41,7 @@ export type ChatTools = {
   /** The Code Mode catalog for the system prompt; absent when Code Mode is off or empty. */
   codeModeInstructions?: string;
   /** Tools that need the user's approval (Worker writes and Bash), for `streamText`. */
-  toolApproval: WorkerChatTools["toolApproval"];
+  toolApproval: WorkerChatToolsResult["toolApproval"];
   /** `experimental_toolApprovalSecret` while some tool needs approval. */
   approvalSecret?: Uint8Array;
 };
@@ -102,7 +99,14 @@ export async function modelSupportsTools(
  *   `authProvider` instead of a static bearer header.
  */
 export async function buildChatTools(
-  deps: { db: Database; kv: Kv; bus: Bus; secrets: SecretStore; authSecret: string },
+  deps: {
+    db: Database;
+    kv: Kv;
+    bus: Bus;
+    secrets: SecretStore;
+    /** Worker-provided tools, owned by the workers domain behind {@link ChatToolsPort}. */
+    chatTools: ChatToolsPort;
+  },
   input: {
     chat: ChatRow;
     workspace: ChatWorkspace;
@@ -142,12 +146,15 @@ export async function buildChatTools(
   };
 
   // Worker tools come before Web Search and the MCP servers, so colliding MCP names get a suffix.
-  const worker = await buildWorkerChatTools(deps, {
-    chat,
-    workspace,
-    userId,
-    approvals: input.approvals,
-  });
+  const worker = await deps.chatTools.buildWorkerTools(
+    { db, kv, bus: deps.bus },
+    {
+      chat,
+      workspace,
+      userId,
+      approvals: input.approvals,
+    },
+  );
   Object.assign(tools, worker.tools);
 
   if (config.exaApiKey !== null) {
@@ -218,7 +225,7 @@ export async function buildChatTools(
         inventory: { tools: directTools, namespaces },
         catalogInDescription: !input.systemPrompt,
         // Inner approvals reach the Worker as user signatures keyed by the inner call id.
-        interactions: workerCodeModeInteractions(
+        interactions: deps.chatTools.codeModeInteractions(
           {
             open: (kind) => openInteraction(kv, { chatId: chat.id, userId, kind }),
             response: (id) => interactionResponse(kv, id),

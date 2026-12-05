@@ -16,8 +16,8 @@ import { and, eq, ne, sql } from "drizzle-orm";
 import { CAPSULE_BYTES, SIGNATURE_BYTES } from "radium-crypto";
 import { z } from "zod";
 
-import type { ChatWorkspace } from "../chats/access";
-import { chatKeyIsStale } from "../chats/keys";
+import type { ChatWorkspace } from "chatroom/chats/access";
+import { chatKeyIsStale } from "chatroom/chats/keys";
 import { toBuffer } from "platform/db/bytes";
 import { acpAgentSessions, type AcpSessionRow, acpSessions } from "platform/db/schema/acp";
 import { type ChatRow, chats } from "platform/db/schema/chats";

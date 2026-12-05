@@ -7,11 +7,11 @@ The sealed-blob file store: upload/download over HTTP and tRPC multipart, blob-p
 - **Entry router:** `router.ts` (`filesRouter`, multipart via tRPC).
 - **Entry HTTP:** `routes.ts` (`filesRoutes`, `limitUploadBody`; `/api/files/*` mounted in `http/app.ts`).
 - **Policy:** `policy.ts` (`readableChats`, `canReadFile`).
-- **Services:** `store.ts` (`saveFile`, `readFileBytes`), `chat-files.ts` (`linkChatFiles`, `inlineStoredFiles` — consumed by chats), `sweep.ts`, `fixtures.ts` (sealing test fixture living in the prod tree).
+- **Services:** `platform/files/store.ts` (`saveFile`, `readFileBytes`); the chat-facing `chat-files.ts`/`sweep.ts` moved to the chatroom package (`packages/chatroom/src/files/`); `fixtures.ts` here (sealing test fixture living in the prod tree).
 
 ## Allowed upstream imports
 
-- **Allowed (tier 1 → tier 0):** `auth/session`, `workspaces/access`, `db`, `ports`, `trpc`; the `http/services` import in `routes.ts` is type-only (`Services`). No allowlisted exceptions.
+- **Allowed (to platform):** `platform/auth/session`, `platform/workspaces/access`, `platform/db`, `platform/ports`, `platform/trpc`, `platform/files/{policy,store}`; the `http/services` import in `routes.ts` is type-only (`Services`). No allowlisted exceptions. Chat linking/sweep are the chatroom package's (`chatroom/files/*`), which the chat-files test imports from here.
 
 ## Spec
 
@@ -23,5 +23,5 @@ The sealed-blob file store: upload/download over HTTP and tRPC multipart, blob-p
 
 ## Start here, not there
 
-- Start in `policy.ts` for access questions and `router.ts`/`routes.ts` for transport questions; do not start in `chat-files.ts` unless the task is about attaching files to a chat — that is the chats-facing seam, second hop.
-- Do not read blob bytes outside `store.ts`; authorization is `canReadFile`, applied before bytes move.
+- Start in `platform/files/policy.ts` for access questions and `router.ts`/`routes.ts` for transport questions; do not start in the chatroom package's `chat-files.ts` unless the task is about attaching files to a chat — that is the chats-facing seam, second hop.
+- Do not read blob bytes outside `platform/files/store.ts`; authorization is `canReadFile`, applied before bytes move.

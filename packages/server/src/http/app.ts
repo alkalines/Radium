@@ -2,7 +2,7 @@ import { fetchRequestHandler } from "@trpc/server/adapters/fetch";
 import { Hono } from "hono";
 
 import { prepareAuthRequest } from "platform/auth/ingress";
-import { chatRoutes } from "../chats/http";
+import { createChatRoutes } from "chatroom/chats/http";
 import { filesRoutes, limitUploadBody } from "../files/routes";
 import { createGatewayRoutes } from "gateway/gateway/http";
 import { createSubscriptionRoutes } from "gateway/subscriptions/routes";
@@ -40,7 +40,10 @@ export function createApp(services: () => Promise<Services>) {
     return auth.handler(prepared);
   });
 
-  app.route("/", chatRoutes(services));
+  app.route(
+    "/",
+    createChatRoutes(async () => (await services()).chatroom.deps),
+  );
   app.route("/", filesRoutes(services));
   app.route(
     "/",

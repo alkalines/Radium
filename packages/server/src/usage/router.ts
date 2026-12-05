@@ -2,7 +2,7 @@ import { isTurnCovered, utcDay } from "contracts/usage/local";
 import { and, asc, desc, eq, sql } from "drizzle-orm";
 import { z } from "zod";
 
-import { authorizeChat, chatInput } from "../chats/access";
+import { authorizeChat, chatInput } from "chatroom/chats/access";
 import { acpSessions } from "platform/db/schema/acp";
 import { acpUsage, localUsage, localUsageSyncs } from "platform/db/schema/usage";
 import { router } from "platform/trpc/init";
