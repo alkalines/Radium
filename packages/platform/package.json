@@ -47,6 +47,7 @@
     "contracts": "workspace:*",
     "crossws": "^0.4.17",
     "drizzle-orm": "1.0.0-rc.6",
+    "effect": "4.1.0",
     "ioredis": "^6.1.0",
     "postgres": "^4.1.1",
     "radium-crypto": "workspace:*",

@@ -4,7 +4,7 @@ import { createBunPorts } from "../ports/bun";
 import { createNodePorts } from "../ports/node";
 import type { Ports } from "../ports/types";
 import { testEnv, uniqueKey } from "../testkit/services";
-import { followLog } from "./follow";
+import { followLog, type FollowEvent } from "./follow";
 import { appendToLog, type LiveTopic, readLog, topicKeys } from "./log";
 
 const adapters = { bun: createBunPorts, node: createNodePorts };
@@ -171,6 +171,35 @@ for (const [name, create] of Object.entries(adapters)) {
       await appendToLog(ports.kv, target, ["final"], { close: true });
       expect((await final).value).toMatchObject({ type: "entry", data: "final" });
       expect((await follower.next()).done).toBe(true);
+    });
+
+    test("a follower reads past full pages on an already-closed topic", async () => {
+      const target = topic();
+      const [first] = await appendIds(ports, target, ["before", "a", "b", "c", "d", "e"]);
+      await appendToLog(ports.kv, target, ["end"], { close: true });
+
+      // batch=2 makes every page but the last full; the topic is closed before following
+      // starts, so every page reports closed and must not end the follow early.
+      const events: FollowEvent[] = [];
+      for await (const event of followLog(ports, {
+        topic: target,
+        after: first!,
+        from: "end",
+        batch: 2,
+        pollMs: 60_000,
+      })) {
+        events.push(event);
+      }
+
+      expect(events[0]).toMatchObject({ type: "sync", reset: false });
+      expect(events.flatMap((event) => (event.type === "entry" ? [event.data] : []))).toEqual([
+        "a",
+        "b",
+        "c",
+        "d",
+        "e",
+        "end",
+      ]);
     });
 
     test("aborting a waiting follower ends it", async () => {
