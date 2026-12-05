@@ -29,7 +29,7 @@ import { certifiedWorkerKeys } from "./keys";
 import { workerProcedure } from "./procedures";
 
 /*
- * Sealed Worker tasks for the Chatroom's built-in tools (docs/E2EE/Data.md "Worker Tasks From The
+ * Sealed Worker tasks for the Chatroom's built-in tools (docs/deprecated/E2EE/Data.md "Worker Tasks From The
  * Built-In Tools"). The chat turn seals each stage to the Worker's certified key and dispatches it
  * here; the Worker claims, runs and completes it. The server checks only metadata it can see
  * (owner, chat, selected Worker/directory/tool, stage shape, byte bounds, current certified key)

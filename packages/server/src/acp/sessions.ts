@@ -74,7 +74,7 @@ import {
 } from "./stream";
 
 /*
- * ACP Sessions (docs/ACP/Sessions.md): creating the chat bound to one agent session on one Worker,
+ * ACP Sessions (docs/deprecated/ACP/Sessions.md): creating the chat bound to one agent session on one Worker,
  * its creator-signed binding, the metadata viewers read, the frame stream, and the Worker's epoch
  * and frame relay.
  */

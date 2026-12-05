@@ -8,11 +8,15 @@ import { toBase64Url } from "radium-crypto";
 import { sendNotification, WebPushError } from "web-push";
 
 import type { ServerEnv } from "../env";
-import { notifications, type PushSubscriptionRow, pushSubscriptions } from "../db/schema/notifications";
+import {
+  notifications,
+  type PushSubscriptionRow,
+  pushSubscriptions,
+} from "../db/schema/notifications";
 import type { Database } from "../ports/types";
 
 /*
- * Web Push (docs/Notifications.md "Desktop push"): the VAPID configuration, the push-service
+ * Web Push (docs/deprecated/Notifications.md "Desktop push"): the VAPID configuration, the push-service
  * allowlist and the fan-out of one unclaimed notification to the user's subscribed browsers.
  */
 

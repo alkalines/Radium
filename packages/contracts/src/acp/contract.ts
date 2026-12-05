@@ -6,7 +6,7 @@ import { boxField, userIdSchema } from "../e2ee/keys";
 import { validChatWorkerDirectory } from "../worker/chat-tools";
 
 /*
- * ACP relay contract shared by the server, the Worker and Chatroom (docs/ACP/Transport.md).
+ * ACP relay contract shared by the server, the Worker and Chatroom (docs/deprecated/ACP/Transport.md).
  *
  * The Worker is the ACP client: raw JSON-RPC never leaves it. It normalizes agent output into
  * timeline ops (below) and relays them as sealed frames on the live log; durable intent travels as
@@ -101,7 +101,7 @@ export const acpDirectorySchema = z
 // Session binding and status
 // ---------------------------------------------------------------------------------------------
 
-/** Launch profile of an agent ([Gateway mode](docs/ACP/Agents.md#gateway-mode)). */
+/** Launch profile of an agent ([Gateway mode](docs/deprecated/ACP/Agents.md#gateway-mode)). */
 export const ACP_PROFILES = ["native", "gateway"] as const;
 export const acpProfileSchema = z.enum(ACP_PROFILES);
 export type AcpProfile = z.infer<typeof acpProfileSchema>;
@@ -969,7 +969,7 @@ export type AcpMessagePart =
 type AcpItemBase = { id: string; order: number; turnId?: string };
 
 /**
- * One timeline item. Item kinds follow `docs/ACP/Transport.md#normalized-timeline`:
+ * One timeline item. Item kinds follow `docs/deprecated/ACP/Transport.md#normalized-timeline`:
  * `tool` ids are `tool:<toolCallId>`, the latest `plan` replaces earlier ones, and `notice`
  * carries ACP notices, compaction progress and turn errors.
  */

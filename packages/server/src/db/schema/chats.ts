@@ -25,7 +25,7 @@ import { workspaces } from "./workspaces";
 /*
  * Chatroom tables (`src/chats/`). Every chat is end-to-end encrypted: the importer only takes
  * post-cutover data, where plaintext chat writes had stopped, so titles, queued prompts and
- * messages exist only as boxes the server cannot open (docs/E2EE/Data.md). AAD strings keep the
+ * messages exist only as boxes the server cannot open (docs/deprecated/E2EE/Data.md). AAD strings keep the
  * Convex table names (`aisdk_chats`, `chat_messages`, `e2ee_capsules`), whatever the SQL names.
  */
 

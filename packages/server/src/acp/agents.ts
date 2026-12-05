@@ -33,7 +33,7 @@ import { verifyUserSignature } from "./policy";
 
 /*
  * ACP agent definitions (owner-managed launch configuration, signed by the owner), the ACP
- * registry, and each Worker's availability report (docs/ACP/Agents.md).
+ * registry, and each Worker's availability report (docs/deprecated/ACP/Agents.md).
  */
 
 /** How far ahead of the server clock an authorization's `issuedAt` may be. */

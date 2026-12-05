@@ -18,7 +18,7 @@ import type { Database } from "../ports/types";
 import { notifyWorkers } from "../workers/downlink";
 
 /*
- * The ACP live layer (docs/ACP/Transport.md "Warm and cold sessions"). Nothing here writes to
+ * The ACP live layer (docs/deprecated/ACP/Transport.md "Warm and cold sessions"). Nothing here writes to
  * Postgres per frame:
  *
  * - Warmth is a per-Worker Valkey sorted set (chat → expiry). An open `acp.stream` subscription

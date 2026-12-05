@@ -14,7 +14,7 @@ import {
 } from "radium-crypto";
 
 /*
- * Sealed chat content (docs/E2EE/Data.md). Clients and the server's chat turn seal; the server
+ * Sealed chat content (docs/deprecated/E2EE/Data.md). Clients and the server's chat turn seal; the server
  * only checks shapes it can see (capsule encoding, envelope header, epochs, sizes) and never opens
  * stored content. AAD names (`aisdk_chats`, `chat_messages`, `e2ee_capsules`) are the Convex table
  * names and must not follow SQL renames.

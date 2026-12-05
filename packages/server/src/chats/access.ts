@@ -111,7 +111,7 @@ export const managedChatProcedure = chatProcedure.use(({ ctx, next }) => {
 
 /**
  * {@link chatProcedure} for renaming, pinning and deleting: managers, and for ACP chats everyone
- * who can read them (docs/ACP.md "Who can use it"). Adds `ctx.acpSession` (the chat's ACP
+ * who can read them (docs/deprecated/ACP.md "Who can use it"). Adds `ctx.acpSession` (the chat's ACP
  * session, or `null`).
  */
 export const chatActorProcedure = chatProcedure.use(async ({ ctx, next }) => {

@@ -4,7 +4,7 @@ import { limitEventKindSchema } from "../limits/meters";
 
 /*
  * Notification contract shared by the server producers (Chatroom and ACP turn ends, limit events),
- * the delivery channels (open browser tabs, Web Push) and the web client (docs/Notifications.md).
+ * the delivery channels (open browser tabs, Web Push) and the web client (docs/deprecated/Notifications.md).
  */
 
 /** How a Chatroom or ACP turn ended, from the requesting user's point of view. */
@@ -18,7 +18,10 @@ export const sessionNotificationKindSchema = z.enum(SESSION_NOTIFICATION_KINDS);
 export type SessionNotificationKind = z.infer<typeof sessionNotificationKindSchema>;
 
 /** Every notification kind: session outcomes plus every limit event kind. */
-export const notificationKindSchema = z.union([sessionNotificationKindSchema, limitEventKindSchema]);
+export const notificationKindSchema = z.union([
+  sessionNotificationKindSchema,
+  limitEventKindSchema,
+]);
 export type NotificationKind = z.infer<typeof notificationKindSchema>;
 export const NOTIFICATION_KINDS = [
   ...SESSION_NOTIFICATION_KINDS,

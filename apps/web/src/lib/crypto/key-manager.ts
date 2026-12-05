@@ -1,5 +1,5 @@
 /**
- * Holds the unlocked account keys of this browser tab (`docs/E2EE/Keys.md` "On the device").
+ * Holds the unlocked account keys of this browser tab (`docs/deprecated/E2EE/Keys.md` "On the device").
  *
  * The AMK and identity seeds live only in this module's memory while unlocked. Between page
  * loads they are stored solely as a *blob* encrypted under a per-user, non-extractable AES-GCM

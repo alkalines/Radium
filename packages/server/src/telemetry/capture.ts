@@ -102,7 +102,7 @@ type Generation = {
 };
 
 /**
- * Captures one Gateway completion (docs/Radium_Gateway/Telemetry.md). The request is
+ * Captures one Gateway completion (docs/deprecated/Radium_Gateway/Telemetry.md). The request is
  * canonicalized and fingerprinted at once, without touching the database, while routing runs;
  * attempts, output and usage accumulate in memory; `finish` stores everything in one transaction.
  * Every failure is logged with a fixed message and swallowed: capture never fails or alters the

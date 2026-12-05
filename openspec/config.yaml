@@ -1,0 +1,40 @@
+schema: spec-driven
+
+context: |
+  Radium is a self-hosted, bring-your-own-key product: one server process
+  (packages/server, Nitro+Hono+tRPC) behind the web app's single origin,
+  Postgres (Drizzle) as system of record, Valkey for ephemeral/live state.
+  Do not design required hosted services, prepaid billing, or per-domain
+  databases/processes without an explicit change proposal.
+
+  Hard invariants (see specs/platform/spec.md for the normative form):
+  primary keys are text and imported rows keep Convex/Better Auth IDs
+  verbatim because E2EE AAD binds them; the Secret Store envelope format
+  and namespaces are preserved byte-for-byte; OPAQUE_SERVER_SETUP never
+  rotates; Worker revocation takes effect on the next call; work enqueued
+  from a mutation goes through the jobs outbox in the same transaction.
+
+  Privacy contract: workspace is the ownership boundary; owners manage
+  configuration, credentials, API keys, MCP servers, defaults and
+  telemetry; personal chats stay private to their creator even from
+  workspace owners; telemetry is owner-only and filters other users'
+  private chats; credentials are write-only from every client's view.
+
+  Read AGENTS.md for commands, code ownership, lint/format rules and
+  verification policy. Specs state observable behavior only; how-to and
+  operational runbooks stay in docs/deployment.md until cutover.
+
+rules:
+  proposal:
+    - Keep proposals focused; state what is out of scope.
+    - Name the owning package(s) and any cross-package seams (ports/jobs).
+  specs:
+    - Every requirement MUST include at least one WHEN/THEN scenario.
+    - Scenarios should map to existing or planned tests where one exists.
+    - Write behavior, not implementation; implementation choices go in design.md.
+  tasks:
+    - Use checkbox tasks grouped by package/domain and verification step.
+    - Each task should be completable in one session or PR.
+  design:
+    - Record dependency direction and any new port, job, topic or table.
+    - State how existing behavior is preserved (tests that prove it).

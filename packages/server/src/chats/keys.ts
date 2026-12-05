@@ -55,7 +55,7 @@ import {
 } from "./access";
 
 /*
- * Chat key epochs, wraps and their authority (docs/E2EE/Keys.md "Chats"). The server never holds
+ * Chat key epochs, wraps and their authority (docs/deprecated/E2EE/Keys.md "Chats"). The server never holds
  * a chat seed: it checks that epochs are signed and bound by the right identity, that wraps target
  * exactly the chat's audience, and decides which epoch new content may be sealed to.
  */

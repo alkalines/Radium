@@ -20,7 +20,7 @@ import { wire } from "@/lib/crypto/runtime";
 import { signAsUser } from "@/lib/crypto/workers";
 
 /**
- * Browser side of Worker tool authorization (docs/E2EE/Data.md "Worker Tasks From The Built-In
+ * Browser side of Worker tool authorization (docs/deprecated/E2EE/Data.md "Worker Tasks From The Built-In
  * Agent"). A paired Worker runs an Edit/Create/Bash call only with the owner's signature over the
  * exact input shown in the approval prompt, and a Read only under the owner's standing grant for a
  * Worker selection the owner approved on this device. Signing throws `KeysLockedError` while the

@@ -30,7 +30,7 @@ import {
 import { announceKeyChange, storeGrants } from "./workspace-keys";
 
 /*
- * Ways a member obtains the current workspace member key (docs/E2EE/Keys.md "Joining"): an
+ * Ways a member obtains the current workspace member key (docs/deprecated/E2EE/Keys.md "Joining"): an
  * owner-created invite link, the optional workspace key phrase, or a key request an owner (or a
  * listed member) answers with a grant. Invite and phrase joins store the member's signed
  * self-grant plus a proof (`mac`) only the owner can check later, before endorsing them.

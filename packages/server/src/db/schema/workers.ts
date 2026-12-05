@@ -121,7 +121,7 @@ export const workerEnrollments = pgTable(
 );
 
 /**
- * A Worker's current E2EE key set (docs/E2EE/Keys.md "Workers"): public keys, the Worker's
+ * A Worker's current E2EE key set (docs/deprecated/E2EE/Keys.md "Workers"): public keys, the Worker's
  * self-signature and the pairing-secret MAC. One row per Worker; re-pairing replaces it and
  * revocation deletes it. Certified only while the newest roster lists this `key_id`.
  */

@@ -11,8 +11,8 @@ import { bytesField, keyIdSchema } from "./account";
 import { boxField, MAX_SEALED_KEY_BYTES, positiveIntSchema, userIdSchema } from "./keys";
 
 /*
- * Wire format of chat key records and sealed chat content (docs/E2EE/Keys.md "Chats",
- * docs/E2EE/Data.md). Byte values are unpadded base64url; inputs decode to bytes.
+ * Wire format of chat key records and sealed chat content (docs/deprecated/E2EE/Keys.md "Chats",
+ * docs/deprecated/E2EE/Data.md). Byte values are unpadded base64url; inputs decode to bytes.
  */
 
 /** Newest chat key epochs `chatKeys` returns without an explicit `epoch`. */

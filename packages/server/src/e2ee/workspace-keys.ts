@@ -52,7 +52,7 @@ import {
 } from "./policy";
 
 /*
- * Workspace key epochs, grants and rosters (docs/E2EE/Keys.md "Workspaces"). The server stores
+ * Workspace key epochs, grants and rosters (docs/deprecated/E2EE/Keys.md "Workspaces"). The server stores
  * public keys, sealed seeds and signed rosters and enforces who may write what; trust decisions
  * (roster verification, pins) happen in clients. Every write locks the workspace row first
  * (`lockWorkspace`), so key changes of one workspace are serialized.

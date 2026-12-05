@@ -30,7 +30,7 @@ import { apiKeys } from "./gateway";
 import { workspaces } from "./workspaces";
 
 /*
- * Gateway telemetry (`src/telemetry/`, docs/Radium_Gateway/Telemetry.md): content-addressed blobs,
+ * Gateway telemetry (`src/telemetry/`, docs/deprecated/Radium_Gateway/Telemetry.md): content-addressed blobs,
  * an immutable conversation tree, sessions and one row per captured request. Content and blob
  * metadata exist only sealed to the workspace owner key; shapes, hashes and timings are plaintext.
  *

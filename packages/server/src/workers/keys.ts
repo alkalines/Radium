@@ -33,7 +33,7 @@ import { ownedWorkspaceProcedure, workspaceProcedure } from "../workspaces/proce
 import { workerProcedure } from "./procedures";
 
 /*
- * Worker E2EE keys and pairing (docs/E2EE/Keys.md "Workers"). The server stores and relays public
+ * Worker E2EE keys and pairing (docs/deprecated/E2EE/Keys.md "Workers"). The server stores and relays public
  * keys, self-signatures, pairing MACs and the owner's sealed pairing secrets; it never decides
  * trust. The owner's browser verifies a Worker's MAC with the pairing secret and certifies the
  * Worker by listing it in the owner-signed roster. Server-side roster parsing here only gates

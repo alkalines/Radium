@@ -8,7 +8,7 @@ import { defineScript, type Kv } from "../ports/kv";
 import type { Database } from "../ports/types";
 
 /*
- * One running generation per chat (docs/tasks/14_Backend_Rewrite.md "Chat streams"). The lease
+ * One running generation per chat (docs/deprecated/tasks/14_Backend_Rewrite.md "Chat streams"). The lease
  * `chat:generation:{chatId}` in Valkey names the generation (`streamId`) and who started it; the
  * producing process refreshes it while it runs. It is the lock against concurrent turns (`SET NX`)
  * and the liveness signal the reaper reads: a lease that lapsed means its process died, and the

@@ -3,7 +3,7 @@ import { z } from "zod";
 import type { AcpAgentDefinition } from "./contract";
 
 /*
- * Gateway launch profile of an ACP agent (docs/ACP/Agents.md "Gateway mode"): environment
+ * Gateway launch profile of an ACP agent (docs/deprecated/ACP/Agents.md "Gateway mode"): environment
  * templates the Worker expands locally with its Gateway URL, key and the workspace's models.
  * The placeholders themselves are `ACP_GATEWAY_PLACEHOLDERS` in `./contract`.
  */

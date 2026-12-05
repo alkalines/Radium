@@ -69,7 +69,7 @@ const deviceSchema = z.object({
 });
 
 /**
- * The caller's notifications, preferences and Web Push devices (docs/Notifications.md). Every
+ * The caller's notifications, preferences and Web Push devices (docs/deprecated/Notifications.md). Every
  * procedure is the caller's own: rows and devices of other users are never readable or claimable.
  */
 export const notificationsRouter = router({
@@ -227,7 +227,9 @@ export const notificationsRouter = router({
 
       const { id, previousOwner } = await ctx.db.transaction(async (tx) => {
         // Serializes this user's subscriptions, so the device cap cannot be raced past.
-        await tx.execute(sql`select pg_advisory_xact_lock(hashtextextended(${`push:${userId}`}, 0))`);
+        await tx.execute(
+          sql`select pg_advisory_xact_lock(hashtextextended(${`push:${userId}`}, 0))`,
+        );
         const [existing] = await tx
           .select({ id: pushSubscriptions.id, userId: pushSubscriptions.userId })
           .from(pushSubscriptions)

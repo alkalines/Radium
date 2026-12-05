@@ -34,7 +34,7 @@ POST /api/openai/v1/chat/completions
 GET  /api/openai/v1/models
 ```
 
-[Explore the Gateway API](docs/api.md)
+[Explore the Gateway API](docs/deprecated/api.md)
 
 ### Radium Chatroom
 
@@ -48,8 +48,8 @@ models and shared chats while their personal chats remain private. The Chatroom
 and public Gateway API share workspace configuration, credentials, usage records,
 and the internal completion pipeline.
 
-[See how requests move through Radium](docs/architecture.md)
-[Read the Chatroom ownership model](docs/Radium_Chatroom.md)
+[See how requests move through Radium](docs/deprecated/architecture.md)
+[Read the Chatroom ownership model](docs/deprecated/Radium_Chatroom.md)
 
 ### Radium Telemetry
 
@@ -65,7 +65,7 @@ retention are separate settings, Gateway telemetry is owner-only, and private
 chat records are hidden from owner views. Owners can export to OTLP/HTTP
 collectors or webhooks.
 
-[How Gateway telemetry works](docs/Radium_Gateway/Telemetry.md)
+[How Gateway telemetry works](docs/deprecated/Radium_Gateway/Telemetry.md)
 
 ### Self-Hosted By Design
 
@@ -149,7 +149,7 @@ operation. Owners can add existing Better Auth users directly as workspace
 members; there is no invitation-acceptance flow.
 
 The backend is being rewritten from Convex to `packages/server` (see the
-[rewrite plan](docs/tasks/14_Backend_Rewrite.md)); until cutover the steps above
+[rewrite plan](docs/deprecated/tasks/14_Backend_Rewrite.md)); until cutover the steps above
 describe the Convex stack. For the new server, `bun run dev:services` starts
 Postgres and Valkey with Docker Compose, then `bun run dev` runs the server,
 Vite (the web app forwards `/api` to the server) and the Worker source watcher together.
@@ -175,11 +175,11 @@ curl "$VITE_CONVEX_SITE_URL/api/openai/v1/chat/completions" \
 ## Documentation
 
 - [Documentation index](docs/README.md)
-- [Architecture](docs/architecture.md)
-- [API reference](docs/api.md)
+- [Architecture](docs/deprecated/architecture.md)
+- [API reference](docs/deprecated/api.md)
 - [Deployment and configuration](docs/deployment.md)
-- [Gateway ownership](docs/Radium_Gateway/Ownership.md)
-- [Chatroom](docs/Radium_Chatroom.md)
+- [Gateway ownership](docs/deprecated/Radium_Gateway/Ownership.md)
+- [Chatroom](docs/deprecated/Radium_Chatroom.md)
 - [Interface design](docs/Interface_Design.md)
 - [Offline API binding codegen](docs/deployment.md#offline-api-binding-codegen)
 

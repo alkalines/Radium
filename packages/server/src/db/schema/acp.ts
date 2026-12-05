@@ -43,7 +43,7 @@ import { workspaces } from "./workspaces";
  * ACP tables (`src/acp/`, `src/usage/`). Only durable intent and metadata live here: frames and
  * warmth are Valkey (`src/acp/stream.ts`), conversation content stays in the agent on its Worker.
  * Every ACP chat is end-to-end encrypted: commands, interaction requests and answers, titles and
- * errors are boxes the server cannot open (docs/E2EE/Data.md "ACP").
+ * errors are boxes the server cannot open (docs/deprecated/E2EE/Data.md "ACP").
  */
 
 const timestamptz = (name: string) => timestamp(name, { withTimezone: true, mode: "date" });

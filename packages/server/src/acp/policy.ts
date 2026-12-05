@@ -23,7 +23,7 @@ import type { Database } from "../ports/types";
 import { certifiedWorkerKeys } from "../workers/keys";
 
 /*
- * ACP authorization and the sealed-command boundary (docs/ACP/Transport.md, docs/E2EE/Data.md
+ * ACP authorization and the sealed-command boundary (docs/deprecated/ACP/Transport.md, docs/deprecated/E2EE/Data.md
  * "ACP"). The server stores and relays what browsers and Workers seal and sign; the checks here
  * reject malformed or mis-attributed input early, while the paired Worker verifies every signature
  * itself before acting.
@@ -38,7 +38,7 @@ export async function findAcpSession(db: Database, chatId: string): Promise<AcpS
 /**
  * A signed-in reader of an ACP chat. Adds `ctx.session` (its `acp_sessions` row) on top of
  * {@link chatProcedure}'s `ctx.chat`/`ctx.workspace`. Viewing is control: anyone who can read the
- * chat may prompt, stop, configure and answer (docs/ACP.md "Who can use it"). Chats that are not
+ * chat may prompt, stop, configure and answer (docs/deprecated/ACP.md "Who can use it"). Chats that are not
  * ACP chats answer `NOT_FOUND` like invisible ones.
  */
 export const acpChatProcedure = chatProcedure.use(async ({ ctx, next }) => {

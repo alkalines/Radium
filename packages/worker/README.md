@@ -83,7 +83,7 @@ page. Preserve pending state until recovery has been attempted: its key is what
 recovers a successful enrollment whose response was lost.
 
 **End-to-end encryption pairing.** The server dispatches work only to a **paired** Worker
-([Keys § Workers](../../docs/E2EE/Keys.md#workers)). A setup code, or a
+([Keys § Workers](../../docs/deprecated/E2EE/Keys.md#workers)). A setup code, or a
 `radium-worker-pair-v1.` pairing code for an already enrolled Worker (`pair`, masked prompt or
 stdin), carries a 32-byte pairing secret and the owner's identity key. The Worker generates an
 encryption key and a signing key and publishes the public keys with its signature and a MAC
@@ -130,7 +130,7 @@ so assigned tasks are also re-read every 30 seconds.
 
 While connected, `start` also reports presence through `worker.reportPresence` on connect and every 20 seconds (`WORKER_HEARTBEAT_INTERVAL_MS` in `contracts/worker/presence`). The report carries only the Worker's temp directory, `radium` under the OS temp folder (`/tmp` on Linux, `$TMPDIR` on macOS, `%TEMP%` on Windows), which `start` creates if missing. The website shows a Worker as online for 60 seconds after its last report, and chats without a Project folder for this Worker run in that temp directory. Presence is advisory and never authorizes tasks; failed reports are ignored and retried on the next heartbeat.
 
-Local coding-CLI usage upload (`src/usage/`, [Local CLI usage](../../docs/observability.md#local-cli-usage-ccusage)) is not started until the server provides its usage API (T9).
+Local coding-CLI usage upload (`src/usage/`, [Local CLI usage](../../docs/deprecated/observability.md#local-cli-usage-ccusage)) is not started until the server provides its usage API (T9).
 
 `status` is a local, network-free inspection. For a completed identity, `refresh`
 performs a fresh challenge/token exchange without changing the saved key,
@@ -213,14 +213,14 @@ the first valid directory request. The edit tool supports reads that record nati
 snapshot provenance, staged patch previews, explicit application of a preview ID,
 and session disposal. See
 [native editing](../../docs/Worker/Native_Tools.md) and
-[backend messaging](../../docs/Worker/Tasks.md) for contracts, bounds and limitations.
+[backend messaging](../../docs/deprecated/Worker/Tasks.md) for contracts, bounds and limitations.
 
 There is no public dispatch API; the Chatroom composer can save an owner-only Worker
 selection and independent Read/Edit/Create/Bash preferences. The backend derives the directory: the chat Project's folder for that Worker, else the Worker's reported temp directory.
 Chatroom exposes those tools to the model for owner requests; Edit/Create/Bash require
 approval (signed by the owner's identity key for paired Workers) and operation-constrained
-staging/application. See [Chatroom integration](../../docs/Worker/Chatroom.md) and
-[sealed tasks](../../docs/Worker/Tasks.md#sealed-tasks-paired-workers). Sessions
+staging/application. See [Chatroom integration](../../docs/deprecated/Worker/Chatroom.md) and
+[sealed tasks](../../docs/deprecated/Worker/Tasks.md#sealed-tasks-paired-workers). Sessions
 are bound to a canonical directory and isolated by workspace, owner, chat and
 runner session ID. A directory change during a live session fails with
 `SESSION_DIRECTORY_CHANGED`; close it with its bound directory before reusing the
@@ -291,7 +291,7 @@ These file protections use POSIX ownership/modes; Windows ACL hardening is not i
 When the owner turns on Gateway access for the Worker, its Gateway key is saved as
 `.worker-gateway-key.json` (`{keyId, key}`, mode `0600`) in the same directory,
 in every credential store mode. It is passed only to Gateway-profile ACP agents
-([Gateway mode](../../docs/ACP/Agents.md#worker-gateway-key)), deleted when the server
+([Gateway mode](../../docs/deprecated/ACP/Agents.md#worker-gateway-key)), deleted when the server
 reports access off, and wiped by `forget`.
 
 Subsequent reads use the recorded backend; a missing or locked keyring
@@ -334,7 +334,7 @@ Future tool implementations should have their own domain modules and use the
 control connection for coordination. Keep machine credentials and auth lifecycle
 owned by `auth/`, outside executed workloads.
 
-The server's [task coordination contract](../../docs/Worker/Tasks.md) provides
+The server's [task coordination contract](../../docs/deprecated/Worker/Tasks.md) provides
 assignment, claims and sealed completions. Task consumption runs on every `start`; the
 dispatch selects each target-Worker directory. Chatroom file tools and durable stage receipts
 are implemented, together with approved foreground Bash; managed jobs, terminals, additional
@@ -394,4 +394,4 @@ it does not prove the WebSocket is reachable.
   ambiguous-outcome recovery, or OS sandboxing.
 - **Known limitation:** TLS/proxy routing and recovery across separately deployed processes
   require deployment integration testing. See the
-  [machine-authentication contract](../../docs/Worker/Machine_Authentication.md).
+  [machine-authentication contract](../../docs/deprecated/Worker/Machine_Authentication.md).

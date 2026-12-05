@@ -2,7 +2,7 @@ import { z } from "zod";
 
 /*
  * Worker machine authentication shared by the server (`src/workers/`) and the Worker
- * (`packages/worker/src/auth/`). docs/Worker/Machine_Authentication.md describes the flow:
+ * (`packages/worker/src/auth/`). docs/deprecated/Worker/Machine_Authentication.md describes the flow:
  *
  * 1. `worker.auth.challenge` stores a one-use statement (60 s) for the Worker to sign: `enroll`
  *    binds a new public key to a setup code's enrollment and a stable retry request ID; `recover`

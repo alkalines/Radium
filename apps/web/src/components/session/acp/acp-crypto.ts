@@ -29,7 +29,7 @@ import { signAsUser, trustedWorker, WorkerNotPairedError } from "@/lib/crypto/wo
 import { getOwnerKey } from "@/lib/crypto/workspace-keys";
 
 /**
- * Browser side of ACP end-to-end encryption (`docs/E2EE/Data.md#acp`): signed and sealed commands,
+ * Browser side of ACP end-to-end encryption (`docs/deprecated/E2EE/Data.md#acp`): signed and sealed commands,
  * bindings and answers going to a paired Worker, and verified decryption of what the Worker wrote.
  * The server only relays these objects; nothing here trusts it to have authored any of them. Bytes
  * travel as base64url strings.

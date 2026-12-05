@@ -11,7 +11,7 @@ import type {
 
 /**
  * Client-side fold of an ACP epoch stream (`acp.stream`) into the normalized timeline
- * (`docs/ACP/Transport.md#normalized-timeline`). Runtime-neutral and immutable: every call that
+ * (`docs/deprecated/ACP/Transport.md#normalized-timeline`). Runtime-neutral and immutable: every call that
  * changes something returns a new state, so React can compare by reference; items that did not
  * change keep their object identity.
  */

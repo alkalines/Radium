@@ -184,7 +184,7 @@ function jsonError(message: string, status: number) {
 
 /**
  * `POST /api/chat`: runs one Chatroom turn of an encrypted chat as a resumable stream
- * (docs/tasks/14_Backend_Rewrite.md "Chat streams").
+ * (docs/deprecated/tasks/14_Backend_Rewrite.md "Chat streams").
  *
  * 1. Authorizes the chat, takes its generation lease (`409` while another runs) and, in one
  *    transaction, seals the incoming history to the client's pinned chat key and marks the chat

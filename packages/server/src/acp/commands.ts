@@ -42,7 +42,7 @@ import {
 import { isWarm, warmChat } from "./stream";
 
 /*
- * ACP commands (docs/ACP/Transport.md "Commands"): browser intent sealed to the Worker and signed
+ * ACP commands (docs/deprecated/ACP/Transport.md "Commands"): browser intent sealed to the Worker and signed
  * by its issuer, stored until the Worker claims it (the sealed payload is erased by the claim).
  * One prompt at a time per Session; the Worker serializes a chat's commands.
  */

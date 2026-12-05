@@ -142,7 +142,7 @@ async function requireDestination(tx: Transaction, workspaceId: string, id: stri
 
 /**
  * Owner-managed export destinations, mounted as `telemetry.destinations`
- * (docs/Radium_Gateway/Telemetry.md "Export"). Header values go to Secret Store
+ * (docs/deprecated/Radium_Gateway/Telemetry.md "Export"). Header values go to Secret Store
  * (`workspace:{ws}:telemetry:{destination}`, name `headers`) in the same transaction and never
  * come back; rows keep `has_headers`.
  */

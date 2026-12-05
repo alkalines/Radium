@@ -10,7 +10,7 @@ import { z } from "zod";
 import { bytesField, encodedLength, keyIdSchema } from "./account";
 
 /*
- * Wire format of workspace key records (docs/E2EE/Keys.md "Workspaces"). Byte values travel as
+ * Wire format of workspace key records (docs/deprecated/E2EE/Keys.md "Workspaces"). Byte values travel as
  * unpadded base64url; inputs decode to bytes at the procedure boundary, outputs stay text. Every
  * private key is a box sealed to a public key the server cannot open: the server checks shapes,
  * signatures and authority, never content.

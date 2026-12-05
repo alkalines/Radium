@@ -14,7 +14,7 @@ import {
 
 /*
  * Wire shapes of the owner's telemetry reads (`telemetry.*` in packages/server) and the pure
- * helpers the web telemetry screens share (docs/Radium_Gateway/Telemetry.md). Content and blob
+ * helpers the web telemetry screens share (docs/deprecated/Radium_Gateway/Telemetry.md). Content and blob
  * metadata cross the wire sealed to the owner key; the browser opens them (`lib/crypto/telemetry`).
  */
 
@@ -161,7 +161,9 @@ export const telemetrySummarySchema = z.object({
   durationP95: z.number().optional(),
   ttftP50: z.number().optional(),
   ttftP95: z.number().optional(),
-  topModels: z.array(z.object({ model: z.string(), requests: z.number(), totalTokens: z.number() })),
+  topModels: z.array(
+    z.object({ model: z.string(), requests: z.number(), totalTokens: z.number() }),
+  ),
 });
 
 /** Parsed blob content, or `undefined` when the content is absent or not opened. */

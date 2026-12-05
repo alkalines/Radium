@@ -12,7 +12,7 @@ import { z } from "zod";
 
 /**
  * Wire format of the account key bundle the OPAQUE plugin carries as its app payload
- * (docs/E2EE/Keys.md, "Account"). Every value is ciphertext or public key material: the server
+ * (docs/deprecated/E2EE/Keys.md, "Account"). Every value is ciphertext or public key material: the server
  * never receives the AMK, a private seed, an export key or a password. Byte values travel as
  * unpadded base64url and are checked against exact decoded lengths, so a payload's size is fixed
  * by its shape and unknown keys are rejected (audit I5).

@@ -30,7 +30,7 @@ import { announceAgentSessions } from "./agent-sessions";
 import { announceAcpChange, machineChat } from "./policy";
 
 /*
- * The bound Worker's lifecycle reports (docs/ACP/Sessions.md "Status"): status at turn
+ * The bound Worker's lifecycle reports (docs/deprecated/ACP/Sessions.md "Status"): status at turn
  * boundaries, usage, the agent session id with its proof, and titles and errors sealed to the
  * chat key. Frames never pass through here.
  */
@@ -231,7 +231,9 @@ export const acpLifecycleMachineProcedures = {
             });
         }
         // The alert is best effort: a failure rolls back only its savepoint.
-        const kind = session.turnBy ? turnNotification(session, patch.status, patch.stopReason) : undefined;
+        const kind = session.turnBy
+          ? turnNotification(session, patch.status, patch.stopReason)
+          : undefined;
         const notified = kind
           ? await notifyBestEffort(tx, {
               userId: session.turnBy!,

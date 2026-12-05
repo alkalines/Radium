@@ -2,7 +2,7 @@ import { z } from "zod";
 
 /*
  * Gateway telemetry vocabulary shared by capture (`packages/server/src/telemetry/`), the owner's
- * reads and the web telemetry screens (docs/Radium_Gateway/Telemetry.md).
+ * reads and the web telemetry screens (docs/deprecated/Radium_Gateway/Telemetry.md).
  */
 
 export const TELEMETRY_SOURCES = ["chatroom", "gateway"] as const;

@@ -44,7 +44,7 @@ const envSchema = z
     SECRET_STORE_KEYS: z.string().min(1),
 
     /**
-     * Issuer of Worker access tokens (docs/Worker/Machine_Authentication.md): the private ES256
+     * Issuer of Worker access tokens (docs/deprecated/Worker/Machine_Authentication.md): the private ES256
      * JWK with `kid` that signs them, and the public JWKS (`{ keys: [...] }`, at most 5) that
      * verifies them, which may keep a retired key during rotation. Both or neither; without them
      * Workers cannot enroll or connect. `bun run worker:issuer` prints a fresh pair.
@@ -53,7 +53,7 @@ const envSchema = z
     WORKER_AUTH_JWKS: optionalText,
 
     /**
-     * Web Push (docs/Notifications.md): the VAPID key pair (`bunx web-push generate-vapid-keys`)
+     * Web Push (docs/deprecated/Notifications.md): the VAPID key pair (`bunx web-push generate-vapid-keys`)
      * and the contact push services require (`mailto:` or `https:`; defaults to `SITE_URL`).
      * Both keys or neither; without them notifications still reach open Tabs but no device is
      * pushed to.

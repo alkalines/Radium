@@ -4,7 +4,7 @@ import { z } from "zod";
 import { chatWorkerToolSchema, type ChatWorkerTool, validChatWorkerDirectory } from "./chat-tools";
 
 /*
- * Worker task contract shared by the server, the Worker and the web (docs/E2EE/Data.md "Worker
+ * Worker task contract shared by the server, the Worker and the web (docs/deprecated/E2EE/Data.md "Worker
  * Tasks From The Built-In Tools"). Every task a Worker runs is sealed: the server stores and relays
  * bytes and checks only metadata; the Worker opens the request, verifies the user's signature and
  * derives the operation from the signed input with the schemas below.

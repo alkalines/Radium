@@ -7,7 +7,7 @@ import { chats } from "./chats";
 import { workspaces } from "./workspaces";
 
 /*
- * Notifications (`src/notifications/`, docs/Notifications.md): one row per notification for one
+ * Notifications (`src/notifications/`, docs/deprecated/Notifications.md): one row per notification for one
  * user, kept 7 days, and the user's Web Push subscriptions.
  */
 

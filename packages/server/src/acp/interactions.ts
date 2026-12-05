@@ -26,7 +26,7 @@ import { sessionProcedure } from "../trpc/procedures";
 import { acpChatProcedure, announceAcpChange, machineChat, verifyUserSignature } from "./policy";
 
 /*
- * Blocking agent requests (permissions and elicitations, docs/ACP/Interactions.md) answered in
+ * Blocking agent requests (permissions and elicitations, docs/deprecated/ACP/Interactions.md) answered in
  * Chatroom. The Worker seals each request to the chat key and signs it; the first reader's sealed,
  * signed answer is the durable decision, which only the Worker can open and validate (it reopens
  * an answer it refuses). `pending` → `answered` → `resolved`, or `cancelled`.

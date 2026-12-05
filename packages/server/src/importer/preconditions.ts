@@ -15,11 +15,11 @@ import { addIssue, mapRow, type ImportContext } from "./plan";
  *    columns — refuses the import.
  *
  * Every refusal points at the Convex runbooks (`docs/deployment.md` E2EE Phase 9 rollout and
- * `docs/Radium_Gateway/Ownership.md` verification) rather than a partial import.
+ * `docs/deprecated/Radium_Gateway/Ownership.md` verification) rather than a partial import.
  */
 
 const RUNBOOK =
-  "Finish the run on Convex first (docs/Radium_Gateway/Ownership.md verification and " +
+  "Finish the run on Convex first (docs/deprecated/Radium_Gateway/Ownership.md verification and " +
   "docs/deployment.md E2EE Phase 9 rollout), then export again.";
 
 export const OWNERSHIP_STEPS = [

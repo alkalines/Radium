@@ -15,7 +15,7 @@ import { notifyWorkers } from "./downlink";
 import { workerProcedure } from "./procedures";
 
 /*
- * Gateway access for a Worker's ACP agents (docs/ACP/Agents.md "Gateway mode"). The owner switches
+ * Gateway access for a Worker's ACP agents (docs/deprecated/ACP/Agents.md "Gateway mode"). The owner switches
  * it on (`pending`); the Worker then mints its own Gateway key, whose value only the Worker ever
  * sees (`active`). Switching it off, re-issuing or revoking the Worker revokes that key.
  */

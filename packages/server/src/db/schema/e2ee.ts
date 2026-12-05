@@ -105,7 +105,7 @@ export const e2eeTrustStores = pgTable("e2ee_trust_stores", {
 });
 
 /*
- * Workspace key records (`src/e2ee/workspace-keys.ts`, docs/E2EE/Keys.md "Workspaces"). Everything
+ * Workspace key records (`src/e2ee/workspace-keys.ts`, docs/deprecated/E2EE/Keys.md "Workspaces"). Everything
  * cascades with its workspace. Users referenced by grants, invites and join requests cascade too:
  * their identities (the keys those rows are bound to) are gone with the account.
  */
