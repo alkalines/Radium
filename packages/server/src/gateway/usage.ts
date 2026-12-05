@@ -1,8 +1,8 @@
 import { estimateCompletionCost, servedTierQuote } from "contracts/gateway/usage";
 import { sql } from "drizzle-orm";
 
-import { newId } from "../db/id";
-import type { Database } from "../ports/types";
+import { newId } from "platform/db/id";
+import type { Database } from "platform/ports/types";
 import type { genCallbackType } from "./openai/translator";
 import { inferenceModeTier } from "./routing/selection";
 import type { RoutableTarget } from "./routing/state";

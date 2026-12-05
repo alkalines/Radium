@@ -1,7 +1,7 @@
 import { defineTask } from "nitro/task";
 
 import { pruneLimitEvents } from "../../src/limits/events";
-import { getPorts } from "../../src/ports";
+import { getPorts } from "platform/ports";
 
 /** Task `limits:prune`. Scheduled in `nitro.config.ts`; deletes limit events older than 30 days. */
 export default defineTask({

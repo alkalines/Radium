@@ -4,9 +4,9 @@ import { routingPrioritySchema, routingWeightSchema } from "contracts/routing/se
 import { and, asc, eq, isNull } from "drizzle-orm";
 import { z } from "zod";
 
-import { workspaceCredentials, workspaceProviders } from "../db/schema/gateway";
-import { router } from "../trpc/init";
-import { ownedWorkspaceProcedure } from "../workspaces/procedures";
+import { workspaceCredentials, workspaceProviders } from "platform/db/schema/gateway";
+import { router } from "platform/trpc/init";
+import { ownedWorkspaceProcedure } from "platform/workspaces/procedures";
 import {
   assertRequiredCredentials,
   credentialDisplayName,

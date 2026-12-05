@@ -3,12 +3,12 @@ import { MAX_CHAT_MEMBERS } from "contracts/chatroom/chat";
 import { and, eq, exists, inArray, isNull, or, type SQL, sql } from "drizzle-orm";
 import { z } from "zod";
 
-import { acpSessions } from "../db/schema/acp";
-import { chatMembers, type ChatRow, chats } from "../db/schema/chats";
-import { workspaceMembers, workspaces } from "../db/schema/workspaces";
-import { invalidKeys } from "../e2ee/policy";
-import type { Database } from "../ports/types";
-import { sessionProcedure } from "../trpc/procedures";
+import { acpSessions } from "platform/db/schema/acp";
+import { chatMembers, type ChatRow, chats } from "platform/db/schema/chats";
+import { workspaceMembers, workspaces } from "platform/db/schema/workspaces";
+import { invalidKeys } from "platform/e2ee/policy";
+import type { Database } from "platform/ports/types";
+import { sessionProcedure } from "platform/trpc/procedures";
 
 /** The chat's workspace as chat procedures need it (request-scoped, never cached). */
 export type ChatWorkspace = { id: string; ownerId: string; keyEpoch: number | null };

@@ -6,12 +6,12 @@ import { createOpenRouter, type OpenRouterChatSettings } from "@openrouter/ai-sd
 import type { ProviderNpm } from "contracts/gateway/provider";
 import type { LanguageModel } from "ai";
 
-import type { ServerEnv } from "../env";
+import type { ServerEnv } from "platform/env";
 import { limitAdapter } from "../limits/adapters";
 import { createLimitCapture, type LimitCapture } from "../limits/capture";
-import type { Kv } from "../ports/kv";
-import type { Database } from "../ports/types";
-import type { SecretStore } from "../secrets/store";
+import type { Kv } from "platform/ports/kv";
+import type { Database } from "platform/ports/types";
+import type { SecretStore } from "platform/secrets/store";
 import {
   CHATGPT_SUBSCRIPTION_NPM,
   CHATGPT_SUBSCRIPTION_PATH,

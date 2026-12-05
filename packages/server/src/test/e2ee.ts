@@ -18,10 +18,10 @@ import {
   type WorkspaceKeyPurpose,
 } from "radium-crypto";
 
-import { newId } from "../db/id";
-import { e2eeIdentities, e2eeWorkspaceEpochs } from "../db/schema/e2ee";
-import { workspaces } from "../db/schema/workspaces";
-import type { Database } from "../ports/types";
+import { newId } from "platform/db/id";
+import { e2eeIdentities, e2eeWorkspaceEpochs } from "platform/db/schema/e2ee";
+import { workspaces } from "platform/db/schema/workspaces";
+import type { Database } from "platform/ports/types";
 
 /** An account identity whose private keys the test holds, as a client would. */
 export type TestIdentity = {

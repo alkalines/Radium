@@ -2,9 +2,9 @@ import { generateText, type LanguageModel } from "ai";
 import { and, asc, eq, sql } from "drizzle-orm";
 import { z } from "zod";
 
-import { models } from "../db/schema/gateway";
+import { models } from "platform/db/schema/gateway";
 import { routableModelSlugs } from "../gateway/routable";
-import type { Database } from "../ports/types";
+import type { Database } from "platform/ports/types";
 
 /*
  * Chat titles. Chats are end-to-end encrypted, so a title can only be generated where the first

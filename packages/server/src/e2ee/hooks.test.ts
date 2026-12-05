@@ -3,7 +3,7 @@ import type { OpaqueHookContext } from "@alkalines/better-auth-opaque";
 import { eq } from "drizzle-orm";
 import { toBase64Url } from "radium-crypto";
 
-import { e2eeIdentities, e2eeKeyBundles } from "../db/schema/e2ee";
+import { e2eeIdentities, e2eeKeyBundles } from "platform/db/schema/e2ee";
 import type { Services } from "../http/services";
 import { createTestUser, getTestServices } from "../test/auth";
 import { createOpaqueHooks } from "./hooks";

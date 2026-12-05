@@ -1,6 +1,6 @@
 import { defineTask } from "nitro/task";
 
-import { getPorts } from "../../src/ports";
+import { getPorts } from "platform/ports";
 import { pruneEnrollments } from "../../src/workers/identity";
 import { pruneWorkerPairings } from "../../src/workers/keys";
 import { pruneWorkerTasks } from "../../src/workers/tasks";

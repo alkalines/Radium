@@ -382,9 +382,165 @@ const preferRecord = {
   },
 };
 
+/**
+ * Server domain tiers (packages/server/src), lowest first: platform/infra and
+ * workspaces/auth at the bottom, gateway above them, chatroom above gateway,
+ * workers/acp above chatroom, and telemetry/notifications as sinks.
+ * See openspec/changes/package-boundary-maps/design.md.
+ */
+const SERVER_DOMAIN_TIERS = {
+  auth: 0,
+  db: 0,
+  http: 0,
+  jobs: 0,
+  live: 0,
+  logging: 0,
+  ports: 0,
+  "rate-limit": 0,
+  secrets: 0,
+  system: 0,
+  trpc: 0,
+  workspaces: 0,
+  e2ee: 1,
+  files: 1,
+  preferences: 1,
+  projects: 1,
+  gateway: 2,
+  limits: 2,
+  subscriptions: 2,
+  chats: 3,
+  tools: 3,
+  usage: 3,
+  acp: 4,
+  workers: 4,
+  notifications: 5,
+  telemetry: 5,
+};
+
+/** Composition-root files that legitimately wire every domain. */
+const SERVER_COMPOSITION_FILES = {
+  "http/app.ts": true,
+  "http/services.ts": true,
+  "jobs/handlers.ts": true,
+  "trpc/router.ts": true,
+};
+
+/** Whole domains exempt from the boundary: offline import tooling and test wiring. */
+const SERVER_EXEMPT_DOMAINS = {
+  importer: true,
+  test: true,
+};
+
+/**
+ * Existing upward imports kept explicitly until their extraction change removes
+ * them (key: "<importer file relative to src/>><target domain>"). Prune an entry
+ * in the same commit that removes the last import it covers; the removal change
+ * for each edge is recorded in the boundary-maps design.
+ */
+const SERVER_BOUNDARY_ALLOWLIST = {
+  "acp/interactions.ts>notifications": true,
+  "acp/lifecycle.ts>notifications": true,
+  "chats/router.ts>acp": true,
+  "chats/router.ts>telemetry": true,
+  "chats/router.ts>workers": true,
+  "chats/turn.ts>acp": true,
+  "chats/turn.ts>notifications": true,
+  "e2ee/router.ts>chats": true,
+  "e2ee/router.ts>workers": true,
+  "gateway/completions.ts>telemetry": true,
+  "limits/events.ts>notifications": true,
+  "limits/limits.test.ts>notifications": true,
+  "tools/runtime.ts>workers": true,
+  "usage/local.ts>workers": true,
+};
+
+/** First path segment of a src-relative path, or "(root)" for src-level files. */
+function serverDomainOf(relativePath) {
+  const slash = relativePath.indexOf("/");
+  return slash === -1 ? "(root)" : relativePath.slice(0, slash);
+}
+
+/** Lexically resolve a specifier to a src-relative path; null for bare specifiers. */
+function resolveServerRelativePath(importerRelativePath, source) {
+  let parts;
+  if (source.startsWith("@/")) {
+    parts = [];
+  } else if (source.startsWith(".")) {
+    parts = importerRelativePath.split("/").slice(0, -1);
+  } else {
+    return null;
+  }
+  for (const segment of source.replace(/^@\//, "").split("/")) {
+    if (segment === "" || segment === ".") continue;
+    if (segment === "..") {
+      if (parts.length === 0) return null;
+      parts.pop();
+    } else {
+      parts.push(segment);
+    }
+  }
+  return parts.join("/");
+}
+
+/** Type-only declarations create no runtime edge and are exempt. */
+function isTypeOnlyDeclaration(node) {
+  if (node.importKind === "type" || node.exportKind === "type") return true;
+  const specifiers = node.specifiers;
+  return (
+    Array.isArray(specifiers) &&
+    specifiers.length > 0 &&
+    specifiers.every((specifier) => specifier.importKind === "type")
+  );
+}
+
+/** Forbid runtime imports from a packages/server/src domain into a higher tier. */
+const noCrossDomainImports = {
+  create(context) {
+    const filename = context.filename.replaceAll("\\", "/");
+    const marker = filename.match(/^(.*\/packages\/server\/src)\/(.+)$/);
+    if (!marker) return {};
+    const importerPath = marker[2];
+    const importerDomain = serverDomainOf(importerPath);
+    if (SERVER_EXEMPT_DOMAINS[importerDomain] || SERVER_COMPOSITION_FILES[importerPath]) return {};
+    const importerTier = SERVER_DOMAIN_TIERS[importerDomain];
+    if (importerTier === undefined) return {};
+
+    function check(node, source) {
+      if (typeof source !== "string" || isTypeOnlyDeclaration(node)) return;
+      const targetPath = resolveServerRelativePath(importerPath, source);
+      if (targetPath === null) return;
+      const targetDomain = serverDomainOf(targetPath);
+      if (targetDomain === importerDomain || targetDomain === "(root)") return;
+      const targetTier = SERVER_DOMAIN_TIERS[targetDomain];
+      if (targetTier === undefined || targetTier <= importerTier) return;
+      if (SERVER_BOUNDARY_ALLOWLIST[`${importerPath}>${targetDomain}`]) return;
+      context.report({
+        node: node.source ?? node,
+        message: `${importerDomain} (tier ${importerTier}) must not import ${targetDomain} (tier ${targetTier}); depend on a lower tier, a port, or the jobs outbox instead (see openspec/changes/package-boundary-maps/design.md).`,
+      });
+    }
+
+    return {
+      ImportDeclaration(node) {
+        check(node, node.source?.value);
+      },
+      ExportAllDeclaration(node) {
+        check(node, node.source?.value);
+      },
+      ExportNamedDeclaration(node) {
+        if (node.source) check(node, node.source.value);
+      },
+      ImportExpression(node) {
+        if (node.source?.type === "Literal") check(node, node.source.value);
+      },
+    };
+  },
+};
+
 export default {
   meta: { name: "code-quality" },
   rules: {
+    "no-cross-domain-imports": noCrossDomainImports,
     "no-deprecated-leftovers": noDeprecatedLeftovers,
     "no-inline-cast-access": noInlineCastAccess,
     "no-local-is-record": noLocalIsRecord,

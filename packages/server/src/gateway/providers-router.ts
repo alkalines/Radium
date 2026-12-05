@@ -10,12 +10,12 @@ import {
 import { and, count, eq, inArray, isNull, sql } from "drizzle-orm";
 import { z } from "zod";
 
-import { newId } from "../db/id";
-import { authors, models, workspaceProviders } from "../db/schema/gateway";
-import { workspaces } from "../db/schema/workspaces";
-import type { Database } from "../ports/types";
-import { router } from "../trpc/init";
-import { ownedWorkspaceProcedure } from "../workspaces/procedures";
+import { newId } from "platform/db/id";
+import { authors, models, workspaceProviders } from "platform/db/schema/gateway";
+import { workspaces } from "platform/db/schema/workspaces";
+import type { Database } from "platform/ports/types";
+import { router } from "platform/trpc/init";
+import { ownedWorkspaceProcedure } from "platform/workspaces/procedures";
 import { providerCredentialRows, removeCredential } from "./credentials";
 import {
   invalidateGatewayConfiguration,

@@ -2,9 +2,9 @@ import { beforeAll, describe, expect, test } from "bun:test";
 import { MAX_OWNED_WORKSPACES } from "contracts/workspaces/workspace";
 import { fromBase64Url, toBase64Url } from "radium-crypto";
 
-import { newId } from "../db/id";
-import { workspaces } from "../db/schema/workspaces";
-import type { Database } from "../ports/types";
+import { newId } from "platform/db/id";
+import { workspaces } from "platform/db/schema/workspaces";
+import type { Database } from "platform/ports/types";
 import { createTestContext, createTestUser } from "../test/auth";
 import { useKeyEpoch } from "../test/e2ee";
 import { sealName } from "../test/sealed-name";

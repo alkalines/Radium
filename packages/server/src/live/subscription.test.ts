@@ -14,14 +14,14 @@ import { z } from "zod";
 import type { Services } from "../http/services";
 import { createTestUser, getTestServices } from "../test/auth";
 import { uniqueKey } from "../test/services";
-import { createContext } from "../trpc/context";
-import { publicProcedure, router } from "../trpc/init";
-import { createTRPCWebSocketHooks } from "../trpc/ws-bridge";
-import { invalidate } from "./invalidations";
-import { appendToLog, type LiveTopic } from "./log";
-import { liveRouter } from "./router";
-import { SESSION_ENDED_CLOSE_CODE } from "./sockets";
-import { type LiveEvent, liveInput, liveSubscription } from "./subscription";
+import { createContext } from "platform/trpc/context";
+import { publicProcedure, router } from "platform/trpc/init";
+import { createTRPCWebSocketHooks } from "platform/trpc/ws-bridge";
+import { invalidate } from "platform/live/invalidations";
+import { appendToLog, type LiveTopic } from "platform/live/log";
+import { liveRouter } from "platform/live/router";
+import { SESSION_ENDED_CLOSE_CODE } from "platform/live/sockets";
+import { type LiveEvent, liveInput, liveSubscription } from "platform/live/subscription";
 
 function probeTopic(name: string): LiveTopic {
   return { name, maxLen: 100, ttlMs: 60_000 };

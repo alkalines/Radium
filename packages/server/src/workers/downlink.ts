@@ -1,9 +1,9 @@
 import { and, eq } from "drizzle-orm";
 
-import { workers } from "../db/schema/workers";
-import { appendToLog, type LiveTopic } from "../live/log";
-import type { Kv } from "../ports/kv";
-import type { Database } from "../ports/types";
+import { workers } from "platform/db/schema/workers";
+import { appendToLog, type LiveTopic } from "platform/live/log";
+import type { Kv } from "platform/ports/kv";
+import type { Database } from "platform/ports/types";
 
 /**
  * What changed for a Worker; the Worker re-reads that state over HTTP. `tasks`: new work assigned.

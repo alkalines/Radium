@@ -1,7 +1,7 @@
 import { afterAll, beforeAll, expect, test } from "bun:test";
 import { createTRPCClient, httpBatchLink } from "@trpc/client";
 
-import type { Ports } from "../ports/types";
+import type { Ports } from "platform/ports/types";
 import { getTestServices } from "../test/auth";
 import { serveForTests } from "../test/http";
 import type { AppRouter } from "../trpc/router";

@@ -1,8 +1,8 @@
 import { and, inArray, lt, notExists, sql } from "drizzle-orm";
 
-import { chatFiles, files } from "../db/schema/files";
-import type { Blobs } from "../ports/blobs";
-import type { Database } from "../ports/types";
+import { chatFiles, files } from "platform/db/schema/files";
+import type { Blobs } from "platform/ports/blobs";
+import type { Database } from "platform/ports/types";
 
 /** Uploads no chat ever referenced (removed attachment, closed tab) are deleted after this. */
 export const PENDING_UPLOAD_TTL_MS = 24 * 60 * 60 * 1000;

@@ -1,4 +1,4 @@
-import { router } from "../trpc/init";
+import { router } from "platform/trpc/init";
 import { acpAgentMachineProcedures, acpAgentProcedures } from "./agents";
 import { acpAgentSessionMachineProcedures, acpAgentSessionProcedures } from "./agent-sessions";
 import { acpCommandMachineProcedures, acpCommandProcedures } from "./commands";

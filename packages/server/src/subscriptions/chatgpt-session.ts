@@ -6,12 +6,12 @@ import type {
 import { OPENAI_CODEX_SLUG } from "contracts/gateway/provider";
 import { and, eq, inArray, sql } from "drizzle-orm";
 
-import { newId } from "../db/id";
-import { secretEvents, secrets } from "../db/schema/secrets";
-import type { Kv } from "../ports/kv";
-import type { Database } from "../ports/types";
-import { subscriptionSecretNamespace } from "../secrets/namespaces";
-import type { SecretStore } from "../secrets/store";
+import { newId } from "platform/db/id";
+import { secretEvents, secrets } from "platform/db/schema/secrets";
+import type { Kv } from "platform/ports/kv";
+import type { Database } from "platform/ports/types";
+import { subscriptionSecretNamespace } from "platform/secrets/namespaces";
+import type { SecretStore } from "platform/secrets/store";
 import type { SubscriptionAdapter } from "./registry";
 
 /** Cookie that carries the signed Login with ChatGPT session ID between browser and handler. */

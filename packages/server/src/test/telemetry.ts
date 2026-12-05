@@ -1,14 +1,14 @@
 import { randomBytes } from "radium-crypto";
 
-import { newId } from "../db/id";
+import { newId } from "platform/db/id";
 import {
   telemetryBlobs,
   telemetryNodes,
   telemetryRequests,
   telemetrySessions,
   telemetryToolsetTools,
-} from "../db/schema/telemetry";
-import type { Database } from "../ports/types";
+} from "platform/db/schema/telemetry";
+import type { Database } from "platform/ports/types";
 
 /*
  * Direct inserts of telemetry rows for the read, retention and collection suites, so they do not
@@ -85,9 +85,9 @@ export async function insertToolset(
     : await Promise.all(
         Array.from({ length: tools }, () => insertBlob(db, workspaceId, { kind: "tool" })),
       );
-  await db.insert(telemetryToolsetTools).values(
-    toolIds.map((toolId, position) => ({ toolsetId, position, toolId })),
-  );
+  await db
+    .insert(telemetryToolsetTools)
+    .values(toolIds.map((toolId, position) => ({ toolsetId, position, toolId })));
   return { toolsetId, toolIds };
 }
 

@@ -5,7 +5,7 @@ import type { TelemetrySettings } from "contracts/telemetry/settings";
 import type { StoredNotificationPreferences } from "contracts/notifications/contract";
 import type { ChatWorkerTool } from "contracts/worker/chat-tools";
 
-import { toBuffer } from "../db/bytes";
+import { toBuffer } from "platform/db/bytes";
 import {
   asRecord,
   creationDate,

@@ -17,11 +17,11 @@ import {
 } from "radium-crypto";
 
 import { authorizeChat } from "../chats/access";
-import { e2eeWorkerPairings, workerChatCalls, workerTasks } from "../db/schema/workers";
-import { workspaces } from "../db/schema/workspaces";
+import { e2eeWorkerPairings, workerChatCalls, workerTasks } from "platform/db/schema/workers";
+import { workspaces } from "platform/db/schema/workspaces";
 import type { Services } from "../http/services";
-import type { LiveEvent } from "../live/subscription";
-import type { Database } from "../ports/types";
+import type { LiveEvent } from "platform/live/subscription";
+import type { Database } from "platform/ports/types";
 import { createTestContext, getTestServices } from "../test/auth";
 import { createKeyedChat, keyedTeam, type KeyedTeam } from "../test/chats";
 import { fakeSealedKey } from "../test/e2ee";
@@ -37,9 +37,9 @@ import {
   type TestWorker,
   workerCaller,
 } from "../test/workers";
-import { createContext } from "../trpc/context";
+import { createContext } from "platform/trpc/context";
 import { type AppRouter, appRouter } from "../trpc/router";
-import { createTRPCWebSocketHooks } from "../trpc/ws-bridge";
+import { createTRPCWebSocketHooks } from "platform/trpc/ws-bridge";
 import { buildWorkerChatTools } from "./chat-tools";
 import type { WorkerNotice } from "./downlink";
 import { pruneWorkerTasks } from "./tasks";

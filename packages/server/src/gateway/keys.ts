@@ -1,8 +1,8 @@
 import { and, eq, isNull } from "drizzle-orm";
 
-import { apiKeys } from "../db/schema/gateway";
-import { workspaces } from "../db/schema/workspaces";
-import type { Database } from "../ports/types";
+import { apiKeys } from "platform/db/schema/gateway";
+import { workspaces } from "platform/db/schema/workspaces";
+import type { Database } from "platform/ports/types";
 
 /**
  * SHA-512 hex of a Gateway key. Kept from Convex so imported keys keep working; keys are 144 bits

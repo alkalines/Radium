@@ -1,7 +1,7 @@
 import { defineTask } from "nitro/task";
 
 import { sweepFiles } from "../../src/files/sweep";
-import { getPorts } from "../../src/ports";
+import { getPorts } from "platform/ports";
 
 /**
  * Task `files:sweep`. Scheduled in `nitro.config.ts`; deletes files no chat references once they

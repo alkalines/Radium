@@ -9,6 +9,6 @@
     "apps/web/src/routeTree.gen.ts",
     "packages/backend/",
     "packages/server/drizzle/",
-    "packages/server/src/db/schema/auth.ts"
+    "packages/platform/src/db/schema/auth.ts"
   ]
 }

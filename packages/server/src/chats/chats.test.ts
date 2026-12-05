@@ -2,8 +2,14 @@ import { beforeAll, describe, expect, test } from "bun:test";
 import { eq } from "drizzle-orm";
 import { randomBytes, toBase64Url } from "radium-crypto";
 
-import { chatMembers, chats } from "../db/schema/chats";
-import type { Ports } from "../ports/types";
+import { chatMembers, chats } from "platform/db/schema/chats";
+import { drainJobs } from "platform/jobs/drain";
+import { defineJob } from "platform/jobs/registry";
+import type { Ports } from "platform/ports/types";
+import {
+  WORKSPACE_MEMBER_REMOVED_JOB,
+  workspaceMemberRemovedPayloadSchema,
+} from "platform/workspaces/members";
 import { createTestContext, getTestServices } from "../test/auth";
 import {
   type ChatTestUser,
@@ -15,6 +21,7 @@ import { appRouter } from "../trpc/router";
 import { authorizeChat } from "./access";
 import { acquireGeneration, reapGenerations } from "./generation";
 import { currentChatPublicKey } from "./keys";
+import { createMemberRemovedHandler } from "./member-removal";
 
 type Caller = ChatTestUser["caller"];
 
@@ -23,6 +30,13 @@ let anonymous: Caller;
 
 beforeAll(async () => {
   ports = (await getTestServices()).ports;
+  // The chatroom member-removal handler over the test ports (production wires the same
+  // factory over the process ports in `jobs/handlers.ts`).
+  defineJob(
+    WORKSPACE_MEMBER_REMOVED_JOB,
+    workspaceMemberRemovedPayloadSchema,
+    createMemberRemovedHandler(async () => ports.db),
+  );
   anonymous = appRouter.createCaller(await createTestContext());
 });
 
@@ -342,6 +356,9 @@ describe("chat keys", () => {
       userId: other.id,
       rotation: await workspaceKeys.next([member.identity]),
     });
+    // The chatroom reaction is an outbox job (`workspace.member-removed`), not part of the
+    // removal transaction; drain it the way the job worker would after commit.
+    while (await drainJobs(ports.db)) {}
     const rows = await ports.db.select().from(chatMembers).where(eq(chatMembers.chatId, picked.id));
     expect(rows).toEqual([]);
     expect((await member.caller.chats.get({ chatId: picked.id })).rekey).toBe(true);

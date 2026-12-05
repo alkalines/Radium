@@ -7,19 +7,19 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { randomBytes, toBase64Url } from "radium-crypto";
 
-import { newId } from "../db/id";
-import { chatFiles, files } from "../db/schema/files";
-import { chats } from "../db/schema/chats";
-import { workspaceMembers, workspaces } from "../db/schema/workspaces";
-import { createBunPorts } from "../ports/bun";
-import type { Ports } from "../ports/types";
+import { newId } from "platform/db/id";
+import { chatFiles, files } from "platform/db/schema/files";
+import { chats } from "platform/db/schema/chats";
+import { workspaceMembers, workspaces } from "platform/db/schema/workspaces";
+import { createBunPorts } from "platform/ports/bun";
+import type { Ports } from "platform/ports/types";
 import { createTestUser } from "../test/auth";
 import { migrateTestDatabase } from "../test/database";
 import { testEnv } from "../test/services";
 import { insertChatRow, sealFile } from "./fixtures";
 import { inlineStoredFiles, linkChatFiles, parseStoredFileUrl, storedFileIds } from "./chat-files";
 import { PENDING_UPLOAD_TTL_MS, sweepFiles } from "./sweep";
-import { saveFile } from "./store";
+import { saveFile } from "platform/files/store";
 
 const ORIGIN = "https://radium.test";
 

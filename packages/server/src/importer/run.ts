@@ -1,7 +1,7 @@
 import { count, inArray } from "drizzle-orm";
 import type { PgColumn, PgTable } from "drizzle-orm/pg-core";
 
-import { account, session, user, verification } from "../db/schema/auth";
+import { account, session, user, verification } from "platform/db/schema/auth";
 import {
   chats,
   chatMembers,
@@ -9,7 +9,7 @@ import {
   e2eeCapsules,
   e2eeChatKeys,
   e2eeChatKeyWraps,
-} from "../db/schema/chats";
+} from "platform/db/schema/chats";
 import {
   e2eeIdentities,
   e2eeInvites,
@@ -20,8 +20,8 @@ import {
   e2eeWorkspaceGrants,
   e2eeRosters,
   e2eeTrustStores,
-} from "../db/schema/e2ee";
-import { chatFiles, files } from "../db/schema/files";
+} from "platform/db/schema/e2ee";
+import { chatFiles, files } from "platform/db/schema/files";
 import {
   apiKeys,
   authors,
@@ -31,12 +31,12 @@ import {
   models,
   workspaceCredentials,
   workspaceProviders,
-} from "../db/schema/gateway";
-import { logEvents } from "../db/schema/logging";
-import { notifications, pushSubscriptions } from "../db/schema/notifications";
-import { userPreferences } from "../db/schema/preferences";
-import { projects } from "../db/schema/projects";
-import { secrets, secretEvents } from "../db/schema/secrets";
+} from "platform/db/schema/gateway";
+import { logEvents } from "platform/db/schema/logging";
+import { notifications, pushSubscriptions } from "platform/db/schema/notifications";
+import { userPreferences } from "platform/db/schema/preferences";
+import { projects } from "platform/db/schema/projects";
+import { secrets, secretEvents } from "platform/db/schema/secrets";
 import {
   telemetryBlobs,
   telemetryDestinations,
@@ -44,15 +44,15 @@ import {
   telemetryRequests,
   telemetrySessions,
   telemetryToolsetTools,
-} from "../db/schema/telemetry";
-import { acpAgents } from "../db/schema/acp";
-import { chatMcpServers, mcpServers, workspaceDefaultMcpServers } from "../db/schema/tools";
-import { acpModelPrices, acpUsage } from "../db/schema/usage";
-import { workspaceMembers, workspaceSettings, workspaces } from "../db/schema/workspaces";
-import type { Blobs } from "../ports/blobs";
-import type { Database } from "../ports/types";
-import type { SecretNamespace } from "../secrets/namespaces";
-import type { SecretStore } from "../secrets/store";
+} from "platform/db/schema/telemetry";
+import { acpAgents } from "platform/db/schema/acp";
+import { chatMcpServers, mcpServers, workspaceDefaultMcpServers } from "platform/db/schema/tools";
+import { acpModelPrices, acpUsage } from "platform/db/schema/usage";
+import { workspaceMembers, workspaceSettings, workspaces } from "platform/db/schema/workspaces";
+import type { Blobs } from "platform/ports/blobs";
+import type { Database } from "platform/ports/types";
+import type { SecretNamespace } from "platform/secrets/namespaces";
+import type { SecretStore } from "platform/secrets/store";
 
 import { parseConvexExport, type ConvexExportData } from "./convex-export";
 import {

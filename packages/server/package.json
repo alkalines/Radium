@@ -49,6 +49,7 @@
     "ioredis": "^6.1.0",
     "jose": "^6.2.15",
     "nitro": "3.0.261103-rc",
+    "platform": "workspace:*",
     "postgres": "^4.1.1",
     "radium-crypto": "workspace:*",
     "resumable-stream": "2.2.13",

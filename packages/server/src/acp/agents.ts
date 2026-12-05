@@ -18,17 +18,17 @@ import { and, asc, eq, notInArray, sql } from "drizzle-orm";
 import { acpAgentDefinitionStatement, toBase64Url } from "radium-crypto";
 import { z } from "zod";
 
-import { toBuffer } from "../db/bytes";
-import { newId } from "../db/id";
-import { type AcpAgentRow, acpAgents, workerAgents } from "../db/schema/acp";
-import { lockWorkspace } from "../e2ee/policy";
+import { toBuffer } from "platform/db/bytes";
+import { newId } from "platform/db/id";
+import { type AcpAgentRow, acpAgents, workerAgents } from "platform/db/schema/acp";
+import { lockWorkspace } from "platform/e2ee/policy";
 import { listRoutableModels } from "../gateway/routable";
-import { invalidate } from "../live/invalidations";
-import type { Kv } from "../ports/kv";
-import type { Database } from "../ports/types";
+import { invalidate } from "platform/live/invalidations";
+import type { Kv } from "platform/ports/kv";
+import type { Database } from "platform/ports/types";
 import { notifyWorkspaceWorkers } from "../workers/downlink";
 import { workerProcedure } from "../workers/procedures";
-import { ownedWorkspaceProcedure } from "../workspaces/procedures";
+import { ownedWorkspaceProcedure } from "platform/workspaces/procedures";
 import { verifyUserSignature } from "./policy";
 
 /*

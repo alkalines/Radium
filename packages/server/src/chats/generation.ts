@@ -1,11 +1,11 @@
 import { and, eq, isNotNull } from "drizzle-orm";
 import { z } from "zod";
 
-import { type ChatRow, chats } from "../db/schema/chats";
-import { workspaces } from "../db/schema/workspaces";
-import type { Bus } from "../ports/bus";
-import { defineScript, type Kv } from "../ports/kv";
-import type { Database } from "../ports/types";
+import { type ChatRow, chats } from "platform/db/schema/chats";
+import { workspaces } from "platform/db/schema/workspaces";
+import type { Bus } from "platform/ports/bus";
+import { defineScript, type Kv } from "platform/ports/kv";
+import type { Database } from "platform/ports/types";
 
 /*
  * One running generation per chat (docs/deprecated/tasks/14_Backend_Rewrite.md "Chat streams"). The lease

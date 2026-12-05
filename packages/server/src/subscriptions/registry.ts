@@ -1,7 +1,7 @@
 import type { ProviderSnapshot } from "contracts/gateway/provider";
 
-import type { Database } from "../ports/types";
-import type { SecretStore } from "../secrets/store";
+import type { Database } from "platform/ports/types";
+import type { SecretStore } from "platform/secrets/store";
 import { chatGPTDeviceAdapter } from "./chatgpt-session";
 
 /** What an adapter may touch while ending a session. */

@@ -13,12 +13,12 @@ import { and, desc, eq, isNull, sql } from "drizzle-orm";
 import { toBase64Url } from "radium-crypto";
 import { z } from "zod";
 
-import { newId } from "../db/id";
-import { notifications, pushSubscriptions } from "../db/schema/notifications";
-import { userPreferences } from "../db/schema/preferences";
-import { invalidate } from "../live/invalidations";
-import { router } from "../trpc/init";
-import { sessionProcedure } from "../trpc/procedures";
+import { newId } from "platform/db/id";
+import { notifications, pushSubscriptions } from "platform/db/schema/notifications";
+import { userPreferences } from "platform/db/schema/preferences";
+import { invalidate } from "platform/live/invalidations";
+import { router } from "platform/trpc/init";
+import { sessionProcedure } from "platform/trpc/procedures";
 import { notificationPreferencesKey, pushDevicesKey, recentNotificationsKey } from "./keys";
 import {
   isAllowedPushEndpoint,

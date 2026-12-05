@@ -3,18 +3,18 @@ import { chatsRouter } from "../chats/router";
 import { e2eeRouter } from "../e2ee/router";
 import { filesRouter } from "../files/router";
 import { gatewayRouter } from "../gateway/router";
-import { liveRouter } from "../live/router";
-import { loggingRouter } from "../logging/router";
+import { liveRouter } from "platform/live/router";
+import { loggingRouter } from "platform/logging/router";
 import { notificationsRouter } from "../notifications/router";
-import { preferencesRouter } from "../preferences/router";
-import { projectsRouter } from "../projects/router";
-import { systemRouter } from "../system/router";
+import { preferencesRouter } from "platform/preferences/router";
+import { projectsRouter } from "platform/projects/router";
+import { systemRouter } from "platform/system/router";
 import { telemetryRouter } from "../telemetry/router";
 import { toolsRouter } from "../tools/router";
 import { usageRouter } from "../usage/router";
 import { workerRouter, workersRouter } from "../workers/router";
-import { workspacesRouter } from "../workspaces/router";
-import { router } from "./init";
+import { workspacesRouter } from "platform/workspaces/router";
+import { router } from "platform/trpc/init";
 
 /**
  * The root router. Domains mount their routers here; every first-party client imports

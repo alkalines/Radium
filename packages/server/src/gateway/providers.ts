@@ -6,12 +6,12 @@ import {
 import { TRPCError } from "@trpc/server";
 import { and, asc, eq, isNull } from "drizzle-orm";
 
-import { type WorkspaceProviderRow, workspaceProviders } from "../db/schema/gateway";
-import { invalidate } from "../live/invalidations";
-import type { Kv } from "../ports/kv";
-import type { Database } from "../ports/types";
-import { workspaceAudience } from "../workspaces/access";
-import { settingsKey } from "../workspaces/settings";
+import { type WorkspaceProviderRow, workspaceProviders } from "platform/db/schema/gateway";
+import { invalidate } from "platform/live/invalidations";
+import type { Kv } from "platform/ports/kv";
+import type { Database } from "platform/ports/types";
+import { workspaceAudience } from "platform/workspaces/access";
+import { settingsKey } from "platform/workspaces/settings";
 
 /** Upper bound on configured providers per workspace; keeps listings and routing reads bounded. */
 export const MAX_WORKSPACE_PROVIDERS = 200;

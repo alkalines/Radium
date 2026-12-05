@@ -10,18 +10,18 @@ import {
   toBase64Url,
 } from "radium-crypto";
 
-import { newId } from "../db/id";
-import { e2eeWorkspaceEpochs } from "../db/schema/e2ee";
-import { jobs } from "../db/schema/jobs";
+import { newId } from "platform/db/id";
+import { e2eeWorkspaceEpochs } from "platform/db/schema/e2ee";
+import { jobs } from "platform/db/schema/jobs";
 import {
   telemetryBlobs,
   telemetryNodes,
   telemetryRequests,
   telemetrySessions,
-} from "../db/schema/telemetry";
-import { workspaces } from "../db/schema/workspaces";
+} from "platform/db/schema/telemetry";
+import { workspaces } from "platform/db/schema/workspaces";
 import { createApp } from "../http/app";
-import type { Database } from "../ports/types";
+import type { Database } from "platform/ports/types";
 import { createTestContext, createTestUser, getTestServices } from "../test/auth";
 import { type ChatTestUser, createKeyedChat, keyedTeam } from "../test/chats";
 import { appRouter } from "../trpc/router";

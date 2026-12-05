@@ -13,13 +13,13 @@ import type { WorkerApprovalSignature } from "contracts/worker/tasks";
 import { sql } from "drizzle-orm";
 
 import type { ChatWorkspace } from "../chats/access";
-import type { ChatRow } from "../db/schema/chats";
-import { workspaceProviders } from "../db/schema/gateway";
-import { logger } from "../logging/server";
-import type { Bus } from "../ports/bus";
-import type { Kv } from "../ports/kv";
-import type { Database } from "../ports/types";
-import type { SecretStore } from "../secrets/store";
+import type { ChatRow } from "platform/db/schema/chats";
+import { workspaceProviders } from "platform/db/schema/gateway";
+import { logger } from "platform/logging/server";
+import type { Bus } from "platform/ports/bus";
+import type { Kv } from "platform/ports/kv";
+import type { Database } from "platform/ports/types";
+import type { SecretStore } from "platform/secrets/store";
 import {
   buildWorkerChatTools,
   workerCodeModeInteractions,

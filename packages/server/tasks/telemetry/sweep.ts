@@ -1,7 +1,7 @@
 import { defineTask } from "nitro/task";
 
-import { wakeJobRunners } from "../../src/jobs/enqueue";
-import { getPorts } from "../../src/ports";
+import { wakeJobRunners } from "platform/jobs/enqueue";
+import { getPorts } from "platform/ports";
 import { enqueueGcForAllWorkspaces } from "../../src/telemetry/gc";
 
 /**

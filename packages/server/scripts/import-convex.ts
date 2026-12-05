@@ -10,7 +10,7 @@
  */
 import { readFile } from "node:fs/promises";
 
-import { readEnv } from "../src/env";
+import { readEnv } from "platform/env";
 import {
   ImportRefusedError,
   buildReport,
@@ -18,9 +18,9 @@ import {
   runImport,
   type ImportReport,
 } from "../src/importer/run";
-import { createPorts } from "../src/ports";
-import { loadSecretKeyring, parseKeyEntries } from "../src/secrets/keys";
-import { SecretStore } from "../src/secrets/store";
+import { createPorts } from "platform/ports";
+import { loadSecretKeyring, parseKeyEntries } from "platform/secrets/keys";
+import { SecretStore } from "platform/secrets/store";
 
 const args = process.argv.slice(2);
 const dryRun = args.includes("--dry-run");

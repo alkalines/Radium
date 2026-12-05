@@ -1,22 +1,7 @@
 /**
- * Drizzle schema entrypoint read by drizzle-kit. Each domain adds its tables in a sibling file and
- * re-exports it here. Primary keys are `text`: imported rows keep their Convex/Better Auth IDs
- * verbatim because E2EE AAD binds them; new rows use UUIDv7 (`../id.ts`).
+ * Drizzle schema aggregation for the host: every fragment lives in the platform package
+ * (`platform/db/schema`, one migration history) and this entrypoint — the one drizzle-kit
+ * reads (`drizzle.config.ts`) — re-exports them all. Domain extractions move their fragments
+ * into their own packages and add them here.
  */
-export * from "./auth";
-export * from "./e2ee";
-export * from "./workspaces";
-export * from "./projects";
-export * from "./preferences";
-export * from "./secrets";
-export * from "./jobs";
-export * from "./files";
-export * from "./logging";
-export * from "./gateway";
-export * from "./chats";
-export * from "./tools";
-export * from "./workers";
-export * from "./acp";
-export * from "./usage";
-export * from "./telemetry";
-export * from "./notifications";
+export * from "platform/db/schema";

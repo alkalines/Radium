@@ -5,9 +5,9 @@ import {
 } from "contracts/acp/contract";
 import { and, eq, inArray, lt } from "drizzle-orm";
 
-import { acpCommands, acpInteractions, acpSessions } from "../db/schema/acp";
-import { chats } from "../db/schema/chats";
-import type { Database } from "../ports/types";
+import { acpCommands, acpInteractions, acpSessions } from "platform/db/schema/acp";
+import { chats } from "platform/db/schema/chats";
+import type { Database } from "platform/ports/types";
 
 /**
  * Set-based ACP retention (`acp:prune`): finished command receipts after five minutes, commands

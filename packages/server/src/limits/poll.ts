@@ -6,12 +6,12 @@ import {
   type WorkspaceCredentialRow,
   workspaceCredentials,
   workspaceProviders,
-} from "../db/schema/gateway";
+} from "platform/db/schema/gateway";
 import { limitKeySecretName, readStoredValues } from "../gateway/credentials";
 import { boundedMessage } from "../gateway/routing/failures";
-import type { Database } from "../ports/types";
-import { workspaceProviderSecretNamespace } from "../secrets/namespaces";
-import type { SecretStore } from "../secrets/store";
+import type { Database } from "platform/ports/types";
+import { workspaceProviderSecretNamespace } from "platform/secrets/namespaces";
+import type { SecretStore } from "platform/secrets/store";
 import { LimitPollError, type LimitPollDeps } from "./adapter";
 import { limitAdapter } from "./adapters";
 import { recordLimitEvent } from "./events";

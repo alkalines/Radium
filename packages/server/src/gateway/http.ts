@@ -2,9 +2,9 @@ import { DEFAULT_TELEMETRY_SETTINGS, type TelemetrySettings } from "contracts/te
 import { eq } from "drizzle-orm";
 import { Hono } from "hono";
 
-import { workspaceSettings } from "../db/schema/workspaces";
+import { workspaceSettings } from "platform/db/schema/workspaces";
 import type { Services } from "../http/services";
-import type { Database } from "../ports/types";
+import type { Database } from "platform/ports/types";
 import { createCompletion } from "./completions";
 import { authenticateGatewayKey, bearerToken, type GatewayKeyIdentity } from "./keys";
 import type { Models_Response_Type } from "./openai/models";

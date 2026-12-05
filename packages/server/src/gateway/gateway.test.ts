@@ -4,9 +4,9 @@ import { DEFAULT_PROVIDER_ROUTING, DEFAULT_ROUTING_SETTINGS } from "contracts/ro
 import { eq } from "drizzle-orm";
 import type { Server } from "bun";
 
-import { chatCompletions } from "../db/schema/gateway";
+import { chatCompletions } from "platform/db/schema/gateway";
 import { createApp } from "../http/app";
-import type { Database } from "../ports/types";
+import type { Database } from "platform/ports/types";
 import { createTestContext, createTestUser, getTestServices } from "../test/auth";
 import { appRouter } from "../trpc/router";
 import type {

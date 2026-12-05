@@ -25,8 +25,8 @@ import {
 } from "radium-crypto";
 import { z } from "zod";
 
-import { toBuffer } from "../db/bytes";
-import { newId } from "../db/id";
+import { toBuffer } from "platform/db/bytes";
+import { newId } from "platform/db/id";
 import {
   type ChatRow,
   chats,
@@ -34,18 +34,18 @@ import {
   type E2eeChatKeyRow,
   e2eeChatKeyWraps,
   type E2eeChatKeyWrapRow,
-} from "../db/schema/chats";
-import { e2eeIdentities, e2eeWorkspaceEpochs, e2eeWorkspaceGrants } from "../db/schema/e2ee";
-import { workspaceMembers } from "../db/schema/workspaces";
+} from "platform/db/schema/chats";
+import { e2eeIdentities, e2eeWorkspaceEpochs, e2eeWorkspaceGrants } from "platform/db/schema/e2ee";
+import { workspaceMembers } from "platform/db/schema/workspaces";
 import {
   activeIdentities,
   activeIdentity,
   invalidKeys,
   lockWorkspace,
   workspaceUsers,
-} from "../e2ee/policy";
-import type { Database } from "../ports/types";
-import { ownedWorkspaceProcedure } from "../workspaces/procedures";
+} from "platform/e2ee/policy";
+import type { Database } from "platform/ports/types";
+import { ownedWorkspaceProcedure } from "platform/workspaces/procedures";
 import {
   authorizeChat,
   chatMemberIds,

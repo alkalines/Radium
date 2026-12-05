@@ -17,17 +17,22 @@ import { and, asc, eq, inArray, like, or } from "drizzle-orm";
 import { toBase64Url } from "radium-crypto";
 import { z } from "zod";
 
-import { acpAgentSessions, acpCommands, acpInteractions, acpSessions } from "../db/schema/acp";
-import { chats } from "../db/schema/chats";
-import { workers } from "../db/schema/workers";
-import { workspaces } from "../db/schema/workspaces";
-import { invalidate } from "../live/invalidations";
-import type { Kv } from "../ports/kv";
-import type { Database } from "../ports/types";
+import {
+  acpAgentSessions,
+  acpCommands,
+  acpInteractions,
+  acpSessions,
+} from "platform/db/schema/acp";
+import { chats } from "platform/db/schema/chats";
+import { workers } from "platform/db/schema/workers";
+import { workspaces } from "platform/db/schema/workspaces";
+import { invalidate } from "platform/live/invalidations";
+import type { Kv } from "platform/ports/kv";
+import type { Database } from "platform/ports/types";
 import { notifyWorkers } from "../workers/downlink";
 import { workerProcedure } from "../workers/procedures";
 import { requireActiveWorker } from "../workers/selection";
-import { ownedWorkspaceProcedure } from "../workspaces/procedures";
+import { ownedWorkspaceProcedure } from "platform/workspaces/procedures";
 import { findWorkerAgent } from "./agents";
 import {
   acpChatProcedure,

@@ -1,7 +1,7 @@
 import { defineTask } from "nitro/task";
 
-import { pruneJobs } from "../../src/jobs/prune";
-import { getPorts } from "../../src/ports";
+import { pruneJobs } from "platform/jobs/prune";
+import { getPorts } from "platform/ports";
 
 /**
  * Task `jobs:prune` (the file path is the name). Scheduled in `nitro.config.ts`; deletes `done`

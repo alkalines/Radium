@@ -7,22 +7,17 @@ import {
 import { and, eq, sql } from "drizzle-orm";
 import { fromBase64Url, generateEncryptionKeyPair, openBox } from "radium-crypto";
 
-import { newId } from "../db/id";
-import { jobs } from "../db/schema/jobs";
-import { notifications, pushSubscriptions } from "../db/schema/notifications";
-import { getJobDefinition } from "../jobs/registry";
-import type { Database } from "../ports/types";
+import { newId } from "platform/db/id";
+import { jobs } from "platform/db/schema/jobs";
+import { notifications, pushSubscriptions } from "platform/db/schema/notifications";
+import { getJobDefinition } from "platform/jobs/registry";
+import type { Database } from "platform/ports/types";
 import { createTestContext, createTestUser, getTestServices } from "../test/auth";
 import { type ChatTestUser, signedInWithKeys } from "../test/chats";
 import { appRouter } from "../trpc/router";
 import { PUSH_NOTIFICATION_JOB } from "./jobs";
 import { notify, notifyBestEffort } from "./notify";
-import {
-  pushNotification,
-  type PushOutcome,
-  type PushSender,
-  type WebPushConfig,
-} from "./push";
+import { pushNotification, type PushOutcome, type PushSender, type WebPushConfig } from "./push";
 import { pruneNotifications } from "./retention";
 
 let db: Database;
@@ -31,7 +26,11 @@ beforeAll(async () => {
   db = (await getTestServices()).ports.db;
 });
 
-const config: WebPushConfig = { publicKey: "public", privateKey: "private", subject: "mailto:a@b.c" };
+const config: WebPushConfig = {
+  publicKey: "public",
+  privateKey: "private",
+  subject: "mailto:a@b.c",
+};
 const ENDPOINT = "https://fcm.googleapis.com/fcm/send";
 
 let sequence = 0;
@@ -53,7 +52,12 @@ function emit(
   input: { kind?: NotificationKind; workspaceId?: string; body?: string } = {},
 ) {
   return db.transaction((tx) =>
-    notify(tx, { userId, kind: input.kind ?? "limit_low", workspaceId: input.workspaceId, body: input.body }),
+    notify(tx, {
+      userId,
+      kind: input.kind ?? "limit_low",
+      workspaceId: input.workspaceId,
+      body: input.body,
+    }),
   );
 }
 
@@ -74,12 +78,20 @@ function jobsFor(notification: string) {
     .select()
     .from(jobs)
     .where(
-      and(eq(jobs.type, PUSH_NOTIFICATION_JOB), sql`${jobs.payload}->>'notification' = ${notification}`),
+      and(
+        eq(jobs.type, PUSH_NOTIFICATION_JOB),
+        sql`${jobs.payload}->>'notification' = ${notification}`,
+      ),
     );
 }
 
 function subscribe(user: ChatTestUser, url = endpoint(), label = "Firefox on Linux") {
-  return user.caller.notifications.subscribe({ endpoint: url, p256dh: "p256", auth: "auth", label });
+  return user.caller.notifications.subscribe({
+    endpoint: url,
+    p256dh: "p256",
+    auth: "auth",
+    label,
+  });
 }
 
 /** A fake push service recording what it was sent; `outcome` answers per endpoint. */
@@ -114,7 +126,9 @@ describe("creating notifications", () => {
     expect(await emit(alice.id, { kind: "limit_low", workspaceId: alice.workspace })).toBeNull();
     expect(await alice.caller.notifications.recent()).toEqual([]);
     // The other categories still notify.
-    expect(await emit(alice.id, { kind: "session_failed", workspaceId: alice.workspace })).not.toBeNull();
+    expect(
+      await emit(alice.id, { kind: "session_failed", workspaceId: alice.workspace }),
+    ).not.toBeNull();
 
     // Changing one category never drops the other's saved choice.
     expect(await alice.caller.notifications.preferences()).toEqual({
@@ -124,8 +138,14 @@ describe("creating notifications", () => {
       limits: { enabled: false, sound: false },
     });
 
-    await alice.caller.notifications.setPreference({ category: "limits", enabled: true, sound: true });
-    expect(await emit(alice.id, { kind: "limit_low", workspaceId: alice.workspace })).not.toBeNull();
+    await alice.caller.notifications.setPreference({
+      category: "limits",
+      enabled: true,
+      sound: true,
+    });
+    expect(
+      await emit(alice.id, { kind: "limit_low", workspaceId: alice.workspace }),
+    ).not.toBeNull();
   });
 
   test("the sealed box opens with the recipient's identity under its AAD and nothing else", async () => {
@@ -227,7 +247,11 @@ describe("creating notifications", () => {
       });
       // A Session that does not exist violates the foreign key.
       expect(
-        await notifyBestEffort(tx, { userId: alice.id, kind: "session_finished", chatId: "missing" }),
+        await notifyBestEffort(tx, {
+          userId: alice.id,
+          kind: "session_finished",
+          chatId: "missing",
+        }),
       ).toBeNull();
       await tx.insert(pushSubscriptions).values({
         id: newId(),
@@ -239,10 +263,9 @@ describe("creating notifications", () => {
       });
     });
 
-    expect((await alice.caller.notifications.devices({})).map((device) => device.label).sort()).toEqual([
-      "After the failure",
-      "Main write",
-    ]);
+    expect(
+      (await alice.caller.notifications.devices({})).map((device) => device.label).sort(),
+    ).toEqual(["After the failure", "Main write"]);
     expect(await alice.caller.notifications.recent()).toEqual([]);
   });
 });
@@ -293,7 +316,9 @@ describe("the inbox", () => {
     const fresh = await emitted(alice.id);
     await db.update(notifications).set({ pushedAt: new Date() }).where(eq(notifications.id, fresh));
     expect(await alice.caller.notifications.claim({ notification: fresh })).toBe(false);
-    expect((await alice.caller.notifications.recent()).find((item) => item.id === fresh)).toMatchObject({
+    expect(
+      (await alice.caller.notifications.recent()).find((item) => item.id === fresh),
+    ).toMatchObject({
       pushed: true,
     });
   });
@@ -328,7 +353,11 @@ describe("the inbox", () => {
     ).rejects.toMatchObject({ code: "UNAUTHORIZED" });
     // Another user's preferences are untouched.
     const bob = await user();
-    await alice.caller.notifications.setPreference({ category: "finished", enabled: false, sound: false });
+    await alice.caller.notifications.setPreference({
+      category: "finished",
+      enabled: false,
+      sound: false,
+    });
     expect((await bob.caller.notifications.preferences()).finished.enabled).toBe(true);
   });
 
@@ -343,7 +372,9 @@ describe("the inbox", () => {
 
     expect(await pruneNotifications(db)).toBeGreaterThanOrEqual(1);
     expect(await db.select().from(notifications).where(eq(notifications.id, old))).toEqual([]);
-    expect(await db.select().from(notifications).where(eq(notifications.id, recent))).toHaveLength(1);
+    expect(await db.select().from(notifications).where(eq(notifications.id, recent))).toHaveLength(
+      1,
+    );
   });
 });
 
@@ -455,7 +486,9 @@ describe("the push fallback", () => {
 
     await subscribe(alice);
     const unconfigured = await emitted(alice.id);
-    expect(await pushNotification({ db, config: null, send: service.send }, unconfigured)).toBeNull();
+    expect(
+      await pushNotification({ db, config: null, send: service.send }, unconfigured),
+    ).toBeNull();
     expect(service.sent).toEqual([]);
     expect((await row(unconfigured)).pushedAt).toBeNull();
   });
@@ -477,7 +510,10 @@ describe("the push fallback", () => {
 
     expect(await pushNotification({ db, config, send: service.send }, id)).toBe(1);
     const left = await db
-      .select({ endpoint: pushSubscriptions.endpoint, delivered: pushSubscriptions.lastDeliveredAt })
+      .select({
+        endpoint: pushSubscriptions.endpoint,
+        delivered: pushSubscriptions.lastDeliveredAt,
+      })
       .from(pushSubscriptions)
       .where(eq(pushSubscriptions.userId, alice.id));
     expect(left.map((item) => item.endpoint).sort()).toEqual([flaky, good].sort());
@@ -532,7 +568,9 @@ describe("push devices", () => {
     expect(JSON.stringify(devices)).not.toContain("p256");
     // Bob's endpoint does not mark a device of Alice, and she never sees his.
     expect(
-      (await alice.caller.notifications.devices({})).some((device) => device.label === "Bob's phone"),
+      (await alice.caller.notifications.devices({})).some(
+        (device) => device.label === "Bob's phone",
+      ),
     ).toBe(false);
     await expect((await anonymous()).notifications.devices({})).rejects.toMatchObject({
       code: "UNAUTHORIZED",
@@ -565,9 +603,7 @@ describe("push devices", () => {
 
   test("the cap holds under concurrent subscriptions and moving an endpoint counts", async () => {
     const [alice, bob] = await Promise.all([user(), user()]);
-    const results = await Promise.allSettled(
-      Array.from({ length: 24 }, () => subscribe(alice)),
-    );
+    const results = await Promise.allSettled(Array.from({ length: 24 }, () => subscribe(alice)));
     expect(results.filter((result) => result.status === "fulfilled")).toHaveLength(20);
     expect(await alice.caller.notifications.devices({})).toHaveLength(20);
 

@@ -5,18 +5,18 @@ import { createAuthClient } from "better-auth/client";
 import { and, eq } from "drizzle-orm";
 import { toBase64Url } from "radium-crypto";
 
-import { account, session } from "../db/schema/auth";
-import { e2eeIdentities } from "../db/schema/e2ee";
+import { account, session } from "platform/db/schema/auth";
+import { e2eeIdentities } from "platform/db/schema/e2ee";
 import { createApp } from "../http/app";
-import { PROXY_CLIENT_IP_HEADER, PROXY_SECRET_HEADER } from "../http/client-address";
+import { PROXY_CLIENT_IP_HEADER, PROXY_SECRET_HEADER } from "platform/http/client-address";
 import type { Services } from "../http/services";
 import { createTestUser, getTestServices } from "../test/auth";
 import { serveForTests } from "../test/http";
 import { testEnv } from "../test/services";
 import type { AppRouter } from "../trpc/router";
-import { CLIENT_IP_HEADER, MAX_AUTH_REQUEST_BYTES } from "./ingress";
-import { issuePasswordResetLink } from "./password-reset";
-import { readSession } from "./session";
+import { CLIENT_IP_HEADER, MAX_AUTH_REQUEST_BYTES } from "platform/auth/ingress";
+import { issuePasswordResetLink } from "platform/auth/password-reset";
+import { readSession } from "platform/auth/session";
 
 /*
  * End to end over HTTP: the Better Auth and OPAQUE clients against `createApp` on a real socket,

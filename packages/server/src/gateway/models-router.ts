@@ -8,13 +8,13 @@ import {
 import { providerModelSchema } from "contracts/gateway/provider";
 import { z } from "zod";
 
-import { invalidate } from "../live/invalidations";
-import type { Kv } from "../ports/kv";
-import type { Database } from "../ports/types";
-import { router } from "../trpc/init";
-import { workspaceAudience } from "../workspaces/access";
-import { ownedWorkspaceProcedure, workspaceProcedure } from "../workspaces/procedures";
-import { settingsKey, writeWorkspaceSettings } from "../workspaces/settings";
+import { invalidate } from "platform/live/invalidations";
+import type { Kv } from "platform/ports/kv";
+import type { Database } from "platform/ports/types";
+import { router } from "platform/trpc/init";
+import { workspaceAudience } from "platform/workspaces/access";
+import { ownedWorkspaceProcedure, workspaceProcedure } from "platform/workspaces/procedures";
+import { settingsKey, writeWorkspaceSettings } from "platform/workspaces/settings";
 import { listRoutableModels, routableModelSlugs } from "./routable";
 
 const availableModelSchema = z.object({

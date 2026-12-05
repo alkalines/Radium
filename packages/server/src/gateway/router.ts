@@ -1,5 +1,5 @@
 import { limitsRouter } from "../limits/router";
-import { router } from "../trpc/init";
+import { router } from "platform/trpc/init";
 import { credentialsRouter } from "./credentials-router";
 import { keysRouter } from "./keys-router";
 import { modelsRouter } from "./models-router";

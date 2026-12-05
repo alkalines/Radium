@@ -1,9 +1,9 @@
 import { and, eq, gte } from "drizzle-orm";
 
-import { toBuffer } from "../db/bytes";
-import { newId } from "../db/id";
-import { chatMessages, e2eeCapsules } from "../db/schema/chats";
-import type { Database } from "../ports/types";
+import { toBuffer } from "platform/db/bytes";
+import { newId } from "platform/db/id";
+import { chatMessages, e2eeCapsules } from "platform/db/schema/chats";
+import type { Database } from "platform/ports/types";
 import { type ChatSealing, invalidSealedContent, sealChatMessages } from "./sealing";
 
 /** Stored head of one message row: enough to skip rewriting unchanged messages. */

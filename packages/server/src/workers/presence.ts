@@ -1,9 +1,9 @@
 import { WORKER_ONLINE_WINDOW_MS } from "contracts/worker/presence";
 import { and, eq, sql } from "drizzle-orm";
 
-import { workers } from "../db/schema/workers";
-import type { Kv } from "../ports/kv";
-import type { Database } from "../ports/types";
+import { workers } from "platform/db/schema/workers";
+import type { Kv } from "platform/ports/kv";
+import type { Database } from "platform/ports/types";
 
 /*
  * Worker presence is advisory display state: a Valkey key per Worker holding its last heartbeat

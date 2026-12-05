@@ -1,10 +1,10 @@
 import { sql } from "drizzle-orm";
 import { z } from "zod";
 
-import { enqueue, type Transaction } from "../jobs/enqueue";
-import { defineJob } from "../jobs/registry";
-import { getPorts } from "../ports";
-import type { Database } from "../ports/types";
+import { enqueue, type Transaction } from "platform/jobs/enqueue";
+import { defineJob } from "platform/jobs/registry";
+import { getPorts } from "platform/ports";
+import type { Database } from "platform/ports/types";
 
 /**
  * Job collecting the unreferenced telemetry nodes and blobs of one workspace. Enqueued in the same
@@ -36,7 +36,9 @@ export function enqueueTelemetryGc(tx: Transaction, workspaceId: string) {
  * the transaction; captures do not block each other.
  */
 export async function lockTelemetryWrites(tx: Transaction, workspaceId: string) {
-  await tx.execute(sql`select pg_advisory_xact_lock_shared(${GC_LOCK_CLASS}, hashtext(${workspaceId}))`);
+  await tx.execute(
+    sql`select pg_advisory_xact_lock_shared(${GC_LOCK_CLASS}, hashtext(${workspaceId}))`,
+  );
 }
 
 /**

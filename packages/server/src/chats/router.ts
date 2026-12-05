@@ -50,8 +50,8 @@ import {
   findAcpSession,
   verifyNextBinding,
 } from "../acp/policy";
-import { toBuffer } from "../db/bytes";
-import { newId } from "../db/id";
+import { toBuffer } from "platform/db/bytes";
+import { newId } from "platform/db/id";
 import {
   chatMembers,
   chatMessages,
@@ -60,17 +60,17 @@ import {
   e2eeCapsules,
   e2eeChatKeyWraps,
   type E2eeChatKeyWrapRow,
-} from "../db/schema/chats";
-import { acpAgents, acpSessions } from "../db/schema/acp";
-import { projects } from "../db/schema/projects";
-import { telemetryRequests } from "../db/schema/telemetry";
-import { activeIdentity, lockWorkspace } from "../e2ee/policy";
+} from "platform/db/schema/chats";
+import { acpAgents, acpSessions } from "platform/db/schema/acp";
+import { projects } from "platform/db/schema/projects";
+import { telemetryRequests } from "platform/db/schema/telemetry";
+import { activeIdentity, lockWorkspace } from "platform/e2ee/policy";
 import { linkChatFiles } from "../files/chat-files";
-import { wakeJobRunners } from "../jobs/enqueue";
+import { wakeJobRunners } from "platform/jobs/enqueue";
 import { enqueueTelemetryGc } from "../telemetry/gc";
-import type { Database } from "../ports/types";
+import type { Database } from "platform/ports/types";
 import { notifyWorkers } from "../workers/downlink";
-import { router } from "../trpc/init";
+import { router } from "platform/trpc/init";
 import {
   attachChatWorkerGrant,
   chatWorkerSelection,
@@ -79,7 +79,7 @@ import {
   requireWorkerConfigurationAuthority,
   resolveChatWorkerSelection,
 } from "../workers/selection";
-import { workspaceProcedure } from "../workspaces/procedures";
+import { workspaceProcedure } from "platform/workspaces/procedures";
 import {
   canManageChat,
   chatActorProcedure,

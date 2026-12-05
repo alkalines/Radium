@@ -2,10 +2,10 @@ import { beforeAll, describe, expect, test } from "bun:test";
 import type { ImportModel } from "contracts/gateway/models";
 import { and, eq } from "drizzle-orm";
 
-import { secrets } from "../db/schema/secrets";
-import { workspaceProviders } from "../db/schema/gateway";
-import type { Database } from "../ports/types";
-import { workspaceProviderSecretNamespace } from "../secrets/namespaces";
+import { secrets } from "platform/db/schema/secrets";
+import { workspaceProviders } from "platform/db/schema/gateway";
+import type { Database } from "platform/ports/types";
+import { workspaceProviderSecretNamespace } from "platform/secrets/namespaces";
 import { createTestContext, createTestUser, getTestServices } from "../test/auth";
 import { appRouter } from "../trpc/router";
 import { authenticateGatewayKey } from "./keys";

@@ -1,4 +1,4 @@
-import type { InvalidationKey } from "../live/invalidations";
+import type { InvalidationKey } from "platform/live/invalidations";
 
 /** Query keys of `notifications.*` for the invalidation feed. */
 export const recentNotificationsKey: InvalidationKey = { path: ["notifications", "recent"] };

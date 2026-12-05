@@ -11,15 +11,15 @@ import { acpBindingStatement, acpCommandStatement, toBase64Url, utf8, verify } f
 import { chatMemberIds, chatProcedure, type ChatWorkspace } from "../chats/access";
 import { chatAudience } from "../chats/audience";
 import { chatKeyIsStale } from "../chats/keys";
-import { toBuffer } from "../db/bytes";
-import { newId } from "../db/id";
-import { acpCommands, type AcpSessionRow, acpSessions } from "../db/schema/acp";
-import { type ChatRow, chats } from "../db/schema/chats";
-import { workspaces } from "../db/schema/workspaces";
-import { activeIdentity } from "../e2ee/policy";
-import { invalidate, type InvalidationKey } from "../live/invalidations";
-import type { Kv } from "../ports/kv";
-import type { Database } from "../ports/types";
+import { toBuffer } from "platform/db/bytes";
+import { newId } from "platform/db/id";
+import { acpCommands, type AcpSessionRow, acpSessions } from "platform/db/schema/acp";
+import { type ChatRow, chats } from "platform/db/schema/chats";
+import { workspaces } from "platform/db/schema/workspaces";
+import { activeIdentity } from "platform/e2ee/policy";
+import { invalidate, type InvalidationKey } from "platform/live/invalidations";
+import type { Kv } from "platform/ports/kv";
+import type { Database } from "platform/ports/types";
 import { certifiedWorkerKeys } from "../workers/keys";
 
 /*

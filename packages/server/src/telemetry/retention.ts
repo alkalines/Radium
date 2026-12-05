@@ -1,11 +1,11 @@
 import { and, eq, exists, isNull, or, sql } from "drizzle-orm";
 
 import { visibleIn } from "../chats/access";
-import { chats } from "../db/schema/chats";
-import { telemetryRequests, telemetrySessions } from "../db/schema/telemetry";
-import { workspaceSettings } from "../db/schema/workspaces";
-import type { Transaction } from "../jobs/enqueue";
-import type { Database } from "../ports/types";
+import { chats } from "platform/db/schema/chats";
+import { telemetryRequests, telemetrySessions } from "platform/db/schema/telemetry";
+import { workspaceSettings } from "platform/db/schema/workspaces";
+import type { Transaction } from "platform/jobs/enqueue";
+import type { Database } from "platform/ports/types";
 import { enqueueTelemetryGc } from "./gc";
 import type { TelemetryScope } from "./reads";
 
@@ -72,12 +72,14 @@ export async function deleteSession(tx: Transaction, scope: TelemetryScope, sess
           : or(isNull(telemetryRequests.chatId), eq(telemetryRequests.chatId, session.chatId)),
       ),
     );
-  await tx.delete(telemetrySessions).where(
-    and(
-      eq(telemetrySessions.id, session.id),
-      sql`not exists (select 1 from telemetry_requests r where r.session_id = ${telemetrySessions.id})`,
-    ),
-  );
+  await tx
+    .delete(telemetrySessions)
+    .where(
+      and(
+        eq(telemetrySessions.id, session.id),
+        sql`not exists (select 1 from telemetry_requests r where r.session_id = ${telemetrySessions.id})`,
+      ),
+    );
   await enqueueTelemetryGc(tx, scope.id);
   return true;
 }

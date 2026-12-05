@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 
@@ -77,6 +77,67 @@ export function withFakeTimer(setTimeout: (callback: () => void) => number) {
       "warning: code-quality(prefer-record-for-static-lookups)": 2,
       "warning: code-quality(prefer-static-imports)": 1,
     });
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
+test("flags forbidden cross-domain imports under packages/server/src", async () => {
+  const directory = await mkdtemp(join(tmpdir(), "oxlint-cross-domain-"));
+  try {
+    const src = join(directory, "packages/server/src");
+    for (const domain of ["workspaces", "gateway", "e2ee", "trpc"]) {
+      await mkdir(join(src, domain), { recursive: true });
+    }
+    await writeFile(
+      join(src, "workspaces/probe.ts"),
+      `import { c } from "../gateway/credentials";
+import { s } from "../secrets/store";
+import type { Database } from "../ports/types";
+import type { Capture } from "../telemetry/capture";
+import { d } from "../db/schema/workspaces";
+import { local } from "./local";
+export const probe = [c, s, d, local];
+export type Probe = Database | Capture;
+export * from "../telemetry/gc";
+`,
+    );
+    await writeFile(
+      join(src, "gateway/ok.ts"),
+      `import { s } from "../secrets/store";
+import { w } from "../workspaces/access";
+export const ok = [s, w];
+`,
+    );
+    await writeFile(
+      join(src, "e2ee/router.ts"),
+      `import { k } from "../chats/keys";
+export const router = k;
+`,
+    );
+    await writeFile(
+      join(src, "trpc/router.ts"),
+      `import { a } from "../acp/router";
+export const app = a;
+`,
+    );
+
+    const root = resolve(import.meta.dir, "../..");
+    const result = Bun.spawnSync(["bun", "run", "lint", src, "--format", "json"], {
+      cwd: root,
+      stdout: "pipe",
+      stderr: "pipe",
+    });
+    const hits = JSON.parse(result.stdout.toString()).diagnostics.filter(
+      ({ code }) => code === "code-quality(no-cross-domain-imports)",
+    );
+
+    expect(result.exitCode).toBe(1);
+    expect(hits).toHaveLength(2);
+    expect(hits.map(({ filename }) => filename.split("/src/")[1]).sort()).toEqual([
+      "workspaces/probe.ts",
+      "workspaces/probe.ts",
+    ]);
   } finally {
     await rm(directory, { recursive: true, force: true });
   }

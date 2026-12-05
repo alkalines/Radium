@@ -3,26 +3,26 @@ import { SQL } from "bun";
 import { eq, inArray } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/bun-sql";
 
-import { user, verification } from "../db/schema/auth";
-import { chats } from "../db/schema/chats";
-import { files } from "../db/schema/files";
-import { authors, models } from "../db/schema/gateway";
-import { logEvents } from "../db/schema/logging";
-import { secretEvents, secrets } from "../db/schema/secrets";
+import { user, verification } from "platform/db/schema/auth";
+import { chats } from "platform/db/schema/chats";
+import { files } from "platform/db/schema/files";
+import { authors, models } from "platform/db/schema/gateway";
+import { logEvents } from "platform/db/schema/logging";
+import { secretEvents, secrets } from "platform/db/schema/secrets";
 import {
   telemetryBlobs,
   telemetryNodes,
   telemetryRequests,
   telemetryToolsetTools,
-} from "../db/schema/telemetry";
-import { workspaces } from "../db/schema/workspaces";
-import { createBlobs } from "../ports/blobs";
-import type { Database } from "../ports/types";
+} from "platform/db/schema/telemetry";
+import { workspaces } from "platform/db/schema/workspaces";
+import { createBlobs } from "platform/ports/blobs";
+import type { Database } from "platform/ports/types";
 import { migrateTestDatabase } from "../test/database";
 import { testEnv } from "../test/services";
-import { loadSecretKeyring, parseKeyEntries } from "../secrets/keys";
-import type { SecretNamespace } from "../secrets/namespaces";
-import { SecretStore } from "../secrets/store";
+import { loadSecretKeyring, parseKeyEntries } from "platform/secrets/keys";
+import type { SecretNamespace } from "platform/secrets/namespaces";
+import { SecretStore } from "platform/secrets/store";
 import { ImportRefusedError, buildReport, planImport, runImport } from "./run";
 import {
   buildConvexExport,

@@ -2,11 +2,11 @@ import { MAX_ENCRYPTED_FILE_BYTES } from "contracts/files";
 import { eq } from "drizzle-orm";
 import { Hono, type MiddlewareHandler } from "hono";
 
-import { readSession } from "../auth/session";
-import { files } from "../db/schema/files";
+import { readSession } from "platform/auth/session";
+import { files } from "platform/db/schema/files";
 import type { Services } from "../http/services";
-import { canReadFile } from "./policy";
-import { readFileBytes } from "./store";
+import { canReadFile } from "platform/files/policy";
+import { readFileBytes } from "platform/files/store";
 
 /** Room for the multipart framing and the form fields around a maximum-size file. */
 const MAX_UPLOAD_REQUEST_BYTES = MAX_ENCRYPTED_FILE_BYTES + 64 * 1024;

@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 import { MAX_PREFERRED_MODELS } from "contracts/preferences/models";
 import { eq } from "drizzle-orm";
 
-import { userPreferences } from "../db/schema/preferences";
+import { userPreferences } from "platform/db/schema/preferences";
 import { createTestContext, createTestUser } from "../test/auth";
 import { appRouter } from "../trpc/router";
 

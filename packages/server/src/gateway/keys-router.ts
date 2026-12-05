@@ -2,12 +2,12 @@ import { TRPCError } from "@trpc/server";
 import { and, count, desc, eq, isNull } from "drizzle-orm";
 import { z } from "zod";
 
-import { newId } from "../db/id";
-import { apiKeys } from "../db/schema/gateway";
-import { workspaces } from "../db/schema/workspaces";
-import { invalidate } from "../live/invalidations";
-import { router } from "../trpc/init";
-import { ownedWorkspaceProcedure } from "../workspaces/procedures";
+import { newId } from "platform/db/id";
+import { apiKeys } from "platform/db/schema/gateway";
+import { workspaces } from "platform/db/schema/workspaces";
+import { invalidate } from "platform/live/invalidations";
+import { router } from "platform/trpc/init";
+import { ownedWorkspaceProcedure } from "platform/workspaces/procedures";
 import { generateGatewayKey, hashGatewayKey } from "./keys";
 
 /** Active (unrevoked) keys per workspace. */

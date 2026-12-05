@@ -1,17 +1,17 @@
 import { beforeAll, describe, expect, test } from "bun:test";
 import { eq } from "drizzle-orm";
 
-import { newId } from "../db/id";
-import { chatMcpServers, chats, mcpServers, secrets } from "../db/schema";
-import type { Database } from "../ports/types";
+import { newId } from "platform/db/id";
+import { chatMcpServers, chats, mcpServers, secrets } from "platform/db/schema";
+import type { Database } from "platform/ports/types";
 import {
   MCP_SECRET_NAME,
   workspaceExaSecretNamespace,
   workspaceMcpSecretNamespace,
-} from "../secrets/namespaces";
+} from "platform/secrets/namespaces";
 import { getTestServices, createTestContext, createTestUser } from "../test/auth";
 import { appRouter } from "../trpc/router";
-import { loadWorkspaceAccess } from "../workspaces/access";
+import { loadWorkspaceAccess } from "platform/workspaces/access";
 import { closeInteraction, interactionResponse, openInteraction } from "./interactions";
 import { resolveChatTools } from "./resolve";
 

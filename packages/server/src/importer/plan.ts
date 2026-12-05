@@ -1,4 +1,4 @@
-import type { account, session, user, verification } from "../db/schema/auth";
+import type { account, session, user, verification } from "platform/db/schema/auth";
 import type {
   e2eeChatKeys,
   e2eeChatKeyWraps,
@@ -6,7 +6,7 @@ import type {
   chatMembers,
   chatMessages,
   chats,
-} from "../db/schema/chats";
+} from "platform/db/schema/chats";
 import type {
   e2eeIdentities,
   e2eeKeyBundles,
@@ -17,8 +17,8 @@ import type {
   e2eeInvites,
   e2eePhrases,
   e2eeJoinRequests,
-} from "../db/schema/e2ee";
-import type { chatFiles, files } from "../db/schema/files";
+} from "platform/db/schema/e2ee";
+import type { chatFiles, files } from "platform/db/schema/files";
 import type {
   apiKeys,
   authors,
@@ -28,12 +28,12 @@ import type {
   models,
   workspaceCredentials,
   workspaceProviders,
-} from "../db/schema/gateway";
-import type { logEvents } from "../db/schema/logging";
-import type { notifications, pushSubscriptions } from "../db/schema/notifications";
-import type { userPreferences } from "../db/schema/preferences";
-import type { projects } from "../db/schema/projects";
-import type { secrets, secretEvents } from "../db/schema/secrets";
+} from "platform/db/schema/gateway";
+import type { logEvents } from "platform/db/schema/logging";
+import type { notifications, pushSubscriptions } from "platform/db/schema/notifications";
+import type { userPreferences } from "platform/db/schema/preferences";
+import type { projects } from "platform/db/schema/projects";
+import type { secrets, secretEvents } from "platform/db/schema/secrets";
 import type {
   telemetryBlobs,
   telemetryDestinations,
@@ -41,11 +41,19 @@ import type {
   telemetryRequests,
   telemetrySessions,
   telemetryToolsetTools,
-} from "../db/schema/telemetry";
-import type { chatMcpServers, mcpServers, workspaceDefaultMcpServers } from "../db/schema/tools";
-import type { acpUsage, acpModelPrices } from "../db/schema/usage";
-import type { acpAgents } from "../db/schema/acp";
-import type { workspaces, workspaceMembers, workspaceSettings } from "../db/schema/workspaces";
+} from "platform/db/schema/telemetry";
+import type {
+  chatMcpServers,
+  mcpServers,
+  workspaceDefaultMcpServers,
+} from "platform/db/schema/tools";
+import type { acpUsage, acpModelPrices } from "platform/db/schema/usage";
+import type { acpAgents } from "platform/db/schema/acp";
+import type {
+  workspaces,
+  workspaceMembers,
+  workspaceSettings,
+} from "platform/db/schema/workspaces";
 
 import { tableRows, type ConvexExportData, type ExportRow } from "./convex-export";
 

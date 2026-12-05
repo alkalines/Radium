@@ -4,14 +4,14 @@ import { and, asc, desc, eq, gte, inArray, isNull, or, type SQL, sql } from "dri
 import { z } from "zod";
 
 import { visibleIn } from "../chats/access";
-import { acpAgents, acpAgentSessions, acpSessions } from "../db/schema/acp";
-import { chats } from "../db/schema/chats";
-import { apiKeys, chatCompletions, models, workspaceCredentials } from "../db/schema/gateway";
-import { projects } from "../db/schema/projects";
-import { acpUsage, localUsage } from "../db/schema/usage";
-import { projectFolders } from "../db/schema/workers";
+import { acpAgents, acpAgentSessions, acpSessions } from "platform/db/schema/acp";
+import { chats } from "platform/db/schema/chats";
+import { apiKeys, chatCompletions, models, workspaceCredentials } from "platform/db/schema/gateway";
+import { projects } from "platform/db/schema/projects";
+import { acpUsage, localUsage } from "platform/db/schema/usage";
+import { projectFolders } from "platform/db/schema/workers";
 import { credentialDisplayName } from "../gateway/credentials";
-import type { Database } from "../ports/types";
+import type { Database } from "platform/ports/types";
 import { agentModelName, normalizeAcpUsage } from "./models";
 
 /*

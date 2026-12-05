@@ -2,8 +2,8 @@ import { notificationAad } from "contracts/notifications/contract";
 import { and, eq } from "drizzle-orm";
 import { sealBox, utf8 } from "radium-crypto";
 
-import { e2eeIdentities } from "../db/schema/e2ee";
-import type { Database } from "../ports/types";
+import { e2eeIdentities } from "platform/db/schema/e2ee";
+import type { Database } from "platform/ports/types";
 
 /** Bounds of the sealed content; the box is padded to the `short` size class. */
 const TITLE_MAX = 80;

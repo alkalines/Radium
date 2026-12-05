@@ -2,9 +2,9 @@ import { beforeAll, describe, expect, test } from "bun:test";
 import { and, eq } from "drizzle-orm";
 import { randomBytes, recoveryWrapperStatement, sha256, sign, toBase64Url } from "radium-crypto";
 
-import { e2eeIdentities, e2eeJoinRequests, e2eeWorkspaceGrants } from "../db/schema/e2ee";
-import { workspaces } from "../db/schema/workspaces";
-import type { Database } from "../ports/types";
+import { e2eeIdentities, e2eeJoinRequests, e2eeWorkspaceGrants } from "platform/db/schema/e2ee";
+import { workspaces } from "platform/db/schema/workspaces";
+import type { Database } from "platform/ports/types";
 import { createTestContext, createTestUser } from "../test/auth";
 import {
   createIdentity,

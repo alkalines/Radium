@@ -7,10 +7,10 @@
  *
  * Safe to re-run. Exits non-zero while rows remain off the active version.
  */
-import { readEnv } from "../src/env";
-import { createPorts } from "../src/ports";
-import { loadSecretKeyring } from "../src/secrets/keys";
-import { isRotationComplete, rotateSecretKeys } from "../src/secrets/rotation";
+import { readEnv } from "platform/env";
+import { createPorts } from "platform/ports";
+import { loadSecretKeyring } from "platform/secrets/keys";
+import { isRotationComplete, rotateSecretKeys } from "platform/secrets/rotation";
 
 const env = readEnv();
 const keyring = await loadSecretKeyring(env.SECRET_STORE_KEYS);

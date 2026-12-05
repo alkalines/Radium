@@ -1,16 +1,16 @@
 import { WEB_SEARCH_TOOL_ID } from "contracts/chatroom/tools";
 import { asc, and, eq, inArray } from "drizzle-orm";
 
-import type { ChatRow } from "../db/schema/chats";
-import { mcpServers } from "../db/schema/tools";
-import type { Database } from "../ports/types";
+import type { ChatRow } from "platform/db/schema/chats";
+import { mcpServers } from "platform/db/schema/tools";
+import type { Database } from "platform/ports/types";
 import {
   EXA_SECRET_NAME,
   MCP_SECRET_NAME,
   workspaceExaSecretNamespace,
   workspaceMcpSecretNamespace,
-} from "../secrets/namespaces";
-import type { SecretStore } from "../secrets/store";
+} from "platform/secrets/namespaces";
+import type { SecretStore } from "platform/secrets/store";
 import { loadEffectiveSelection } from "./selection";
 
 /** An MCP server of a chat turn, with its credentials resolved. Never leaves the server. */

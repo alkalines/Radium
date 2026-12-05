@@ -3,12 +3,12 @@ import { DEFAULT_TELEMETRY_SETTINGS } from "contracts/telemetry/settings";
 import { beforeAll, describe, expect, test } from "bun:test";
 import { z } from "zod";
 
-import { newId } from "../db/id";
-import { workspaceMembers, workspaces, workspaceSettings } from "../db/schema/workspaces";
+import { newId } from "platform/db/id";
+import { workspaceMembers, workspaces, workspaceSettings } from "platform/db/schema/workspaces";
 import { createTestContext, createTestUser } from "../test/auth";
 import { migrateTestDatabase } from "../test/database";
-import { router } from "../trpc/init";
-import { ownedWorkspaceProcedure, workspaceProcedure } from "./procedures";
+import { router } from "platform/trpc/init";
+import { ownedWorkspaceProcedure, workspaceProcedure } from "platform/workspaces/procedures";
 
 // A throwaway router: the matrix exercises the middleware, not production procedures.
 const testRouter = router({

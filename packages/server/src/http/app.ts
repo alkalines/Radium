@@ -1,14 +1,14 @@
 import { fetchRequestHandler } from "@trpc/server/adapters/fetch";
 import { Hono } from "hono";
 
-import { prepareAuthRequest } from "../auth/ingress";
+import { prepareAuthRequest } from "platform/auth/ingress";
 import { chatRoutes } from "../chats/http";
 import { filesRoutes, limitUploadBody } from "../files/routes";
 import { gatewayRoutes } from "../gateway/http";
 import { subscriptionRoutes } from "../subscriptions/routes";
-import { checkHealth } from "../system/health";
-import { createContext } from "../trpc/context";
-import { logTRPCError } from "../trpc/init";
+import { checkHealth } from "platform/system/health";
+import { createContext } from "platform/trpc/context";
+import { logTRPCError } from "platform/trpc/init";
 import { appRouter } from "../trpc/router";
 import type { Services } from "./services";
 

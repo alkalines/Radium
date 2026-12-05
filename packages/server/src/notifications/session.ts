@@ -1,8 +1,8 @@
 import type { ChatInterruption } from "contracts/chatroom/chat";
 import type { SessionNotificationKind } from "contracts/notifications/contract";
 
-import type { Kv } from "../ports/kv";
-import type { Database } from "../ports/types";
+import type { Kv } from "platform/ports/kv";
+import type { Database } from "platform/ports/types";
 import { announceNotification, notifyBestEffort } from "./notify";
 
 type MessagePart = { type: string; state?: unknown; toolName?: unknown };

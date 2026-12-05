@@ -18,10 +18,10 @@ import { ENCRYPTION_PUBLIC_KEY_BYTES } from "radium-crypto";
 import { z } from "zod";
 
 import { findAcpSession } from "../acp/policy";
-import { readSession } from "../auth/session";
-import { toBuffer } from "../db/bytes";
-import { newId } from "../db/id";
-import { type ChatRow, chats } from "../db/schema/chats";
+import { readSession } from "platform/auth/session";
+import { toBuffer } from "platform/db/bytes";
+import { newId } from "platform/db/id";
+import { type ChatRow, chats } from "platform/db/schema/chats";
 import { inlineStoredFiles, linkChatFiles, storedFileIds } from "../files/chat-files";
 import type { SettledGeneration } from "../gateway/completions";
 import { createInternalModel, type InternalModelContext } from "../gateway/internal-model";
@@ -34,7 +34,7 @@ import {
 import type { Services } from "../http/services";
 import { notifySession, sessionNotificationKind } from "../notifications/session";
 import { buildChatTools, type ChatTools } from "../tools/runtime";
-import { loadWorkspaceAccess, type WorkspaceContext } from "../workspaces/access";
+import { loadWorkspaceAccess, type WorkspaceContext } from "platform/workspaces/access";
 import { authorizeChat } from "./access";
 import { announceChatChange, chatAudience } from "./audience";
 import { acquireGeneration } from "./generation";

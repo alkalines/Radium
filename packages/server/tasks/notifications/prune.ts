@@ -1,7 +1,7 @@
 import { defineTask } from "nitro/task";
 
 import { pruneNotifications } from "../../src/notifications/retention";
-import { getPorts } from "../../src/ports";
+import { getPorts } from "platform/ports";
 
 /**
  * Task `notifications:prune`. Scheduled hourly in `nitro.config.ts`; deletes notifications older

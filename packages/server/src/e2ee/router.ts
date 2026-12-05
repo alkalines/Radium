@@ -1,10 +1,10 @@
 import { chatKeyProcedures } from "../chats/keys";
-import { router } from "../trpc/init";
-import { accountProcedures } from "./account";
-import { directoryProcedures } from "./directory";
-import { inviteProcedures } from "./invites";
+import { router } from "platform/trpc/init";
+import { accountProcedures } from "platform/e2ee/account";
+import { directoryProcedures } from "platform/e2ee/directory";
+import { inviteProcedures } from "platform/e2ee/invites";
 import { workerKeyProcedures } from "../workers/keys";
-import { workspaceKeyProcedures } from "./workspace-keys";
+import { workspaceKeyProcedures } from "platform/e2ee/workspace-keys";
 
 /**
  * Account and workspace key records (docs/E2EE/). One flat router, procedure names as in the

@@ -3,12 +3,12 @@ import { encryptJson, sign, type StoredSession } from "@opencoredev/loginwithcha
 import { OPENAI_CODEX_SLUG } from "contracts/gateway/provider";
 import { eq } from "drizzle-orm";
 
-import { credentialLimits, workspaceCredentials } from "../db/schema/gateway";
+import { credentialLimits, workspaceCredentials } from "platform/db/schema/gateway";
 import { readCredentialValues } from "../gateway/credentials";
 import { createApp } from "../http/app";
 import { CHATGPT_USAGE_URL, chatGPTLimitAdapter } from "../limits/adapters/chatgpt";
-import type { Database } from "../ports/types";
-import { subscriptionSecretNamespace } from "../secrets/namespaces";
+import type { Database } from "platform/ports/types";
+import { subscriptionSecretNamespace } from "platform/secrets/namespaces";
 import { createTestContext, createTestUser, getTestServices } from "../test/auth";
 import { uniqueKey } from "../test/services";
 import { appRouter } from "../trpc/router";

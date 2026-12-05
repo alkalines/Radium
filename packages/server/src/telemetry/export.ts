@@ -3,20 +3,20 @@ import { and, eq, sql } from "drizzle-orm";
 import { z } from "zod";
 
 import { visibleIn } from "../chats/access";
-import { chats } from "../db/schema/chats";
+import { chats } from "platform/db/schema/chats";
 import {
   telemetryDestinations,
   telemetryRequests,
   telemetrySessions,
-} from "../db/schema/telemetry";
-import { workspaces } from "../db/schema/workspaces";
+} from "platform/db/schema/telemetry";
+import { workspaces } from "platform/db/schema/workspaces";
 import { getServices } from "../http/services";
-import { defineJob } from "../jobs/registry";
-import { invalidate } from "../live/invalidations";
-import type { Kv } from "../ports/kv";
-import type { Database } from "../ports/types";
-import { workspaceTelemetrySecretNamespace } from "../secrets/namespaces";
-import type { SecretStore } from "../secrets/store";
+import { defineJob } from "platform/jobs/registry";
+import { invalidate } from "platform/live/invalidations";
+import type { Kv } from "platform/ports/kv";
+import type { Database } from "platform/ports/types";
+import { workspaceTelemetrySecretNamespace } from "platform/secrets/namespaces";
+import type { SecretStore } from "platform/secrets/store";
 import type { DecomposedRequest } from "./decompose";
 import {
   buildOtlpExport,

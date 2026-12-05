@@ -7,10 +7,10 @@
  * Earlier links of the user stop working. Accounts that never set up encryption get an enrolment
  * link. The link is printed to stdout only, never logged: treat it like a password.
  */
-import { issuePasswordResetLink } from "../src/auth/password-reset";
-import { readEnv } from "../src/env";
+import { issuePasswordResetLink } from "platform/auth/password-reset";
+import { readEnv } from "platform/env";
 import { createServices } from "../src/http/services";
-import { createPorts } from "../src/ports";
+import { createPorts } from "platform/ports";
 
 const email = process.argv[2];
 if (!email) {

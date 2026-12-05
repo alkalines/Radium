@@ -3,14 +3,14 @@ import { telemetryDestinationKindSchema } from "contracts/telemetry/telemetry";
 import { and, asc, eq, inArray, sql } from "drizzle-orm";
 import { z } from "zod";
 
-import { newId } from "../db/id";
-import { apiKeys } from "../db/schema/gateway";
-import { telemetryDestinations, type TelemetryDestinationRow } from "../db/schema/telemetry";
-import type { Transaction } from "../jobs/enqueue";
-import { invalidate } from "../live/invalidations";
-import { workspaceTelemetrySecretNamespace } from "../secrets/namespaces";
-import { router } from "../trpc/init";
-import { ownedWorkspaceProcedure } from "../workspaces/procedures";
+import { newId } from "platform/db/id";
+import { apiKeys } from "platform/db/schema/gateway";
+import { telemetryDestinations, type TelemetryDestinationRow } from "platform/db/schema/telemetry";
+import type { Transaction } from "platform/jobs/enqueue";
+import { invalidate } from "platform/live/invalidations";
+import { workspaceTelemetrySecretNamespace } from "platform/secrets/namespaces";
+import { router } from "platform/trpc/init";
+import { ownedWorkspaceProcedure } from "platform/workspaces/procedures";
 import {
   DESTINATION_HEADERS_SECRET,
   destinationsKey,

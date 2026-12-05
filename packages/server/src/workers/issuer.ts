@@ -12,7 +12,7 @@ import {
   SignJWT,
 } from "jose";
 
-import type { ServerEnv } from "../env";
+import type { ServerEnv } from "platform/env";
 
 /*
  * Cryptography of Worker machine authentication. Two independent key pairs:

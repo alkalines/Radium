@@ -1,7 +1,7 @@
 import { TRPCError } from "@trpc/server";
 import { eq } from "drizzle-orm";
 
-import { type WorkspaceCredentialRow, workspaceCredentials } from "../db/schema/gateway";
+import { type WorkspaceCredentialRow, workspaceCredentials } from "platform/db/schema/gateway";
 import {
   insertCredential,
   providerCredentialRows,
@@ -11,8 +11,8 @@ import {
 } from "../gateway/credentials";
 import { requireWorkspaceProvider } from "../gateway/providers";
 import { recordLoginPlan } from "../limits/store";
-import type { Database } from "../ports/types";
-import type { SecretStore } from "../secrets/store";
+import type { Database } from "platform/ports/types";
+import type { SecretStore } from "platform/secrets/store";
 import { subscriptionAdapter } from "./registry";
 
 type Deps = { db: Database; secrets: SecretStore };

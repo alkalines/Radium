@@ -12,7 +12,7 @@ import {
   toBase64Url,
 } from "radium-crypto";
 
-import { acpCommands, acpSessions } from "../db/schema/acp";
+import { acpCommands, acpSessions } from "platform/db/schema/acp";
 import type { Services } from "../http/services";
 import { getTestServices } from "../test/auth";
 import { type ChatTestUser, keyedTeam, type KeyedTeam, TestChatKeys } from "../test/chats";
@@ -632,8 +632,9 @@ describe("notifications", () => {
       box: toBase64Url(randomBytes(CAPSULE_BYTES + 100)),
       signature: toBase64Url(randomBytes(64)),
     });
-    const update = (patch: Parameters<Worker["caller"]["worker"]["acp"]["updateSession"]>[0]["patch"]) =>
-      worker.caller.worker.acp.updateSession({ chatId, patch });
+    const update = (
+      patch: Parameters<Worker["caller"]["worker"]["acp"]["updateSession"]>[0]["patch"],
+    ) => worker.caller.worker.acp.updateSession({ chatId, patch });
     const told = async (user: ChatTestUser) =>
       (await user.caller.notifications.recent()).map((item) => item.kind).reverse();
 

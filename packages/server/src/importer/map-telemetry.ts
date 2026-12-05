@@ -1,6 +1,6 @@
 import type { StoredTelemetryAttempt, TelemetryChanges } from "contracts/telemetry/telemetry";
 
-import { toBuffer } from "../db/bytes";
+import { toBuffer } from "platform/db/bytes";
 import {
   creationDate,
   msDate,
@@ -16,7 +16,7 @@ import {
   rowWhere,
   tableRows,
 } from "./convex-export";
-import { workspaceTelemetrySecretNamespace } from "../secrets/namespaces";
+import { workspaceTelemetrySecretNamespace } from "platform/secrets/namespaces";
 import { storageBytesVerified } from "./map-chats";
 import { addIssue, mapRow, noteRepair, type ImportContext } from "./plan";
 

@@ -9,8 +9,13 @@ import {
 import { DEFAULT_PROVIDER_ROUTING, type ProviderRouting } from "contracts/routing/settings";
 import { and, asc, eq, exists, inArray, isNull, sql } from "drizzle-orm";
 
-import { authors, models, workspaceCredentials, workspaceProviders } from "../db/schema/gateway";
-import type { Database } from "../ports/types";
+import {
+  authors,
+  models,
+  workspaceCredentials,
+  workspaceProviders,
+} from "platform/db/schema/gateway";
+import type { Database } from "platform/ports/types";
 
 /**
  * A request the Gateway cannot route because of the request or the workspace configuration

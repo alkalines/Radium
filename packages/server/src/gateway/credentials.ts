@@ -2,12 +2,12 @@ import { credentialPreview, type ProviderSnapshot } from "contracts/gateway/prov
 import { TRPCError } from "@trpc/server";
 import { and, count, eq } from "drizzle-orm";
 
-import { newId } from "../db/id";
-import { type WorkspaceCredentialRow, workspaceCredentials } from "../db/schema/gateway";
+import { newId } from "platform/db/id";
+import { type WorkspaceCredentialRow, workspaceCredentials } from "platform/db/schema/gateway";
 import { createLimitRow } from "../limits/store";
-import type { Database } from "../ports/types";
-import { workspaceProviderSecretNamespace } from "../secrets/namespaces";
-import type { SecretStore } from "../secrets/store";
+import type { Database } from "platform/ports/types";
+import { workspaceProviderSecretNamespace } from "platform/secrets/namespaces";
+import type { SecretStore } from "platform/secrets/store";
 import { subscriptionAdapter } from "../subscriptions/registry";
 
 /** Upper bound on credentials per workspace provider; keeps routing reads and listings bounded. */

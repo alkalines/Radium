@@ -9,12 +9,12 @@ import { z } from "zod";
 
 import { chatAudience } from "../chats/audience";
 import { authorizeChat, managedChatProcedure, chatProcedure } from "../chats/access";
-import { invalidate } from "../live/invalidations";
-import { sessionProcedure } from "../trpc/procedures";
-import { router } from "../trpc/init";
-import { workspaceAudience } from "../workspaces/access";
-import { ownedWorkspaceProcedure, workspaceProcedure } from "../workspaces/procedures";
-import { settingsKey, writeWorkspaceSettings } from "../workspaces/settings";
+import { invalidate } from "platform/live/invalidations";
+import { sessionProcedure } from "platform/trpc/procedures";
+import { router } from "platform/trpc/init";
+import { workspaceAudience } from "platform/workspaces/access";
+import { ownedWorkspaceProcedure, workspaceProcedure } from "platform/workspaces/procedures";
+import { settingsKey, writeWorkspaceSettings } from "platform/workspaces/settings";
 import { interactionChat, recordInteractionAnswer } from "./interactions";
 import { chatToolsKey, defaultsKey } from "./keys";
 import { mcpServerProcedures } from "./mcp-servers";

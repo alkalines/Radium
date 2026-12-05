@@ -10,11 +10,11 @@ import {
 import { and, asc, eq } from "drizzle-orm";
 import { z } from "zod";
 
-import { workspaceCredentials, workspaceProviders } from "../db/schema/gateway";
-import { invalidate } from "../live/invalidations";
-import { router } from "../trpc/init";
-import { ownedWorkspaceProcedure } from "../workspaces/procedures";
-import { writeWorkspaceSettings } from "../workspaces/settings";
+import { workspaceCredentials, workspaceProviders } from "platform/db/schema/gateway";
+import { invalidate } from "platform/live/invalidations";
+import { router } from "platform/trpc/init";
+import { ownedWorkspaceProcedure } from "platform/workspaces/procedures";
+import { writeWorkspaceSettings } from "platform/workspaces/settings";
 import { credentialDisplayName, MAX_PROVIDER_CREDENTIALS } from "./credentials";
 import { listWorkspaceProviders, requireWorkspaceProvider } from "./providers";
 import { listCooldowns, resetCooldowns, routingConfigurationKey } from "./routing/state";

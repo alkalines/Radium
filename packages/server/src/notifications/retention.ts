@@ -1,7 +1,7 @@
 import { lt } from "drizzle-orm";
 
-import { notifications } from "../db/schema/notifications";
-import type { Database } from "../ports/types";
+import { notifications } from "platform/db/schema/notifications";
+import type { Database } from "platform/ports/types";
 
 /** Notifications are kept seven days; the inbox only ever shows the newest few. */
 export const NOTIFICATION_RETENTION_MS = 7 * 24 * 60 * 60 * 1000;

@@ -1,8 +1,10 @@
 import { definePlugin } from "nitro";
 
-import { readEnv } from "../env";
-import { startJobWorker } from "../jobs/worker";
-import { closePorts, getPorts } from "../ports";
+import { readEnv } from "platform/env";
+import { startJobWorker } from "platform/jobs/worker";
+import { closePorts, getPorts } from "platform/ports";
+
+import "../jobs/handlers";
 
 /**
  * Validates configuration at boot, so a misconfigured server exits instead of failing its first

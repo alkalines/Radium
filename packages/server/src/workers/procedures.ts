@@ -1,10 +1,10 @@
 import { TRPCError } from "@trpc/server";
 import { and, eq, isNull } from "drizzle-orm";
 
-import { workers } from "../db/schema/workers";
-import { workspaces } from "../db/schema/workspaces";
-import type { Database } from "../ports/types";
-import { publicProcedure } from "../trpc/init";
+import { workers } from "platform/db/schema/workers";
+import { workspaces } from "platform/db/schema/workspaces";
+import type { Database } from "platform/ports/types";
+import { publicProcedure } from "platform/trpc/init";
 import type { WorkerTokenClaims } from "./issuer";
 
 /**

@@ -52,6 +52,7 @@
     {
       "files": ["**/*.{ts,tsx,mts,cts}"],
       "rules": {
+        "code-quality/no-cross-domain-imports": "error",
         "code-quality/no-deprecated-leftovers": "warn",
         "code-quality/no-inline-cast-access": "warn",
         "code-quality/no-local-is-record": "warn",
@@ -63,7 +64,7 @@
       }
     },
     {
-      "files": ["packages/{server,contracts}/**/*.ts"],
+      "files": ["packages/{server,contracts,platform}/**/*.ts"],
       "rules": {
         "eslint/no-unsafe-optional-chaining": "error",
         "typescript/no-explicit-any": "error"
@@ -98,6 +99,6 @@
     "**/_generated/",
     "apps/web/src/routeTree.gen.ts",
     "packages/backend/",
-    "packages/server/src/db/schema/auth.ts"
+    "packages/platform/src/db/schema/auth.ts"
   ]
 }

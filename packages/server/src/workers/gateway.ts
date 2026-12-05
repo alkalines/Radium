@@ -3,14 +3,14 @@ import { workerIdSchema } from "contracts/worker/chat-tools";
 import { and, eq, isNull } from "drizzle-orm";
 import { z } from "zod";
 
-import { newId } from "../db/id";
-import { apiKeys } from "../db/schema/gateway";
-import { workers } from "../db/schema/workers";
+import { newId } from "platform/db/id";
+import { apiKeys } from "platform/db/schema/gateway";
+import { workers } from "platform/db/schema/workers";
 import { hashGatewayKey, generateGatewayKey } from "../gateway/keys";
-import { invalidate } from "../live/invalidations";
-import type { Kv } from "../ports/kv";
-import type { Database } from "../ports/types";
-import { ownedWorkspaceProcedure } from "../workspaces/procedures";
+import { invalidate } from "platform/live/invalidations";
+import type { Kv } from "platform/ports/kv";
+import type { Database } from "platform/ports/types";
+import { ownedWorkspaceProcedure } from "platform/workspaces/procedures";
 import { notifyWorkers } from "./downlink";
 import { workerProcedure } from "./procedures";
 

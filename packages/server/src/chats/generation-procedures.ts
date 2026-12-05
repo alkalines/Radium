@@ -2,10 +2,10 @@ import { TRPCError } from "@trpc/server";
 import { and, eq } from "drizzle-orm";
 import { z } from "zod";
 
-import { toBuffer } from "../db/bytes";
-import { chats } from "../db/schema/chats";
+import { toBuffer } from "platform/db/bytes";
+import { chats } from "platform/db/schema/chats";
 import { createInternalModel } from "../gateway/internal-model";
-import { loadWorkspaceAccess } from "../workspaces/access";
+import { loadWorkspaceAccess } from "platform/workspaces/access";
 import { canManageChat, chatProcedure, managedChatProcedure } from "./access";
 import { announceChatChange, chatAudience } from "./audience";
 import { readLease, requestStop } from "./generation";

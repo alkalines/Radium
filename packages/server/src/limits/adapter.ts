@@ -1,9 +1,9 @@
 import type { LimitObservation } from "contracts/limits/meters";
 
-import type { ServerEnv } from "../env";
-import type { Kv } from "../ports/kv";
-import type { Database } from "../ports/types";
-import type { SecretStore } from "../secrets/store";
+import type { ServerEnv } from "platform/env";
+import type { Kv } from "platform/ports/kv";
+import type { Database } from "platform/ports/types";
+import type { SecretStore } from "platform/secrets/store";
 
 /** Services a usage poll may need (the ChatGPT session store reads Secret Store and Valkey). */
 export type LimitPollDeps = { db: Database; kv: Kv; secrets: SecretStore; env: ServerEnv };

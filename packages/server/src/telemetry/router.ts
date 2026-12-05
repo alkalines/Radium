@@ -22,11 +22,11 @@ import {
 import { telemetryRequestStatusSchema } from "contracts/telemetry/telemetry";
 import { z } from "zod";
 
-import { invalidate } from "../live/invalidations";
-import { wakeJobRunners } from "../jobs/enqueue";
-import { router } from "../trpc/init";
-import { ownedWorkspaceProcedure } from "../workspaces/procedures";
-import { writeWorkspaceSettings } from "../workspaces/settings";
+import { invalidate } from "platform/live/invalidations";
+import { wakeJobRunners } from "platform/jobs/enqueue";
+import { router } from "platform/trpc/init";
+import { ownedWorkspaceProcedure } from "platform/workspaces/procedures";
+import { writeWorkspaceSettings } from "platform/workspaces/settings";
 import { telemetryDestinationsRouter } from "./destinations-router";
 import {
   getRequest,
@@ -63,7 +63,9 @@ const noticeBlob = telemetryBlobSchema.nullable();
 
 const requestOutput = z.object({
   request: telemetryRequestDetailSchema,
-  session: z.object({ id: z.string(), key: z.string(), parentKey: z.string().optional() }).nullable(),
+  session: z
+    .object({ id: z.string(), key: z.string(), parentKey: z.string().optional() })
+    .nullable(),
   related: z
     .object({
       id: z.string(),
@@ -209,7 +211,12 @@ export const telemetryRouter = router({
       z.object({
         request: idSchema,
         cursor: idSchema.optional(),
-        limit: z.number().int().min(1).max(MAX_TELEMETRY_MESSAGE_PAGE).default(DEFAULT_MESSAGE_PAGE),
+        limit: z
+          .number()
+          .int()
+          .min(1)
+          .max(MAX_TELEMETRY_MESSAGE_PAGE)
+          .default(DEFAULT_MESSAGE_PAGE),
       }),
     )
     .output(messagesOutput)

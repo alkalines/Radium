@@ -3,11 +3,11 @@ import { and, asc, desc, eq, sql } from "drizzle-orm";
 import { z } from "zod";
 
 import { authorizeChat, chatInput } from "../chats/access";
-import { acpSessions } from "../db/schema/acp";
-import { acpUsage, localUsage, localUsageSyncs } from "../db/schema/usage";
-import { router } from "../trpc/init";
-import { sessionProcedure } from "../trpc/procedures";
-import { ownedWorkspaceProcedure } from "../workspaces/procedures";
+import { acpSessions } from "platform/db/schema/acp";
+import { acpUsage, localUsage, localUsageSyncs } from "platform/db/schema/usage";
+import { router } from "platform/trpc/init";
+import { sessionProcedure } from "platform/trpc/procedures";
+import { ownedWorkspaceProcedure } from "platform/workspaces/procedures";
 import {
   activityInputSchema,
   activityOutputSchema,

@@ -4,10 +4,10 @@ import {
   createChatGPTHandler,
 } from "@opencoredev/loginwithchatgpt-server";
 
-import type { ServerEnv } from "../env";
-import type { Kv } from "../ports/kv";
-import type { Database } from "../ports/types";
-import type { SecretStore } from "../secrets/store";
+import type { ServerEnv } from "platform/env";
+import type { Kv } from "platform/ports/kv";
+import type { Database } from "platform/ports/types";
+import type { SecretStore } from "platform/secrets/store";
 import {
   CHATGPT_SESSION_COOKIE,
   createRateLimitStore,

@@ -9,12 +9,12 @@ import {
 import { and, eq } from "drizzle-orm";
 import { z } from "zod";
 
-import { acpSessions } from "../db/schema/acp";
-import { followLog } from "../live/follow";
-import { appendToLog, LOG_OFFSET, type LiveTopic, topicKeys } from "../live/log";
-import type { Bus } from "../ports/bus";
-import { defineScript, type Kv } from "../ports/kv";
-import type { Database } from "../ports/types";
+import { acpSessions } from "platform/db/schema/acp";
+import { followLog } from "platform/live/follow";
+import { appendToLog, LOG_OFFSET, type LiveTopic, topicKeys } from "platform/live/log";
+import type { Bus } from "platform/ports/bus";
+import { defineScript, type Kv } from "platform/ports/kv";
+import type { Database } from "platform/ports/types";
 import { notifyWorkers } from "../workers/downlink";
 
 /*

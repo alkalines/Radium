@@ -7,10 +7,10 @@ import {
 } from "contracts/routing/settings";
 import { eq, sql } from "drizzle-orm";
 
-import { workspaces, workspaceSettings } from "../../db/schema/workspaces";
-import { invalidate } from "../../live/invalidations";
-import { defineScript, type Kv } from "../../ports/kv";
-import type { Database } from "../../ports/types";
+import { workspaces, workspaceSettings } from "platform/db/schema/workspaces";
+import { invalidate } from "platform/live/invalidations";
+import { defineScript, type Kv } from "platform/ports/kv";
+import type { Database } from "platform/ports/types";
 import {
   GatewayRequestError,
   resolveRoutableProviders,

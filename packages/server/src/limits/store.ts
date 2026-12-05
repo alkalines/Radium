@@ -10,10 +10,10 @@ import {
   type WorkspaceProviderRow,
   workspaceCredentials,
   workspaceProviders,
-} from "../db/schema/gateway";
-import { workspaceSettings } from "../db/schema/workspaces";
+} from "platform/db/schema/gateway";
+import { workspaceSettings } from "platform/db/schema/workspaces";
 import { credentialDisplayName } from "../gateway/credentials";
-import type { Database } from "../ports/types";
+import type { Database } from "platform/ports/types";
 import type { LimitAdapter } from "./adapter";
 import { limitAdapter } from "./adapters";
 import { type LimitEvent, recordLimitEvent } from "./events";

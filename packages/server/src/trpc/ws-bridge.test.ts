@@ -4,12 +4,12 @@ import crossws from "crossws/adapters/bun";
 import { z } from "zod";
 
 import type { Services } from "../http/services";
-import { systemRouter } from "../system/router";
+import { systemRouter } from "platform/system/router";
 import { createTestUser, getTestServices } from "../test/auth";
-import { createContext } from "./context";
-import { publicProcedure, router } from "./init";
-import { sessionProcedure } from "./procedures";
-import { createTRPCWebSocketHooks } from "./ws-bridge";
+import { createContext } from "platform/trpc/context";
+import { publicProcedure, router } from "platform/trpc/init";
+import { sessionProcedure } from "platform/trpc/procedures";
+import { createTRPCWebSocketHooks } from "platform/trpc/ws-bridge";
 
 // Probes the production router does not need: the context the socket built, and a subscription
 // that only ends when the server aborts it.

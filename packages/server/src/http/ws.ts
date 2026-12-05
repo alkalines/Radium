@@ -1,9 +1,9 @@
 import { defineWebSocketHandler } from "nitro";
 
-import { createContext } from "../trpc/context";
-import { logTRPCError } from "../trpc/init";
+import { createContext } from "platform/trpc/context";
+import { logTRPCError } from "platform/trpc/init";
 import { appRouter } from "../trpc/router";
-import { createTRPCWebSocketHooks } from "../trpc/ws-bridge";
+import { createTRPCWebSocketHooks } from "platform/trpc/ws-bridge";
 import { getServices } from "./services";
 
 /**

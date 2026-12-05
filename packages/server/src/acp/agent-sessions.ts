@@ -23,25 +23,25 @@ import { z } from "zod";
 import { announceChatChange, chatAudience } from "../chats/audience";
 import { insertChat } from "../chats/router";
 import { validateChatBox } from "../chats/sealing";
-import { toBuffer } from "../db/bytes";
+import { toBuffer } from "platform/db/bytes";
 import {
   acpAgents,
   acpAgentSessions,
   acpCommands,
   acpSessions,
   workerAgents,
-} from "../db/schema/acp";
-import { chatMembers, chats } from "../db/schema/chats";
-import { projects } from "../db/schema/projects";
-import { projectFolders } from "../db/schema/workers";
-import { invalidate } from "../live/invalidations";
-import type { Kv } from "../ports/kv";
-import type { Database } from "../ports/types";
+} from "platform/db/schema/acp";
+import { chatMembers, chats } from "platform/db/schema/chats";
+import { projects } from "platform/db/schema/projects";
+import { projectFolders } from "platform/db/schema/workers";
+import { invalidate } from "platform/live/invalidations";
+import type { Kv } from "platform/ports/kv";
+import type { Database } from "platform/ports/types";
 import { notifyWorkers } from "../workers/downlink";
 import { lastSeen } from "../workers/presence";
 import { workerProcedure } from "../workers/procedures";
 import { requireActiveWorker } from "../workers/selection";
-import { ownedWorkspaceProcedure } from "../workspaces/procedures";
+import { ownedWorkspaceProcedure } from "platform/workspaces/procedures";
 import { findWorkerAgent } from "./agents";
 import { insertCommand, requireCertifiedWorker, verifySignedCommand } from "./policy";
 

@@ -12,16 +12,16 @@ import {
 import { and, eq, ne } from "drizzle-orm";
 import { equalBytes, toBase64Url } from "radium-crypto";
 
-import { toBuffer } from "../db/bytes";
-import { newId } from "../db/id";
-import { user } from "../db/schema/auth";
+import { toBuffer } from "platform/db/bytes";
+import { newId } from "platform/db/id";
+import { user } from "platform/db/schema/auth";
 import {
   e2eeIdentities,
   e2eeKeyBundles,
   type E2eeIdentityRow,
   type E2eeKeyBundleRow,
-} from "../db/schema/e2ee";
-import type { Database } from "../ports/types";
+} from "platform/db/schema/e2ee";
+import type { Database } from "platform/ports/types";
 
 /*
  * Account key records behind the OPAQUE payload hooks (audit I2). One `e2ee_key_bundles` row per

@@ -8,9 +8,9 @@ import {
 } from "contracts/worker/chat-tools";
 import { and, eq } from "drizzle-orm";
 
-import type { ChatRow } from "../db/schema/chats";
-import { projectFolders, workers } from "../db/schema/workers";
-import type { Database } from "../ports/types";
+import type { ChatRow } from "platform/db/schema/chats";
+import { projectFolders, workers } from "platform/db/schema/workers";
+import type { Database } from "platform/ports/types";
 
 /*
  * A chat's Worker selection (`chats.worker_*` columns). Worker configuration is owner-only: only

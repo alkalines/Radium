@@ -7,13 +7,13 @@ import { and, eq, exists, inArray, isNull, sql } from "drizzle-orm";
 import { toBase64Url } from "radium-crypto";
 import { sendNotification, WebPushError } from "web-push";
 
-import type { ServerEnv } from "../env";
+import type { ServerEnv } from "platform/env";
 import {
   notifications,
   type PushSubscriptionRow,
   pushSubscriptions,
-} from "../db/schema/notifications";
-import type { Database } from "../ports/types";
+} from "platform/db/schema/notifications";
+import type { Database } from "platform/ports/types";
 
 /*
  * Web Push (docs/deprecated/Notifications.md "Desktop push"): the VAPID configuration, the push-service

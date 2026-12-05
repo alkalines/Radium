@@ -31,16 +31,16 @@ import {
 import { toBase64Url } from "radium-crypto";
 
 import { visibleIn } from "../chats/access";
-import { chats } from "../db/schema/chats";
+import { chats } from "platform/db/schema/chats";
 import {
   telemetryBlobs,
   telemetryNodes,
   telemetryRequests,
   telemetrySessions,
   telemetryToolsetTools,
-} from "../db/schema/telemetry";
-import type { TelemetryRequestRow } from "../db/schema/telemetry";
-import type { Database } from "../ports/types";
+} from "platform/db/schema/telemetry";
+import type { TelemetryRequestRow } from "platform/db/schema/telemetry";
+import type { Database } from "platform/ports/types";
 
 /*
  * The owner's telemetry reads, set-based. Every read is scoped to one workspace and to what the
@@ -295,7 +295,10 @@ async function loadToolsets(db: Database, workspaceId: string, toolsets: Iterabl
     .from(telemetryToolsetTools)
     .innerJoin(telemetryBlobs, eq(telemetryBlobs.id, telemetryToolsetTools.toolsetId))
     .where(
-      and(eq(telemetryBlobs.workspaceId, workspaceId), inArray(telemetryToolsetTools.toolsetId, wanted)),
+      and(
+        eq(telemetryBlobs.workspaceId, workspaceId),
+        inArray(telemetryToolsetTools.toolsetId, wanted),
+      ),
     )
     .orderBy(asc(telemetryToolsetTools.toolsetId), asc(telemetryToolsetTools.position));
   for (const row of rows) {
@@ -306,10 +309,15 @@ async function loadToolsets(db: Database, workspaceId: string, toolsets: Iterabl
   return members;
 }
 
-const notFound = (what: string) => new TRPCError({ code: "NOT_FOUND", message: `${what} not found.` });
+const notFound = (what: string) =>
+  new TRPCError({ code: "NOT_FOUND", message: `${what} not found.` });
 
 /** A session of the workspace the owner may see, or `NOT_FOUND`. */
-export async function requireVisibleSession(db: Database, scope: TelemetryScope, sessionId: string) {
+export async function requireVisibleSession(
+  db: Database,
+  scope: TelemetryScope,
+  sessionId: string,
+) {
   const [session] = await db
     .select()
     .from(telemetrySessions)
@@ -437,7 +445,9 @@ export async function getRequest(db: Database, scope: TelemetryScope, requestId:
           blobId: telemetryNodes.blobId,
         })
         .from(telemetryNodes)
-        .where(and(eq(telemetryNodes.id, row.outputNodeId), eq(telemetryNodes.workspaceId, scope.id)))
+        .where(
+          and(eq(telemetryNodes.id, row.outputNodeId), eq(telemetryNodes.workspaceId, scope.id)),
+        )
     : [];
 
   const blobs = await loadBlobs(db, scope.id, [
@@ -671,7 +681,9 @@ export async function listSessions(
       requestCountCapped: Number(session.n) > SESSION_REQUEST_SCAN,
     })),
     continueCursor:
-      rows.length > input.limit && last ? { startedAt: Number(last.started_ms), id: last.id } : null,
+      rows.length > input.limit && last
+        ? { startedAt: Number(last.started_ms), id: last.id }
+        : null,
   };
 }
 
@@ -724,7 +736,9 @@ export async function getSession(
       })
       .from(telemetryRequests)
       .leftJoin(telemetryNodes, eq(telemetryNodes.id, telemetryRequests.inputNodeId))
-      .where(and(eq(telemetryRequests.workspaceId, scope.id), inArray(telemetryRequests.id, outside)));
+      .where(
+        and(eq(telemetryRequests.workspaceId, scope.id), inArray(telemetryRequests.id, outside)),
+      );
     for (const parent of found) {
       parents.set(parent.id, { inputDepth: parent.inputDepth ?? 0, hasOutput: parent.hasOutput });
     }
@@ -732,13 +746,19 @@ export async function getSession(
 
   const timeline = window.map((request) => {
     const row = toRequestRow(request);
-    const parent = request.lineageRequestId ? (parents.get(request.lineageRequestId) ?? null) : null;
+    const parent = request.lineageRequestId
+      ? (parents.get(request.lineageRequestId) ?? null)
+      : null;
     const prefixDepth = sharedPrefixDepth(row.lineage, parent);
     return { ...row, prefixDepth, newMessages: Math.max(0, row.inputDepth - prefixDepth) };
   });
 
   const lanes = buildBranchLanes(
-    timeline.map((entry) => ({ id: entry.id, lineage: entry.lineage, forkDepth: entry.prefixDepth })),
+    timeline.map((entry) => ({
+      id: entry.id,
+      lineage: entry.lineage,
+      forkDepth: entry.prefixDepth,
+    })),
   );
 
   const [parentSession] = session.parentKey
@@ -800,10 +820,18 @@ export async function getSummary(db: Database, scope: TelemetryScope, since: num
         inputTokens: sql<number>`coalesce(sum(${telemetryRequests.inputTokens}), 0)::float8`,
         outputTokens: sql<number>`coalesce(sum(${telemetryRequests.outputTokens}), 0)::float8`,
         totalTokens: sql<number>`coalesce(sum(${tokens}), 0)::float8`,
-        durationP50: sql<number | null>`percentile_disc(0.5) within group (order by ${telemetryRequests.durationMs})`,
-        durationP95: sql<number | null>`percentile_disc(0.95) within group (order by ${telemetryRequests.durationMs})`,
-        ttftP50: sql<number | null>`percentile_disc(0.5) within group (order by ${telemetryRequests.ttftMs})`,
-        ttftP95: sql<number | null>`percentile_disc(0.95) within group (order by ${telemetryRequests.ttftMs})`,
+        durationP50: sql<
+          number | null
+        >`percentile_disc(0.5) within group (order by ${telemetryRequests.durationMs})`,
+        durationP95: sql<
+          number | null
+        >`percentile_disc(0.95) within group (order by ${telemetryRequests.durationMs})`,
+        ttftP50: sql<
+          number | null
+        >`percentile_disc(0.5) within group (order by ${telemetryRequests.ttftMs})`,
+        ttftP95: sql<
+          number | null
+        >`percentile_disc(0.95) within group (order by ${telemetryRequests.ttftMs})`,
       })
       .from(telemetryRequests)
       .where(where),

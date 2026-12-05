@@ -5,10 +5,10 @@ import { OPENAI_CODEX_SLUG } from "contracts/gateway/provider";
 import { Hono } from "hono";
 import type { ContentfulStatusCode } from "hono/utils/http-status";
 
-import { readSession } from "../auth/session";
+import { readSession } from "platform/auth/session";
 import { invalidateGatewayConfiguration } from "../gateway/providers";
 import type { Services } from "../http/services";
-import { loadWorkspaceAccess } from "../workspaces/access";
+import { loadWorkspaceAccess } from "platform/workspaces/access";
 import { bindOAuthCredential, unbindOAuthCredential } from "./bind";
 import {
   CHATGPT_SUBSCRIPTION_PATH,

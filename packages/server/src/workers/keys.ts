@@ -16,20 +16,20 @@ import {
 } from "radium-crypto";
 import { z } from "zod";
 
-import { toBuffer } from "../db/bytes";
-import { newId } from "../db/id";
-import { e2eeIdentities, e2eeRosters, e2eeWorkspaceEpochs } from "../db/schema/e2ee";
+import { toBuffer } from "platform/db/bytes";
+import { newId } from "platform/db/id";
+import { e2eeIdentities, e2eeRosters, e2eeWorkspaceEpochs } from "platform/db/schema/e2ee";
 import {
   e2eeWorkerKeys,
   e2eeWorkerPairings,
   workerEnrollments,
   workers,
-} from "../db/schema/workers";
-import { invalidKeys, lockWorkspace, workspaceUsers } from "../e2ee/policy";
-import { invalidate } from "../live/invalidations";
-import type { Kv } from "../ports/kv";
-import type { Database } from "../ports/types";
-import { ownedWorkspaceProcedure, workspaceProcedure } from "../workspaces/procedures";
+} from "platform/db/schema/workers";
+import { invalidKeys, lockWorkspace, workspaceUsers } from "platform/e2ee/policy";
+import { invalidate } from "platform/live/invalidations";
+import type { Kv } from "platform/ports/kv";
+import type { Database } from "platform/ports/types";
+import { ownedWorkspaceProcedure, workspaceProcedure } from "platform/workspaces/procedures";
 import { workerProcedure } from "./procedures";
 
 /*

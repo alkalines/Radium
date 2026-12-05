@@ -1,7 +1,7 @@
 import { UI_MESSAGE_STREAM_HEADERS } from "ai";
 import { Hono } from "hono";
 
-import { readSession } from "../auth/session";
+import { readSession } from "platform/auth/session";
 import type { Services } from "../http/services";
 import { authorizeChat } from "./access";
 import { handleChatTurn } from "./turn";

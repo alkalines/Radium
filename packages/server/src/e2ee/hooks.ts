@@ -5,8 +5,8 @@ import {
 } from "@alkalines/better-auth-opaque";
 import { parseRegistrationPayload } from "contracts/e2ee/account";
 
-import { authDatabase } from "../auth/transaction";
-import type { Database } from "../ports/types";
+import { authDatabase } from "platform/auth/transaction";
+import type { Database } from "platform/ports/types";
 import { activateBundle, commitBundle, loadBundle, resetPayload, signInPayload } from "./records";
 
 /** Account field holding the OPAQUE credential version (plugin `OPAQUE_ACCOUNT_FIELDS`). */

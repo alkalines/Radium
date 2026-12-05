@@ -225,7 +225,12 @@ describe("chat streams", () => {
     // The user who sent the turn is told, with the content sealed to their identity.
     const notices = await member.caller.notifications.recent();
     expect(notices).toMatchObject([
-      { kind: "session_finished", chat: left.id, workspace: setup.workspace, path: `/chat/${left.id}` },
+      {
+        kind: "session_finished",
+        chat: left.id,
+        workspace: setup.workspace,
+        path: `/chat/${left.id}`,
+      },
     ]);
     const opened = await openBox({
       seed: member.identity.encryption.seed,

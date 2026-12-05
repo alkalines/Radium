@@ -12,17 +12,17 @@ import { z } from "zod";
 
 import { authorizeChat } from "../chats/access";
 import { chatKeyIsStale } from "../chats/keys";
-import { toBuffer } from "../db/bytes";
-import { newId } from "../db/id";
-import { acpInteractions, acpSessions } from "../db/schema/acp";
-import { chats } from "../db/schema/chats";
-import { workspaces } from "../db/schema/workspaces";
+import { toBuffer } from "platform/db/bytes";
+import { newId } from "platform/db/id";
+import { acpInteractions, acpSessions } from "platform/db/schema/acp";
+import { chats } from "platform/db/schema/chats";
+import { workspaces } from "platform/db/schema/workspaces";
 import { announceNotification, notifyBestEffort } from "../notifications/notify";
-import type { Kv } from "../ports/kv";
-import type { Database } from "../ports/types";
+import type { Kv } from "platform/ports/kv";
+import type { Database } from "platform/ports/types";
 import { notifyWorkers } from "../workers/downlink";
 import { workerProcedure } from "../workers/procedures";
-import { sessionProcedure } from "../trpc/procedures";
+import { sessionProcedure } from "platform/trpc/procedures";
 import { acpChatProcedure, announceAcpChange, machineChat, verifyUserSignature } from "./policy";
 
 /*

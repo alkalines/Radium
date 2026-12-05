@@ -21,11 +21,11 @@ import { buildAad, openRequestSender, openSym, pad, toBase64Url, utf8 } from "ra
 
 import { chatMemberIds, type ChatWorkspace } from "../chats/access";
 import { chatKeyIsStale } from "../chats/keys";
-import { e2eeChatKeys, type ChatRow } from "../db/schema/chats";
-import { workers } from "../db/schema/workers";
-import type { Bus } from "../ports/bus";
-import type { Kv } from "../ports/kv";
-import type { Database } from "../ports/types";
+import { e2eeChatKeys, type ChatRow } from "platform/db/schema/chats";
+import { workers } from "platform/db/schema/workers";
+import type { Bus } from "platform/ports/bus";
+import type { Kv } from "platform/ports/kv";
+import type { Database } from "platform/ports/types";
 import { certifiedWorkerKeys } from "./keys";
 import { dispatchSealedTask, waitForSealedOutcome } from "./tasks";
 

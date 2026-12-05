@@ -5,10 +5,10 @@ import {
 } from "contracts/chatroom/tools";
 import { and, asc, eq, inArray } from "drizzle-orm";
 
-import { chats, type ChatRow } from "../db/schema/chats";
-import { chatMcpServers, mcpServers, workspaceDefaultMcpServers } from "../db/schema/tools";
-import { workspaceSettings } from "../db/schema/workspaces";
-import type { Database } from "../ports/types";
+import { chats, type ChatRow } from "platform/db/schema/chats";
+import { chatMcpServers, mcpServers, workspaceDefaultMcpServers } from "platform/db/schema/tools";
+import { workspaceSettings } from "platform/db/schema/workspaces";
+import type { Database } from "platform/ports/types";
 
 /**
  * Tool selections: which built-in sets and MCP servers are active for a workspace's defaults and for

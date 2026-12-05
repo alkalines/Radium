@@ -1,10 +1,10 @@
 import { and, eq, inArray, or } from "drizzle-orm";
 
-import { chatMembers, type ChatRow, chats } from "../db/schema/chats";
-import { invalidate } from "../live/invalidations";
-import type { Kv } from "../ports/kv";
-import type { Database } from "../ports/types";
-import { workspaceAudience } from "../workspaces/access";
+import { chatMembers, type ChatRow, chats } from "platform/db/schema/chats";
+import { invalidate } from "platform/live/invalidations";
+import type { Kv } from "platform/ports/kv";
+import type { Database } from "platform/ports/types";
+import { workspaceAudience } from "platform/workspaces/access";
 import { chatMemberIds } from "./access";
 
 /** Everyone who can read the chat now, for invalidations after a change all of them see. */

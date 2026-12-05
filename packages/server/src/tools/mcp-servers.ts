@@ -11,20 +11,20 @@ import { credentialPreview } from "contracts/gateway/provider";
 import { and, asc, eq } from "drizzle-orm";
 import { z } from "zod";
 
-import { newId } from "../db/id";
-import { mcpServers } from "../db/schema/tools";
-import { invalidate } from "../live/invalidations";
-import type { Kv } from "../ports/kv";
-import type { Database } from "../ports/types";
+import { newId } from "platform/db/id";
+import { mcpServers } from "platform/db/schema/tools";
+import { invalidate } from "platform/live/invalidations";
+import type { Kv } from "platform/ports/kv";
+import type { Database } from "platform/ports/types";
 import {
   EXA_SECRET_NAME,
   MCP_SECRET_NAME,
   workspaceExaSecretNamespace,
   workspaceMcpSecretNamespace,
-} from "../secrets/namespaces";
-import { type WorkspaceContext, workspaceAudience } from "../workspaces/access";
-import { ownedWorkspaceProcedure, workspaceProcedure } from "../workspaces/procedures";
-import { settingsKey } from "../workspaces/settings";
+} from "platform/secrets/namespaces";
+import { type WorkspaceContext, workspaceAudience } from "platform/workspaces/access";
+import { ownedWorkspaceProcedure, workspaceProcedure } from "platform/workspaces/procedures";
+import { settingsKey } from "platform/workspaces/settings";
 import { ALL_CHAT_TOOLS_KEY, defaultsKey, exaKeyKey, mcpServersKey } from "./keys";
 
 /**

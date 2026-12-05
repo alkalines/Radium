@@ -18,12 +18,12 @@ import { z } from "zod";
 
 import type { ChatWorkspace } from "../chats/access";
 import { chatKeyIsStale } from "../chats/keys";
-import { toBuffer } from "../db/bytes";
-import { acpAgentSessions, type AcpSessionRow, acpSessions } from "../db/schema/acp";
-import { type ChatRow, chats } from "../db/schema/chats";
-import { wakeJobRunners } from "../jobs/enqueue";
+import { toBuffer } from "platform/db/bytes";
+import { acpAgentSessions, type AcpSessionRow, acpSessions } from "platform/db/schema/acp";
+import { type ChatRow, chats } from "platform/db/schema/chats";
+import { wakeJobRunners } from "platform/jobs/enqueue";
 import { announceNotification, notifyBestEffort } from "../notifications/notify";
-import type { Database } from "../ports/types";
+import type { Database } from "platform/ports/types";
 import { recordAcpTurn } from "../usage/acp";
 import { workerProcedure } from "../workers/procedures";
 import { announceAgentSessions } from "./agent-sessions";

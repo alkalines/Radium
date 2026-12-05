@@ -1,7 +1,7 @@
 import { WORKER_SOCKET_CLOSE_CODE } from "contracts/worker/auth";
 
-import type { Bus } from "../ports/bus";
-import type { OpenSocket } from "../trpc/ws-bridge";
+import type { Bus } from "platform/ports/bus";
+import type { OpenSocket } from "platform/trpc/ws-bridge";
 import type { WorkerIssuer } from "./issuer";
 
 /** Bus channel carrying the id of every revoked Worker (`workers.revoke`). */

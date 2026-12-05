@@ -2,7 +2,7 @@ import { beforeAll, describe, expect, test } from "bun:test";
 import { createLoggingEnvelope, LOGGING_LIMITS, LOGGING_SOURCES } from "contracts/logging";
 import { eq } from "drizzle-orm";
 
-import { logEvents } from "../db/schema";
+import { logEvents } from "platform/db/schema";
 import { createTestContext, createTestUser } from "../test/auth";
 import { migrateTestDatabase } from "../test/database";
 import { appRouter } from "../trpc/router";

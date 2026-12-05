@@ -2,7 +2,7 @@ import { defineTask } from "nitro/task";
 
 import { announceChatChange, chatAudience } from "../../src/chats/audience";
 import { reapGenerations } from "../../src/chats/generation";
-import { getPorts } from "../../src/ports";
+import { getPorts } from "platform/ports";
 
 /**
  * Task `chats:reap`. Scheduled every minute in `nitro.config.ts`; marks chats whose generation

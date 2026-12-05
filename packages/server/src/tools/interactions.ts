@@ -5,8 +5,8 @@ import {
   codeModeInteractionResponseSchema,
 } from "contracts/chatroom/tools";
 
-import { newId } from "../db/id";
-import { defineScript, type Kv } from "../ports/kv";
+import { newId } from "platform/db/id";
+import { defineScript, type Kv } from "platform/ports/kv";
 
 /**
  * Prompts a running Code Mode program waits on. The chat turn opens one when an inner call needs

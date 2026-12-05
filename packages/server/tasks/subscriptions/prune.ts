@@ -1,6 +1,6 @@
 import { defineTask } from "nitro/task";
 
-import { getPorts } from "../../src/ports";
+import { getPorts } from "platform/ports";
 import { pruneExpiredSessions } from "../../src/subscriptions/chatgpt-session";
 
 /**

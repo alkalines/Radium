@@ -6,10 +6,10 @@ import {
 } from "contracts/files";
 import { z } from "zod";
 
-import { router } from "../trpc/init";
-import { sessionProcedure } from "../trpc/procedures";
-import { loadWorkspaceAccess } from "../workspaces/access";
-import { saveFile } from "./store";
+import { router } from "platform/trpc/init";
+import { sessionProcedure } from "platform/trpc/procedures";
+import { loadWorkspaceAccess } from "platform/workspaces/access";
+import { saveFile } from "platform/files/store";
 
 /**
  * tRPC's fetch adapter hands a `multipart/form-data` request to the procedure as a `FormData`, so

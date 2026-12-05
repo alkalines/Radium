@@ -9,9 +9,9 @@ import {
   toBase64Url,
 } from "radium-crypto";
 
-import { newId } from "../db/id";
-import { chatMembers, chats } from "../db/schema/chats";
-import type { Database } from "../ports/types";
+import { newId } from "platform/db/id";
+import { chatMembers, chats } from "platform/db/schema/chats";
+import type { Database } from "platform/ports/types";
 
 /** What a client produces to attach a file: the sealed bytes, upload fields and the URL fragment parts. */
 export type SealedFile = {

@@ -1,8 +1,8 @@
 import type { SystemPromptSettings } from "contracts/chatroom/system-prompt";
 import { eq } from "drizzle-orm";
 
-import { authors, models } from "../db/schema/gateway";
-import type { Database } from "../ports/types";
+import { authors, models } from "platform/db/schema/gateway";
+import type { Database } from "platform/ports/types";
 
 /**
  * Radium orientation shared by every Chatroom request: the environment and the harness rules every

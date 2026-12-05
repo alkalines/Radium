@@ -2,10 +2,10 @@ import { beforeAll, describe, expect, test } from "bun:test";
 import { MAX_PROJECTS_PER_WORKSPACE } from "contracts/projects/project";
 import { eq } from "drizzle-orm";
 
-import { user } from "../db/schema/auth";
-import { newId } from "../db/id";
-import { projects } from "../db/schema/projects";
-import type { Database } from "../ports/types";
+import { user } from "platform/db/schema/auth";
+import { newId } from "platform/db/id";
+import { projects } from "platform/db/schema/projects";
+import type { Database } from "platform/ports/types";
 import { createTestContext, createTestUser } from "../test/auth";
 import { useKeyEpoch } from "../test/e2ee";
 import { sealName } from "../test/sealed-name";

@@ -6,14 +6,14 @@ import {
 } from "contracts/notifications/contract";
 import { eq } from "drizzle-orm";
 
-import { toBuffer } from "../db/bytes";
-import { newId } from "../db/id";
-import { notifications } from "../db/schema/notifications";
-import { userPreferences } from "../db/schema/preferences";
-import { enqueue, type Transaction } from "../jobs/enqueue";
-import { invalidate } from "../live/invalidations";
-import type { Kv } from "../ports/kv";
-import type { Database } from "../ports/types";
+import { toBuffer } from "platform/db/bytes";
+import { newId } from "platform/db/id";
+import { notifications } from "platform/db/schema/notifications";
+import { userPreferences } from "platform/db/schema/preferences";
+import { enqueue, type Transaction } from "platform/jobs/enqueue";
+import { invalidate } from "platform/live/invalidations";
+import type { Kv } from "platform/ports/kv";
+import type { Database } from "platform/ports/types";
 import { ANNOUNCE_NOTIFICATIONS_JOB, PUSH_NOTIFICATION_JOB } from "./jobs";
 import { recentNotificationsKey } from "./keys";
 import { sealNotificationContent } from "./sealing";

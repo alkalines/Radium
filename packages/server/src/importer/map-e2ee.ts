@@ -1,4 +1,4 @@
-import { toBuffer } from "../db/bytes";
+import { toBuffer } from "platform/db/bytes";
 import {
   msDate,
   optBytes,

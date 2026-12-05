@@ -2,9 +2,9 @@ import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { and, eq } from "drizzle-orm";
 import { fromBase64Url } from "radium-crypto";
 
-import { jobs } from "../db/schema/jobs";
-import { telemetryBlobs, telemetryRequests, telemetrySessions } from "../db/schema/telemetry";
-import type { Database } from "../ports/types";
+import { jobs } from "platform/db/schema/jobs";
+import { telemetryBlobs, telemetryRequests, telemetrySessions } from "platform/db/schema/telemetry";
+import type { Database } from "platform/ports/types";
 import { createTestContext, getTestServices } from "../test/auth";
 import { type ChatTestUser, createKeyedChat, type KeyedTeam, keyedTeam } from "../test/chats";
 import {

@@ -1,7 +1,7 @@
 import { defineTask } from "nitro/task";
 
 import { pruneAcp } from "../../src/acp/retention";
-import { getPorts } from "../../src/ports";
+import { getPorts } from "platform/ports";
 
 /**
  * Task `acp:prune`. Scheduled every five minutes in `nitro.config.ts`; deletes finished ACP

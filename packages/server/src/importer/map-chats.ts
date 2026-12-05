@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 
 import { MEDIA_TYPE_PATTERN, MAX_ENCRYPTED_FILE_BYTES } from "contracts/files";
 
-import { toBuffer } from "../db/bytes";
+import { toBuffer } from "platform/db/bytes";
 import {
   decodeBase64,
   creationDate,

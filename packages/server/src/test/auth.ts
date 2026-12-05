@@ -1,8 +1,8 @@
 import { makeSignature } from "better-auth/crypto";
 
 import { createServices, type Services } from "../http/services";
-import { createBunPorts } from "../ports/bun";
-import { type Context, createContext } from "../trpc/context";
+import { createBunPorts } from "platform/ports/bun";
+import { type Context, createContext } from "platform/trpc/context";
 import { migrateTestDatabase } from "./database";
 import { testEnv } from "./services";
 

@@ -38,17 +38,17 @@ import { announceChatChange, chatAudience } from "../chats/audience";
 import { chatKeyIsStale } from "../chats/keys";
 import { createInput, insertChat } from "../chats/router";
 import { validateChatBox } from "../chats/sealing";
-import { toBuffer } from "../db/bytes";
-import { acpSessions } from "../db/schema/acp";
-import { chats, e2eeChatKeys } from "../db/schema/chats";
-import { workers } from "../db/schema/workers";
-import type { Database } from "../ports/types";
-import { workspaces } from "../db/schema/workspaces";
+import { toBuffer } from "platform/db/bytes";
+import { acpSessions } from "platform/db/schema/acp";
+import { chats, e2eeChatKeys } from "platform/db/schema/chats";
+import { workers } from "platform/db/schema/workers";
+import type { Database } from "platform/ports/types";
+import { workspaces } from "platform/db/schema/workspaces";
 import { notifyWorkers } from "../workers/downlink";
 import { lastSeen } from "../workers/presence";
 import { workerProcedure } from "../workers/procedures";
 import { deriveChatWorkerDirectory, requireActiveWorker } from "../workers/selection";
-import { workspaceProcedure } from "../workspaces/procedures";
+import { workspaceProcedure } from "platform/workspaces/procedures";
 import { findDefinition, findWorkerAgent } from "./agents";
 import {
   acpChatProcedure,

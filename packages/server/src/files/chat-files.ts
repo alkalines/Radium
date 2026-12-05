@@ -10,12 +10,12 @@ import {
 import { and, count, eq, exists, inArray, or, sql } from "drizzle-orm";
 import { openSym } from "radium-crypto";
 
-import { chats } from "../db/schema/chats";
-import { chatFiles, files } from "../db/schema/files";
-import type { Blobs } from "../ports/blobs";
-import type { Database } from "../ports/types";
-import { readableChats } from "./policy";
-import { readFileBytes } from "./store";
+import { chats } from "platform/db/schema/chats";
+import { chatFiles, files } from "platform/db/schema/files";
+import type { Blobs } from "platform/ports/blobs";
+import type { Database } from "platform/ports/types";
+import { readableChats } from "platform/files/policy";
+import { readFileBytes } from "platform/files/store";
 
 /*
  * Attachments appear in plaintext message parts as `/api/files/<id>#rf1.<fileId>.<e2eeParent>.<key>`

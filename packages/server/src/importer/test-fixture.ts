@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { deflateRawSync } from "node:zlib";
 
-import secretFixture from "../secrets/fixtures/convex-secret-store-rows.json";
+import secretFixture from "platform/secrets/fixtures/convex-secret-store-rows.json";
 import { OWNERSHIP_STEPS } from "./preconditions";
 import { crc32 } from "./zip";
 

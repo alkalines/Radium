@@ -9,8 +9,8 @@ import type {
 import { and, eq } from "drizzle-orm";
 import { createCapsule, encodeCapsule, sealWithCapsule, utf8 } from "radium-crypto";
 
-import { e2eeWorkspaceEpochs } from "../db/schema/e2ee";
-import { workspaces } from "../db/schema/workspaces";
+import { e2eeWorkspaceEpochs } from "platform/db/schema/e2ee";
+import { workspaces } from "platform/db/schema/workspaces";
 import type { SettledGeneration } from "../gateway/completions";
 import type { GatewayDeps } from "../gateway/connector";
 import type {
@@ -19,8 +19,8 @@ import type {
 } from "../gateway/openai/types";
 import { boundedMessage } from "../gateway/routing/failures";
 import type { RoutingSession } from "../gateway/routing/session";
-import { wakeJobRunners } from "../jobs/enqueue";
-import type { Bus } from "../ports/bus";
+import { wakeJobRunners } from "platform/jobs/enqueue";
+import type { Bus } from "platform/ports/bus";
 import { canonicalJson } from "./canonical";
 import {
   assembleOutputMessage,

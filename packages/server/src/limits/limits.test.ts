@@ -4,19 +4,19 @@ import { limitNotificationBody, notificationAad } from "contracts/notifications/
 import { and, eq, inArray, notInArray } from "drizzle-orm";
 import { fromBase64Url, openBox } from "radium-crypto";
 
-import { newId } from "../db/id";
+import { newId } from "platform/db/id";
 import {
   chatCompletions,
   credentialLimits,
   limitEvents,
   models,
   workspaceCredentials,
-} from "../db/schema/gateway";
-import { jobs } from "../db/schema/jobs";
-import { secrets } from "../db/schema/secrets";
+} from "platform/db/schema/gateway";
+import { jobs } from "platform/db/schema/jobs";
+import { secrets } from "platform/db/schema/secrets";
 import { ANNOUNCE_NOTIFICATIONS_JOB } from "../notifications/jobs";
-import type { Database } from "../ports/types";
-import { workspaceProviderSecretNamespace } from "../secrets/namespaces";
+import type { Database } from "platform/ports/types";
+import { workspaceProviderSecretNamespace } from "platform/secrets/namespaces";
 import { createTestContext, createTestUser, getTestServices } from "../test/auth";
 import { createIdentity } from "../test/e2ee";
 import { appRouter } from "../trpc/router";
@@ -508,7 +508,11 @@ describe("attempt limits and events", () => {
     expect(announced).toMatchObject([{ state: "queued", payload: { userId: owner.id } }]);
 
     // The owner turned limit alerts off: the event is still recorded, nobody is told.
-    await owner.caller.notifications.setPreference({ category: "limits", enabled: false, sound: false });
+    await owner.caller.notifications.setPreference({
+      category: "limits",
+      enabled: false,
+      sound: false,
+    });
     await recordAttemptLimits(db, {
       workspaceId: workspace,
       provider: "openrouter",
@@ -519,7 +523,11 @@ describe("attempt limits and events", () => {
     expect(await owner.caller.notifications.recent()).toHaveLength(1);
 
     // An archived workspace stays quiet even with alerts on.
-    await owner.caller.notifications.setPreference({ category: "limits", enabled: true, sound: false });
+    await owner.caller.notifications.setPreference({
+      category: "limits",
+      enabled: true,
+      sound: false,
+    });
     await owner.caller.workspaces.create();
     await owner.caller.workspaces.archive({ workspace });
     await recordAttemptLimits(db, {
