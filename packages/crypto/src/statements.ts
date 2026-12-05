@@ -36,7 +36,7 @@ export function grantStatement(input: {
   );
 }
 
-/** A workspace roster: the owner-signed UTF-8 JSON `body` (see `docs/E2EE/Keys.md`). */
+/** A workspace roster: the owner-signed UTF-8 JSON `body` (see `docs/deprecated/E2EE/Keys.md`). */
 export function rosterStatement(input: { workspaceId: string; body: Uint8Array }): Uint8Array {
   return signingMessage("radium/v1/roster", utf8(input.workspaceId), input.body);
 }
@@ -194,20 +194,25 @@ export function acpAgentDefinitionStatement(input: {
     "radium/v1/acp-agent-definition",
     utf8(input.workspaceId),
     decimal(input.issuedAt),
-    utf8(JSON.stringify([
-      definition.agentId,
-      definition.name,
-      definition.command,
-      definition.args,
-      definition.env.map(({ name, value }) => [name, value]),
-      definition.gateway
-        ? [definition.gateway.enabled, definition.gateway.env.map(({ name, value }) => [name, value])]
-        : null,
-      definition.enabled,
-      definition.source,
-      definition.icon ?? null,
-      definition.version ?? null,
-    ])),
+    utf8(
+      JSON.stringify([
+        definition.agentId,
+        definition.name,
+        definition.command,
+        definition.args,
+        definition.env.map(({ name, value }) => [name, value]),
+        definition.gateway
+          ? [
+              definition.gateway.enabled,
+              definition.gateway.env.map(({ name, value }) => [name, value]),
+            ]
+          : null,
+        definition.enabled,
+        definition.source,
+        definition.icon ?? null,
+        definition.version ?? null,
+      ]),
+    ),
   );
 }
 

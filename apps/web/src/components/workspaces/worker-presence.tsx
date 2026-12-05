@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 
-import { isWorkerOnline } from "backend/src/worker/presence";
+import { isWorkerOnline } from "contracts/worker/presence";
 import { cn } from "@/lib/utils";
 
 // Online means a heartbeat inside `WORKER_ONLINE_WINDOW_MS` (60 s); a 15 s clock keeps the label at
@@ -24,15 +24,15 @@ export function useWorkerPresenceClock(): number {
 }
 
 /**
- * A Worker's online state from its last heartbeat (`api.workers.list` `lastSeenAt`, owner-only):
- * a 6px Signal dot plus `Online`/`Offline`. `now` comes from `useWorkerPresenceClock`.
+ * A Worker's online state from its last heartbeat (`workers.list` `lastSeenAt`, owner-only): a
+ * 6px Signal dot plus `Online`/`Offline`. `now` comes from `useWorkerPresenceClock`.
  */
 export function WorkerPresence({
   lastSeenAt,
   now,
   className,
 }: {
-  lastSeenAt?: number;
+  lastSeenAt: number | null;
   now: number;
   className?: string;
 }) {

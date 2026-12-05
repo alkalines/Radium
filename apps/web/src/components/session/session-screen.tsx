@@ -4,30 +4,26 @@ import {
   getToolName,
   isToolUIPart,
   type ChatStatus,
+  type ChatTransport,
   type FileUIPart,
   type ToolUIPart,
   type UIMessage,
 } from "ai";
 import { useChat } from "@ai-sdk/react";
-import { convexQuery } from "@convex-dev/react-query";
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useNavigate } from "@tanstack/react-router";
-import { useAction, useMutation } from "convex/react";
 import { AnimatePresence } from "motion/react";
 import * as m from "motion/react-m";
 import { RotateCcwIcon, Undo2Icon } from "lucide-react";
 import { toast } from "sonner";
 import { toBase64Url } from "radium-crypto";
 
-import { api } from "backend/convex/_generated/api";
-import type { Id } from "backend/convex/_generated/dataModel";
-import type { CodeModeInteractionResponse } from "backend/src/chatroom/code-mode";
-import type { AcpCommandPayload, AcpDraftConfig } from "backend/src/acp/contract";
-import type { ChatInterruption } from "backend/src/chatroom/interruption";
-import type { ToolSelection } from "backend/src/chatroom/tools";
-import type { ChatWorkerSelection } from "backend/src/worker/chat-config";
-import type { WorkerApprovalSignature } from "backend/src/worker/chat-tools";
-import { isWorkerOnline } from "backend/src/worker/presence";
+import type { AcpCommandPayload, AcpDraftConfig } from "contracts/acp/contract";
+import type { CodeModeInteractionResponse, ToolSelection } from "contracts/chatroom/tools";
+import type { ProjectSummary as ProjectRow } from "contracts/projects/project";
+import type { ChatWorkerSelection, ChatWorkerSelectionInput } from "contracts/worker/chat-tools";
+import type { WorkerApprovalSignature } from "contracts/worker/tasks";
+import { workerToolsFor } from "@/components/chatroom/tool-catalog";
 import type { RunState } from "@/components/agentic/agent-status";
 import { RadiumWordmark } from "@/components/agentic/radium-wordmark";
 import { SessionAmbient } from "@/components/agentic/session-ambient";
@@ -54,21 +50,25 @@ import { Button } from "@/components/ui/button";
 import { Spinner } from "@/components/ui/spinner";
 import type { TabProjectHint } from "@/components/window/window-tabs";
 import { useWorkspace } from "@/components/workspaces/workspace-provider";
+import { useWorkerPresenceClock } from "@/components/workspaces/worker-presence";
+import { useTRPC, useTRPCClient } from "@/lib/use-trpc";
+import { useSignedIn } from "@/lib/use-signed-in";
 import { authClient } from "@/lib/auth-client";
 import { variants } from "@/lib/motion";
 import { cn } from "@/lib/utils";
 import {
   agentAvailability,
   builtInAgent,
-  workspaceAgents,
   sessionAgentById,
+  workspaceAgents,
   type SessionAgent,
   type SessionProject,
 } from "./agents";
-import { useWorkerPresenceClock } from "@/components/workspaces/worker-presence";
+import { acpFallbackTitle, publishAcpBinding, signAcpCommand } from "./acp/acp-crypto";
+import { AcpConfigControls, applyAcpDraft } from "./acp/config-controls";
 import { ApprovalPrompt } from "./approval-gate";
 import { QUESTION_DISMISSED_MESSAGE, QuestionPrompt } from "./question-prompt";
-import { RunInterruptionCard } from "./run-interruption";
+import { RunInterruptionCard, type RunInterruption } from "./run-interruption";
 import { TodoPanel, useTodoTrayItems } from "./todo-list";
 import { getLatestTodos } from "./tool-parts";
 import {
@@ -83,46 +83,7 @@ import {
 import { ModelPicker, validReasoningEffort } from "./model-picker";
 import { SessionContext, SessionWorkerControl } from "./session-context";
 import { patchTabState, readTabState, type DraftTabSnapshot } from "./tab-state";
-import { workerToolsFor } from "@/components/chatroom/tool-catalog";
 import { ToolsDialog } from "./tools-dialog";
-import { AcpSessionScreen } from "./acp/acp-session-screen";
-import { AcpConfigControls, applyAcpDraft } from "./acp/config-controls";
-import { acpActionError } from "./acp/use-acp-session";
-import { acpFallbackTitle, publishAcpBinding, signAcpCommand } from "./acp/acp-crypto";
-import { EncryptionNotice } from "@/components/auth/encryption-notice";
-import { useKeyStatus } from "@/lib/crypto/use-key-status";
-import { keyManager, KeysLockedError } from "@/lib/crypto/key-manager";
-import { CustodialContentError } from "@/lib/crypto/legacy-content";
-import {
-  ChatKeysRequiredError,
-  openHistoricalFile,
-  openHistoricalChat,
-  reencryptFilePart,
-  reencryptMessageFiles,
-  requireChatKeys,
-} from "@/lib/crypto/legacy-chat";
-import {
-  createChatKeys,
-  rememberChatSeed,
-  ensureChatKeys,
-  openChatSeed,
-  writableChatKey,
-  changeChatScope,
-} from "@/lib/crypto/chat-keys";
-import type { ChatKeysSetupWire } from "@/lib/crypto/chat-keys";
-import { useDecryptedNames } from "@/lib/crypto/use-decrypted-names";
-import {
-  openMessages,
-  openQueue,
-  openTitle,
-  sealQueue,
-  sealTitle,
-  sealMessagesForFork,
-  decryptFileUrl,
-  parseFileFragment,
-  type ChatContentKey,
-  type ChatQueue,
-} from "@/lib/crypto/chat-content";
 import {
   forgetWorkerApproval,
   recordWorkerApproval,
@@ -131,16 +92,41 @@ import {
   workerGrantAction,
   type WorkerAuthorizationTarget,
 } from "./worker-authorization";
-import { keyedWorkspaceClaim, workspaceKnownKeyed } from "@/lib/crypto/workspace-keys";
+import { EncryptionNotice } from "@/components/auth/encryption-notice";
+import { useKeyStatus } from "@/lib/crypto/use-key-status";
+import { keyManager, KeysLockedError } from "@/lib/crypto/key-manager";
+import {
+  changeChatScope,
+  createChatKeys,
+  rememberChatSeed,
+  writableChatKey,
+  type ChatKeysSetupWire,
+} from "@/lib/crypto/chat-keys";
+import { useDecryptedNames } from "@/lib/crypto/use-decrypted-names";
+import {
+  decryptFileUrl,
+  openMessages,
+  openQueue,
+  openTitle,
+  sealMessagesForFork,
+  sealQueue,
+  sealTitle,
+  storedFileId,
+  type ChatContentKey,
+  type ChatQueue,
+} from "@/lib/crypto/chat-content";
 
 // A stable identity while the Projects list loads, so the name decryption effect does not restart.
-const NO_PROJECTS: never[] = [];
+const NO_PROJECTS: ProjectRow[] = [];
 
 /**
  * A user turn the Session reverted to: the messages as they were before (restorable until the next
  * send) and the Composer draft the revert replaced.
  */
 type PendingRevert = { messages: UIMessage[]; draft: ComposerDraft };
+
+/** Persisted history as opened on this device, with the stored revision of every message. */
+type OpenedHistory = { messages: UIMessage[]; revisions: Record<string, number> };
 
 /**
  * Display hints a Session reports to its Tab in the Tab strip. `project` is `null` without a
@@ -160,96 +146,91 @@ export type SessionTabHint = {
  * `layoutId` when the first message is sent (`docs/Interface_Design.md` §5.3).
  *
  * - Draft (`chatId` undefined): wordmark, ambient glow, Composer, and Project line, centered.
- *   Submitting persists the chat with `api.aisdk.CreateChat` (prompt in `messages_queue`) and calls
- *   `onCreated`; the prompt stays visible as a pending turn until the chat's messages arrive, and
- *   the draft's own choices stay on screen until the created chat loads.
- * - Saved: subscribes to `api.aisdk.GetChat` metadata for every mounted Tab. Content from
- *   `api.aisdk.GetChatMessages` is subscribed only after the Tab is first active, then stays live
- *   until unmount. It seeds `useChat` before sending a queued prompt once, then streams turns from
- *   `POST /api/aisdk/chat` on the Convex site. Either query failing or losing access shows an inline
- *   notice and calls `onUnavailable` once.
+ *   Submitting creates the chat with its keys and the sealed first prompt (`chats.create`) and
+ *   calls `onCreated`; the prompt stays visible as a pending turn until the chat's messages
+ *   arrive, and the draft's own choices stay on screen until the created chat loads.
+ * - Saved: reads `chats.get` for every mounted Tab; history (`chats.messages`) is read only after
+ *   the Tab is first active, then stays live until unmount. It seeds `useChat` before sending a
+ *   queued prompt once. Turns go to `POST /api/chat` (`DefaultChatTransport`). A generation this
+ *   Tab did not start (another Tab, or before a reload) is attached with `resumeStream()`
+ *   (`GET /api/chat/:id/stream`, a full replay); a `204` means it already finished, so the saved
+ *   history is refetched. The run continues on the server when the Tab closes; Stop ends it for
+ *   everyone (`chats.stop`). Losing access shows an inline notice and calls `onUnavailable` once.
  * - A pending tool approval, then a pending `question` call, takes the Composer's place
  *   (`ApprovalPrompt`, `QuestionPrompt`) until it is answered. Code Mode approvals and questions
  *   each run a server deadline, so every live one shows at once instead of in turn. The latest
  *   `todo_write` list docks above that slot while it has open items or the run is working.
  * - Reverting to a user turn drops it and everything after it, puts its text and files back in
  *   the Composer, and offers a Restore card until the next send makes the revert durable.
- * - A turn that stopped short (Stop, a reload mid-reply, a request error) shows
- *   `RunInterruptionCard` above the prompt; its Retry continues the turn after the last completed
- *   step (`withoutUnfinishedStep`), unlike the assistant footer's Regenerate.
+ * - A turn that stopped short (Stop, a lost server, a request error) shows `RunInterruptionCard`
+ *   above the prompt; its Retry continues the turn after the last completed step
+ *   (`withoutUnfinishedStep`), unlike the assistant footer's Regenerate.
+ *
+ * Every chat is end-to-end encrypted: titles, the queued prompt, messages and attachments are
+ * sealed on this device, and the server seals a turn only to the chat key this Tab pins for it
+ * (`recipientKey`). Accounts without keys cannot start chats.
  *
  * The Window keeps every open Tab mounted, so streams continue in background Tabs without loading
  * content for restored Tabs that have never been opened. `isActive` also gates autofocus and the
- * approval, question, and Retry shortcuts. The Worker and context usage sit in the Panel's top-right
- * corner. `onTabHint` reports title, RunState, and Project on change.
- * The callbacks take the Tab id so the Window can pass the same functions to every Tab: the
- * screen is memoized, and with stable props a navigation re-renders only the Tabs whose
- * `isActive` (or requested model/Project) changed.
+ * approval, question, and Retry shortcuts. Context usage sits in the Panel's top-right corner.
+ * `onTabHint` reports title, RunState, and Project on change. The callbacks take the Tab id so the
+ * Window can pass the same functions to every Tab: the screen is memoized, and with stable props a
+ * navigation re-renders only the Tabs whose `isActive` (or requested model/Project) changed.
  *
- * Per-Tab state: model/provider/reasoning choices, the agent, and a draft's workspace, visibility,
- * Worker, Project, and tool override are kept in the Tab's snapshot (`tab-state.ts`), keyed by
- * `tabId`. Composer text is persisted only for accounts without keys; encrypted drafts stay in memory.
- * The snapshot is restored once after mount
- * and rewritten on change; it never writes workspace or user defaults. Saved chats take
- * visibility, Worker, Project, and tools from Convex, never from the snapshot, and never change
- * Project here (that is a confirmed Home action).
+ * Per-Tab state: model/provider/reasoning choices and a draft's workspace, visibility, Worker,
+ * Project, and tool override are kept in the Tab's snapshot (`tab-state.ts`), keyed by `tabId`.
+ * Encrypted draft text stays in memory. The snapshot is restored once after mount and rewritten on
+ * change; it never writes workspace or user defaults. Saved chats take visibility, Worker,
+ * Project, and tools from the server, never from the snapshot, and never change Project here
+ * (that is a Home action).
  *
- * The client never sends a Worker directory: the backend derives it from the Project folder or the
- * Worker's temp directory.
+ * Workers are owner-only: only the workspace owner sees and changes a Session's Worker and Worker
+ * tools (`chats.create` `worker`, `chats.setWorker`), and picking a draft Project preselects its
+ * default Worker. The client never sends a Worker directory: the server derives it from the
+ * Project folder or the Worker's temp directory. A paired Worker runs an Edit/Create/Bash call
+ * only with this browser's signature over the approved input (`approvals` in the turn request, or
+ * the Code Mode answer), and Reads only under the owner's standing grant (`chats.setWorkerGrant`).
+ * Every Session runs the built-in agent until ACP agents return (T9).
  */
 type SessionScreenProps = {
   tabId: string;
-  chatId?: Id<"aisdk_chats">;
+  chatId?: string;
   isActive: boolean;
   requestedModel?: string;
   requestedProvider?: string;
   /** Project id a new draft starts in; ignored when the Tab restores choices. */
   requestedProject?: string;
   onTabHint: (tabId: string, hint: SessionTabHint) => void;
-  onCreated: (tabId: string, chatId: Id<"aisdk_chats">) => void;
+  onCreated: (tabId: string, chatId: string) => void;
+  /** An agent draft created its chat: the Tab hands over to `AcpSessionScreen`. */
+  onAcpCreated: (chatId: string, prompt?: string) => void;
   onUnavailable: (tabId: string) => void;
 };
 
-/** Route metadata before mounting either content transport; both readers share the query cache. */
-export const SessionScreen = memo(function SessionScreen(props: SessionScreenProps) {
-  const { data: chat } = useQuery(
-    convexQuery(api.aisdk.GetChat, props.chatId ? { chatId: props.chatId } : "skip"),
-  );
-  const [handoff, setHandoff] = useState<{ chatId: Id<"aisdk_chats">; prompt?: string }>();
-  const startedAsDraft = useRef(props.chatId === undefined);
-  const onAcpCreated = useCallback(
-    (chatId: Id<"aisdk_chats">, prompt?: string) => {
-      setHandoff({ chatId, prompt });
-      props.onCreated(props.tabId, chatId);
-    },
-    [props.onCreated, props.tabId],
-  );
-  if (
-    props.chatId &&
-    ((typeof chat === "object" && chat?.agent) || handoff?.chatId === props.chatId)
-  ) {
-    return (
-      <AcpSessionScreen
-        tabId={props.tabId}
-        chatId={props.chatId}
-        isActive={props.isActive}
-        pendingPrompt={handoff?.chatId === props.chatId ? handoff.prompt : undefined}
-        onTabHint={props.onTabHint}
-        onUnavailable={props.onUnavailable}
-      />
-    );
-  }
-  if (props.chatId && chat === undefined && !startedAsDraft.current) {
-    return (
-      <div className="flex h-full items-center justify-center">
-        <Spinner className="text-muted-foreground" />
-      </div>
-    );
-  }
-  return <BuiltInSessionScreen {...props} onAcpCreated={onAcpCreated} />;
-});
+/** `DefaultChatTransport` that reports a resume with nothing to attach to (`204`). */
+class SessionTransport extends DefaultChatTransport<UIMessage> {
+  private readonly onNoStream: () => void;
 
-const BuiltInSessionScreen = memo(function BuiltInSessionScreen({
+  constructor(
+    options: ConstructorParameters<typeof DefaultChatTransport<UIMessage>>[0] & {
+      onNoStream: () => void;
+    },
+  ) {
+    const { onNoStream, ...rest } = options;
+    super(rest);
+    this.onNoStream = onNoStream;
+  }
+
+  override async reconnectToStream(
+    options: Parameters<ChatTransport<UIMessage>["reconnectToStream"]>[0],
+  ) {
+    const stream = await super.reconnectToStream(options);
+    if (!stream) this.onNoStream();
+    return stream;
+  }
+}
+
+export const SessionScreen = memo(function SessionScreen({
   tabId,
   chatId,
   isActive,
@@ -258,24 +239,27 @@ const BuiltInSessionScreen = memo(function BuiltInSessionScreen({
   requestedProject,
   onTabHint,
   onCreated,
-  onUnavailable,
   onAcpCreated,
-}: SessionScreenProps & { onAcpCreated: (chatId: Id<"aisdk_chats">, prompt?: string) => void }) {
+  onUnavailable,
+}: SessionScreenProps) {
   const navigate = useNavigate();
+  const trpc = useTRPC();
+  const client = useTRPCClient();
+  const queryClient = useQueryClient();
   const { workspaceId, workspaces } = useWorkspace();
-  const { data: userInfo } = useQuery(convexQuery(api.auth.userInfo, {}));
   const { data: authSession } = authClient.useSession();
-  const { data: chatResult, error: chatError } = useQuery(
-    convexQuery(api.aisdk.GetChat, chatId ? { chatId } : "skip"),
+  const { isAuthenticated, isLoading: isSessionLoading } = useSignedIn();
+  const chatInput = { chatId: chatId ?? "" };
+  const { data: chat, error: chatError } = useQuery(
+    trpc.chats.get.queryOptions(chatInput, { enabled: chatId !== undefined }),
   );
-  const chat = typeof chatResult === "string" ? undefined : chatResult;
   const keyStatus = useKeyStatus();
   const hasAccountKeys = keyStatus.state === "unlocked" || keyStatus.state === "locked";
   const [contentFailure, setContentFailure] = useState<string>();
-  const [persistedMessages, setPersistedMessages] = useState<UIMessage[]>();
+  const [persisted, setPersisted] = useState<OpenedHistory>();
   const [queue, setQueue] = useState<ChatQueue>();
   const [openedTitle, setOpenedTitle] = useState<string>();
-  const [openedInterruption, setOpenedInterruption] = useState<string>();
+  // Stored revisions of the messages `useChat` was last seeded with; unchanged ones are not resealed.
   const revisions = useRef<Record<string, number>>({});
   const draftKeys = useRef<
     (ChatContentKey & { keys: ChatKeysSetupWire; seed: Uint8Array }) | undefined
@@ -290,127 +274,63 @@ const BuiltInSessionScreen = memo(function BuiltInSessionScreen({
     data: chatContent,
     error: chatContentError,
     isPending: isChatContentPending,
-  } = useQuery(convexQuery(api.aisdk.GetChatMessages, isContentEnabled ? { chatId } : "skip"));
-  // The Session's estimated total; subscribed only while its Tab is active.
-  const { data: sessionCost } = useQuery(
-    convexQuery(api.agent_usage.GetChatCost, chatId && isActive ? { chat: chatId } : "skip"),
+  } = useQuery(trpc.chats.messages.queryOptions(chatInput, { enabled: isContentEnabled }));
+  const isChatUnavailable = Boolean(chatError) || Boolean(chatContentError);
+  const { data: keyState } = useQuery(
+    trpc.e2ee.chatKeys.queryOptions(chatInput, { enabled: chatId !== undefined }),
   );
-  const isChatUnavailable =
-    Boolean(chatError) || Boolean(chatContentError) || typeof chatResult === "string";
-
-  const createChat = useMutation(api.aisdk.CreateChat);
-  const forkChat = useMutation(api.aisdk.ForkChat);
-  const { data: keyState } = useQuery(convexQuery(api.e2ee.chatKeys, chatId ? { chatId } : "skip"));
-  const setChatWorker = useMutation(api.aisdk.SetChatWorker);
-  const setChatWorkerGrant = useMutation(api.aisdk.SetChatWorkerGrant);
-  const answerCodeModeInteraction = useMutation(api.code_mode.answerInteraction);
-  // Approval signatures by tool call ID; the continuation request carries those it answers.
-  const approvalSignatures = useRef(new Map<string, WorkerApprovalSignature>());
-  const createAcpSession = useMutation(api.acp.CreateSession);
-  const setAcpConfig = useMutation(api.acp.SetConfig);
-  const setAcpMode = useMutation(api.acp.SetMode);
-  const promptAcp = useMutation(api.acp.Prompt);
-  const setAcpFallbackTitle = useMutation(api.acp.SetFallbackTitle);
-  const generateAcpTitle = useAction(api.acp.GenerateTitle);
 
   // An existing chat's settings belong to its own workspace; a draft uses the current one.
   const settingsWorkspaceId = chat?.workspace ?? workspaceId;
+  const settingsInput = { workspace: settingsWorkspaceId ?? "" };
+  const hasSettingsWorkspace = isAuthenticated && settingsWorkspaceId !== undefined;
   const isOwner = workspaces.some(
-    (candidate) => candidate._id === settingsWorkspaceId && candidate.role === "owner",
+    (candidate) => candidate.id === settingsWorkspaceId && candidate.role === "owner",
   );
-  const signedIn = userInfo !== undefined && typeof userInfo !== "string";
   const { data: workspaceKeyState } = useQuery(
-    convexQuery(
-      api.e2ee.workspaceKeyState,
-      signedIn && settingsWorkspaceId ? { workspace: settingsWorkspaceId } : "skip",
-    ),
+    trpc.e2ee.workspaceKeyState.queryOptions(settingsInput, { enabled: hasSettingsWorkspace }),
   );
   const { data: memberNames } = useQuery(
-    convexQuery(
-      api.e2ee.identityNames,
-      workspaceKeyState
-        ? { userIds: workspaceKeyState.members.map((member) => member.userId) }
-        : "skip",
+    trpc.e2ee.identityNames.queryOptions(
+      { userIds: workspaceKeyState?.members.map((member) => member.userId) ?? [] },
+      { enabled: workspaceKeyState !== undefined },
     ),
   );
-  const needsNewChatKeys =
-    hasAccountKeys && !(draftScope === "workspace" && workspaceKeyState?.keyEpoch === null);
 
   useEffect(() => {
     draftKeys.current = undefined;
   }, [settingsWorkspaceId, draftScope, sharedMembers]);
 
   useEffect(() => {
-    if (!chatId || !isActive || keyStatus.state !== "unlocked") {
-      return;
-    }
-    void ensureChatKeys(chatId).catch(() =>
-      setContentFailure("Could not verify this chat's encryption keys."),
-    );
-  }, [chatId, isActive, keyStatus]);
-
-  useEffect(() => {
     if (!chatId || !chat || !chatContent) {
       return;
     }
     let cancelled = false;
-    const context = chat.e2eeId
-      ? { chatId, workspaceId: chat.workspace, e2eeId: chat.e2eeId }
-      : undefined;
+    const context = { chatId, workspaceId: chat.workspace, e2eeId: chat.e2eeId };
     setContentFailure(undefined);
     void (async () => {
-      if (context) {
-        await openChatSeed(chatId, chat.keyEpoch ?? 1);
-      }
-      const historical = await openHistoricalChat(
-        {
-          chatId,
-          workspaceId: chat.workspace,
-          legacyContent: chat.legacyContent,
-          wants: {
-            title: !(context && chat.sealedTitle),
-            // `null` records a consumed queue; a sealed or plaintext queue replaces the historical one.
-            queue: chat.messages_queue === undefined && !(context && chat.sealedQueue),
-            interruption: chat.interruption?.message === "",
-          },
-        },
-        chatContent.entries,
-      );
-      const opened = await openMessages(historical.entries, chatContent.capsules, {
-        chatId,
-        workspaceId: chat.workspace,
-        e2eeId: chat.e2eeId ?? chatId,
-      });
-      const openedQueue =
-        context && chat.sealedQueue
-          ? await openQueue(chat.sealedQueue, context)
-          : (chat.messages_queue ?? historical.queue);
-      const title =
-        context && chat.sealedTitle
-          ? (await openTitle(chat.sealedTitle, context)).title
-          : (chat.title ?? historical.title?.title);
+      const [opened, openedQueue, title] = await Promise.all([
+        openMessages(chatContent.entries, chatContent.capsules, context),
+        chat.sealedQueue ? openQueue(chat.sealedQueue, context) : undefined,
+        chat.sealedTitle ? openTitle(chat.sealedTitle, context) : undefined,
+      ]);
       if (cancelled) {
         return;
       }
-      revisions.current = opened.revisions;
-      setPersistedMessages(opened.messages);
-      setQueue(openedQueue as ChatQueue | undefined);
-      setOpenedTitle(title);
-      setOpenedInterruption(historical.interruptionMessage);
+      setPersisted(opened);
+      setQueue(openedQueue);
+      setOpenedTitle(title?.title);
     })().catch((error: unknown) => {
       if (cancelled) {
         return;
       }
-      setPersistedMessages(undefined);
+      setPersisted(undefined);
       setQueue(undefined);
       setOpenedTitle(undefined);
-      setOpenedInterruption(undefined);
       setContentFailure(
         error instanceof KeysLockedError
           ? "Unlock to read"
-          : error instanceof CustodialContentError
-            ? "Historical content is held in recovery custody and is not yet available."
-            : "Could not verify or decrypt this chat.",
+          : "Could not verify or decrypt this chat.",
       );
     });
     return () => {
@@ -427,10 +347,10 @@ const BuiltInSessionScreen = memo(function BuiltInSessionScreen({
   const [choiceWorkspaceId, setChoiceWorkspaceId] = useState<string | undefined>(
     settingsWorkspaceId,
   );
-  const [draftWorker, setDraftWorker] = useState<ChatWorkerSelection | null>(null);
+  const [draftWorker, setDraftWorker] = useState<ChatWorkerSelectionInput | null>(null);
   const [draftProject, setDraftProject] = useState<string | null>(null);
   const [draftTools, setDraftTools] = useState<ToolSelection | null>(null);
-  const [agentId, setAgentId] = useState(builtInAgent.id);
+  const [agentId, setAgentId] = useState<string>(builtInAgent.id);
   const [acpDraft, setAcpDraft] = useState<AcpDraftConfig>({ config: [] });
   const [isTabStateRestored, setIsTabStateRestored] = useState(false);
   const [pendingPrompt, setPendingPrompt] = useState<string>();
@@ -441,10 +361,12 @@ const BuiltInSessionScreen = memo(function BuiltInSessionScreen({
   const [isScopeSaving, setIsScopeSaving] = useState(false);
   const [isWorkerSaving, setIsWorkerSaving] = useState(false);
   const [isModelPickerOpen, setIsModelPickerOpen] = useState(false);
+  // Approval signatures by tool call ID; the continuation request carries those it answers.
+  const approvalSignatures = useRef(new Map<string, WorkerApprovalSignature>());
   const composerRef = useRef<ComposerHandle>(null);
 
   // The chat this Tab's draft just created keeps showing the draft's own choices (Project, Worker,
-  // tools, model) until Convex returns it, so sending never flashes a loading state in between.
+  // tools, model) until the server returns it, so sending never flashes a loading state in between.
   const isLoadingCreatedChat =
     chatId !== undefined && chatId === createdChatId && chat === undefined && !isChatUnavailable;
   const usesDraftChoices = chatId === undefined || isLoadingCreatedChat;
@@ -454,71 +376,30 @@ const BuiltInSessionScreen = memo(function BuiltInSessionScreen({
     error: modelsError,
     isFetching: modelsFetching,
   } = useQuery(
-    convexQuery(
-      api.models.availableModels,
-      settingsWorkspaceId ? { workspace: settingsWorkspaceId } : "skip",
-    ),
+    trpc.gateway.models.available.queryOptions(settingsInput, { enabled: hasSettingsWorkspace }),
   );
-  const defaultModelQuery = useQuery(
-    convexQuery(
-      api.chatroom.getModelDefault,
-      signedIn && settingsWorkspaceId ? { workspace: settingsWorkspaceId } : "skip",
-    ),
+  const { data: workspaceDefaults } = useQuery(
+    trpc.workspaces.settings.queryOptions(settingsInput, { enabled: hasSettingsWorkspace }),
   );
-  const { data: chainOfThoughtEnabled = true } = useQuery(
-    convexQuery(
-      api.chatroom.getChainOfThoughtEnabled,
-      signedIn && settingsWorkspaceId ? { workspace: settingsWorkspaceId } : "skip",
-    ),
-  );
-  const { data: projectsData } = useQuery(
-    convexQuery(
-      api.projects.list,
-      signedIn && settingsWorkspaceId ? { workspace: settingsWorkspaceId } : "skip",
-    ),
-  );
-  // Every use below sees decrypted names; `undefined` still means the list is loading.
-  const decryptedProjects = useDecryptedNames(
-    projectsData ?? NO_PROJECTS,
-    "projects",
-    settingsWorkspaceId,
-  );
-  const projects = projectsData ? decryptedProjects : undefined;
-  const { data: workerToolDefaults } = useQuery(
-    convexQuery(
-      api.chatroom.getWorkerToolDefaults,
-      signedIn && settingsWorkspaceId ? { workspace: settingsWorkspaceId } : "skip",
-    ),
-  );
+  const chainOfThoughtEnabled = workspaceDefaults?.enableChainOfThought ?? true;
+  const workerToolDefaults = workspaceDefaults?.workerTools;
   // Owner-only; the same query the Session context uses, so it is fetched once.
-  const { data: workers, error: workersError } = useQuery(
-    convexQuery(
-      api.workers.list,
-      isOwner && settingsWorkspaceId ? { workspace: settingsWorkspaceId } : "skip",
-    ),
+  const { data: workers } = useQuery(
+    trpc.workers.list.queryOptions(settingsInput, { enabled: hasSettingsWorkspace && isOwner }),
   );
   const { data: agentRows } = useQuery(
-    convexQuery(
-      api.acp.ListAgents,
-      isOwner && settingsWorkspaceId ? { workspace: settingsWorkspaceId } : "skip",
-    ),
+    trpc.acp.agents.queryOptions(settingsInput, {
+      enabled: hasSettingsWorkspace && isOwner && chatId === undefined,
+    }),
   );
   const { data: agentDefinitions, isLoading: isAgentCatalogLoading } = useQuery(
-    convexQuery(
-      api.acp.ListAgentDefinitions,
-      isOwner && settingsWorkspaceId ? { workspace: settingsWorkspaceId } : "skip",
-    ),
+    trpc.acp.definitions.queryOptions(settingsInput, {
+      enabled: hasSettingsWorkspace && isOwner && chatId === undefined,
+    }),
   );
   const agents = workspaceAgents(agentDefinitions, draftWorker?.workerId, agentRows);
   const agent = chatId ? builtInAgent : sessionAgentById(agentId, agents);
   const isAcpDraft = chatId === undefined && agent.protocol === "acp";
-  useEffect(() => {
-    // Shared Sessions need chat keys, which only a keyed workspace has.
-    if (isAcpDraft && draftScope === "shared" && workspaceKeyState?.keyEpoch === null) {
-      setDraftScope("personal");
-      setSharedMembers([]);
-    }
-  }, [isAcpDraft, draftScope, workspaceKeyState?.keyEpoch]);
   // The Worker reports only the native profile; a Gateway session lists the Gateway models instead.
   const acpDefaults =
     agent.protocol === "acp" && agent.profile === "native"
@@ -547,14 +428,13 @@ const BuiltInSessionScreen = memo(function BuiltInSessionScreen({
               ? "Gateway access is off on this Worker. Turn it on in Settings → Workers."
               : acpAvailability === "gateway_pending"
                 ? "Waiting for the Worker to create its Gateway key."
-                : acpAvailability === "gateway_missing"
-                  ? "This Worker's Gateway key was deleted. Issue a new key in Settings → Workers."
-                  : "This agent is unavailable on the selected Worker. Choose another Worker or agent.";
+                : "This agent is unavailable on the selected Worker. Choose another Worker or agent.";
   const setAgent = useCallback((next: SessionAgent) => {
     setAgentId(next.id);
     setAcpDraft({ config: [] });
   }, []);
   useEffect(() => {
+    // A restored agent choice is resolved only once the catalog that can name it has loaded.
     if (!isTabStateRestored || !agentDefinitions || chatId) return;
     const restored = sessionAgentById(agentId, agents);
     if (restored.id !== agentId) setAgentId(restored.id);
@@ -562,6 +442,16 @@ const BuiltInSessionScreen = memo(function BuiltInSessionScreen({
   useEffect(() => {
     setAcpDraft({ config: [] });
   }, [draftWorker?.workerId]);
+  const { data: projectsData } = useQuery(
+    trpc.projects.list.queryOptions(settingsInput, { enabled: hasSettingsWorkspace }),
+  );
+  // Every use below sees decrypted names; `undefined` still means the list is loading.
+  const decryptedProjects = useDecryptedNames(
+    projectsData ?? NO_PROJECTS,
+    "projects",
+    settingsWorkspaceId,
+  );
+  const projects = projectsData ? decryptedProjects : undefined;
 
   // Restore this Tab's snapshot once, after mount, so server and client render the same markup.
   // A `/chat?project=` request only seeds a draft that had no saved choices.
@@ -631,7 +521,7 @@ const BuiltInSessionScreen = memo(function BuiltInSessionScreen({
       };
     }
     patchTabState(tabId, {
-      ...(hasAccountKeys || chat?.e2eeId ? { text: undefined } : {}),
+      ...(hasAccountKeys || chatId ? { text: undefined } : {}),
       model: modelOverride,
       provider: providerOverride,
       serviceTier,
@@ -644,7 +534,6 @@ const BuiltInSessionScreen = memo(function BuiltInSessionScreen({
   }, [
     agentId,
     chatId,
-    chat?.e2eeId,
     hasAccountKeys,
     choiceWorkspaceId,
     choicesAreStale,
@@ -671,71 +560,66 @@ const BuiltInSessionScreen = memo(function BuiltInSessionScreen({
     [tabId],
   );
 
-  // Saved chats read their Project from Convex; a draft's Project must exist in its workspace.
+  // Saved chats read their Project from the server; a draft's Project must exist in its workspace.
   let projectId: string | null = chat?.project ?? null;
   if (usesDraftChoices) projectId = choicesAreStale ? null : draftProject;
-  const selectedProject = projects?.find((candidate) => candidate._id === projectId) ?? null;
+  const selectedProject = projects?.find((candidate) => candidate.id === projectId) ?? null;
 
   // A draft's Project can disappear (deleted, or never in this workspace after a restore).
   useEffect(() => {
     if (chatId || !draftProject || !projects || choicesAreStale) return;
-    if (projects.some((candidate) => candidate._id === draftProject)) return;
+    if (projects.some((candidate) => candidate.id === draftProject)) return;
     setDraftProject(null);
   }, [chatId, choicesAreStale, draftProject, projects]);
 
+  // A draft's Worker can be revoked meanwhile; its chosen tools stay for the next Worker.
+  useEffect(() => {
+    if (chatId || !draftWorker?.workerId || !workers || choicesAreStale) return;
+    const workerId = draftWorker.workerId;
+    if (
+      workers.some((candidate) => candidate.workerId === workerId && candidate.status === "active")
+    )
+      return;
+    setDraftWorker(draftWorker.tools.length > 0 ? { tools: draftWorker.tools } : null);
+  }, [chatId, choicesAreStale, draftWorker, workers]);
+
   /**
-   * Puts the draft in a Project. For owners, the Project also picks the draft's Worker: its only
-   * Worker folder, else its default Worker, and only while that Worker is online; otherwise the
-   * draft runs on no Worker. Tools already chosen are kept and merged with the Worker tool
-   * defaults. `No project` leaves the Worker as it is.
+   * Puts the draft in a Project (`null`: No project). For the owner, a Project with a default
+   * Worker (or a folder on only one Worker) also preselects that Worker, with the workspace's
+   * Worker tool defaults added to the tools already chosen; leaving a Project keeps the Worker.
    */
   const selectDraftProject = useCallback(
     (project: SessionProject | null) => {
-      setDraftProject(project?._id ?? null);
-      if (!project || !isOwner) return;
-
-      const folders = project.folders ?? [];
-      const candidateId = folders.length === 1 ? folders[0]?.workerId : project.defaultWorkerId;
-      const candidate = workers?.find(
-        (worker) => worker.workerId === candidateId && worker.status === "active",
+      setDraftProject(project?.id ?? null);
+      if (!isOwner || !project) return;
+      const onlyFolder = project.folders.length === 1 ? project.folders[0] : undefined;
+      const workerId = project.defaultWorkerId ?? onlyFolder?.workerId;
+      if (workerId === undefined) return;
+      setDraftWorker((current) =>
+        current?.workerId === workerId
+          ? current
+          : { workerId, tools: workerToolsFor(workerToolDefaults ?? [], current?.tools ?? []) },
       );
-      const isOnline = candidate !== undefined && isWorkerOnline(candidate.lastSeenAt, Date.now());
-
-      setDraftWorker((current) => {
-        const chosenTools = current?.tools ?? [];
-        if (candidate && isOnline) {
-          return {
-            workerId: candidate.workerId,
-            tools: workerToolsFor(workerToolDefaults ?? [], chosenTools),
-          };
-        }
-        // No Worker: keep the tools chosen so far as a Worker-less selection.
-        return chosenTools.length > 0 ? { tools: chosenTools } : null;
-      });
     },
-    [isOwner, workerToolDefaults, workers],
+    [isOwner, workerToolDefaults],
   );
 
-  // Apply a `/chat?project=` request once the Projects (and, for owners, the Workers and Worker
-  // tool defaults the automatic Worker needs) have loaded for the draft's workspace.
+  // Apply a `/chat?project=` request once the Projects (and the Worker tool defaults its Worker
+  // preselection adds) have loaded for the draft's workspace.
   useEffect(() => {
     const requested = seedProjectId.current;
-    if (!requested || chatId || !isTabStateRestored || choicesAreStale || !projects) return;
-    if (isOwner && workerToolDefaults === undefined) return;
-    if (isOwner && workers === undefined && !workersError) return;
+    if (!requested || chatId || !isTabStateRestored || choicesAreStale) return;
+    if (!projects || !workspaceDefaults) return;
     seedProjectId.current = undefined;
-    const project = projects.find((candidate) => candidate._id === requested);
+    const project = projects.find((candidate) => candidate.id === requested);
     if (project) selectDraftProject(project);
   }, [
     chatId,
     choicesAreStale,
-    isOwner,
     isTabStateRestored,
     projects,
     selectDraftProject,
-    workerToolDefaults,
-    workers,
-    workersError,
+    workspaceDefaults,
   ]);
 
   // A draft's explicit model can disappear from the refreshed list (e.g. provider disabled).
@@ -746,12 +630,12 @@ const BuiltInSessionScreen = memo(function BuiltInSessionScreen({
     setProviderOverride(undefined);
   }, [chatId, choicesAreStale, modelOverride, models, modelsFetching]);
 
-  // Resolution order: explicit choice, this chat's last model, its queued model, the user's saved
+  // Resolution order: explicit choice, this chat's last model, its queued model, the workspace
   // default, then the first available model.
   const explicitModel = choicesAreStale ? undefined : modelOverride;
   const explicitProvider = choicesAreStale ? undefined : providerOverride;
-  const chatModel = persistedMessages ? getLastMessageModel(persistedMessages) : undefined;
-  const chatProvider = persistedMessages ? getLastMessageProvider(persistedMessages) : undefined;
+  const chatModel = persisted ? getLastMessageModel(persisted.messages) : undefined;
+  const chatProvider = persisted ? getLastMessageProvider(persisted.messages) : undefined;
   const queuedModel = queue?.model;
   const queuedProvider = queue?.provider;
   const hasModels = Boolean(models?.length);
@@ -761,15 +645,14 @@ const BuiltInSessionScreen = memo(function BuiltInSessionScreen({
     chatId !== undefined &&
     !isChatUnavailable &&
     !isLoadingCreatedChat &&
-    (chatResult === undefined ||
-      (isContentEnabled && (isChatContentPending || persistedMessages === undefined)));
+    (chat === undefined || (isContentEnabled && (isChatContentPending || persisted === undefined)));
   const isWaitingForDefault =
     !(chatModel || queuedModel) &&
-    (userInfo === undefined || (signedIn && defaultModelQuery.isPending));
+    (isSessionLoading || (hasSettingsWorkspace && workspaceDefaults === undefined));
   const isModelLoading =
     isModelListLoading ||
     (hasModels && !explicitModel && (isWaitingForChat || isWaitingForDefault));
-  const defaultModel = defaultModelQuery.data;
+  const defaultModel = workspaceDefaults?.defaultModel;
   const availableDefaultModel = models?.some((candidate) => candidate.slug === defaultModel)
     ? defaultModel
     : undefined;
@@ -801,12 +684,15 @@ const BuiltInSessionScreen = memo(function BuiltInSessionScreen({
   const selectedBudget =
     selectedModelData?.features?.reasoning_budget && reasoningBudget ? reasoningBudget : undefined;
 
+  // A generation this Tab started or already attached to is never resumed again; cleared once the
+  // server reports no generation for the chat.
+  const attachedToRun = useRef(false);
   const transport = useMemo(
     () =>
-      new DefaultChatTransport({
-        api: getAiSdkChatApi(),
+      new SessionTransport({
+        api: "/api/chat",
+        credentials: "include",
         body: {
-          chatId,
           model: selectedModel,
           provider: selectedProvider,
           serviceTier: selectedTier,
@@ -814,7 +700,6 @@ const BuiltInSessionScreen = memo(function BuiltInSessionScreen({
           reasoningEffort: selectedEffort,
           reasoningBudget: selectedBudget,
         },
-        headers: getConvexAuthHeaders,
         // Approval continuations and retries carry no per-call body: fall back to the model and
         // provider recorded on the latest assistant turn.
         async prepareSendMessagesRequest({
@@ -825,33 +710,11 @@ const BuiltInSessionScreen = memo(function BuiltInSessionScreen({
           id,
           messages,
         }) {
-          let sendMessages = messages;
-          let sendRevisions = revisions.current;
-          let recipientKey: { e2eeId: string; epoch: number; publicKey: string } | undefined;
-          if (chatId) {
-            // Every write is native: a keyless chat gets its keys first (no plaintext fallback), and
-            // historical attachments become fresh encrypted uploads before the server sees the history.
-            if (!chat?.e2eeId) await requireChatKeys(chatId);
-            const key = await writableChatKey(chatId);
-            // The server seals this turn only while the chat's current key is still exactly this one.
-            recipientKey = {
-              e2eeId: key.e2eeId,
-              epoch: key.epoch,
-              publicKey: toBase64Url(key.publicKey),
-            };
-            const reencrypted = await reencryptMessageFiles(messages, {
-              chatId,
-              workspaceId: key.workspaceId,
-              key,
-            });
-            sendMessages = reencrypted.messages;
-            if (reencrypted.changed.size > 0) {
-              // A new URL must be rewritten even though the message ID is unchanged.
-              sendRevisions = Object.fromEntries(
-                Object.entries(revisions.current).filter(([id]) => !reencrypted.changed.has(id)),
-              );
-            }
-          }
+          if (!chatId) throw new Error("Chat is not created yet.");
+          // The server seals this turn only to exactly this key; a fresh chat's unbound first
+          // epoch is replaced by a bound one here.
+          const key = await writableChatKey(chatId);
+          attachedToRun.current = true;
           // A paired Worker runs an approved call only with the user's signature over its input.
           const lastParts = messages.at(-1)?.parts ?? [];
           const answered = new Set(
@@ -868,12 +731,15 @@ const BuiltInSessionScreen = memo(function BuiltInSessionScreen({
             api: requestApi,
             body: {
               ...body,
-              chatId,
               id,
-              messages: sendMessages,
-              revisions: sendRevisions,
+              messages,
+              revisions: revisions.current,
               approvals,
-              recipientKey,
+              recipientKey: {
+                e2eeId: key.e2eeId,
+                epoch: key.epoch,
+                publicKey: toBase64Url(key.publicKey),
+              },
               model: body?.model ?? getLastMessageModel(messages),
               provider: body?.provider ?? getLastMessageProvider(messages),
             },
@@ -881,11 +747,17 @@ const BuiltInSessionScreen = memo(function BuiltInSessionScreen({
             headers,
           };
         },
-        credentials: "include",
+        onNoStream: () => {
+          if (!chatId) return;
+          // Nothing runs any more: the saved history is complete, so read it again.
+          void queryClient.invalidateQueries(trpc.chats.get.queryFilter({ chatId }));
+          void queryClient.invalidateQueries(trpc.chats.messages.queryFilter({ chatId }));
+        },
       }),
     [
       chatId,
-      chat?.e2eeId,
+      queryClient,
+      trpc,
       selectedBudget,
       selectedEffort,
       selectedModel,
@@ -904,6 +776,7 @@ const BuiltInSessionScreen = memo(function BuiltInSessionScreen({
     error,
     messages,
     regenerate,
+    resumeStream,
     sendMessage,
     setMessages,
     status,
@@ -951,13 +824,13 @@ const BuiltInSessionScreen = memo(function BuiltInSessionScreen({
           chatId,
           workerId: chat.worker.workerId,
           directory: chat.worker.directory,
-          e2eeId: chat.e2eeId ?? null,
+          e2eeId: chat.e2eeId,
         }
       : undefined;
 
   /**
-   * Sign an approved Worker call. `null`: nothing to sign (not a Worker tool, or a keyless
-   * workspace and unencrypted chat, whose unpaired Worker runs unsigned). `false`: refused.
+   * Sign an approved Worker call. `null`: nothing to sign (no Worker target, or not an
+   * approval-gated Worker tool). `false`: refused (locked device, changed chat key).
    */
   async function signApproval(part: ToolUIPart): Promise<WorkerApprovalSignature | null | false> {
     if (!workerTarget) return null;
@@ -968,12 +841,6 @@ const BuiltInSessionScreen = memo(function BuiltInSessionScreen({
         input: part.input,
       });
     } catch (error) {
-      if (
-        workspaceKeyState?.keyEpoch === null &&
-        !chat?.e2eeId &&
-        !workspaceKnownKeyed(workerTarget.workspaceId)
-      )
-        return null;
       toast.error(
         error instanceof KeysLockedError
           ? "Unlock this device to approve Worker tools."
@@ -1004,7 +871,7 @@ const BuiltInSessionScreen = memo(function BuiltInSessionScreen({
     if (response.approved) {
       const signed = await signApproval(part);
       if (signed === false) return;
-      // The action recorded the input text this prompt shows; only the signature travels.
+      // The server recorded the input text this prompt shows; only the signature travels.
       if (signed) {
         signature = {
           signature: signed.signature,
@@ -1045,7 +912,7 @@ const BuiltInSessionScreen = memo(function BuiltInSessionScreen({
       chatId,
       workerId: selection.workerId,
       directory: selection.directory,
-      e2eeId: chat.e2eeId ?? null,
+      e2eeId: chat.e2eeId,
     };
     const { userId, keyId } = keyStatus;
     const action = workerGrantAction({
@@ -1068,7 +935,7 @@ const BuiltInSessionScreen = memo(function BuiltInSessionScreen({
       try {
         const grant = await signToolGrant(target, selection);
         if (grantedSelection.current !== attempt || keyManager.getSnapshot() !== keyStatus) return;
-        await setChatWorkerGrant({
+        await client.chats.setWorkerGrant.mutate({
           chatId,
           workerId: target.workerId,
           directory: target.directory,
@@ -1098,17 +965,14 @@ const BuiltInSessionScreen = memo(function BuiltInSessionScreen({
         },
       },
     });
-  }, [chat, chatId, isActive, isOwner, keyStatus, setChatWorkerGrant]);
+  }, [chat, chatId, client, isActive, isOwner, keyStatus]);
 
   async function respondToCodeMode(id: string, response: CodeModeInteractionResponse) {
     if (submittedInteractions.current.has(id)) return;
     submittedInteractions.current.add(id);
     setHiddenInteractions(new Set(submittedInteractions.current));
     try {
-      await answerCodeModeInteraction({
-        interaction: id as Id<"codemode_interactions">,
-        response,
-      });
+      await client.tools.answerInteraction.mutate({ interaction: id, response });
     } catch (error) {
       submittedInteractions.current.delete(id);
       setHiddenInteractions(new Set(submittedInteractions.current));
@@ -1116,29 +980,33 @@ const BuiltInSessionScreen = memo(function BuiltInSessionScreen({
     }
   }
 
-  // Seed useChat once per chat from persisted messages; later query updates must not overwrite
-  // its live state. A chat opened while a request runs elsewhere (another Tab, or this page before
-  // a reload) seeds again once that request ends, because the backend saves the turn only then.
-  // Starting a request here first gives up on it: this Tab's history wins.
+  // Seed useChat once per chat from the saved history; later saves replace the local messages only
+  // while nothing runs here and no revert is pending, so live state is never overwritten.
   const [seededChatId, setSeededChatId] = useState<string>();
-  const seededMidRequest = useRef(false);
+  const seededHistory = useRef<OpenedHistory>(undefined);
   useEffect(() => {
-    if (!chatContent || !chatId || !persistedMessages) return;
-    if (seededChatId !== chatId) {
-      seededMidRequest.current = chatContent.activeStream;
-      setMessages(persistedMessages);
-      setSeededChatId(chatId);
+    if (!chatId || !persisted) return;
+    if (seededChatId === chatId) {
+      if (seededHistory.current === persisted || status !== "ready" || pendingRevert) return;
+      if (chatContent?.activeStream) return;
+    }
+    seededHistory.current = persisted;
+    revisions.current = persisted.revisions;
+    setMessages(persisted.messages);
+    if (seededChatId !== chatId) setSeededChatId(chatId);
+  }, [chatContent, chatId, pendingRevert, persisted, seededChatId, setMessages, status]);
+
+  // Attach to a generation this Tab did not start, once the history it continues is seeded.
+  const isRemoteRun = chat?.activeStream === true;
+  useEffect(() => {
+    if (!isRemoteRun) {
+      attachedToRun.current = false;
       return;
     }
-    if (!seededMidRequest.current) return;
-    if (status !== "ready") {
-      seededMidRequest.current = false;
-      return;
-    }
-    if (chatContent.activeStream) return;
-    seededMidRequest.current = false;
-    setMessages(persistedMessages);
-  }, [chatContent, persistedMessages, chatId, seededChatId, setMessages, status]);
+    if (!chatId || seededChatId !== chatId || status !== "ready" || attachedToRun.current) return;
+    attachedToRun.current = true;
+    void resumeStream();
+  }, [chatId, isRemoteRun, resumeStream, seededChatId, status]);
 
   useEffect(
     () =>
@@ -1148,21 +1016,22 @@ const BuiltInSessionScreen = memo(function BuiltInSessionScreen({
         }
         draftKeys.current = undefined;
         approvalSignatures.current.clear();
-        if (!chat?.e2eeId) {
+        if (!chatId) {
           return;
         }
         void stop();
         setMessages([]);
-        setPersistedMessages(undefined);
+        setPersisted(undefined);
         setQueue(undefined);
         setOpenedTitle(undefined);
         setPendingRevert(null);
         setPendingPrompt(undefined);
         setSeededChatId(undefined);
+        seededHistory.current = undefined;
         revisions.current = {};
         composerRef.current?.swapDraft({ text: "", files: [] });
       }),
-    [chat?.e2eeId, setMessages, stop],
+    [chatId, setMessages, stop],
   );
 
   // The todo tray shows the latest list while it has open items; a finished one sinks back. The
@@ -1172,7 +1041,7 @@ const BuiltInSessionScreen = memo(function BuiltInSessionScreen({
   if (trayTodos && !isTrayAttached) setIsTrayAttached(true);
 
   // Wait for the seeded render so forks send their history with the queued prompt. Mark before
-  // sending so Convex updates or status changes cannot replay the queued turn.
+  // sending so refetches or status changes cannot replay the queued turn.
   const sentQueueChatId = useRef<string>(undefined);
   useEffect(() => {
     if (contentFailure) return;
@@ -1180,6 +1049,7 @@ const BuiltInSessionScreen = memo(function BuiltInSessionScreen({
       !chatId ||
       seededChatId !== chatId ||
       !queue ||
+      isRemoteRun ||
       status !== "ready" ||
       sentQueueChatId.current === chatId
     ) {
@@ -1190,7 +1060,6 @@ const BuiltInSessionScreen = memo(function BuiltInSessionScreen({
       { text: queue.text, files: queue.files.filter(hasFileUrl) },
       {
         body: {
-          chatId,
           model: queue.model,
           provider: queue.provider,
           serviceTier: queue.serviceTier,
@@ -1200,7 +1069,7 @@ const BuiltInSessionScreen = memo(function BuiltInSessionScreen({
         },
       },
     );
-  }, [queue, contentFailure, chatId, seededChatId, sendMessage, status]);
+  }, [queue, contentFailure, chatId, isRemoteRun, seededChatId, sendMessage, status]);
 
   const reportedUnavailable = useRef(false);
   useEffect(() => {
@@ -1223,32 +1092,19 @@ const BuiltInSessionScreen = memo(function BuiltInSessionScreen({
   const isEmpty = chatId === undefined && pendingPrompt === undefined;
 
   // The turn that stopped short: this browser's request error first (it may never have reached
-  // the backend), else how the backend recorded the last request ending, which survives a reload.
-  let interruption: ChatInterruption | undefined;
+  // the server), else how the server recorded the last request ending, which survives a reload.
+  let interruption: RunInterruption | undefined;
   if (error) {
     interruption = { kind: "failed", message: error.message };
   } else if (chat?.interruption && !chat.activeStream) {
-    // An empty message marks historical error text that moved into the sidecar; new failures
-    // store none and show the generic line.
-    interruption =
-      chat.interruption.message === ""
-        ? { kind: chat.interruption.kind, message: openedInterruption }
-        : chat.interruption;
+    interruption = { kind: chat.interruption };
   }
-  const runState = sessionRunState(
-    status,
-    messages,
-    isStarting,
-    interruption,
-    chat?.activeStream === true,
-  );
+  const runState = sessionRunState(status, messages, isStarting, interruption, isRemoteRun);
 
   const submittedTitle = pendingPrompt?.split("\n")[0]?.trim() || undefined;
-  // Encrypted titles exist only after decryption; an unlocked chat without one is simply untitled.
+  // Titles exist only after decryption; an unlocked chat without one is simply untitled.
   const encryptedFallback = keyStatus.state === "unlocked" ? "Encrypted session" : "Locked";
-  const title = chat?.e2eeId || chat?.legacyContent
-    ? (openedTitle ?? submittedTitle ?? encryptedFallback)
-    : (chat?.title ?? submittedTitle);
+  const title = openedTitle ?? submittedTitle ?? (chatId ? encryptedFallback : undefined);
 
   // `undefined` while a saved chat or the Projects list is still loading, so the Tab keeps its hint.
   const isProjectKnown =
@@ -1256,32 +1112,26 @@ const BuiltInSessionScreen = memo(function BuiltInSessionScreen({
   const projectHint = useMemo((): TabProjectHint | null | undefined => {
     if (!isProjectKnown) return undefined;
     if (!selectedProject) return null;
-    return { name: selectedProject.name, color: selectedProject.color, icon: selectedProject.icon };
+    return {
+      name: selectedProject.name,
+      color: selectedProject.color ?? undefined,
+      icon: selectedProject.icon,
+    };
   }, [isProjectKnown, selectedProject]);
   useEffect(() => {
     onTabHint(tabId, {
       title,
-      encrypted: Boolean(chat?.e2eeId) || (hasAccountKeys && usesDraftChoices),
+      encrypted: chatId !== undefined || hasAccountKeys,
       runState,
       project: projectHint,
     });
-  }, [
-    chat?.e2eeId,
-    hasAccountKeys,
-    usesDraftChoices,
-    onTabHint,
-    projectHint,
-    runState,
-    tabId,
-    title,
-  ]);
+  }, [chatId, hasAccountKeys, onTabHint, projectHint, runState, tabId, title]);
 
   /** Send body for one model, omitting reasoning options it does not support. */
   const buildSendBody = useCallback(
     (modelSlug: string) => {
       const modelData = models?.find((candidate) => candidate.slug === modelSlug);
       return {
-        chatId,
         model: modelSlug,
         provider: selectedProvider,
         serviceTier: validServiceTier(modelData, selectedProvider, serviceTier),
@@ -1291,144 +1141,114 @@ const BuiltInSessionScreen = memo(function BuiltInSessionScreen({
           modelData?.features?.reasoning_budget && reasoningBudget ? reasoningBudget : undefined,
       };
     },
-    [
-      chatId,
-      models,
-      reasoningBudget,
-      reasoningEffort,
-      selectedProvider,
-      serviceTier,
-      effectiveMode,
-    ],
+    [models, reasoningBudget, reasoningEffort, selectedProvider, serviceTier, effectiveMode],
   );
 
-  async function submitDraft({ text, files }: ComposerMessage) {
-    if (agent.protocol === "acp") {
-      if (!text.trim()) return;
-      if (
-        !settingsWorkspaceId ||
-        !isOwner ||
-        choicesAreStale ||
-        !draftWorker?.workerId ||
-        acpAvailability !== "ready"
-      ) {
-        setCreateError(
-          acpUnavailableReason ??
-            "Choose an available Worker and agent before starting this session.",
-        );
-        throw new Error("ACP session is not ready.");
-      }
-      setCreateError(null);
-      setIsCreating(true);
-      setPendingPrompt(text);
-      let created: Id<"aisdk_chats"> | undefined;
-      try {
-        // A keyed workspace takes only keyed Sessions: chat keys, then the creator's signed binding
-        // and sealed, signed commands. A keyless workspace keeps the plaintext path unchanged.
-        if (!workspaceKeyState) throw new Error("Waiting for workspace encryption keys.");
-        const keyed = keyedWorkspaceClaim(settingsWorkspaceId, workspaceKeyState.keyEpoch != null);
-        const keys = keyed ? await getDraftKeys() : undefined;
-        if (keyed && !keys) throw new Error("Unlock to create encryption keys.");
-        const members = draftScope === "shared" ? sharedMembers : [];
-        created = await createAcpSession({
-          workspace: settingsWorkspaceId,
-          scope: keyed ? draftScope : draftScope === "workspace" ? "workspace" : "personal",
-          ...(keyed && draftScope === "shared" ? { members } : {}),
-          project: selectedProject?._id,
-          worker: draftWorker.workerId,
-          agentId: agent.agentId,
-          profile: agent.profile,
-          ...(keys ? { e2ee: { keys: keys.keys } } : {}),
-        });
-        const createdChat = created;
-        const workerId = draftWorker.workerId;
-        const signCommand = (command: AcpCommandPayload, clientId?: string) =>
-          signAcpCommand({
-            workspaceId: settingsWorkspaceId,
-            workerId,
-            chatId: createdChat,
-            command,
-            clientId,
-          });
-        // The draft epoch was made before the chat ID existed; the Worker seals frames only to an
-        // epoch bound to this chat, so bind one before the first command reaches it.
-        let boundKey: ChatContentKey | undefined;
-        if (keys) {
-          rememberChatSeed(created, keys.e2eeId, keys.epoch, keys.seed);
-          draftKeys.current = undefined;
-          await publishAcpBinding({
-            chatId: created,
-            e2eeId: keys.e2eeId,
-            scope: draftScope,
-            members,
-            version: 1,
-          });
-          boundKey = await writableChatKey(created);
-        }
-        for (const option of acpDraft.config) {
-          await setAcpConfig({
-            chat: created,
-            ...(keys
-              ? {
-                  signed: await signCommand({
-                    kind: "set_config",
-                    configId: option.configId,
-                    value: option.value,
-                  }),
-                }
-              : option),
-          });
-        }
-        if (acpDraft.modeId) {
-          await setAcpMode({
-            chat: created,
-            ...(keys
-              ? { signed: await signCommand({ kind: "set_mode", modeId: acpDraft.modeId }) }
-              : { modeId: acpDraft.modeId }),
-          });
-        }
-        const prompt = [{ type: "text" as const, text }];
-        const clientId = crypto.randomUUID();
-        if (boundKey) {
-          await promptAcp({
-            chat: created,
-            clientId,
-            signed: await signCommand({ kind: "prompt", prompt }, clientId),
-          });
-          // Keyed Sessions never send the prompt to a title action: the fallback title is sealed here.
-          void sealTitle({ title: acpFallbackTitle(text) }, boundKey)
-            .then((sealedTitle) => setAcpFallbackTitle({ chat: createdChat, sealedTitle }))
-            .catch(() => {});
-        } else {
-          await promptAcp({ chat: created, prompt, clientId });
-          void generateAcpTitle({ chat: created, text }).catch(() => {});
-        }
-        setCreatedChatId(created);
-        onAcpCreated(created, text);
-      } catch (error) {
-        const message = acpActionError(error) ?? "Could not start the agent session.";
-        if (created) {
-          // A created binding survives failed admission/config: open it, preserving the text to retry.
-          composerRef.current?.swapDraft({ text, files: [] });
-          toast.error(message);
-          onAcpCreated(created);
-        } else {
-          setPendingPrompt(undefined);
-          setCreateError(message);
-        }
-        throw error;
-      } finally {
-        setIsCreating(false);
-      }
-      return;
+  /**
+   * Starts an agent session: keys, the Session, its signed binding, the draft's config choices and
+   * the first prompt as signed commands, then a sealed fallback title. The Tab then hands over to
+   * `AcpSessionScreen`; a Session that was created but not started opens too, with the text kept.
+   */
+  async function submitAcpDraft(text: string) {
+    if (agent.protocol !== "acp") return;
+    if (!text.trim()) return;
+    if (
+      !settingsWorkspaceId ||
+      !isOwner ||
+      choicesAreStale ||
+      !draftWorker?.workerId ||
+      acpAvailability !== "ready"
+    ) {
+      setCreateError(
+        acpUnavailableReason ??
+          "Choose an available Worker and agent before starting this session.",
+      );
+      throw new Error("ACP session is not ready.");
     }
+    setCreateError(null);
+    setIsCreating(true);
+    setPendingPrompt(text);
+    const workspace = settingsWorkspaceId;
+    const workerId = draftWorker.workerId;
+    let created: string | undefined;
+    try {
+      const keys = await getDraftKeys();
+      const members = draftScope === "shared" ? sharedMembers : [];
+      ({ chatId: created } = await client.acp.createSession.mutate({
+        workspace,
+        scope: draftScope,
+        ...(draftScope === "shared" ? { members } : {}),
+        ...(selectedProject ? { project: selectedProject.id } : {}),
+        keys: keys.keys,
+        worker: workerId,
+        agentId: agent.agentId,
+        profile: agent.profile,
+      }));
+      const createdChat = created;
+      rememberChatSeed(createdChat, keys.e2eeId, 1, keys.seed);
+      draftKeys.current = undefined;
+      const signCommand = (command: AcpCommandPayload) =>
+        signAcpCommand({ workspaceId: workspace, workerId, chatId: createdChat, command });
+      // The draft epoch was made before the chat ID existed; the Worker seals frames only to an
+      // epoch bound to this chat, so sign the binding and bind one before the first command.
+      await publishAcpBinding({
+        chatId: createdChat,
+        e2eeId: keys.e2eeId,
+        scope: draftScope,
+        members,
+        version: 1,
+      });
+      const boundKey = await writableChatKey(createdChat);
+      // The choices made before the Session existed travel as commands, in order, before the prompt.
+      for (const option of acpDraft.config) {
+        const signed = await signCommand({
+          kind: "set_config",
+          configId: option.configId,
+          value: option.value,
+        });
+        await client.acp.setConfig.mutate({ chatId: createdChat, signed });
+      }
+      if (acpDraft.modeId) {
+        const signed = await signCommand({ kind: "set_mode", modeId: acpDraft.modeId });
+        await client.acp.setMode.mutate({ chatId: createdChat, signed });
+      }
+      const signed = await signCommand({ kind: "prompt", prompt: [{ type: "text", text }] });
+      await client.acp.prompt.mutate({ chatId: createdChat, signed });
+      // The prompt never reaches the server readable, so the fallback title is sealed here.
+      void sealTitle({ title: acpFallbackTitle(text) }, boundKey)
+        .then((sealedTitle) =>
+          client.acp.setFallbackTitle.mutate({ chatId: createdChat, sealedTitle }),
+        )
+        .catch(() => {});
+      setCreatedChatId(createdChat);
+      onAcpCreated(createdChat, text);
+    } catch (caughtError) {
+      const message =
+        caughtError instanceof Error ? caughtError.message : "Could not start the agent session.";
+      if (created) {
+        // A created Session survives a failed binding or command: open it, keeping the text to retry.
+        composerRef.current?.swapDraft({ text, files: [] });
+        toast.error(message);
+        onAcpCreated(created);
+      } else {
+        setPendingPrompt(undefined);
+        setCreateError(message);
+      }
+      throw caughtError;
+    } finally {
+      setIsCreating(false);
+    }
+  }
+
+  async function submitDraft({ text, files }: ComposerMessage) {
+    if (agent.protocol === "acp") return submitAcpDraft(text);
     if (!text && files.length === 0) return;
     if (!settingsWorkspaceId || !selectedModel || !selectedModelData) {
       setCreateError("Your account is not ready for chat yet.");
       throw new Error("Chat is not ready.");
     }
 
-    const workerSelection = isOwner && !choicesAreStale ? withoutDirectory(draftWorker) : null;
+    const workerSelection = isOwner && !choicesAreStale ? draftWorker : null;
     const toolOverride = choicesAreStale ? null : draftTools;
     setCreateError(null);
     setIsCreating(true);
@@ -1446,37 +1266,25 @@ const BuiltInSessionScreen = memo(function BuiltInSessionScreen({
         reasoningBudget: selectedBudget,
         webSearch: false,
       };
-      const createdChatId = await createChat({
+      const { id } = await client.chats.create.mutate({
         workspace: settingsWorkspaceId,
         scope: draftScope,
-        members: draftScope === "shared" ? sharedMembers : undefined,
+        ...(draftScope === "shared" ? { members: sharedMembers } : {}),
+        keys: keys.keys,
+        ...(selectedProject ? { project: selectedProject.id } : {}),
         ...(workerSelection ? { worker: workerSelection } : {}),
-        ...(selectedProject ? { project: selectedProject._id } : {}),
-        // Only a draft whose tools were changed carries an override; otherwise the chat follows
-        // the workspace defaults. MCP server ids round-trip as strings and Convex narrows them.
-        ...(toolOverride
-          ? {
-              tools: {
-                builtinToolSets: toolOverride.builtinToolSets,
-                mcpServers: toolOverride.mcpServers as Id<"mcp_servers">[],
-              },
-            }
-          : {}),
-        ...(keys
-          ? {
-              e2ee: {
-                keys: keys.keys,
-                sealedQueue: await sealQueue(queued, { ...keys, workspaceId: settingsWorkspaceId }),
-                fileUrls: files.map((file) => file.url),
-              },
-            }
-          : { messages_queue: queued }),
+        files: fileIds(files),
+        sealedQueue: await sealQueue(queued, keys),
       });
-      if (keys) {
-        rememberChatSeed(createdChatId, keys.e2eeId, 1, keys.seed);
+      rememberChatSeed(id, keys.e2eeId, 1, keys.seed);
+      draftKeys.current = undefined;
+      // Only a draft whose tools were changed carries an override; otherwise the chat follows
+      // the workspace defaults. Set before the first turn runs.
+      if (toolOverride) {
+        await client.tools.setChatTools.mutate({ chatId: id, selection: toolOverride });
       }
-      setCreatedChatId(createdChatId);
-      onCreated(tabId, createdChatId);
+      setCreatedChatId(id);
+      onCreated(tabId, id);
     } catch (caughtError) {
       setPendingPrompt(undefined);
       setCreateError(caughtError instanceof Error ? caughtError.message : "Something went wrong.");
@@ -1493,15 +1301,11 @@ const BuiltInSessionScreen = memo(function BuiltInSessionScreen({
     if (keyStatus.state === "signed-out") {
       throw new Error("Waiting for encryption status.");
     }
-    // A workspace this device verified as keyed never gets a plaintext chat, whatever the server
-    // reports.
-    if (hasAccountKeys && workspaceKeyState)
-      keyedWorkspaceClaim(settingsWorkspaceId, workspaceKeyState.keyEpoch !== null);
-    if (!needsNewChatKeys) {
-      return undefined;
+    if (keyStatus.state === "no-keys") {
+      throw new Error("Set up encryption for your account to start chats.");
     }
-    if (!workspaceKeyState) {
-      throw new Error("Waiting for workspace encryption keys.");
+    if (draftScope === "workspace" && workspaceKeyState?.keyEpoch == null) {
+      throw new Error("Workspace chats need the workspace's encryption keys.");
     }
     if (!draftKeys.current) {
       const created = await createChatKeys({
@@ -1514,25 +1318,14 @@ const BuiltInSessionScreen = memo(function BuiltInSessionScreen({
     return draftKeys.current;
   }
 
-  async function attachmentKey(): Promise<ChatContentKey | undefined> {
-    if (isAcpDraft) {
-      return undefined;
-    }
+  async function attachmentKey(): Promise<ChatContentKey> {
     try {
-      if (chatId) {
-        // New attachments are always encrypted; a keyless chat gets its keys first.
-        if (!chat?.e2eeId) await requireChatKeys(chatId);
-        return await writableChatKey(chatId);
-      }
-      const keys = await getDraftKeys();
-      return keys && settingsWorkspaceId
-        ? { ...keys, workspaceId: settingsWorkspaceId }
-        : undefined;
+      return chatId ? await writableChatKey(chatId) : await getDraftKeys();
     } catch (error) {
       setCreateError(
         error instanceof KeysLockedError
           ? "Unlock to create encryption keys."
-          : error instanceof ChatKeysRequiredError
+          : error instanceof Error
             ? error.message
             : "Could not prepare chat encryption.",
       );
@@ -1564,6 +1357,15 @@ const BuiltInSessionScreen = memo(function BuiltInSessionScreen({
     void sendMessage(undefined, { body: buildSendBody(selectedModel) });
   }
 
+  /** Stops the run for everyone: the server's generation ends, not just this Tab's stream. */
+  function stopRun() {
+    void stop();
+    if (!chatId) return;
+    client.chats.stop.mutate({ chatId }).catch(() => {
+      toast.error("Could not stop the run.");
+    });
+  }
+
   /**
    * Reverts to a user turn: it and every later message leave the thread, and its text and files
    * replace the Composer draft. Nothing is persisted until the next send, so the first revert's
@@ -1573,15 +1375,12 @@ const BuiltInSessionScreen = memo(function BuiltInSessionScreen({
     if (status === "submitted" || status === "streaming") return;
     const index = messages.findIndex((candidate) => candidate.id === message.id);
     if (index === -1) return;
-    // A message exists only in a saved chat; capture the narrowed ids for the async callbacks.
-    const revertChatId = chatId;
+    // A message exists only in a saved chat; capture the workspace for the async callbacks.
     const revertWorkspaceId = settingsWorkspaceId;
-    if (!revertChatId || !revertWorkspaceId) return;
+    if (!chatId || !revertWorkspaceId) return;
 
     const files = await Promise.all(
-      getMessageFiles(message).map((part) =>
-        toComposerFile(part, revertWorkspaceId, revertChatId),
-      ),
+      getMessageFiles(message).map((part) => toComposerFile(part, revertWorkspaceId)),
     );
     const replacedDraft = composerRef.current?.swapDraft({
       text: getMessageText(message),
@@ -1604,7 +1403,8 @@ const BuiltInSessionScreen = memo(function BuiltInSessionScreen({
   /**
    * Forks into a fresh chat and opens it. A user turn forks with the prior history and re-queues
    * that turn for the chosen model; an assistant turn forks the conversation up to and including
-   * it, and the chosen model is preselected for the next turn.
+   * it, and the chosen model is preselected for the next turn. The history is resealed to the
+   * fork's own key; attachments keep their URLs, which carry their own keys.
    */
   async function handleFork(message: UIMessage, forkModel: string) {
     if (!settingsWorkspaceId || !chatId) return;
@@ -1631,60 +1431,24 @@ const BuiltInSessionScreen = memo(function BuiltInSessionScreen({
               : undefined,
             webSearch: false,
           };
-    if (hasAccountKeys && workspaceKeyState)
-      keyedWorkspaceClaim(settingsWorkspaceId, workspaceKeyState.keyEpoch !== null);
-    const encrypted =
-      Boolean(chat?.e2eeId) ||
-      (hasAccountKeys && !(scope === "workspace" && workspaceKeyState?.keyEpoch === null));
-    const keys = encrypted
-      ? await createChatKeys({ workspaceId: settingsWorkspaceId, scope, members })
-      : undefined;
-    const forkKey = keys ? { ...keys, workspaceId: settingsWorkspaceId } : undefined;
-    // A fork cannot reuse a historical attachment's sidecar: each becomes a fresh upload under the
-    // fork's own key first. Without a key this rejects rather than forking a broken attachment.
-    const reencryptTarget = { chatId, workspaceId: settingsWorkspaceId, key: forkKey };
-    const { messages: forkHistory } = await reencryptMessageFiles(history, reencryptTarget);
-    const queuedFork = forkQueue
-      ? {
-          ...forkQueue,
-          files: await Promise.all(
-            forkQueue.files.map((file) => reencryptFilePart(file, reencryptTarget)),
-          ),
-        }
-      : undefined;
-    const newChatId = await forkChat({
+    const keys = await createChatKeys({ workspaceId: settingsWorkspaceId, scope, members });
+    const forkKey = { ...keys, workspaceId: settingsWorkspaceId };
+    const sealed = await sealMessagesForFork(history, forkKey);
+    const { id: newChatId } = await client.chats.fork.mutate({
       workspace: settingsWorkspaceId,
       scope,
-      members,
-      project: chat?.project ?? undefined,
-      ...(keys && forkKey
-        ? {
-            e2ee: {
-              keys: keys.keys,
-              ...(await sealMessagesForFork(forkHistory, forkKey)),
-              sealedQueue: queuedFork ? await sealQueue(queuedFork, forkKey) : undefined,
-              fileUrls: [
-                ...forkHistory.flatMap(getMessageFiles),
-                ...(queuedFork?.files ?? []),
-              ].map((file) => file.url),
-            },
-          }
-        : { messages: forkHistory, messages_queue: queuedFork }),
+      ...(members ? { members } : {}),
+      keys: keys.keys,
+      ...(chat?.project ? { project: chat.project } : {}),
+      files: fileIds([...history.flatMap(getMessageFiles), ...(forkQueue?.files ?? [])]),
+      capsules: sealed.capsules,
+      messages: sealed.messages,
+      ...(forkQueue ? { sealedQueue: await sealQueue(forkQueue, forkKey) } : {}),
     });
-    if (keys) {
-      rememberChatSeed(newChatId, keys.e2eeId, 1, keys.seed);
-    }
+    rememberChatSeed(newChatId, keys.e2eeId, 1, keys.seed);
     patchTabState(`chat-${newChatId}`, {
-      serviceTier: validServiceTier(
-        models?.find((candidate) => candidate.slug === forkModel),
-        selectedProvider,
-        serviceTier,
-      ),
-      inferenceMode: validInferenceMode(
-        models?.find((candidate) => candidate.slug === forkModel),
-        selectedProvider,
-        effectiveMode,
-      ),
+      serviceTier: validServiceTier(forkModelData, selectedProvider, serviceTier),
+      inferenceMode: validInferenceMode(forkModelData, selectedProvider, effectiveMode),
     });
 
     await navigate({
@@ -1713,10 +1477,10 @@ const BuiltInSessionScreen = memo(function BuiltInSessionScreen({
     }
   }
 
-  async function changeWorker(selection: ChatWorkerSelection | null) {
-    const next = withoutDirectory(selection);
+  /** Draft: local state. Saved chat: `chats.setWorker` (owner managing the chat). */
+  async function changeWorker(selection: ChatWorkerSelectionInput | null) {
     if (!chatId) {
-      setDraftWorker(next);
+      setDraftWorker(selection);
       return;
     }
     if (!chat?.canManage || isWorkerSaving) return;
@@ -1724,7 +1488,7 @@ const BuiltInSessionScreen = memo(function BuiltInSessionScreen({
     try {
       // A new pick drops the old approval; its server-derived directory needs a fresh confirmation.
       if ("userId" in keyStatus) forgetWorkerApproval(keyStatus.userId, chat.workspace, chatId);
-      await setChatWorker({ chatId, selection: next });
+      await client.chats.setWorker.mutate({ chatId, selection });
     } catch (caughtError) {
       toast.error(caughtError instanceof Error ? caughtError.message : "Failed to update Worker.");
     } finally {
@@ -1774,7 +1538,7 @@ const BuiltInSessionScreen = memo(function BuiltInSessionScreen({
     );
   }
 
-  if (chat?.e2eeId && contentFailure) {
+  if (chatId && contentFailure) {
     return (
       <div className="flex h-full items-center justify-center gap-3 p-4">
         <span className="text-sm text-muted-foreground">{contentFailure}</span>
@@ -1799,6 +1563,7 @@ const BuiltInSessionScreen = memo(function BuiltInSessionScreen({
       : chat !== undefined &&
         seededChatId === chatId &&
         status === "ready" &&
+        !isRemoteRun &&
         Boolean(selectedModel) &&
         !isStarting;
   const latestUsage = findLatestUsage(messages);
@@ -1808,7 +1573,6 @@ const BuiltInSessionScreen = memo(function BuiltInSessionScreen({
   const canManageChat = usesDraftChoices || chat?.canManage === true;
   let workerSelection: ChatWorkerSelection | null = chat?.worker ?? null;
   if (usesDraftChoices) workerSelection = choicesAreStale ? null : draftWorker;
-  const isRunTargetFixed = messages.length > 0 && agent.protocol === "acp";
   const isWorkerBusy = isWorkerSaving || (chatId !== undefined && status !== "ready");
   // Code Mode prompts wait inside this Tab's live request; a stopped or saved run cannot answer.
   // Each runs its own server deadline, so all of them show together; none waits hidden in a queue.
@@ -1853,11 +1617,10 @@ const BuiltInSessionScreen = memo(function BuiltInSessionScreen({
       {isEmpty ? <SessionAmbient /> : null}
 
       {/* Inside a chat, its Worker and context usage sit in the Panel's top-right corner, under
-          the User menu; a New session keeps them in the line under its Composer. Deviation from
-          §2 (Session context is fixed after the first message): the built-in agent runs in
-          Convex and only calls Worker tools, so chat managers may still change the Worker (and
-          Worker tools in the Tools Dialog) through SetChatWorker. The Worker must lock once
-          `agent.protocol === "acp"`, because an ACP agent process lives on its Worker. */}
+          the User menu; a New session keeps the Worker in the line under its Composer. Deviation
+          from §2 (Session context is fixed after the first message): the built-in agent runs on
+          the server and only calls Worker tools, so the owner may still change the Worker (and
+          Worker tools in the Tools Dialog) through `chats.setWorker`. */}
       {isEmpty ? null : (
         <div className="relative flex h-11 shrink-0 items-center justify-end gap-1 px-3">
           {latestUsage && maxTokens ? (
@@ -1866,7 +1629,6 @@ const BuiltInSessionScreen = memo(function BuiltInSessionScreen({
                 usage={latestUsage.usage}
                 maxTokens={maxTokens}
                 executions={latestUsage.executions}
-                sessionCost={sessionCost ?? undefined}
               />
             </div>
           ) : null}
@@ -1874,13 +1636,10 @@ const BuiltInSessionScreen = memo(function BuiltInSessionScreen({
             workspaceId={settingsWorkspaceId}
             isOwner={isOwner}
             canManage={canManageChat}
-            isFixed={isRunTargetFixed}
             isSaving={isWorkerBusy}
             selection={workerSelection}
             defaultWorkerTools={workerToolDefaults ?? []}
-            agent={agent}
             onSelectionChange={(selection) => void changeWorker(selection)}
-            onAgentChange={setAgent}
           />
         </div>
       )}
@@ -1898,8 +1657,8 @@ const BuiltInSessionScreen = memo(function BuiltInSessionScreen({
               pendingPrompt={visiblePendingPrompt || undefined}
               showChainOfThought={chainOfThoughtEnabled}
               forkModels={models}
-              agentName={agent.name}
-              canRevert={!isRunning && chat !== undefined}
+              agentName={builtInAgent.name}
+              canRevert={!isRunning && !isRemoteRun && chat !== undefined}
               onCopy={threadActions.onCopy}
               onRevert={threadActions.onRevert}
               onRegenerate={threadActions.onRegenerate}
@@ -1928,12 +1687,6 @@ const BuiltInSessionScreen = memo(function BuiltInSessionScreen({
               {createError}
               {keyStatus.state === "locked" ? <EncryptionNotice /> : null}
             </AlertDescription>
-          </Alert>
-        ) : null}
-        {acpUnavailableReason && !createError ? (
-          <Alert>
-            <AlertTitle>Agent unavailable</AlertTitle>
-            <AlertDescription>{acpUnavailableReason}</AlertDescription>
           </Alert>
         ) : null}
         {modelsError && !isAcpDraft ? (
@@ -2055,7 +1808,9 @@ const BuiltInSessionScreen = memo(function BuiltInSessionScreen({
                     part={currentApproval}
                     total={nativeApprovals.length}
                     shortcutsEnabled={isActive}
-                    onApprovalResponse={(response) => void answerApproval(currentApproval, response)}
+                    onApprovalResponse={(response) =>
+                      void answerApproval(currentApproval, response)
+                    }
                   />
                 </m.div>
               ) : null}
@@ -2098,9 +1853,9 @@ const BuiltInSessionScreen = memo(function BuiltInSessionScreen({
                 encryptionKey={attachmentKey}
                 autoFocus={isEmpty && isActive}
                 canSend={canSend}
-                isRunning={isRunning}
+                isRunning={isRunning || isRemoteRun}
                 onSubmit={chatId === undefined ? submitDraft : submitTurn}
-                onStop={() => void stop()}
+                onStop={stopRun}
                 commands={
                   agent.protocol === "acp" ? agent.installation?.defaults?.commands : undefined
                 }
@@ -2152,7 +1907,7 @@ const BuiltInSessionScreen = memo(function BuiltInSessionScreen({
                   <ConversationVisibilityMenu
                     scope={chat?.scope ?? draftScope}
                     isDraft={chatId === undefined}
-                    allowShared={!isAcpDraft || workspaceKeyState?.keyEpoch != null}
+                    allowShared
                     members={chatId ? (keyState?.members ?? []) : sharedMembers}
                     availableMembers={(workspaceKeyState?.members ?? [])
                       .filter((member) => member.userId !== authSession?.user.id)
@@ -2172,21 +1927,25 @@ const BuiltInSessionScreen = memo(function BuiltInSessionScreen({
                 toolbarControls={
                   isAcpDraft ? (
                     <ToolsDialog disabledReason="The agent brings its own tools" />
-                  ) : isOwner && canManageChat ? (
+                  ) : canManageChat ? (
                     <ToolsDialog
                       workspace={settingsWorkspaceId}
                       chatId={chatId}
                       draftTools={choicesAreStale ? null : draftTools}
                       onDraftToolsChange={setDraftTools}
-                      workerSelection={workerSelection}
-                      isWorkerLocked={isWorkerBusy || isRunTargetFixed}
-                      onWorkerSelectionChange={(selection) => void changeWorker(selection)}
+                      worker={
+                        isOwner
+                          ? {
+                              selection: workerSelection,
+                              isLocked: isWorkerBusy,
+                              onChange: (selection) => void changeWorker(selection),
+                            }
+                          : undefined
+                      }
                     />
                   ) : null
                 }
-                textStore={
-                  keyStatus.state === "no-keys" && !chat?.e2eeId ? composerTextStore : undefined
-                }
+                textStore={keyStatus.state === "no-keys" && !chatId ? composerTextStore : undefined}
               />
             </div>
           </div>
@@ -2204,8 +1963,8 @@ const BuiltInSessionScreen = memo(function BuiltInSessionScreen({
             project={selectedProject}
             selection={workerSelection}
             defaultWorkerTools={workerToolDefaults ?? []}
-            agent={agent}
             onProjectChange={selectDraftProject}
+            agent={agent}
             onSelectionChange={(selection) => void changeWorker(selection)}
             onAgentChange={setAgent}
           />
@@ -2221,14 +1980,9 @@ function copyMessageText(message: UIMessage) {
   if (text) void navigator.clipboard?.writeText(text);
 }
 
-/**
- * The selection as the client may send or keep it: the Worker directory is derived by the backend
- * and never chosen here, so a stored or restored one is dropped.
- */
-function withoutDirectory(selection: ChatWorkerSelection | null): ChatWorkerSelection | null {
-  if (!selection) return null;
-  if (selection.workerId === undefined) return { tools: selection.tools };
-  return { workerId: selection.workerId, tools: selection.tools };
+/** `files` ids of sealed attachments among `parts`, each once. */
+function fileIds(parts: readonly FileUIPart[]): string[] {
+  return [...new Set(parts.flatMap((part) => storedFileId(part.url) ?? []))];
 }
 
 /**
@@ -2240,7 +1994,7 @@ function sessionRunState(
   status: ChatStatus,
   messages: UIMessage[],
   isStarting: boolean,
-  interruption: ChatInterruption | undefined,
+  interruption: RunInterruption | undefined,
   activeStream: boolean,
 ): RunState {
   if (status === "error") return "failed";
@@ -2293,32 +2047,8 @@ function hasFileUrl<T extends { url?: string }>(file: T): file is T & FileUIPart
   return Boolean(file.url);
 }
 
-/**
- * Restores a file locally; any download or integrity failure aborts the entire revert. A
- * historical attachment comes from its sidecar, since its old storage URL no longer serves bytes.
- */
-async function toComposerFile(
-  part: FileUIPart,
-  workspaceId: Id<"workspaces">,
-  chatId: Id<"aisdk_chats">,
-): Promise<File> {
-  const historical = parseFileFragment(part.url)
-    ? null
-    : await openHistoricalFile(chatId, workspaceId, part.url);
-  const blob = historical?.blob ?? (await decryptFileUrl(part.url, workspaceId));
-  return new File([blob], part.filename ?? historical?.filename ?? "attachment", {
-    type: part.mediaType,
-  });
-}
-
-/** Chatroom's AI SDK endpoint lives on the Convex site origin, not the web origin. */
-function getAiSdkChatApi() {
-  const siteUrl = import.meta.env.VITE_CONVEX_SITE_URL;
-  return siteUrl ? `${siteUrl.replace(/\/$/, "")}/api/aisdk/chat` : "/api/aisdk/chat";
-}
-
-/** Bearer header for the Convex HTTP action; resolved per request so tokens stay fresh. */
-async function getConvexAuthHeaders(): Promise<Record<string, string>> {
-  const { data } = await authClient.convex.token({ fetchOptions: { throw: false } });
-  return data?.token ? { Authorization: `Bearer ${data.token}` } : {};
+/** Restores a sealed attachment locally; any download or integrity failure aborts the revert. */
+async function toComposerFile(part: FileUIPart, workspaceId: string): Promise<File> {
+  const blob = await decryptFileUrl(part.url, workspaceId);
+  return new File([blob], part.filename ?? "attachment", { type: part.mediaType });
 }

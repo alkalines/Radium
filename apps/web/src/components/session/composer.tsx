@@ -11,7 +11,6 @@ import {
   useState,
 } from "react";
 import type { FileUIPart } from "ai";
-import { useMutation } from "convex/react";
 import * as m from "motion/react-m";
 import {
   ArrowUpIcon,
@@ -25,8 +24,6 @@ import {
 } from "lucide-react";
 import { toast } from "sonner";
 
-import { api } from "backend/convex/_generated/api";
-import type { Id } from "backend/convex/_generated/dataModel";
 import {
   Attachment,
   AttachmentAction,
@@ -59,8 +56,10 @@ import { transitions } from "@/lib/motion";
 import { cn } from "@/lib/utils";
 import { VoiceInputButton } from "./voice-input-button";
 import { uploadEncryptedFile, type ChatContentKey } from "@/lib/crypto/chat-content";
+import { useTRPCClient } from "@/lib/use-trpc";
+import { MAX_FILE_BYTES } from "contracts/files";
 
-/** What the Composer submits: trimmed text plus AI SDK file parts backed by Convex File Storage. */
+/** What the Composer submits: trimmed text plus AI SDK file parts of sealed uploads. */
 export type ComposerMessage = { text: string; files: FileUIPart[] };
 
 /** A picked file held as a local blob URL for preview until submit uploads it. */
@@ -115,7 +114,7 @@ export function Composer({
   ref?: Ref<ComposerHandle>;
   layoutId: string;
   /** The saved chat's workspace, or the draft's settings workspace; required to upload files. */
-  workspace?: Id<"workspaces">;
+  workspace?: string;
   /** Resolved once before uploading, so all files and the queued turn share the same chat key. */
   encryptionKey?: () => Promise<ChatContentKey | undefined>;
   autoFocus: boolean;
@@ -570,16 +569,15 @@ function useFileAttachments() {
 }
 
 /** Matches the server's attachment limit; oversized files must never start an upload. */
-export const MAX_ATTACHMENT_SIZE_BYTES = 20 * 1024 * 1024;
+export const MAX_ATTACHMENT_SIZE_BYTES = MAX_FILE_BYTES;
 
 /**
- * Uploads a local preview to the chosen workspace and returns only registered storage file parts.
- * Rejected registration means the backend already removed the file; reject the submit, never fall
- * back to a local URL. The Composer retains the original files for a retry.
+ * Seals a local preview to the chat key and uploads it with `files.upload`; returns the file part
+ * whose URL carries the object key. A failed upload rejects the submit, never falling back to a
+ * local URL. The Composer retains the original files for a retry.
  */
-function useAttachmentUpload(workspace: Id<"workspaces"> | undefined) {
-  const generateUploadUrl = useMutation(api.chat_files.generateUploadUrl);
-  const registerFile = useMutation(api.chat_files.register);
+function useAttachmentUpload(workspace: string | undefined) {
+  const client = useTRPCClient();
 
   return async ({ file }: PendingAttachment, chatKey?: ChatContentKey): Promise<FileUIPart> => {
     if (file.size > MAX_ATTACHMENT_SIZE_BYTES) {
@@ -588,27 +586,11 @@ function useAttachmentUpload(workspace: Id<"workspaces"> | undefined) {
     if (!workspace) {
       throw new Error("Choose a workspace before uploading files.");
     }
-    if (chatKey) {
-      return uploadEncryptedFile(file, chatKey, {
-        generateUploadUrl: () => generateUploadUrl({ workspace }),
-        register: (args) => registerFile({ workspace, ...args }),
-      });
+    // Attachments exist only as envelopes sealed to the chat key.
+    if (!chatKey) {
+      throw new Error("Attachments need this chat's encryption key.");
     }
-    const uploadUrl = await generateUploadUrl({ workspace });
-    const response = await fetch(uploadUrl, {
-      method: "POST",
-      headers: { "Content-Type": file.type || "application/octet-stream" },
-      body: file,
-    });
-    if (!response.ok) {
-      throw new Error(`Unable to upload ${file.name} (${response.status}).`);
-    }
-    const { storageId } = (await response.json()) as { storageId: Id<"_storage"> };
-    const part = await registerFile({ workspace, storageId, filename: file.name });
-    if (!part) {
-      throw new Error("File could not be attached.");
-    }
-    return part;
+    return uploadEncryptedFile(file, chatKey, client);
   };
 }
 

@@ -1,12 +1,24 @@
-import { ConvexError } from "convex/values";
+import { TRPCClientError } from "@trpc/client";
+import { AcpRefusal } from "./signed.js";
 
-/** Read a structured permanent rejection without interpreting ordinary transport failures. */
-export function acpErrorCode(error: unknown): string | undefined {
-  if (!(error instanceof ConvexError)) return undefined;
-  const data = error.data;
-  if (typeof data === "object" && data !== null && "code" in data && typeof data.code === "string")
-    return data.code;
-  return undefined;
+/** 4xx statuses that are not a refusal: the token is replaced, the call times out or is throttled. */
+const TRANSIENT_CLIENT_STATUSES = new Set([401, 408, 429, 499]);
+
+/**
+ * Whether a failure is final and must not be retried: the server refused the call (a tRPC 4xx,
+ * other than an expired token, a timeout or throttling) or the Worker refused to act on what the
+ * server served ({@link AcpRefusal}). Everything else is a transport failure and is retried.
+ */
+export function acpPermanent(error: unknown): boolean {
+  if (error instanceof AcpRefusal) return true;
+  if (!(error instanceof TRPCClientError)) return false;
+  const status: unknown = error.data?.httpStatus;
+  return (
+    typeof status === "number" &&
+    status >= 400 &&
+    status < 500 &&
+    !TRANSIENT_CLIENT_STATUSES.has(status)
+  );
 }
 
 /** Abort-aware delay shared by lifecycle and process restart policies. */
@@ -37,7 +49,7 @@ export class AcpLifecycle {
     this.available = value;
   }
 
-  /** Enqueue once, retry delivery only; permanent ACP rejection fails this operation. */
+  /** Enqueue once, retry delivery only; a permanent failure ({@link acpPermanent}) fails it. */
   run<T>(key: string, operation: () => Promise<T>): Promise<T> {
     const result = (this.tails.get(key) ?? Promise.resolve())
       .catch(() => undefined)
@@ -60,7 +72,7 @@ export class AcpLifecycle {
               this.abort.signal.removeEventListener("abort", cancel);
             }
           } catch (error) {
-            if (acpErrorCode(error)?.startsWith("ACP_")) throw error;
+            if (acpPermanent(error)) throw error;
             await acpDelay(backoff * (0.75 + Math.random() * 0.5), this.abort.signal);
             backoff = Math.min(10_000, backoff * 2);
           }

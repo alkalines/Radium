@@ -1,248 +1,30 @@
 import { afterEach, describe, expect, it } from "vitest";
-import { execFileSync } from "node:child_process";
 import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { setTimeout as delay } from "node:timers/promises";
-import { fileURLToPath } from "node:url";
-import type {
-  AcpAgentDefinition,
-  AcpAgentReport,
-  AcpAgentSessionEntry,
-  AcpCommandPayload,
-  AcpFrameInput,
-  AcpInteractionAnswer,
-  AcpInteractionRequest,
-  AcpOp,
-} from "backend/src/acp/contract";
+import type { AcpAgentDefinition, AcpProfile } from "contracts/acp/contract";
 import { AcpHost } from "./host.js";
-import type { AcpGatewayAccess, AcpGatewayModel } from "backend/src/acp/gateway";
 import type { GatewayKey, GatewayKeyStore } from "../auth/gateway.js";
-import type {
-  AcpTransport,
-  AcpAssignment,
-  AcpAnsweredInteraction,
-  AcpClaim,
-  AcpSessionBinding,
-  AcpSessionPatch,
-  AcpWarmSession,
-} from "./transport.js";
+import {
+  definition,
+  environment,
+  fakeTrust,
+  scriptPath,
+  SignedTransport,
+  signedBinding,
+  until,
+} from "./test-pairing.js";
 
-class FakeTransport implements AcpTransport {
-  gateway: { access: AcpGatewayAccess; keyId?: string } = { access: "off" };
-  mintCount = 0;
-  mintGate?: Promise<void>;
-  models: AcpGatewayModel[] = [{ slug: "small", name: "Small", context: 32000, output: 4000 }];
-  private gatewayListener?: (state: { access: AcpGatewayAccess; keyId?: string }) => void;
-  gatewayState: AcpTransport["gatewayState"] = (receive) => {
-    this.gatewayListener = receive;
-    queueMicrotask(() => receive(this.gateway));
-    return () => {
-      this.gatewayListener = undefined;
-    };
-  };
-  publishGateway(state: { access: AcpGatewayAccess; keyId?: string }) {
-    this.gateway = state;
-    this.gatewayListener?.(state);
-  }
-  async mintGatewayKey() {
-    this.mintCount++;
-    const minted = { keyId: `key-${this.mintCount}`, key: `gateway-secret-${this.mintCount}` };
-    await this.mintGate;
-    this.publishGateway({ access: "active", keyId: minted.keyId });
-    return minted;
-  }
-  async gatewayModels() {
-    return this.models;
-  }
-  assignments: AcpAssignment[] = [];
-  claims = new Map<string, AcpClaim>();
-  receipts = new Map<string, { status: string; error?: string; result?: string }>();
-  patches: AcpSessionPatch[] = [];
-  reports: AcpAgentReport[] = [];
-  definitions: AcpAgentDefinition[] = [definition()];
-  reportCount = 0;
-  savedDefaults: Record<string, NonNullable<AcpAgentReport["defaults"]>> = {};
-  indexed = new Map<string, AcpAgentSessionEntry>();
-  syncs: Parameters<AcpTransport["syncAgentSessions"]>[0][] = [];
-  frames: { epoch: number; frame: AcpFrameInput }[] = [];
-  opened: { id: string; key: string; request: AcpInteractionRequest }[] = [];
-  resolved: { interaction: string; status: string }[] = [];
-  epoch = 0;
-  warm = true;
-  binding: AcpSessionBinding = {
-    agentId: "scripted",
-    profile: "native",
-    cwd: tmpdir(),
-    sessionId: null,
-    status: "idle",
-    epoch: 0,
-    warm: true,
-    draft: null,
-    config: null,
-  };
-  private commandListener?: (commands: AcpAssignment[]) => void;
-  private definitionListener?: (definitions: AcpAgentDefinition[]) => void;
-  private warmListener?: (sessions: AcpWarmSession[]) => void;
-  private answerListener?: (answers: AcpAnsweredInteraction[]) => void;
+/*
+ * The host against a real stdio agent and a paired Worker's world (`test-pairing.ts`): commands
+ * arrive sealed and signed, and everything the host writes is opened with the chat key here.
+ * Config, commands and titles reach viewers only through frames and sealed patches.
+ */
 
-  agentDefinitions = (receive: (rows: AcpAgentDefinition[]) => void) => {
-    this.definitionListener = receive;
-    queueMicrotask(() => receive(this.definitions));
-    return () => {
-      this.definitionListener = undefined;
-    };
-  };
-  publishDefinitions(definitions: AcpAgentDefinition[]) {
-    this.definitions = definitions;
-    this.definitionListener?.(definitions);
-  }
-  assignedCommands = (receive: (rows: AcpAssignment[]) => void) => {
-    this.commandListener = receive;
-    queueMicrotask(() => receive(this.assignments));
-    return () => {
-      this.commandListener = undefined;
-    };
-  };
-  warmSessions = (receive: (rows: AcpWarmSession[]) => void) => {
-    this.warmListener = receive;
-    queueMicrotask(() => this.publishWarm());
-    return () => {
-      this.warmListener = undefined;
-    };
-  };
-  answeredInteractions = (receive: (rows: AcpAnsweredInteraction[]) => void) => {
-    this.answerListener = receive;
-    return () => {
-      this.answerListener = undefined;
-    };
-  };
-  publishWarm() {
-    this.warmListener?.(
-      this.warm
-        ? [
-            {
-              chat: "chat",
-              agentId: this.binding.agentId,
-              profile: this.binding.profile,
-              cwd: this.binding.cwd,
-              sessionId: this.binding.sessionId,
-              epoch: this.epoch,
-              status: this.binding.status,
-              e2ee: null,
-            },
-          ]
-        : [],
-    );
-  }
-  add(payload: AcpCommandPayload, chat = "chat"): string {
-    const command = crypto.randomUUID();
-    const agentLevel = ["sync_sessions", "authenticate", "logout", "close", "delete"].includes(
-      payload.kind,
-    );
-    this.claims.set(command, {
-      command,
-      kind: payload.kind,
-      clientId: command,
-      payload,
-      signed: null,
-      target: null,
-      forkTarget: null,
-      by: "user",
-      chat: agentLevel ? null : chat,
-      session: agentLevel ? null : { ...this.binding, e2ee: null },
-    });
-    this.assignments = [
-      ...this.assignments,
-      { _id: command, kind: payload.kind, chat: agentLevel ? null : chat, createdAt: Date.now() },
-    ];
-    this.commandListener?.(this.assignments);
-    return command;
-  }
-  async claimCommand({ command }: { command: string }) {
-    const claim = this.claims.get(command) ?? null;
-    this.claims.delete(command);
-    this.assignments = this.assignments.filter((row) => row._id !== command);
-    queueMicrotask(() => this.commandListener?.(this.assignments));
-    return claim;
-  }
-  async finishCommand(args: {
-    command: string;
-    status: "done" | "failed";
-    error?: string;
-    result?: string;
-  }) {
-    this.receipts.set(args.command, args);
-  }
-  async startEpoch({ epoch }: { chat: string; epoch: number }) {
-    this.epoch = epoch;
-    this.binding.epoch = epoch;
-    return { accepted: this.warm };
-  }
-  async appendFrames(args: { chat: string; epoch: number; frames: AcpFrameInput[] }) {
-    if (!this.warm || args.epoch !== this.epoch) return { accepted: false, bytes: 0 };
-    this.frames.push(...args.frames.map((frame) => ({ epoch: args.epoch, frame })));
-    return {
-      accepted: true,
-      bytes: this.frames
-        .filter((entry) => entry.epoch === args.epoch)
-        .reduce((sum, entry) => sum + (entry.frame.payload as string).length, 0),
-    };
-  }
-  async updateSession({ patch }: { chat: string; patch: AcpSessionPatch }) {
-    this.patches.push(patch);
-    if (patch.sessionId) this.binding.sessionId = patch.sessionId;
-    if (patch.status) this.binding.status = patch.status;
-    if (patch.config) this.binding.config = patch.config;
-    this.publishWarm();
-  }
-  async reportAgents({ agents }: { agents: AcpAgentReport[] }) {
-    for (const agent of agents)
-      if (agent.defaults) this.savedDefaults[agent.agentId] = structuredClone(agent.defaults);
-    this.reports = structuredClone(agents).map((agent) => ({
-      ...agent,
-      ...(this.savedDefaults[agent.agentId] ? { defaults: this.savedDefaults[agent.agentId] } : {}),
-    }));
-    this.reportCount++;
-    return structuredClone(this.savedDefaults);
-  }
-  async knownAgentSessions() {
-    return [...this.indexed.values()];
-  }
-  async syncAgentSessions(args: Parameters<AcpTransport["syncAgentSessions"]>[0]) {
-    this.syncs.push(structuredClone(args));
-    for (const entry of args.upserts) this.indexed.set(entry.sessionId, structuredClone(entry));
-    for (const id of args.removals) this.indexed.delete(id);
-  }
-  async recoverWorker() {
-    return { more: false };
-  }
-  async reopenInteraction() {}
-  async chatKey() {
-    return null;
-  }
-  async openInteraction(args: {
-    chat: string;
-    requestKey: string;
-    request?: AcpInteractionRequest;
-  }) {
-    const id = crypto.randomUUID();
-    this.opened.push({ id, key: args.requestKey, request: args.request! });
-    return id;
-  }
-  async resolveInteraction(args: { interaction: string; status: "resolved" | "cancelled" }) {
-    this.resolved.push(args);
-  }
-  answer(index: number, answer: AcpInteractionAnswer) {
-    const interaction = this.opened[index]!;
-    this.answerListener?.([
-      { _id: interaction.id, chat: "chat", requestKey: interaction.key, answer },
-    ]);
-  }
-  ops(): AcpOp[] {
-    return this.frames.flatMap(({ frame }) => JSON.parse(frame.payload as string) as AcpOp[]);
-  }
-}
+const PROMPT = (text: string) => ({
+  kind: "prompt" as const,
+  prompt: [{ type: "text" as const, text }],
+});
 
 class MemoryGatewayKeys implements GatewayKeyStore {
   value: GatewayKey | null = null;
@@ -259,12 +41,24 @@ class MemoryGatewayKeys implements GatewayKeyStore {
   }
 }
 
+const hosts: AcpHost[] = [];
+const directories: string[] = [];
+
+/** A paired Worker's server; `warm` chats stream frames, cold ones keep output local. */
+async function newTransport(options: { warm?: boolean; profile?: AcpProfile } = {}) {
+  const env = await environment();
+  const profile = options.profile ?? "native";
+  const transport = new SignedTransport(env, await signedBinding(env, { profile }), profile);
+  transport.warm = options.warm ?? true;
+  return transport;
+}
+
 async function startGateway(
-  transport: FakeTransport,
+  transport: SignedTransport,
   keys: MemoryGatewayKeys,
-  agent = definition(),
+  agent: AcpAgentDefinition = definition(),
 ) {
-  transport.definitions = [
+  await transport.serve([
     {
       ...agent,
       gateway: {
@@ -277,11 +71,11 @@ async function startGateway(
         ],
       },
     },
-  ];
+  ]);
   const host = new AcpHost(
     transport,
     { gateway: { url: "https://radium.example/api/openai/v1", keys } },
-    "plaintext",
+    fakeTrust(transport.env),
   );
   hosts.push(host);
   host.setAvailable(true);
@@ -289,32 +83,9 @@ async function startGateway(
   return host;
 }
 
-async function until(check: () => boolean): Promise<void> {
-  const expires = Date.now() + 10_000;
-  while (!check()) {
-    if (Date.now() > expires) throw new Error("Timed out waiting for observable ACP state");
-    // Real subprocess I/O and its cancellation timers cannot use the parent's fake clock.
-    await delay(10);
-  }
-}
-const hosts: AcpHost[] = [];
-const directories: string[] = [];
-const script = fileURLToPath(new URL("./test-agent.ts", import.meta.url));
-const bun = execFileSync("bun", ["-p", "process.execPath"], { encoding: "utf8" }).trim();
-function definition(args: string[] = []): AcpAgentDefinition {
-  return {
-    agentId: "scripted",
-    name: "Scripted",
-    command: bun,
-    args: [script, ...args],
-    env: [],
-    enabled: true,
-    source: "custom",
-  };
-}
-async function start(transport: FakeTransport, args: string[] = []) {
-  transport.definitions = [definition(args)];
-  const host = new AcpHost(transport, {}, "plaintext");
+async function start(transport: SignedTransport, args: string[] = []) {
+  await transport.serve([definition(args)]);
+  const host = new AcpHost(transport, {}, fakeTrust(transport.env));
   hosts.push(host);
   host.setAvailable(true);
   const previousSyncs = transport.syncs.length;
@@ -325,6 +96,7 @@ async function start(transport: FakeTransport, args: string[] = []) {
   );
   return host;
 }
+
 afterEach(async () => {
   for (const host of hosts.splice(0)) await host.close();
   for (const directory of directories.splice(0))
@@ -333,15 +105,15 @@ afterEach(async () => {
 
 describe("ACP host with real stdio agent", () => {
   it("serializes repeated pending notifications into one mint and saves the secret", async () => {
-    const transport = new FakeTransport();
+    const transport = await newTransport();
     const keys = new MemoryGatewayKeys();
-    transport.gateway = { access: "pending" };
+    transport.gateway = { access: "pending", keyId: null };
     const gate = Promise.withResolvers<void>();
     transport.mintGate = gate.promise;
     await startGateway(transport, keys);
     await until(() => transport.mintCount === 1);
-    transport.publishGateway({ access: "pending" });
-    transport.publishGateway({ access: "pending" });
+    transport.publishGateway({ access: "pending", keyId: null });
+    transport.publishGateway({ access: "pending", keyId: null });
     gate.resolve();
     await until(() => keys.saves === 1);
     expect(transport.mintCount).toBe(1);
@@ -349,7 +121,7 @@ describe("ACP host with real stdio agent", () => {
   });
 
   it("re-mints an active key whose local id does not match", async () => {
-    const transport = new FakeTransport();
+    const transport = await newTransport();
     const keys = new MemoryGatewayKeys();
     keys.value = { keyId: "old-key", key: "old-secret" };
     transport.gateway = { access: "active", keyId: "different-key" };
@@ -359,30 +131,27 @@ describe("ACP host with real stdio agent", () => {
     expect(keys.value?.keyId).toBe("key-1");
   });
 
-  it.each([
-    ["missing", "Gateway key deleted"],
-    ["off", "Gateway access turned off"],
-  ] as const)(
-    "tears down %s Gateway processes and fails running turns",
-    async (access, message) => {
-      const transport = new FakeTransport();
-      transport.binding.profile = "gateway";
-      transport.gateway = { access: "active", keyId: "key-1" };
-      const keys = new MemoryGatewayKeys();
-      keys.value = { keyId: "key-1", key: "gateway-secret-1" };
-      const host = await startGateway(transport, keys);
-      const command = transport.add({ kind: "prompt", prompt: [{ type: "text", text: "slow" }] });
-      await until(() => transport.binding.status === "running");
-      const child = host["slots"].get("scripted:gateway")!.process!.child;
-      transport.publishGateway({ access });
-      await until(() => transport.receipts.has(command) && child.signalCode !== null);
-      expect(transport.receipts.get(command)).toMatchObject({ status: "failed", error: message });
-      expect(transport.patches).toContainEqual({ status: "failed", error: message });
-      expect(keys.value).toBeNull();
-      expect(host["slots"].get("scripted:gateway")?.process).toBeUndefined();
-      expect(transport.mintCount).toBe(0);
-    },
-  );
+  it("tears down Gateway processes and fails running turns when access is turned off", async () => {
+    const transport = await newTransport({ profile: "gateway" });
+    transport.gateway = { access: "active", keyId: "key-1" };
+    const keys = new MemoryGatewayKeys();
+    keys.value = { keyId: "key-1", key: "gateway-secret-1" };
+    const host = await startGateway(transport, keys);
+    const command = await transport.add(PROMPT("slow"));
+    await until(() => transport.binding.status === "running");
+    const child = host["slots"].get("scripted:gateway")!.process!.child;
+    transport.publishGateway({ access: "off", keyId: null });
+    await until(() => transport.receipts.has(command) && child.signalCode !== null);
+    expect(transport.receipts.get(command)).toMatchObject({
+      status: "failed",
+      error: "ACP_FAILED",
+    });
+    expect(transport.patches).toContainEqual(expect.objectContaining({ status: "failed" }));
+    expect(transport.errors).toContain("Gateway access turned off");
+    expect(keys.value).toBeNull();
+    expect(host["slots"].get("scripted:gateway")?.process).toBeUndefined();
+    expect(transport.mintCount).toBe(0);
+  });
 
   it("runs native and Gateway profiles in separate processes with isolated expanded environments", async () => {
     const directory = await mkdtemp(join(tmpdir(), "radium-acp-gateway-"));
@@ -392,26 +161,22 @@ describe("ACP host with real stdio agent", () => {
     agent.args = [
       "-e",
       `
-      import { runScriptedAgent } from ${JSON.stringify(script)};
+      import { runScriptedAgent } from ${JSON.stringify(scriptPath)};
       await Bun.write(${JSON.stringify(environmentPath)} + "-" + (process.env.GATEWAY_MODELS ? "gateway" : "native"),
         JSON.stringify({ key: process.env.OPENAI_API_KEY, url: process.env.OPENAI_BASE_URL,
           model: process.env.OPENAI_MODEL, models: process.env.GATEWAY_MODELS }));
       await runScriptedAgent();
     `,
     ];
-    const transport = new FakeTransport();
-    transport.warm = false;
+    const transport = await newTransport({ warm: false });
     transport.gateway = { access: "active", keyId: "key-1" };
     const keys = new MemoryGatewayKeys();
     keys.value = { keyId: "key-1", key: "gateway-secret-1" };
     const host = await startGateway(transport, keys, agent);
-    const native = transport.add({ kind: "prompt", prompt: [{ type: "text", text: "hello" }] });
+    const native = await transport.add(PROMPT("hello"));
     await until(() => transport.receipts.has(native));
-    transport.binding = { ...transport.binding, profile: "gateway", sessionId: null };
-    const gateway = transport.add(
-      { kind: "prompt", prompt: [{ type: "text", text: "hello" }] },
-      "gateway-chat",
-    );
+    await transport.bindChat("gateway-chat", "gateway");
+    const gateway = await transport.add(PROMPT("hello"), "gateway-chat");
     await until(() => transport.receipts.has(gateway));
     expect(transport.receipts.get(gateway)?.status).toBe("done");
     const nativeProcess = host["slots"].get("scripted:native")!.process!;
@@ -427,33 +192,30 @@ describe("ACP host with real stdio agent", () => {
       models: JSON.stringify({ small: { name: "Small", limit: { context: 32000, output: 4000 } } }),
     });
     expect(transport.reports).toHaveLength(1);
-    expect(JSON.stringify([transport.reports, transport.frames, transport.patches])).not.toContain(
-      "gateway-secret-1",
-    );
+    expect(JSON.stringify([transport.reports, transport.writes])).not.toContain("gateway-secret-1");
   });
 
   it("fails a Gateway turn clearly when the workspace has no models", async () => {
-    const transport = new FakeTransport();
-    transport.binding.profile = "gateway";
+    const transport = await newTransport({ profile: "gateway" });
     transport.gateway = { access: "active", keyId: "key-1" };
     transport.models = [];
     const keys = new MemoryGatewayKeys();
     keys.value = { keyId: "key-1", key: "gateway-secret-1" };
     await startGateway(transport, keys);
-    const command = transport.add({ kind: "prompt", prompt: [{ type: "text", text: "hello" }] });
+    const command = await transport.add(PROMPT("hello"));
     await until(() => transport.receipts.has(command));
     expect(transport.receipts.get(command)).toMatchObject({
       status: "failed",
-      error: "The workspace has no Gateway models.",
+      error: "ACP_FAILED",
     });
+    expect(transport.errors).toContain("The workspace has no Gateway models.");
   });
 
   it("discovers defaults with a temporary session and deletes it before indexing", async () => {
     const directory = await mkdtemp(join(tmpdir(), "radium-acp-defaults-"));
     directories.push(directory);
     const store = join(directory, "sessions.json");
-    const transport = new FakeTransport();
-    transport.warm = false;
+    const transport = await newTransport({ warm: false });
     const host = await start(transport, ["--store", store]);
     expect(transport.reports[0]?.defaults?.config?.options).toContainEqual(
       expect.objectContaining({ id: "model", currentValue: "scripted-small" }),
@@ -475,8 +237,7 @@ describe("ACP host with real stdio agent", () => {
     const directory = await mkdtemp(join(tmpdir(), "radium-acp-no-delete-"));
     directories.push(directory);
     const store = join(directory, "sessions.json");
-    const transport = new FakeTransport();
-    transport.warm = false;
+    const transport = await newTransport({ warm: false });
     await start(transport, ["--store", store, "--no-delete"]);
     expect(transport.reports[0]?.capabilities.delete).toBe(false);
     expect(transport.reports[0]?.defaults).toBeUndefined();
@@ -485,11 +246,11 @@ describe("ACP host with real stdio agent", () => {
   });
 
   it("syncs agent sessions by diff and writes no upserts on an unchanged second sync", async () => {
-    const transport = new FakeTransport();
+    const transport = await newTransport();
     await start(transport);
-    const prompt = transport.add({ kind: "prompt", prompt: [{ type: "text", text: "hello" }] });
+    const prompt = await transport.add(PROMPT("hello"));
     await until(() => transport.receipts.has(prompt));
-    const first = transport.add({ kind: "sync_sessions", agentId: "scripted" });
+    const first = await transport.add({ kind: "sync_sessions", agentId: "scripted" });
     await until(() => transport.receipts.has(first));
     expect(transport.receipts.get(first)?.status).toBe("done");
     expect([...transport.indexed.values()]).toMatchObject([
@@ -497,72 +258,65 @@ describe("ACP host with real stdio agent", () => {
     ]);
     expect(transport.syncs.flatMap((sync) => sync.upserts)).toHaveLength(1);
     const writes = transport.syncs.length;
-    const second = transport.add({ kind: "sync_sessions", agentId: "scripted" });
+    const second = await transport.add({ kind: "sync_sessions", agentId: "scripted" });
     await until(() => transport.receipts.has(second));
     expect(transport.syncs.slice(writes).flatMap((sync) => sync.upserts)).toEqual([]);
     expect(transport.syncs.slice(writes).flatMap((sync) => sync.removals)).toEqual([]);
     expect(transport.syncs.at(-1)?.finish).toEqual({ count: 1, truncated: false });
   });
 
+  it("publishes no plaintext session title in the index", async () => {
+    const transport = await newTransport();
+    await start(transport);
+    const prompt = await transport.add(PROMPT("hello"));
+    await until(() => transport.receipts.has(prompt));
+    const sync = await transport.add({ kind: "sync_sessions", agentId: "scripted" });
+    await until(() => transport.receipts.has(sync));
+    const entries = transport.syncs.flatMap((write) => write.upserts);
+    expect(entries.length).toBeGreaterThan(0);
+    for (const entry of entries) expect(entry).not.toHaveProperty("title");
+  });
+
   it("keeps a running turn on its old definition and uses the replacement for the next prompt", async () => {
     const directory = await mkdtemp(join(tmpdir(), "radium-acp-redefine-"));
     directories.push(directory);
-    const transport = new FakeTransport();
+    const transport = await newTransport();
     const store = join(directory, "sessions.json");
     await start(transport, ["--store", store]);
-    const running = transport.add({
-      kind: "prompt",
-      prompt: [{ type: "text", text: "permission" }],
-    });
+    const running = await transport.add(PROMPT("permission"));
     await until(() => transport.opened.length === 1);
     const reportCount = transport.reportCount;
-    transport.publishDefinitions([
-      {
-        ...definition(["--store", store, "--require-auth"]),
-        name: "Changed agent",
-      },
+    await transport.serve([
+      { ...definition(["--store", store, "--require-auth"]), name: "Changed agent" },
     ]);
     await until(() => transport.reportCount > reportCount);
     expect(transport.receipts.has(running)).toBe(false);
-    transport.answer(0, { kind: "permission", optionId: "allow_once" });
+    await transport.answer(0, { kind: "permission", optionId: "allow_once" });
     await until(() => transport.receipts.has(running));
     expect(transport.receipts.get(running)?.status).toBe("done");
-    const next = transport.add({
-      kind: "prompt",
-      prompt: [{ type: "text", text: "hello" }],
-    });
+    const next = await transport.add(PROMPT("hello"));
     await until(() => transport.receipts.has(next));
-    expect(transport.receipts.get(next)).toMatchObject({
-      status: "failed",
-      error: "Sign in to Changed agent",
-    });
+    expect(transport.receipts.get(next)).toMatchObject({ status: "failed", error: "ACP_FAILED" });
+    expect(transport.errors).toContain("Sign in to Changed agent");
   });
 
   it("fails a new prompt with Agent removed after its definition is deleted", async () => {
-    const transport = new FakeTransport();
+    const transport = await newTransport();
     await start(transport);
-    const first = transport.add({
-      kind: "prompt",
-      prompt: [{ type: "text", text: "hello" }],
-    });
+    const first = await transport.add(PROMPT("hello"));
     await until(() => transport.receipts.has(first));
     const reportCount = transport.reportCount;
-    transport.publishDefinitions([]);
+    await transport.serve([]);
     await until(() => transport.reportCount > reportCount);
     expect(transport.reports).toEqual([]);
-    const next = transport.add({
-      kind: "prompt",
-      prompt: [{ type: "text", text: "hello again" }],
-    });
+    const next = await transport.add(PROMPT("hello again"));
     await until(() => transport.receipts.has(next));
-    expect(transport.receipts.get(next)).toMatchObject({
-      status: "failed",
-      error: "Agent removed",
-    });
+    expect(transport.receipts.get(next)).toMatchObject({ status: "failed", error: "ACP_FAILED" });
+    expect(transport.errors).toContain("Agent removed");
   });
 
   it("re-probes definitions when the Worker reconnects", async () => {
-    const transport = new FakeTransport();
+    const transport = await newTransport();
     const host = await start(transport);
     const count = transport.reportCount;
     host.setAvailable(false);
@@ -571,27 +325,45 @@ describe("ACP host with real stdio agent", () => {
     expect(transport.reports[0]?.status).toBe("ready");
   });
 
-  it("relays a prompt and durable lifecycle, applies drafts and agent title/config updates", async () => {
-    const transport = new FakeTransport();
-    transport.binding.draft = {
-      config: [{ configId: "model", value: "scripted-large" }],
-      modeId: "plan",
-    };
+  it("recovers claimed commands once, before following any state", async () => {
+    const transport = await newTransport();
     await start(transport);
-    const command = transport.add({ kind: "prompt", prompt: [{ type: "text", text: "hello" }] });
+    expect(transport.recovered).toBe(1);
+  });
+
+  it("relays a prompt and durable lifecycle, applies pre-session choices and agent title/config updates", async () => {
+    const transport = await newTransport();
+    await start(transport);
+    // Choices made before the session exists arrive as signed commands; the Session opens for them.
+    const model = await transport.add({
+      kind: "set_config",
+      configId: "model",
+      value: "scripted-large",
+    });
+    const mode = await transport.add({ kind: "set_mode", modeId: "plan" });
+    await until(() => transport.receipts.has(model) && transport.receipts.has(mode));
+    expect(transport.receipts.get(model)?.status).toBe("done");
+    expect(transport.receipts.get(mode)?.status).toBe("done");
+    const command = await transport.add(PROMPT("hello"));
     await until(() => transport.receipts.has(command));
     await until(() => transport.ops().some((op) => op.op === "turn.end"));
     expect(transport.receipts.get(command)?.status).toBe("done");
     expect(transport.binding.sessionId).toBeTruthy();
-    expect(
-      transport.binding.config?.options.find((option) => option.id === "model")?.currentValue,
-    ).toBe("scripted-large");
-    expect(transport.binding.config?.modes?.currentModeId).toBe("plan");
+    expect(transport.config()?.options.find((option) => option.id === "model")?.currentValue).toBe(
+      "scripted-large",
+    );
+    expect(transport.config()?.modes?.currentModeId).toBe("plan");
     expect(transport.patches.map((patch) => patch.status).filter(Boolean)).toEqual([
       "running",
       "idle",
     ]);
-    expect(transport.patches.some((patch) => patch.title)).toBe(true);
+    // Titles are sealed; config and commands never leave in a patch.
+    expect(transport.titles.length).toBeGreaterThan(0);
+    for (const patch of transport.patches) {
+      expect(patch).not.toHaveProperty("title");
+      expect(patch).not.toHaveProperty("config");
+      expect(patch).not.toHaveProperty("commands");
+    }
     expect(transport.patches.some((patch) => patch.usage)).toBe(true);
     expect(transport.ops().some((op) => op.op === "item.upsert" && op.item.kind === "tool")).toBe(
       true,
@@ -603,12 +375,17 @@ describe("ACP host with real stdio agent", () => {
   });
 
   it("reports each turn's model and its share of the cumulative agent cost", async () => {
-    const transport = new FakeTransport();
-    transport.binding.draft = { config: [{ configId: "model", value: "scripted-large" }] };
+    const transport = await newTransport();
     await start(transport);
-    const first = transport.add({ kind: "prompt", prompt: [{ type: "text", text: "one" }] });
+    const model = await transport.add({
+      kind: "set_config",
+      configId: "model",
+      value: "scripted-large",
+    });
+    await until(() => transport.receipts.has(model));
+    const first = await transport.add(PROMPT("one"));
     await until(() => transport.receipts.has(first));
-    const second = transport.add({ kind: "prompt", prompt: [{ type: "text", text: "two" }] });
+    const second = await transport.add(PROMPT("two"));
     await until(() => transport.receipts.has(second));
 
     const turns = transport.patches.flatMap((patch) => (patch.turn ? [patch.turn] : []));
@@ -622,32 +399,26 @@ describe("ACP host with real stdio agent", () => {
   });
 
   it("round trips permission and form decisions through durable interactions", async () => {
-    const transport = new FakeTransport();
+    const transport = await newTransport();
     await start(transport);
-    const permission = transport.add({
-      kind: "prompt",
-      prompt: [{ type: "text", text: "permission" }],
-    });
+    const permission = await transport.add(PROMPT("permission"));
     await until(() => transport.opened.length === 1);
     expect(transport.opened[0]?.request.kind).toBe("permission");
-    transport.answer(0, { kind: "permission", optionId: "allow_once" });
+    await transport.answer(0, { kind: "permission", optionId: "allow_once" });
     await until(() => transport.receipts.has(permission));
     expect(transport.resolved[0]).toEqual({
-      interaction: transport.opened[0]!.id,
+      interactionId: transport.opened[0]!.id,
       status: "resolved",
     });
     expect(JSON.stringify(transport.ops())).toContain("allow_once");
-    const question = transport.add({
-      kind: "prompt",
-      prompt: [{ type: "text", text: "question" }],
-    });
+    const question = await transport.add(PROMPT("question"));
     await until(() => transport.opened.length === 2);
     expect(transport.opened[1]?.request).toMatchObject({
       kind: "elicitation",
       mode: "form",
       required: ["color", "confirm"],
     });
-    transport.answer(1, {
+    await transport.answer(1, {
       kind: "elicitation",
       action: "accept",
       content: [
@@ -661,22 +432,19 @@ describe("ACP host with real stdio agent", () => {
   });
 
   it("cancels a running slow prompt without waiting for it to finish, including open requests", async () => {
-    const transport = new FakeTransport();
+    const transport = await newTransport();
     await start(transport);
-    const slow = transport.add({ kind: "prompt", prompt: [{ type: "text", text: "slow" }] });
+    const slow = await transport.add(PROMPT("slow"));
     await until(() => transport.binding.status === "running");
-    const cancel = transport.add({ kind: "cancel" });
+    const cancel = await transport.add({ kind: "cancel" });
     await until(() => transport.receipts.has(slow) && transport.receipts.has(cancel));
     expect(transport.patches.at(-1)).toMatchObject({ status: "idle", stopReason: "cancelled" });
-    const permission = transport.add({
-      kind: "prompt",
-      prompt: [{ type: "text", text: "permission" }],
-    });
+    const permission = await transport.add(PROMPT("permission"));
     await until(() => transport.opened.length === 1);
-    transport.add({ kind: "cancel" });
+    await transport.add({ kind: "cancel" });
     await until(() => transport.receipts.has(permission));
     expect(transport.resolved).toContainEqual({
-      interaction: transport.opened[0]!.id,
+      interactionId: transport.opened[0]!.id,
       status: "cancelled",
     });
   });
@@ -684,25 +452,23 @@ describe("ACP host with real stdio agent", () => {
   it("fails a crashed turn and lazily reloads the persisted session on the next command", async () => {
     const directory = await mkdtemp(join(tmpdir(), "radium-acp-crash-"));
     directories.push(directory);
-    const transport = new FakeTransport();
+    const transport = await newTransport();
     await start(transport, ["--store", join(directory, "sessions.json")]);
-    const crash = transport.add({ kind: "prompt", prompt: [{ type: "text", text: "crash" }] });
+    const crash = await transport.add(PROMPT("crash"));
     await until(() => transport.receipts.has(crash));
-    expect(transport.receipts.get(crash)).toMatchObject({
-      status: "failed",
-      error: "Agent process exited",
-    });
-    expect(transport.patches).toContainEqual({ status: "failed", error: "Agent process exited" });
-    const next = transport.add({ kind: "prompt", prompt: [{ type: "text", text: "hello again" }] });
+    expect(transport.receipts.get(crash)).toMatchObject({ status: "failed", error: "ACP_FAILED" });
+    expect(transport.patches).toContainEqual(expect.objectContaining({ status: "failed" }));
+    expect(transport.errors).toContain("Agent process exited");
+    const next = await transport.add(PROMPT("hello again"));
     await until(() => transport.receipts.has(next));
     expect(transport.receipts.get(next)?.status).toBe("done");
     expect(transport.patches.some((patch) => patch.history === "full")).toBe(true);
   });
 
   it("never reloads under a running turn and reloads an evicted timeline only for history", async () => {
-    const transport = new FakeTransport();
+    const transport = await newTransport();
     const host = await start(transport);
-    const slow = transport.add({ kind: "prompt", prompt: [{ type: "text", text: "slow" }] });
+    const slow = await transport.add(PROMPT("slow"));
     await until(() => transport.binding.status === "running");
     const local = host["sessions"].get("chat")!;
     const { timeline, relay } = local;
@@ -710,24 +476,27 @@ describe("ACP host with real stdio agent", () => {
     const history = () =>
       transport.add({ kind: "history", epoch: transport.epoch, before: 1, limit: 10 });
     const reloads = () => transport.patches.filter((patch) => patch.history === "full").length;
-    const during = [history(), transport.add({ kind: "set_mode", modeId: "default" })];
+    const during = await Promise.all([
+      history(),
+      transport.add({ kind: "set_mode", modeId: "default" }),
+    ]);
     await until(() => during.every((command) => transport.receipts.has(command)));
     expect(local.timeline).toBe(timeline);
     expect(local.relay).toBe(relay);
     expect(reloads()).toBe(0);
-    transport.add({ kind: "cancel" });
+    await transport.add({ kind: "cancel" });
     await until(() => transport.receipts.has(slow));
     // Over the memory cap, prompts keep using the open session instead of replaying it.
-    const prompt = transport.add({ kind: "prompt", prompt: [{ type: "text", text: "hello" }] });
+    const prompt = await transport.add(PROMPT("hello"));
     await until(() => transport.receipts.get(prompt)?.status === "done");
     expect(local.timeline).toBe(timeline);
     expect(reloads()).toBe(0);
-    const reload = history();
+    const reload = await history();
     await until(() => transport.receipts.has(reload));
     expect(reloads()).toBe(1);
     // A reloaded timeline that is still over the cap cannot recover more by loading again.
     local.timeline.needsReload = true;
-    const again = history();
+    const again = await history();
     await until(() => transport.receipts.has(again));
     expect(reloads()).toBe(1);
   });
@@ -736,16 +505,13 @@ describe("ACP host with real stdio agent", () => {
     const directory = await mkdtemp(join(tmpdir(), "radium-acp-load-"));
     directories.push(directory);
     const args = ["--store", join(directory, "sessions.json")];
-    const transport = new FakeTransport();
+    const transport = await newTransport();
     const first = await start(transport, args);
-    const command = transport.add({
-      kind: "prompt",
-      prompt: [{ type: "text", text: "persistent hello" }],
-    });
+    const command = await transport.add(PROMPT("persistent hello"));
     await until(() => transport.receipts.has(command));
     await first.close();
     const previousEpoch = transport.epoch;
-    transport.frames = [];
+    transport.clearFrames();
     transport.reports = [];
     await start(transport, args);
     await until(() => transport.epoch > previousEpoch && transport.frames.length > 0);
@@ -755,32 +521,36 @@ describe("ACP host with real stdio agent", () => {
   });
 
   it("ends a warm session the agent no longer knows instead of leaving viewers waiting", async () => {
-    const transport = new FakeTransport();
-    transport.binding.sessionId = "lost-session";
+    const transport = await newTransport();
+    await transport.adoptSession("lost-session");
     await start(transport);
     await until(() => transport.patches.some((patch) => patch.status === "ended"));
-    expect(transport.patches.find((patch) => patch.status === "ended")?.error).toContain(
-      "no longer has this session",
+    expect(transport.errors.some((error) => error.includes("no longer has this session"))).toBe(
+      true,
     );
     expect(transport.frames).toEqual([]);
   });
 
   it("reports auth_required, authenticates, syncs sessions and handles refusal", async () => {
-    const transport = new FakeTransport();
+    const transport = await newTransport();
     await start(transport, ["--require-auth"]);
     expect(transport.reports[0]?.status).toBe("ready");
     expect(transport.reports[0]?.defaults).toBeUndefined();
-    const denied = transport.add({ kind: "prompt", prompt: [{ type: "text", text: "hello" }] });
+    const denied = await transport.add(PROMPT("hello"));
     await until(() => transport.receipts.has(denied));
     expect(transport.reports[0]?.status).toBe("needs_auth");
-    expect(transport.receipts.get(denied)?.error).toContain("Sign in to");
-    const auth = transport.add({ kind: "authenticate", agentId: "scripted", methodId: "scripted" });
+    expect(transport.errors.some((error) => error.includes("Sign in to"))).toBe(true);
+    const auth = await transport.add({
+      kind: "authenticate",
+      agentId: "scripted",
+      methodId: "scripted",
+    });
     await until(() => transport.receipts.has(auth));
     expect(transport.reports[0]?.status).toBe("ready");
-    const refuse = transport.add({ kind: "prompt", prompt: [{ type: "text", text: "refuse" }] });
+    const refuse = await transport.add(PROMPT("refuse"));
     await until(() => transport.receipts.has(refuse));
     expect(transport.patches.at(-1)).toMatchObject({ status: "failed", stopReason: "refusal" });
-    const sync = transport.add({ kind: "sync_sessions", agentId: "scripted" });
+    const sync = await transport.add({ kind: "sync_sessions", agentId: "scripted" });
     await until(() => transport.receipts.has(sync));
     expect([...transport.indexed.values()]).toMatchObject([
       { sessionId: transport.binding.sessionId },
@@ -788,13 +558,12 @@ describe("ACP host with real stdio agent", () => {
   });
 
   it("round trips URL consent, keeps cold output local, and snapshots again after warming", async () => {
-    const transport = new FakeTransport();
-    transport.warm = false;
+    const transport = await newTransport({ warm: false });
     await start(transport);
-    const command = transport.add({ kind: "prompt", prompt: [{ type: "text", text: "link" }] });
+    const command = await transport.add(PROMPT("link"));
     await until(() => transport.opened.length === 1);
     expect(transport.opened[0]?.request).toMatchObject({ kind: "elicitation", mode: "url" });
-    transport.answer(0, { kind: "elicitation", action: "accept", content: [] });
+    await transport.answer(0, { kind: "elicitation", action: "accept", content: [] });
     await until(() => transport.receipts.has(command));
     expect(transport.frames).toEqual([]);
     transport.warm = true;
@@ -808,31 +577,33 @@ describe("ACP host with real stdio agent", () => {
     transport.warm = true;
     transport.publishWarm();
     await until(() => transport.epoch > previousEpoch);
-    expect(
+    await until(() =>
       transport.frames.some(
         ({ epoch, frame }) => epoch > previousEpoch && frame.kind === "snapshot",
       ),
-    ).toBe(true);
+    );
   });
 
   it("runs config commands during a prompt and deletes only the selected persisted session", async () => {
-    const transport = new FakeTransport();
+    const transport = await newTransport();
     await start(transport);
-    const slow = transport.add({ kind: "prompt", prompt: [{ type: "text", text: "slow" }] });
+    const slow = await transport.add(PROMPT("slow"));
     await until(() => transport.binding.status === "running");
-    const config = transport.add({
+    const config = await transport.add({
       kind: "set_config",
       configId: "model",
       value: "scripted-large",
     });
     await until(() => transport.receipts.has(config));
     expect(transport.receipts.has(slow)).toBe(false);
-    expect(
-      transport.binding.config?.options.find((option) => option.id === "model")?.currentValue,
-    ).toBe("scripted-large");
-    transport.add({ kind: "cancel" });
+    await until(
+      () =>
+        transport.config()?.options.find((option) => option.id === "model")?.currentValue ===
+        "scripted-large",
+    );
+    await transport.add({ kind: "cancel" });
     await until(() => transport.receipts.has(slow));
-    const removed = transport.add({
+    const removed = await transport.add({
       kind: "delete",
       agentId: "scripted",
       profile: "native",
@@ -840,19 +611,18 @@ describe("ACP host with real stdio agent", () => {
       sessionId: transport.binding.sessionId!,
     });
     await until(() => transport.receipts.has(removed));
-    const sync = transport.add({ kind: "sync_sessions", agentId: "scripted" });
+    const sync = await transport.add({ kind: "sync_sessions", agentId: "scripted" });
     await until(() => transport.receipts.has(sync));
     expect([...transport.indexed.values()]).toEqual([]);
   });
 
   it("cancels a running turn before closing its session and drops it locally", async () => {
-    const transport = new FakeTransport();
     // A warm viewer would re-open the chat after the close; this test checks the local drop only.
-    transport.warm = false;
+    const transport = await newTransport({ warm: false });
     const host = await start(transport);
-    const slow = transport.add({ kind: "prompt", prompt: [{ type: "text", text: "slow" }] });
+    const slow = await transport.add(PROMPT("slow"));
     await until(() => transport.binding.status === "running");
-    const closed = transport.add({
+    const closed = await transport.add({
       kind: "close",
       agentId: "scripted",
       profile: "native",

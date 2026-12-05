@@ -1,7 +1,6 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import type { Id } from "backend/convex/_generated/dataModel";
-import type { ChatWorkerSelection } from "backend/src/worker/chat-config";
-import { WORKER_GRANT_TTL_MS } from "backend/src/worker/task-contract";
+import type { ChatWorkerSelection } from "contracts/worker/chat-tools";
+import { WORKER_GRANT_TTL_MS } from "contracts/worker/tasks";
 import {
   forgetWorkerApproval,
   recordWorkerApproval,
@@ -10,11 +9,11 @@ import {
 } from "./worker-authorization";
 
 const target: WorkerAuthorizationTarget = {
-  workspaceId: "ws" as Id<"workspaces">,
-  chatId: "chat" as Id<"aisdk_chats">,
+  workspaceId: "ws",
+  chatId: "chat",
   workerId: "worker",
   directory: "/srv/project",
-  e2eeId: null,
+  e2eeId: "e2ee",
 };
 const now = 10 * WORKER_GRANT_TTL_MS;
 const served = (grantAge?: number): ChatWorkerSelection => ({
@@ -27,7 +26,7 @@ const served = (grantAge?: number): ChatWorkerSelection => ({
         grant: {
           tools: ["read"],
           issuedAt: now - grantAge,
-          signature: new ArrayBuffer(64),
+          signature: "A".repeat(86),
           signerKeyId: "key",
         },
       }),

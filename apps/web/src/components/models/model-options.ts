@@ -1,12 +1,10 @@
-import type { FunctionReturnType } from "convex/server";
-
-import type { api } from "backend/convex/_generated/api";
+import type { RouterOutputs } from "@/lib/trpc";
 
 /**
- * A model the current workspace can route, as returned by `api.models.availableModels`: the
+ * A model the current workspace can route, as returned by `gateway.models.available`: the
  * global catalogue entry plus every enabled workspace provider that serves it (first = default).
  */
-export type AvailableModel = FunctionReturnType<typeof api.models.availableModels>[number];
+export type AvailableModel = RouterOutputs["gateway"]["models"]["available"][number];
 
 /** One upstream that can serve a model; `logo` is a models.dev provider slug. */
 export type ModelProviderOption = {

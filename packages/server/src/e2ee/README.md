@@ -1,0 +1,27 @@
+# e2ee
+
+The E2EE key authority: sealed identities, workspace keys/epochs, grants and rosters, invites and device recovery, and chat keys. The server stores sealed material only and never holds plaintext chat content; every key write is serialised by the workspace-row lock.
+
+## Start here
+
+- **Entry router:** `router.ts` (`e2eeRouter`, which merges chat-key procedures from `chats/keys.ts`).
+- **Policy:** `policy.ts` (`lockWorkspace`, `workspaceUsers`, `invalidKeys`) — locking and roster invariants live here.
+- **Services:** `records.ts` (`commitBundle`/`activateBundle`), `workspace-keys.ts`, `directory.ts`, `account.ts`, `invites.ts`, `hooks.ts` (OPAQUE sign-up hooks consumed by `auth`).
+
+## Allowed upstream imports
+
+- **Allowed (tier 1 → tier 0):** `auth/transaction`, `workspaces/{access,procedures}`, `db`, `ports`, `trpc`, `live`, `rate-limit`.
+- **Allowlisted exceptions:** `chats/access` (`directory.ts`, chat authorization for the identity directory) and `chats/keys` (`router.ts`, chat-key procedures), plus `workers/keys` and `workers/downlink` (roster changes must reach Workers) — removed by the `extract-chatroom-package` / `extract-platform-package` changes recorded in the boundary-maps design.
+
+## Spec
+
+- [E2EE spec](../../../../openspec/specs/e2ee/spec.md); secondary [Workspaces spec](../../../../openspec/specs/workspaces/spec.md).
+
+## Tests
+
+- **Primary:** `keys.test.ts`; **also:** `contract.test.ts` (wire rules) and `hooks.test.ts` (sign-up transaction).
+
+## Start here, not there
+
+- Start in `policy.ts` + `router.ts`; do not start in `directory.ts` unless the task is specifically about the identity directory.
+- Do not add plaintext paths or read sealed records outside `records.ts`/`workspace-keys.ts`; the server must never hold plaintext chat content.

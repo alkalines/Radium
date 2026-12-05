@@ -3,16 +3,17 @@ import { CheckIcon } from "lucide-react";
 import {
   TILE_COLOR_NAMES,
   resolveTileColorName,
+  resolveWorkspaceIconName,
   type TileColorName,
-} from "backend/src/workspaces/colors";
-import { resolveWorkspaceIconName, type WorkspaceIconName } from "backend/src/workspaces/icons";
+  type WorkspaceIconName,
+} from "contracts/workspaces/appearance";
 import { Button } from "@/components/ui/button";
 import { workspaceIconOptions } from "@/components/workspaces/workspace-icon";
 import { cn } from "@/lib/utils";
 
 /**
  * Color swatches and the icon grid for a workspace or Project tile. Values are persisted names
- * (`backend/src/workspaces/colors.ts`, `icons.ts`); unknown names show the defaults as selected.
+ * (`contracts/workspaces/appearance.ts`); unknown names show the defaults as selected.
  * The caller owns persistence: it may save on every pick (Settings) or on submit (dialogs).
  */
 export function TileAppearanceFields({
@@ -22,8 +23,8 @@ export function TileAppearanceFields({
   onColorChange,
   onIconChange,
 }: {
-  color?: string;
-  icon?: string;
+  color?: string | null;
+  icon?: string | null;
   disabled?: boolean;
   onColorChange: (color: TileColorName) => void;
   onIconChange: (icon: WorkspaceIconName) => void;

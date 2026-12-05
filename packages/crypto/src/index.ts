@@ -1,5 +1,5 @@
 /**
- * Radium end-to-end encryption primitives (docs/E2EE/Keys.md), suite 1. Web APIs only; importing this
+ * Radium end-to-end encryption primitives (docs/deprecated/E2EE/Keys.md), suite 1. Web APIs only; importing this
  * module does no work and uses no randomness, so it is safe in Convex queries and mutations, which may
  * still only call the deterministic functions (verification, decoding), never key, nonce or capsule
  * creation.

@@ -1,0 +1,63 @@
+{
+  "name": "platform",
+  "private": true,
+  "type": "module",
+  "exports": {
+    "./ports": "./src/ports/index.ts",
+    "./ports/*": "./src/ports/*.ts",
+    "./env": "./src/env.ts",
+    "./db/*": "./src/db/*.ts",
+    "./db/schema": "./src/db/schema/index.ts",
+    "./db/schema/*": "./src/db/schema/*.ts",
+    "./live": "./src/live/index.ts",
+    "./live/*": "./src/live/*.ts",
+    "./jobs": "./src/jobs/index.ts",
+    "./jobs/*": "./src/jobs/*.ts",
+    "./secrets": "./src/secrets/index.ts",
+    "./secrets/fixtures/*": "./src/secrets/fixtures/*",
+    "./secrets/*": "./src/secrets/*.ts",
+    "./rate-limit/*": "./src/rate-limit/*.ts",
+    "./logging/*": "./src/logging/*.ts",
+    "./system/*": "./src/system/*.ts",
+    "./files/*": "./src/files/*.ts",
+    "./http/*": "./src/http/*.ts",
+    "./auth": "./src/auth/index.ts",
+    "./auth/*": "./src/auth/*.ts",
+    "./trpc": "./src/trpc/index.ts",
+    "./trpc/*": "./src/trpc/*.ts",
+    "./workspaces": "./src/workspaces/index.ts",
+    "./workspaces/*": "./src/workspaces/*.ts",
+    "./projects/*": "./src/projects/*.ts",
+    "./preferences/*": "./src/preferences/*.ts",
+    "./e2ee/*": "./src/e2ee/*.ts",
+    "./e2ee-policy": "./src/e2ee/policy.ts",
+    "./testkit": "./src/testkit/index.ts",
+    "./testkit/*": "./src/testkit/*.ts"
+  },
+  "scripts": {
+    "test": "bun test",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@alkalines/better-auth-opaque": "0.2.2",
+    "@better-auth/core": "1.7.18",
+    "@trpc/server": "^11.32.2",
+    "aws4fetch": "^1.0.20",
+    "better-auth": "1.7.18",
+    "contracts": "workspace:*",
+    "crossws": "^0.4.17",
+    "drizzle-orm": "1.0.0-rc.6",
+    "effect": "4.1.0",
+    "ioredis": "^6.1.0",
+    "postgres": "^4.1.1",
+    "radium-crypto": "workspace:*",
+    "resumable-stream": "2.2.13",
+    "unstorage": "2.0.0-beta.0",
+    "uuid": "^14.0.3",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@types/bun": "^1.4.5",
+    "typescript": "^7.0.2"
+  }
+}

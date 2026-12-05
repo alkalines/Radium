@@ -1,14 +1,13 @@
-import { api } from "backend/convex/_generated/api";
-import type { Id } from "backend/convex/_generated/dataModel";
 import type {
   AcpCommandPayload,
+  AcpFrameWire,
   AcpInteractionAnswer,
   AcpInteractionRequest,
   AcpSignedBinding,
   AcpSignedCommand,
-} from "backend/src/acp/contract";
-import type { AcpFrame } from "backend/src/acp/fold";
-import type { LegacyBox } from "backend/src/e2ee/legacy-contract";
+  AcpStreamCapsule,
+} from "contracts/acp/contract";
+import type { AcpFrame } from "contracts/acp/fold";
 import {
   acpAnswerStatement,
   acpBindingStatement,
@@ -25,37 +24,31 @@ import {
   type ChatScopeName,
 } from "radium-crypto";
 import { openChatSeed } from "@/lib/crypto/chat-keys";
-import { buffer, bytes, cryptoClient, currentUserId, onSecretsCleared } from "@/lib/crypto/runtime";
+import { bytes, cryptoClient, currentUserId, onSecretsCleared, wire } from "@/lib/crypto/runtime";
 import { signAsUser, trustedWorker, WorkerNotPairedError } from "@/lib/crypto/workers";
-import { getOwnerKey, keyedWorkspaceClaim } from "@/lib/crypto/workspace-keys";
+import { getOwnerKey } from "@/lib/crypto/workspace-keys";
 
 /**
- * Browser side of ACP end-to-end encryption (`docs/E2EE/Data.md#acp`): signed and sealed commands,
+ * Browser side of ACP end-to-end encryption (`docs/deprecated/E2EE/Data.md#acp`): signed and sealed commands,
  * bindings and answers going to a paired Worker, and verified decryption of what the Worker wrote.
- * The Convex backend only relays these objects; nothing here trusts it to have authored any of them.
+ * The server only relays these objects; nothing here trusts it to have authored any of them. Bytes
+ * travel as base64url strings.
  */
 
 /** A chat's public identifiers: where its sealed ACP objects live and which Worker signs them. */
 export type AcpChatContext = {
-  chatId: Id<"aisdk_chats">;
-  workspaceId: Id<"workspaces">;
+  chatId: string;
+  workspaceId: string;
   e2eeId: string;
-  /** The Worker that runs the chat's agent session (`GetSession.agent.worker`). */
+  /** The Worker that runs the chat's agent session (`acp.session` `workerId`). */
   workerId: string;
 };
 
-/**
- * One `chatroom.LiveFrames` row; `payload` is bytes in a keyed workspace and text otherwise. A
- * historical frame (`legacyContent`) keeps its JSON in the sealed sidecar and an empty payload.
- */
-export type AcpFrameRow = {
-  _id?: Id<"chat_frames">;
-  seqFrom: number;
-  seqTo: number;
-  kind: AcpFrame["kind"];
-  payload: string | ArrayBuffer;
-  legacyContent?: LegacyBox;
-};
+/** A sealed box as the server serves it. */
+type SealedBox = { epoch: number; box: string };
+
+/** An owner's import proof as `acp.publishBinding` takes it. */
+export type AcpImportProof = { signerKeyId: string; signature: string };
 
 const decoder = new TextDecoder("utf-8", { fatal: true });
 const frameKeys = new Map<string, Promise<Uint8Array>>();
@@ -69,10 +62,11 @@ onSecretsCleared(() => {
  * Seals `command` to the Worker's encryption key and signs it with the user's identity. `chatId` is
  * `""` for agent-level commands and the deleted chat's ID for `close`/`delete`. Throws
  * `WorkerNotPairedError` when the Worker is not in the verified roster and `KeysLockedError` when
- * the identity is locked, so nothing unsigned is ever produced as a fallback.
+ * the identity is locked, so nothing unsigned is ever produced as a fallback. `clientId` defaults
+ * to a random UUID; `acp.requestHistory` needs its `history:<chatId>:<epoch>:<before>:` prefix.
  */
 export async function signAcpCommand(input: {
-  workspaceId: Id<"workspaces">;
+  workspaceId: string;
   workerId: string;
   chatId: string;
   command: AcpCommandPayload;
@@ -102,25 +96,25 @@ export async function signAcpCommand(input: {
       payload,
     }),
   );
-  return { clientId, payload: buffer(payload), signature: buffer(signature), signerKeyId };
+  return { clientId, payload: wire(payload), signature: wire(signature), signerKeyId };
 }
 
 /** Signs one command per Worker for an agent-level action; Workers outside the roster are skipped. */
 export async function signAgentCommands(input: {
-  workspaceId: Id<"workspaces">;
+  workspaceId: string;
   workers: readonly string[];
   command: AcpCommandPayload;
-}): Promise<Array<{ worker: string } & AcpSignedCommand>> {
-  const signed: Array<{ worker: string } & AcpSignedCommand> = [];
-  for (const worker of input.workers) {
+}): Promise<Array<AcpSignedCommand & { workerId: string }>> {
+  const signed: Array<AcpSignedCommand & { workerId: string }> = [];
+  for (const workerId of input.workers) {
     try {
       const command = await signAcpCommand({
         workspaceId: input.workspaceId,
-        workerId: worker,
+        workerId,
         chatId: "",
         command: input.command,
       });
-      signed.push({ worker, ...command });
+      signed.push({ ...command, workerId });
     } catch (error) {
       if (!(error instanceof WorkerNotPairedError)) throw error;
     }
@@ -128,26 +122,17 @@ export async function signAgentCommands(input: {
   return signed;
 }
 
-/**
- * Whether a workspace has encryption keys. Keyed workspaces only accept signed ACP commands, so
- * agent-level actions choose their wire from this answer. Throws `KeylessDowngradeError` when the
- * server calls a workspace keyless that this device verified as keyed.
- */
-export async function isKeyedWorkspace(workspaceId: Id<"workspaces">): Promise<boolean> {
-  const state = await cryptoClient().query(api.e2ee.workspaceKeyState, { workspace: workspaceId });
-  return keyedWorkspaceClaim(workspaceId, state.keyEpoch !== null);
-}
-
 /** Everything `acpBindingStatement` covers, except the signature. */
 export type AcpBindingInput = {
-  workspaceId: Id<"workspaces">;
-  chatId: Id<"aisdk_chats">;
+  workspaceId: string;
+  chatId: string;
   e2eeId: string;
   workerId: string;
   agentId: string;
   profile: string;
   cwd: string;
   scope: ChatScopeName;
+  /** The picked members of a shared chat (the creator excluded); empty otherwise. */
   members: string[];
   version: number;
 };
@@ -174,21 +159,21 @@ export async function signAcpBinding(input: AcpBindingInput): Promise<AcpSignedB
     scope: input.scope,
     members: input.members,
     signerKeyId,
-    signature: buffer(signature),
+    signature: wire(signature),
   };
 }
 
 /**
  * The owner's proof that they bound an indexed agent session to a chat Radium created for it
- * (`OpenAgentSession`): their signature over an `import` command statement for that session.
+ * (`acp.openSession`): their signature over an `import` command statement for that session.
  */
 export async function signImportProof(input: {
-  workspaceId: Id<"workspaces">;
+  workspaceId: string;
   workerId: string;
-  chatId: Id<"aisdk_chats">;
+  chatId: string;
   agentId: string;
   sessionId: string;
-}): Promise<{ signerKeyId: string; signature: ArrayBuffer }> {
+}): Promise<AcpImportProof> {
   const { signature, signerKeyId } = await signAsUser(
     acpCommandStatement({
       workspaceId: input.workspaceId,
@@ -199,36 +184,39 @@ export async function signImportProof(input: {
       payload: utf8(input.agentId),
     }),
   );
-  return { signerKeyId, signature: buffer(signature) };
+  return { signerKeyId, signature: wire(signature) };
 }
 
 /**
- * Signs and publishes a chat's binding using the session fields the server holds, which are
- * exactly what the signature must cover. Creator-only; `version` is the stored version plus one.
+ * Signs and publishes a chat's binding (`acp.publishBinding`) using the session fields the server
+ * holds, which are exactly what the signature must cover. Creator-only; `version` is the stored
+ * version plus one (1 right after `acp.createSession`/`acp.openSession`). The server answers
+ * `CONFLICT` when the binding changed meanwhile.
  */
 export async function publishAcpBinding(input: {
-  chatId: Id<"aisdk_chats">;
+  chatId: string;
   e2eeId: string;
   scope: ChatScopeName;
   members: string[];
   version: number;
-  importProof?: { signerKeyId: string; signature: ArrayBuffer };
+  importProof?: AcpImportProof;
 }): Promise<AcpSignedBinding> {
-  const session = await cryptoClient().query(api.acp.GetSession, { chat: input.chatId });
+  const client = cryptoClient();
+  const session = await client.acp.session.query({ chatId: input.chatId });
   const binding = await signAcpBinding({
     workspaceId: session.workspace,
     chatId: input.chatId,
     e2eeId: input.e2eeId,
-    workerId: session.agent.worker,
-    agentId: session.agent.agentId,
-    profile: session.agent.profile,
-    cwd: session.agent.cwd,
+    workerId: session.workerId,
+    agentId: session.agentId,
+    profile: session.profile,
+    cwd: session.cwd,
     scope: input.scope,
     members: input.members,
     version: input.version,
   });
-  await cryptoClient().mutation(api.acp.PublishBinding, {
-    chat: input.chatId,
+  await client.acp.publishBinding.mutate({
+    chatId: input.chatId,
     binding,
     ...(input.importProof ? { importProof: input.importProof } : {}),
   });
@@ -236,49 +224,49 @@ export async function publishAcpBinding(input: {
 }
 
 /**
- * Repairs a chat that has keys but no binding (an older chat opened by its creator after the
- * workspace got keys): signs and publishes version 1 for the chat's current audience. Does nothing
- * for anyone but the creator. An older chat already bound to an agent session (`sessionId`) also
- * needs the owner's import proof; `authorizeSession` signs it, so call it only on the owner's
- * explicit confirmation: the stored session ID is server data until the owner vouches for it.
+ * Binds a chat that has keys but no binding yet (its creation stopped before `publishBinding`, or
+ * an opened index entry): signs and publishes the next binding version for the chat's current
+ * audience. Does nothing for anyone but the creator. A chat already bound to an agent session
+ * (`sessionId`) that no Worker proved also needs the owner's import proof; `authorizeSession`
+ * signs it, so call it only on the owner's explicit confirmation: the stored session ID is server
+ * data until the owner vouches for it.
  */
 export async function repairAcpBinding(
-  chatId: Id<"aisdk_chats">,
+  chatId: string,
   options: { authorizeSession?: boolean } = {},
 ): Promise<void> {
-  const state = await cryptoClient().query(api.e2ee.chatKeys, { chatId });
+  const client = cryptoClient();
+  const state = await client.e2ee.chatKeys.query({ chatId });
   if (!state.e2eeId || state.creatorId !== currentUserId()) return;
-  let importProof: { signerKeyId: string; signature: ArrayBuffer } | undefined;
-  if (options.authorizeSession) {
-    const session = await cryptoClient().query(api.acp.GetSession, { chat: chatId });
-    if (session.agent.sessionId) {
-      importProof = await signImportProof({
-        workspaceId: session.workspace,
-        workerId: session.agent.worker,
-        chatId,
-        agentId: session.agent.agentId,
-        sessionId: session.agent.sessionId,
-      });
-    }
+  const session = await client.acp.session.query({ chatId });
+  let importProof: AcpImportProof | undefined;
+  if (options.authorizeSession && session.needsImportProof && session.sessionId) {
+    importProof = await signImportProof({
+      workspaceId: session.workspace,
+      workerId: session.workerId,
+      chatId,
+      agentId: session.agentId,
+      sessionId: session.sessionId,
+    });
   }
   await publishAcpBinding({
     chatId,
     e2eeId: state.e2eeId,
     scope: state.scope,
     members: state.scope === "shared" ? state.members : [],
-    version: 1,
+    version: (session.binding?.version ?? 0) + 1,
     ...(importProof ? { importProof } : {}),
   });
 }
 
 /** Seals an interaction answer to the Worker and signs it; the Worker alone can validate it. */
 export async function sealAcpAnswer(input: {
-  workspaceId: Id<"workspaces">;
+  workspaceId: string;
   workerId: string;
-  chatId: Id<"aisdk_chats">;
+  chatId: string;
   requestKey: string;
   answer: AcpInteractionAnswer;
-}): Promise<{ answer: ArrayBuffer; signature: ArrayBuffer; signerKeyId: string }> {
+}): Promise<{ answer: string; signature: string; signerKeyId: string }> {
   const worker = await trustedWorker(input.workspaceId, input.workerId);
   const sealed = await sealBox({
     recipientPublicKey: worker.encryptionPublicKey,
@@ -301,7 +289,7 @@ export async function sealAcpAnswer(input: {
       answer: sealed,
     }),
   );
-  return { answer: buffer(sealed), signature: buffer(signature), signerKeyId };
+  return { answer: wire(sealed), signature: wire(signature), signerKeyId };
 }
 
 /** First prompt reduced to one line of at most 80 characters, for the browser's fallback title. */
@@ -311,23 +299,20 @@ export function acpFallbackTitle(text: string): string {
 
 /**
  * What reading a Worker's objects depends on: the roster-verified signing key of the chat's Worker,
- * the stored epoch capsule, and the chat seed. Production reads the verified roster, Convex and the
- * unlocked key store; tests substitute them to exercise the verification itself.
+ * the stored epoch capsule, and the chat seed. Production reads the verified roster, the server
+ * and the unlocked key store; tests substitute them to exercise the verification itself.
  */
 export type AcpReadSources = {
   workerSigningKey(chat: AcpChatContext): Promise<Uint8Array>;
-  streamCapsule(
-    chat: AcpChatContext,
-    epoch: number,
-  ): Promise<{ chatEpoch: number; capsule: ArrayBuffer; signature: ArrayBuffer } | null>;
-  chatSeed(chatId: Id<"aisdk_chats">, epoch: number): Promise<Uint8Array>;
+  streamCapsule(chat: AcpChatContext, epoch: number): Promise<AcpStreamCapsule | null>;
+  chatSeed(chatId: string, epoch: number): Promise<Uint8Array>;
 };
 
 const liveSources: AcpReadSources = {
   workerSigningKey: async (chat) =>
     (await trustedWorker(chat.workspaceId, chat.workerId)).signingPublicKey,
   streamCapsule: (chat, epoch) =>
-    cryptoClient().query(api.acp.StreamCapsule, { chat: chat.chatId, epoch }),
+    cryptoClient().acp.streamCapsule.query({ chatId: chat.chatId, epoch }),
   chatSeed: openChatSeed,
 };
 
@@ -356,9 +341,10 @@ async function verifyWorkerObject(
 }
 
 /**
- * Key of one ACP stream epoch's frames. The epoch capsule is accepted only when the roster-listed
- * Worker signed it for this chat and epoch; the key is cached per chat and epoch until the keys
- * lock. A failed attempt is not cached.
+ * Key of one ACP stream epoch's frames. The epoch capsule (`acp.streamCapsule`, served only while
+ * the epoch is current) is accepted only when the roster-listed Worker signed it for this chat and
+ * epoch; the key is cached per chat and epoch until the keys lock, so frames of an epoch that has
+ * since been superseded still open. A failed attempt is not cached.
  */
 function acpFrameKey(
   chat: AcpChatContext,
@@ -401,22 +387,20 @@ function acpFrameKey(
 }
 
 /**
- * Decrypts one stream epoch's frames of a keyed workspace. Throws, applying nothing, when the
- * epoch capsule is missing or not signed by the roster Worker. Each frame must authenticate its
- * range and kind as well as its payload; invalid frames stop the fold instead of advancing it.
+ * Decrypts frames of one stream epoch (`acp.stream` `frame` events). Throws, applying nothing,
+ * when the epoch capsule is missing or not signed by the roster Worker. Each frame must
+ * authenticate its range and kind as well as its payload; invalid frames stop the fold instead of
+ * advancing it.
  */
 export async function openAcpFrames(
   chat: AcpChatContext,
   epoch: number,
-  rows: readonly AcpFrameRow[],
+  rows: readonly AcpFrameWire[],
   sources: AcpReadSources = liveSources,
 ): Promise<AcpFrame[]> {
   const capsuleKey = await acpFrameKey(chat, epoch, sources);
   return Promise.all(
     rows.map(async (row): Promise<AcpFrame> => {
-      const frame = { seqFrom: row.seqFrom, seqTo: row.seqTo, kind: row.kind };
-      if (typeof row.payload === "string")
-        throw new CryptoError("BAD_ENVELOPE", "Agent frame is not encrypted");
       const plaintext = await openWithCapsule({
         capsuleKey,
         envelope: bytes(row.payload),
@@ -431,26 +415,33 @@ export async function openAcpFrames(
       });
       const opened: unknown = JSON.parse(decoder.decode(plaintext));
       if (
-        !opened || typeof opened !== "object" ||
-        !("seqTo" in opened) || opened.seqTo !== row.seqTo ||
-        !("kind" in opened) || opened.kind !== row.kind ||
-        !("ops" in opened) || !Array.isArray(opened.ops)
-      ) throw new CryptoError("BAD_ENVELOPE", "Agent frame metadata is invalid");
-      return { ...frame, payload: JSON.stringify(opened.ops) };
+        !opened ||
+        typeof opened !== "object" ||
+        !("seqTo" in opened) ||
+        opened.seqTo !== row.seqTo ||
+        !("kind" in opened) ||
+        opened.kind !== row.kind ||
+        !("ops" in opened) ||
+        !Array.isArray(opened.ops)
+      )
+        throw new CryptoError("BAD_ENVELOPE", "Agent frame metadata is invalid");
+      return {
+        seqFrom: row.seqFrom,
+        seqTo: row.seqTo,
+        kind: row.kind,
+        payload: JSON.stringify(opened.ops),
+      };
     }),
   );
 }
 
 /**
- * Opens a sealed interaction request after verifying the roster Worker's signature over it, so a
- * backend-authored question is never shown. Throws on any failure.
+ * Opens a sealed interaction request (`acp.interactions` row) after verifying the roster Worker's
+ * signature over it, so a backend-authored question is never shown. Throws on any failure.
  */
 export async function openAcpInteraction(
   chat: AcpChatContext,
-  row: {
-    requestKey: string;
-    sealed: { epoch: number; box: ArrayBuffer; signature: ArrayBuffer };
-  },
+  row: { requestKey: string; sealed: SealedBox & { signature: string } },
   sources: AcpReadSources = liveSources,
 ): Promise<AcpInteractionRequest> {
   const box = bytes(row.sealed.box);
@@ -486,10 +477,10 @@ export async function openAcpInteraction(
   return request as AcpInteractionRequest;
 }
 
-/** Opens the Worker's sealed session error (a JSON string sealed to the chat key). */
+/** Opens the Worker's sealed session error (`acp.session` `sealedError`, a JSON string). */
 export async function openAcpError(
   chat: Pick<AcpChatContext, "chatId" | "workspaceId" | "e2eeId">,
-  sealed: { epoch: number; box: ArrayBuffer },
+  sealed: SealedBox,
 ): Promise<string> {
   const plaintext = await openBox({
     seed: await openChatSeed(chat.chatId, sealed.epoch),
@@ -514,11 +505,11 @@ export async function openAcpError(
  * the owner can open it; the AAD binds it to the Worker, agent and session.
  */
 export async function openAgentIndexTitle(input: {
-  workspaceId: Id<"workspaces">;
+  workspaceId: string;
   workerId: string;
   agentId: string;
   sessionId: string;
-  sealedTitle: { epoch: number; box: ArrayBuffer };
+  sealedTitle: SealedBox;
 }): Promise<string> {
   const owner = await getOwnerKey(input.workspaceId, input.sealedTitle.epoch);
   const plaintext = await openBox({

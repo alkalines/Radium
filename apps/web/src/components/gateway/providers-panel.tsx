@@ -1,7 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { convexQuery } from "@convex-dev/react-query";
-import { useQuery } from "@tanstack/react-query";
-import { useMutation } from "convex/react";
+import { useMutation, useQuery } from "@tanstack/react-query";
 import {
   MoreHorizontalIcon,
   PlusIcon,
@@ -38,13 +36,12 @@ import {
 import { Skeleton } from "@/components/ui/skeleton";
 import { Spinner } from "@/components/ui/spinner";
 import { Switch } from "@/components/ui/switch";
-import { api } from "backend/convex/_generated/api";
-import type { Id } from "backend/convex/_generated/dataModel";
 import { useWorkspace } from "@/components/workspaces/workspace-provider";
-import type { WorkspaceProviderView } from "backend/src/workspaces/provider";
+import { useTRPC } from "@/lib/use-trpc";
 import { ImportProviderDialog } from "./import-provider-dialog";
-import { ModelManagerDialog } from "./model-manager-dialog";
+import { ModelManagerDialog, type WorkspaceProviderView } from "./model-manager-dialog";
 import { ProviderLogo } from "./provider-logo";
+import { useGatewayRefresh } from "./use-gateway-refresh";
 
 /**
  * Keeps `isLoading` reported as `true` for at least `minMs` once it ever starts,
@@ -86,13 +83,16 @@ function useMinimumLoading(isLoading: boolean, minMs = 450): boolean {
 
 export function ProvidersPanel() {
   const { workspaceId } = useWorkspace();
-  const { data: providers } = useQuery(
-    convexQuery(api.providers.list, workspaceId ? { workspace: workspaceId } : "skip"),
+  const trpc = useTRPC();
+  const input = { workspace: workspaceId ?? "" };
+  const options = { enabled: workspaceId !== undefined };
+  const { data: providers } = useQuery(trpc.gateway.providers.list.queryOptions(input, options));
+  const setEnabled = useMutation(
+    trpc.gateway.providers.setEnabled.mutationOptions(useGatewayRefresh()),
   );
-  const setEnabled = useMutation(api.providers.setEnabled);
 
   const { data: credentials } = useQuery(
-    convexQuery(api.providers.listCredentials, workspaceId ? { workspace: workspaceId } : "skip"),
+    trpc.gateway.credentials.list.queryOptions(input, options),
   );
 
   // Disabled credentials are kept but never routed, so they do not make a provider connected.
@@ -119,7 +119,7 @@ export function ProvidersPanel() {
   async function toggle(slug: string, enabled: boolean) {
     try {
       if (!workspaceId) return;
-      await setEnabled({ workspace: workspaceId, slug, enabled });
+      await setEnabled.mutateAsync({ workspace: workspaceId, slug, enabled });
     } catch (error) {
       toast.error(error instanceof Error ? error.message : "Failed to update provider.");
     }
@@ -169,7 +169,7 @@ export function ProvidersPanel() {
             const disconnected = needsKey && !connectedSlugs.has(provider.slug);
             return (
               <Row
-                key={provider._id}
+                key={provider.id}
                 data-disabled={!provider.enabled}
                 className="data-[disabled=true]:opacity-60"
                 leading={<ProviderLogo slug={provider.slug} className="size-8" />}
@@ -243,17 +243,20 @@ function DeleteProviderDialog({
   onOpenChange,
 }: {
   provider: WorkspaceProviderView | null;
-  workspaceId: Id<"workspaces"> | undefined;
+  workspaceId: string | undefined;
   onOpenChange: (open: boolean) => void;
 }) {
-  const deleteProvider = useMutation(api.providers.deleteProvider);
+  const trpc = useTRPC();
+  const removeProvider = useMutation(
+    trpc.gateway.providers.remove.mutationOptions(useGatewayRefresh()),
+  );
   const [submitting, setSubmitting] = useState(false);
 
   async function confirm() {
     if (!provider || !workspaceId) return;
     setSubmitting(true);
     try {
-      await deleteProvider({ workspace: workspaceId, slug: provider.slug });
+      await removeProvider.mutateAsync({ workspace: workspaceId, slug: provider.slug });
       toast.success(`Deleted ${provider.name}.`);
       onOpenChange(false);
     } catch (error) {

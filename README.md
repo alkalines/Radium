@@ -34,7 +34,7 @@ POST /api/openai/v1/chat/completions
 GET  /api/openai/v1/models
 ```
 
-[Explore the Gateway API](docs/api.md)
+[Explore the Gateway API](docs/deprecated/api.md)
 
 ### Radium Chatroom
 
@@ -48,8 +48,8 @@ models and shared chats while their personal chats remain private. The Chatroom
 and public Gateway API share workspace configuration, credentials, usage records,
 and the internal completion pipeline.
 
-[See how requests move through Radium](docs/architecture.md)
-[Read the Chatroom ownership model](docs/Radium_Chatroom.md)
+[See how requests move through Radium](docs/deprecated/architecture.md)
+[Read the Chatroom ownership model](docs/deprecated/Radium_Chatroom.md)
 
 ### Radium Telemetry
 
@@ -65,7 +65,7 @@ retention are separate settings, Gateway telemetry is owner-only, and private
 chat records are hidden from owner views. Owners can export to OTLP/HTTP
 collectors or webhooks.
 
-[How Gateway telemetry works](docs/Radium_Gateway/Telemetry.md)
+[How Gateway telemetry works](docs/deprecated/Radium_Gateway/Telemetry.md)
 
 ### Self-Hosted By Design
 
@@ -148,13 +148,14 @@ owner can import a provider, configure its credentials, and issue API keys under
 operation. Owners can add existing Better Auth users directly as workspace
 members; there is no invitation-acceptance flow.
 
-After initial configuration, `bun run dev` starts Vite, Convex, the component build
-watcher, and the Worker source watcher together. The `worker-dev` pane waits for
-`convex dev`'s first successful push (signalled through `scripts/convex-ready.ts`)
-before starting the Worker. Enroll the local Worker first using
-[Worker setup](packages/worker/README.md). The Worker watcher restarts the process
-on imported file changes; without enrollment its startup reports an error while
-the other development processes continue.
+The backend is being rewritten from Convex to `packages/server` (see the
+[rewrite plan](docs/deprecated/tasks/14_Backend_Rewrite.md)); until cutover the steps above
+describe the Convex stack. For the new server, `bun run dev:services` starts
+Postgres and Valkey with Docker Compose, then `bun run dev` runs the server,
+Vite (the web app forwards `/api` to the server) and the Worker source watcher together.
+Enroll the local Worker first using [Worker setup](packages/worker/README.md);
+without enrollment its startup reports an error while the other development
+processes continue.
 
 ## Try The API
 
@@ -174,11 +175,11 @@ curl "$VITE_CONVEX_SITE_URL/api/openai/v1/chat/completions" \
 ## Documentation
 
 - [Documentation index](docs/README.md)
-- [Architecture](docs/architecture.md)
-- [API reference](docs/api.md)
+- [Architecture](docs/deprecated/architecture.md)
+- [API reference](docs/deprecated/api.md)
 - [Deployment and configuration](docs/deployment.md)
-- [Gateway ownership](docs/Radium_Gateway/Ownership.md)
-- [Chatroom](docs/Radium_Chatroom.md)
+- [Gateway ownership](docs/deprecated/Radium_Gateway/Ownership.md)
+- [Chatroom](docs/deprecated/Radium_Chatroom.md)
 - [Interface design](docs/Interface_Design.md)
 - [Offline API binding codegen](docs/deployment.md#offline-api-binding-codegen)
 
@@ -194,8 +195,8 @@ curl "$VITE_CONVEX_SITE_URL/api/openai/v1/chat/completions" \
 | `bun run --cwd packages/backend dev` | Start and develop against Convex                                                          |
 | `bun run --cwd apps/web vite:build`  | Build the production application                                                          |
 | `bun run --cwd apps/web vite:start`  | Run the built application                                                                 |
-| `bun run lint`                       | Run ESLint                                                                                |
-| `bun run format`                     | Format supported files with oxfmt                                                         |
+| `bun run lint`                       | Lint with Oxlint                                                                          |
+| `bun run format`                     | Format supported files with Oxfmt                                                         |
 | `bun run format:check`               | Check formatting without writing changes                                                  |
 | `bun run test`                       | Run backend unit and Convex handler tests with Vitest                                     |
 
@@ -205,10 +206,12 @@ Use Bun and run the relevant checks before opening a pull request:
 
 ```bash
 bun run lint
-bun run format:check
+bun run format:check packages/server packages/contracts
 bun run --cwd apps/web vite:build
 bun run test
 ```
+
+Pass paths from the repository root to scope lint and formatting checks to the files you changed.
 
 The test script runs all backend unit and Convex handler tests through Vitest.
 Update the relevant documentation whenever behavior,

@@ -1,6 +1,6 @@
 import type { ReactNode } from "react";
 
-import { resolveTileColorName } from "backend/src/workspaces/colors";
+import { resolveTileColorName } from "contracts/workspaces/appearance";
 import { cn } from "@/lib/utils";
 
 /**
@@ -15,7 +15,7 @@ export function ProjectTile({
   className,
 }: {
   initial?: string;
-  color?: string;
+  color?: string | null;
   children?: ReactNode;
   className?: string;
 }) {

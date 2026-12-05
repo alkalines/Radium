@@ -1,8 +1,6 @@
-import { convexQuery, useConvexAuth } from "@convex-dev/react-query";
-import { useQuery } from "@tanstack/react-query";
+import { useInfiniteQuery, useMutation, useQuery } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
-import { useMutation, usePaginatedQuery } from "convex/react";
-import type { Id } from "backend/convex/_generated/dataModel";
+import { useSignedIn } from "@/lib/use-signed-in";
 import {
   ActivityIcon,
   ArrowUpRightIcon,
@@ -62,7 +60,7 @@ import {
 } from "@/components/ui/table";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { useWorkspace } from "@/components/workspaces/workspace-provider";
-import { api } from "backend/convex/_generated/api";
+import { useTRPC } from "@/lib/use-trpc";
 import { DataSection } from "./data-section";
 import { TelemetryDestinations } from "./telemetry-destinations";
 import {
@@ -123,22 +121,18 @@ export function TelemetryPanel() {
   const [model, setModel] = useState("all");
   const [saving, setSaving] = useState(false);
   const isHydrated = useIsHydrated();
-  const { isAuthenticated } = useConvexAuth();
+  const { isAuthenticated } = useSignedIn();
   const { workspaceId } = useWorkspace();
   const ready = isHydrated && isAuthenticated && workspaceId !== undefined;
+  const trpc = useTRPC();
+  const input = { workspace: workspaceId ?? "" };
   const { data: settings } = useQuery(
-    convexQuery(
-      api.observability.telemetry.getSettings,
-      ready ? { workspace: workspaceId } : "skip",
-    ),
+    trpc.telemetry.settings.queryOptions(input, { enabled: ready }),
   );
-  const setSettings = useMutation(api.observability.telemetry.setSettings);
+  const { mutateAsync: setSettings } = useMutation(trpc.telemetry.setSettings.mutationOptions());
   const since = ranges[range].days ? now - ranges[range].days! * 86_400_000 : 0;
   const { data: summary } = useQuery(
-    convexQuery(
-      api.observability.telemetry.getSummary,
-      ready ? { workspace: workspaceId, since } : "skip",
-    ),
+    trpc.telemetry.getSummary.queryOptions({ ...input, since }, { enabled: ready }),
   );
 
   async function updateSettings(next: SettingsUpdate) {
@@ -232,7 +226,7 @@ export function TelemetryPanel() {
               icon={ActivityIcon}
               label="Requests"
               value={formatTokenCount(summary?.requests ?? 0)}
-              detail={summary?.truncated ? "Newest 2,000 in range" : "In the selected range"}
+              detail="In the selected range"
             />
             <Metric
               icon={CircleAlertIcon}
@@ -534,28 +528,37 @@ function RequestsTab({
   onModelChange,
 }: {
   ready: boolean;
-  workspaceId: Id<"workspaces"> | undefined;
+  workspaceId: string | undefined;
   status: "all" | RequestStatusValue;
   model: string;
   models: string[];
   onStatusChange: (status: "all" | RequestStatusValue) => void;
   onModelChange: (model: string) => void;
 }) {
-  const {
-    results,
-    status: pageStatus,
-    loadMore,
-  } = usePaginatedQuery(
-    api.observability.telemetry.listRequests,
-    ready && workspaceId
-      ? {
-          workspace: workspaceId,
-          status: status === "all" ? undefined : status,
-          model: model === "all" ? undefined : model,
-        }
-      : "skip",
-    { initialNumItems: 25 },
+  const trpc = useTRPC();
+  const requests = useInfiniteQuery(
+    trpc.telemetry.listRequests.infiniteQueryOptions(
+      {
+        workspace: workspaceId ?? "",
+        limit: 25,
+        status: status === "all" ? undefined : status,
+        model: model === "all" ? undefined : model,
+      },
+      {
+        enabled: ready && workspaceId !== undefined,
+        getNextPageParam: (page) => page.continueCursor,
+      },
+    ),
   );
+  const results = requests.data?.pages.flatMap((page) => page.page) ?? [];
+  const pageStatus = requests.isPending
+    ? "LoadingFirstPage"
+    : requests.isFetchingNextPage
+      ? "LoadingMore"
+      : requests.hasNextPage
+        ? "CanLoadMore"
+        : "Exhausted";
+  const loadMore = () => void requests.fetchNextPage();
   // A selected model must stay selectable even after it drops out of the summary's top list.
   const modelOptions = model !== "all" && !models.includes(model) ? [model, ...models] : models;
 
@@ -610,9 +613,7 @@ function RequestsTab({
       ) : (
         <RequestTable
           rows={results}
-          footer={
-            pageStatus === "CanLoadMore" ? <LoadMoreRow onClick={() => loadMore(25)} /> : undefined
-          }
+          footer={pageStatus === "CanLoadMore" ? <LoadMoreRow onClick={loadMore} /> : undefined}
         />
       )}
     </DataSection>
@@ -666,7 +667,7 @@ function RequestTable({ rows, footer }: { rows: RequestRow[]; footer?: React.Rea
         </TableHeader>
         <TableBody>
           {rows.map((request) => (
-            <RequestTableRow key={request._id} request={request} />
+            <RequestTableRow key={request.id} request={request} />
           ))}
         </TableBody>
       </Table>
@@ -711,8 +712,8 @@ function RequestTableRow({ request }: { request: RequestRow }) {
       <TableCell>
         <Link
           to="/gateway/telemetry/$id"
-          params={{ id: request._id }}
-          aria-label={`Inspect request ${request._id}`}
+          params={{ id: request.id }}
+          aria-label={`Inspect request ${request.id}`}
           className="flex size-7 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
         >
           <ArrowUpRightIcon className="size-4" />
@@ -722,18 +723,25 @@ function RequestTableRow({ request }: { request: RequestRow }) {
   );
 }
 
-function SessionsTab({
-  ready,
-  workspaceId,
-}: {
-  ready: boolean;
-  workspaceId: Id<"workspaces"> | undefined;
-}) {
-  const { results, status, loadMore } = usePaginatedQuery(
-    api.observability.telemetry.listSessions,
-    ready && workspaceId ? { workspace: workspaceId } : "skip",
-    { initialNumItems: 20 },
+function SessionsTab({ ready, workspaceId }: { ready: boolean; workspaceId: string | undefined }) {
+  const trpc = useTRPC();
+  const sessions = useInfiniteQuery(
+    trpc.telemetry.listSessions.infiniteQueryOptions(
+      { workspace: workspaceId ?? "", limit: 20 },
+      {
+        enabled: ready && workspaceId !== undefined,
+        getNextPageParam: (page) => page.continueCursor,
+      },
+    ),
   );
+  const results = sessions.data?.pages.flatMap((page) => page.page) ?? [];
+  const status = sessions.isPending
+    ? "LoadingFirstPage"
+    : sessions.isFetchingNextPage
+      ? "LoadingMore"
+      : sessions.hasNextPage
+        ? "CanLoadMore"
+        : "Exhausted";
 
   return (
     <DataSection
@@ -767,7 +775,7 @@ function SessionsTab({
             </TableHeader>
             <TableBody>
               {results.map((session) => (
-                <TableRow key={session._id}>
+                <TableRow key={session.id}>
                   <TableCell className="max-w-64">
                     <span className="flex flex-col">
                       <span className="truncate font-mono text-xs">{session.key}</span>
@@ -791,7 +799,7 @@ function SessionsTab({
                   <TableCell>
                     <Link
                       to="/gateway/telemetry/sessions/$id"
-                      params={{ id: session._id }}
+                      params={{ id: session.id }}
                       aria-label={`Open session ${session.key}`}
                       className="flex size-7 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
                     >
@@ -802,7 +810,9 @@ function SessionsTab({
               ))}
             </TableBody>
           </Table>
-          {status === "CanLoadMore" && <LoadMoreRow onClick={() => loadMore(20)} />}
+          {status === "CanLoadMore" && (
+            <LoadMoreRow onClick={() => void sessions.fetchNextPage()} />
+          )}
           {status === "LoadingMore" && <LoadingMoreRow />}
         </>
       )}

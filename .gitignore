@@ -41,4 +41,6 @@ _generated/
 # tanstack
 .tanstack/
 .output/
+# packages/server BLOBS_DRIVER=fs default directory (BLOBS_DIR)
+.data/
 routeTree.gen.ts

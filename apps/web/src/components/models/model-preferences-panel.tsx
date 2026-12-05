@@ -1,9 +1,7 @@
 import { useState } from "react";
-import { convexQuery } from "@convex-dev/react-query";
 import { useQuery } from "@tanstack/react-query";
 import { SearchIcon } from "lucide-react";
 
-import { api } from "backend/convex/_generated/api";
 import { ModelAuthorLogo } from "./model-list";
 import { GroupList, Row, RowBlock } from "@/components/harness/group-list";
 import { PageHeader } from "@/components/harness/page-header";
@@ -12,6 +10,7 @@ import { Label } from "@/components/ui/label";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Switch } from "@/components/ui/switch";
 import { useWorkspace } from "@/components/workspaces/workspace-provider";
+import { useTRPC } from "@/lib/use-trpc";
 import { modelDisplayName } from "./model-options";
 import { useModelPreferences } from "./model-preferences";
 
@@ -26,8 +25,12 @@ const searchThreshold = 8;
  */
 export function ModelPreferencesPanel() {
   const { workspace, workspaceId, isLoading: isWorkspaceLoading } = useWorkspace();
+  const trpc = useTRPC();
   const { data: models } = useQuery(
-    convexQuery(api.models.availableModels, workspaceId ? { workspace: workspaceId } : "skip"),
+    trpc.gateway.models.available.queryOptions(
+      { workspace: workspaceId ?? "" },
+      { enabled: workspaceId !== undefined },
+    ),
   );
   const {
     pinnedModels,

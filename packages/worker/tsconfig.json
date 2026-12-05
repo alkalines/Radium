@@ -8,10 +8,6 @@
     "jsx": "react-jsx",
     "allowJs": true,
     "types": ["bun"],
-    // Generated API types transitively load backend sources and their aliases.
-    "paths": {
-      "@/*": ["../backend/src/*"]
-    },
 
     // directories
     "rootDir": "src",

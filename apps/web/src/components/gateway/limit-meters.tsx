@@ -1,15 +1,16 @@
 import { useSyncExternalStore } from "react";
-import type { FunctionReturnType } from "convex/server";
 
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
+import type { RouterOutputs } from "@/lib/trpc";
 import { cn } from "@/lib/utils";
-import { api } from "backend/convex/_generated/api";
 
-/** One pooled credential's limits from `api.limits.list` (owner-only). */
-export type CredentialLimits = FunctionReturnType<typeof api.limits.list>[number];
+type LimitsOutputs = RouterOutputs["gateway"]["limits"];
+
+/** One pooled credential's limits from `gateway.limits.list` (owner-only). */
+export type CredentialLimits = LimitsOutputs["list"][number];
 export type Meter = CredentialLimits["meters"][number];
-export type LimitSettings = FunctionReturnType<typeof api.limits.getSettings>;
-export type LimitEvent = FunctionReturnType<typeof api.limits.listEvents>[number];
+export type LimitSettings = LimitsOutputs["settings"];
+export type LimitEvent = LimitsOutputs["listEvents"]["events"][number];
 export type BudgetPeriod = NonNullable<CredentialLimits["budget"]>["period"];
 
 /**

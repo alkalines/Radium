@@ -1,4 +1,14 @@
 {
   "$schema": "./node_modules/oxfmt/configuration_schema.json",
-  "ignorePatterns": [".agents/**", "convex/_generated/**", "src/routeTree.gen.ts"]
+  "proseWrap": "preserve",
+  "ignorePatterns": [
+    ".agents/",
+    ".claude/",
+    ".omp-tmp/",
+    "**/_generated/",
+    "apps/web/src/routeTree.gen.ts",
+    "packages/backend/",
+    "packages/server/drizzle/",
+    "packages/platform/src/db/schema/auth.ts"
+  ]
 }

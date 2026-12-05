@@ -1,5 +1,5 @@
-import type { Id } from "backend/convex/_generated/dataModel";
-import type { LoadedBlob } from "backend/src/telemetry/store";
+import type { TelemetryBlob } from "contracts/telemetry/reads";
+import type { TelemetrySealed } from "contracts/telemetry/telemetry";
 import {
   CryptoError,
   decodeCapsule,
@@ -12,19 +12,10 @@ import {
 import { keyManager, KeysLockedError } from "./key-manager";
 import { bytes } from "./runtime";
 import { trust } from "./trust-store";
-import { CustodialContentError, openLegacyContent } from "./legacy-content";
-import type { LegacyBox } from "backend/src/e2ee/legacy-contract";
 import { getOwnerKey } from "./workspace-keys";
 
-type Sealed = {
-  epoch: number;
-  requestId: string;
-  capsule: ArrayBuffer;
-  envelope?: ArrayBuffer;
-  storageUrl?: string;
-};
 type Entry = { workspace: string; data?: unknown; failed?: boolean; promise: Promise<void> };
-type CapsuleCache = Map<string, { wire: ArrayBuffer; key: Promise<Uint8Array> }>;
+type CapsuleCache = Map<string, { wire: string; key: Promise<Uint8Array> }>;
 const active = new Map<AbortController, CapsuleCache>();
 let opened = new WeakMap<object, Entry>();
 let generation = 0;
@@ -56,7 +47,7 @@ export const telemetryContent = {
     return () => listeners.delete(listener);
   },
   getSnapshot: () => revision,
-  get<T extends object>(source: T, workspace: Id<"workspaces">): { data?: T; failed?: boolean } | undefined {
+  get<T extends object>(source: T, workspace: string): { data?: T; failed?: boolean } | undefined {
     const entry = opened.get(source);
     return entry?.workspace === workspace ? entry as { data?: T; failed?: boolean } : undefined;
   },
@@ -68,18 +59,18 @@ function record(value: unknown): Record<string, unknown> | undefined {
     : undefined;
 }
 
-/** Detects sealed telemetry without inspecting captured JSON strings or binary envelope bytes. */
+/** Detects sealed telemetry without inspecting captured JSON strings or sealed byte strings. */
 export function hasSealedTelemetry(value: unknown): boolean {
-  if (value instanceof ArrayBuffer || !value || typeof value !== "object") return false;
+  if (!value || typeof value !== "object") return false;
   if (Array.isArray(value)) return value.some(hasSealedTelemetry);
   const object = value as Record<string, unknown>;
-  return object.sealed !== undefined || object.sealedError !== undefined || object.legacyContent !== undefined ||
+  return object.sealed !== undefined || object.sealedError !== undefined ||
     Object.values(object).some(hasSealedTelemetry);
 }
 
 async function openPayload(
-  sealed: Sealed,
-  workspace: Id<"workspaces">,
+  sealed: TelemetrySealed,
+  workspace: string,
   table: string,
   objectId: string,
   field: string,
@@ -109,13 +100,8 @@ async function openPayload(
     cached = { wire: sealed.capsule, key };
     capsules.set(id, cached);
   }
-  let envelope = sealed.envelope;
-  if (!envelope && sealed.storageUrl) {
-    const response = await fetch(sealed.storageUrl, { credentials: "omit", cache: "no-store", signal });
-    if (!response.ok) throw new CryptoError("DECRYPT_FAILED", "Telemetry download failed");
-    envelope = await response.arrayBuffer();
-  }
-  if (!envelope || !equalBytes(decodeEnvelope(bytes(envelope)).keyRef, capsule.capsuleId)) {
+  const envelope = bytes(sealed.envelope);
+  if (!equalBytes(decodeEnvelope(envelope).keyRef, capsule.capsuleId)) {
     throw new CryptoError("BAD_ENVELOPE", "Telemetry capsule mismatch");
   }
   const aad: AadParts = {
@@ -124,7 +110,7 @@ async function openPayload(
   const capsuleKey = await cached.key;
   signal.throwIfAborted();
   const plaintext = await openWithCapsule({
-    capsuleKey, envelope: bytes(envelope), aad, pad: "content",
+    capsuleKey, envelope, aad, pad: "content",
   });
   try {
     signal.throwIfAborted();
@@ -134,7 +120,7 @@ async function openPayload(
   }
 }
 
-function blobPayload(value: unknown): Pick<LoadedBlob, "content" | "meta"> {
+function blobPayload(value: unknown): Pick<TelemetryBlob, "content" | "meta"> {
   const payload = record(value);
   const meta = payload?.meta === undefined ? undefined : record(payload.meta);
   if (!payload ||
@@ -147,7 +133,7 @@ function blobPayload(value: unknown): Pick<LoadedBlob, "content" | "meta"> {
     throw new CryptoError("BAD_ENVELOPE", "Invalid telemetry payload");
   }
   if (payload.content !== undefined) JSON.parse(payload.content as string);
-  return payload as Pick<LoadedBlob, "content" | "meta">;
+  return payload as Pick<TelemetryBlob, "content" | "meta">;
 }
 
 /**
@@ -155,7 +141,7 @@ function blobPayload(value: unknown): Pick<LoadedBlob, "content" | "meta"> {
  * envelopes never fall back to plaintext siblings. Owner grants verify roster, trust and epoch.
  * Results live only in this module and are discarded on key-status or trust changes.
  */
-export function openTelemetryData<T extends object>(source: T, workspace: Id<"workspaces">): Promise<void> {
+export function openTelemetryData<T extends object>(source: T, workspace: string): Promise<void> {
   const existing = opened.get(source);
   if (existing?.workspace === workspace) return existing.promise;
   const start = generation;
@@ -165,57 +151,19 @@ export function openTelemetryData<T extends object>(source: T, workspace: Id<"wo
   const entry: Entry = { workspace, promise: Promise.resolve() };
   opened.set(source, entry);
   async function visit(value: unknown): Promise<unknown> {
-    if (value instanceof ArrayBuffer || !value || typeof value !== "object") return value;
+    if (!value || typeof value !== "object") return value;
     if (Array.isArray(value)) return Promise.all(value.map(visit));
     const object = value as Record<string, unknown>;
-    if (object.legacyContent !== undefined) {
-      const isBlob = typeof object.hash === "string" && typeof object.id === "string";
-      const isRequest = typeof object._id === "string" && Array.isArray(object.attempts);
-      if (!isBlob && !isRequest) throw new CryptoError("BAD_ENVELOPE", "Invalid legacy telemetry record");
-      let payload: Record<string, unknown> | undefined;
-      try {
-        payload = record(await openLegacyContent<unknown>(object.legacyContent as LegacyBox, {
-          table: isBlob ? "telemetry_blobs" : "telemetry_requests",
-          record: (isBlob ? object.id : object._id) as string,
-          workspace,
-        }));
-        if (!payload) throw new CryptoError("BAD_ENVELOPE", "Invalid legacy telemetry payload");
-      } catch (error) {
-        // Custody awaits release; the rest of the request stays readable and this part stays hidden.
-        if (!(error instanceof CustodialContentError)) throw error;
-      }
-      const clean = { ...object, legacyContent: undefined };
-      const result = await visit(clean) as Record<string, unknown>;
-      if (!payload) return isBlob ? { ...result, content: undefined, meta: undefined, redacted: true } : result;
-      if (isBlob) {
-        const legacy = blobPayload(payload);
-        return { ...result, content: result.content ?? legacy.content, meta: result.meta ?? legacy.meta,
-          redacted: result.content === undefined && legacy.content === undefined };
-      }
-      if (payload.error !== undefined && !record(payload.error)) throw new CryptoError("BAD_ENVELOPE", "Invalid legacy error");
-      const attemptMessages = payload.attempts;
-      if (attemptMessages !== undefined) {
-        if (!Array.isArray(attemptMessages) || attemptMessages.length !== (result.attempts as unknown[]).length ||
-            !attemptMessages.every((message) => message === null || typeof message === "string")) {
-          throw new CryptoError("BAD_ENVELOPE", "Invalid legacy attempt errors");
-        }
-        result.attempts = (result.attempts as unknown[]).map((attempt, index) => ({
-          ...record(attempt), message: record(attempt)?.message ?? (attemptMessages as (string | null)[])[index] ?? undefined,
-        }));
-      }
-      result.error ??= payload.error;
-      return result;
-    }
     if (object.sealed !== undefined) {
       if (typeof object.hash !== "string") throw new CryptoError("BAD_ENVELOPE", "Invalid telemetry blob");
       const payload = blobPayload(await openPayload(
-        object.sealed as Sealed, workspace, "telemetry_blobs", object.hash, "content", capsules, controller.signal,
+        object.sealed as TelemetrySealed, workspace, "telemetry_blobs", object.hash, "content", capsules, controller.signal,
       ));
-      return { ...object, sealed: undefined, storageUrl: undefined,
+      return { ...object, sealed: undefined,
         content: payload.content, meta: payload.meta, redacted: payload.content === undefined };
     }
     if (object.sealedError !== undefined) {
-      const sealed = object.sealedError as Sealed;
+      const sealed = object.sealedError as TelemetrySealed;
       const payload = record(await openPayload(
         sealed, workspace, "telemetry_requests", sealed.requestId, "error", capsules, controller.signal,
       ));

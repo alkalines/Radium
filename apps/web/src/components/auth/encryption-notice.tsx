@@ -23,7 +23,7 @@ import { SETUP_ENCRYPTION_PATH } from "./setup-encryption";
 import { Link } from "@tanstack/react-router";
 
 /**
- * Window-level key state for the Tab strip (`docs/E2EE/Keys.md` "Locked but signed in"): a quiet
+ * Window-level key state for the Tab strip (`docs/deprecated/E2EE/Keys.md` "Locked but signed in"): a quiet
  * `Locked` Chip whose dialog unlocks by re-running OPAQUE sign-in for the current email (the new
  * session replaces the current one), or `Set up encryption` for classic accounts, linking to the
  * migration (`/auth/setup-encryption`). Renders nothing while unlocked or signed out.

@@ -1,12 +1,12 @@
 import { useEffect, useState } from "react";
-import { useMutation } from "convex/react";
+import { useMutation } from "@tanstack/react-query";
 import { toast } from "sonner";
 
 import {
-  MCP_AUTH_TYPES,
+  MCP_AUTH_TYPE_OPTIONS,
   MCP_BEARER_SECRET_KEY,
   type McpAuthType,
-} from "backend/src/chatroom/tools";
+} from "contracts/chatroom/tools";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
@@ -27,17 +27,15 @@ import {
 } from "@/components/ui/select";
 import { Spinner } from "@/components/ui/spinner";
 import { Switch } from "@/components/ui/switch";
-import { api } from "backend/convex/_generated/api";
-import type { Id } from "backend/convex/_generated/dataModel";
+import { useTRPC } from "@/lib/use-trpc";
 
-/** An MCP server being edited, or `null` when creating a new one. */
+/** An MCP server being edited (owner view: `url` and `preview` are set), or `null` when creating. */
 export type McpServerEditTarget = {
-  _id: Id<"mcp_servers">;
+  id: string;
   name: string;
   url: string;
-  auth: { type: McpAuthType };
-  preview?: Record<string, string>;
-  hasSecret: boolean;
+  auth: McpAuthType;
+  preview: Record<string, string> | null;
   codeMode: boolean;
 } | null;
 
@@ -54,11 +52,12 @@ export function McpServerDialog({
 }: {
   open: boolean;
   target: McpServerEditTarget;
-  workspaceId: Id<"workspaces"> | undefined;
+  workspaceId: string | undefined;
   onOpenChange: (open: boolean) => void;
 }) {
-  const createServer = useMutation(api.aisdk_tools.createMcpServer);
-  const updateServer = useMutation(api.aisdk_tools.updateMcpServer);
+  const trpc = useTRPC();
+  const createServer = useMutation(trpc.tools.createMcpServer.mutationOptions());
+  const updateServer = useMutation(trpc.tools.updateMcpServer.mutationOptions());
 
   const [name, setName] = useState("");
   const [url, setUrl] = useState("");
@@ -74,15 +73,17 @@ export function McpServerDialog({
     if (!open) return;
     setName(target?.name ?? "");
     setUrl(target?.url ?? "");
-    setAuthType(target?.auth.type ?? "none");
+    setAuthType(target?.auth ?? "none");
     setSecret("");
     setCodeMode(target?.codeMode ?? true);
   }, [open, target]);
 
-  const authMeta = MCP_AUTH_TYPES.find((entry) => entry.value === authType);
+  const authMeta = MCP_AUTH_TYPE_OPTIONS.find((entry) => entry.value === authType);
+  const storedPreview = target?.preview?.[MCP_BEARER_SECRET_KEY];
+  const hasSecret = storedPreview !== undefined;
   const needsSecret = authMeta?.requiresSecret ?? false;
   // A bearer server is incomplete only when no secret is stored and none typed.
-  const secretSatisfied = !needsSecret || secret.trim().length > 0 || target?.hasSecret === true;
+  const secretSatisfied = !needsSecret || secret.trim().length > 0 || hasSecret;
   const complete = name.trim().length > 0 && url.trim().length > 0 && secretSatisfied;
 
   async function save() {
@@ -90,22 +91,22 @@ export function McpServerDialog({
     setSubmitting(true);
     try {
       if (isEditing) {
-        await updateServer({
+        await updateServer.mutateAsync({
           workspace: workspaceId,
-          server: target._id,
+          server: target.id,
           name: name.trim(),
           url: url.trim(),
-          auth: { type: authType },
+          auth: authType,
           secret: secret.trim() || undefined,
           codeMode,
         });
         toast.success(`Updated ${name.trim()}.`);
       } else {
-        await createServer({
+        await createServer.mutateAsync({
           workspace: workspaceId,
           name: name.trim(),
           url: url.trim(),
-          auth: { type: authType },
+          auth: authType,
           secret: secret.trim() || undefined,
           codeMode,
         });
@@ -118,8 +119,6 @@ export function McpServerDialog({
       setSubmitting(false);
     }
   }
-
-  const storedPreview = target?.preview?.[MCP_BEARER_SECRET_KEY];
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
@@ -177,7 +176,7 @@ export function McpServerDialog({
                 <SelectValue />
               </SelectTrigger>
               <SelectContent>
-                {MCP_AUTH_TYPES.map((entry) => (
+                {MCP_AUTH_TYPE_OPTIONS.map((entry) => (
                   <SelectItem key={entry.value} value={entry.value}>
                     {entry.label}
                   </SelectItem>
@@ -194,13 +193,11 @@ export function McpServerDialog({
                 id="mcp-secret"
                 type="password"
                 autoComplete="off"
-                placeholder={target?.hasSecret ? "Replace stored token" : "Enter token"}
+                placeholder={hasSecret ? "Replace stored token" : "Enter token"}
                 value={secret}
                 onChange={(event) => setSecret(event.target.value)}
               />
-              {target?.hasSecret && storedPreview && (
-                <FieldDescription>Current: {storedPreview}</FieldDescription>
-              )}
+              {storedPreview && <FieldDescription>Current: {storedPreview}</FieldDescription>}
             </Field>
           )}
         </FieldGroup>
