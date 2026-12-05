@@ -31,7 +31,7 @@ import {
   models,
   workspaceCredentials,
   workspaceProviders,
-} from "platform/db/schema/gateway";
+} from "gateway/db/schema/gateway";
 import { logEvents } from "platform/db/schema/logging";
 import { notifications, pushSubscriptions } from "platform/db/schema/notifications";
 import { userPreferences } from "platform/db/schema/preferences";

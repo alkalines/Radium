@@ -2,7 +2,7 @@ import { acpRouter } from "../acp/router";
 import { chatsRouter } from "../chats/router";
 import { e2eeRouter } from "../e2ee/router";
 import { filesRouter } from "../files/router";
-import { gatewayRouter } from "../gateway/router";
+import { gatewayRouter } from "gateway/gateway/router";
 import { liveRouter } from "platform/live/router";
 import { loggingRouter } from "platform/logging/router";
 import { notificationsRouter } from "../notifications/router";

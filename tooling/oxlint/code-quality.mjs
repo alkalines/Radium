@@ -447,8 +447,6 @@ const SERVER_BOUNDARY_ALLOWLIST = {
   "chats/turn.ts>notifications": true,
   "e2ee/router.ts>chats": true,
   "e2ee/router.ts>workers": true,
-  "gateway/completions.ts>telemetry": true,
-  "limits/events.ts>notifications": true,
   "limits/limits.test.ts>notifications": true,
   "tools/runtime.ts>workers": true,
   "usage/local.ts>workers": true,

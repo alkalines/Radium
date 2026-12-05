@@ -7,7 +7,7 @@ import { and, asc, eq, exists, gt, inArray, isNotNull, isNull, sql } from "drizz
 import { z } from "zod";
 
 import { newId } from "platform/db/id";
-import { workspaceProviders } from "platform/db/schema/gateway";
+import { workspaceProviders } from "gateway/db/schema/gateway";
 import {
   type AcpModelPriceRow,
   acpModelPrices,

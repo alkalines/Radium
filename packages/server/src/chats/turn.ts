@@ -23,14 +23,14 @@ import { toBuffer } from "platform/db/bytes";
 import { newId } from "platform/db/id";
 import { type ChatRow, chats } from "platform/db/schema/chats";
 import { inlineStoredFiles, linkChatFiles, storedFileIds } from "../files/chat-files";
-import type { SettledGeneration } from "../gateway/completions";
-import { createInternalModel, type InternalModelContext } from "../gateway/internal-model";
+import type { SettledGeneration } from "gateway/completions";
+import { createInternalModel, type InternalModelContext } from "gateway/internal-model";
 import {
   type GatewayErrorPayload,
   GatewayInferenceError,
   gatewayErrorPayload,
   upstreamFailureFromError,
-} from "../gateway/routing/failures";
+} from "gateway/routing/failures";
 import type { Services } from "../http/services";
 import { notifySession, sessionNotificationKind } from "../notifications/session";
 import { buildChatTools, type ChatTools } from "../tools/runtime";
@@ -353,16 +353,15 @@ export async function handleChatTurn(services: Services, request: Request): Prom
       : [];
   const gatewayExecutions: unknown[] = [...previousExecutions];
   const modelContext: InternalModelContext = {
-    deps: { db, kv, secrets, env },
+    deps: services.gateway.deps,
     workspaceId: workspace.id,
     chat: { chatId: chat.id, userId },
     // Every chat is end-to-end encrypted: telemetry keeps fingerprints, timing and usage of its
     // model calls, never their content.
-    telemetry: workspace.settings.telemetry.enabled
+    capture: workspace.settings.telemetry.enabled
       ? {
           settings: { ...workspace.settings.telemetry, recordInputs: false, recordOutputs: false },
           userId,
-          bus,
         }
       : undefined,
     onGeneration(generationResult: SettledGeneration) {
@@ -644,7 +643,7 @@ async function generateTitle(
     const { db, kv } = services.ports;
     const model = createInternalModel(
       {
-        deps: { db, kv, secrets: services.secrets, env: services.env },
+        deps: services.gateway.deps,
         workspaceId: workspace.id,
         chat: { chatId, userId },
       },

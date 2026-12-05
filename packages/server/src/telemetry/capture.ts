@@ -1,26 +1,27 @@
-import type { TelemetrySettings } from "contracts/telemetry/settings";
 import type {
   TelemetryAttempt,
   TelemetryBlobKind,
   TelemetryBlobMeta,
-  TelemetryRequestStatus,
   TelemetryUsage,
 } from "contracts/telemetry/telemetry";
 import { and, eq } from "drizzle-orm";
 import { createCapsule, encodeCapsule, sealWithCapsule, utf8 } from "radium-crypto";
 
-import { e2eeWorkspaceEpochs } from "platform/db/schema/e2ee";
-import { workspaces } from "platform/db/schema/workspaces";
-import type { SettledGeneration } from "../gateway/completions";
-import type { GatewayDeps } from "../gateway/connector";
+import type { SettledGeneration } from "gateway/completions";
+import type { CaptureResult, CaptureStart, GatewayCaptureHandle } from "gateway/deps";
 import type {
   ChatCompletions_NotStreaming_ResponseBody_Type,
   ChatCompletions_Streaming_Chunk_Type,
-} from "../gateway/openai/types";
-import { boundedMessage } from "../gateway/routing/failures";
-import type { RoutingSession } from "../gateway/routing/session";
+} from "gateway/openai/types";
+import { boundedMessage } from "gateway/routing/failures";
+import type { RoutingSession } from "gateway/routing/session";
+import { e2eeWorkspaceEpochs } from "platform/db/schema/e2ee";
+import { workspaces } from "platform/db/schema/workspaces";
 import { wakeJobRunners } from "platform/jobs/enqueue";
 import type { Bus } from "platform/ports/bus";
+import type { Kv } from "platform/ports/kv";
+import type { Database } from "platform/ports/types";
+import type { SecretStore } from "platform/secrets/store";
 import { canonicalJson } from "./canonical";
 import {
   assembleOutputMessage,
@@ -41,35 +42,16 @@ import {
 } from "./ingest";
 
 /**
- * Capture settings of one completion, derived by the caller from its own authorization: the
- * workspace's settings (recording flags already narrowed for Chatroom turns), the user the request
- * is attributed to, and the bus to wake job runners on.
+ * What the capture sink needs from the host: the database, Valkey and Secret Store for ingest
+ * and delivery, the bus to wake job runners, and the auth secret value the content hasher
+ * derives workspace keys from (the gateway package's config, passed in by the host wiring).
  */
-export type TelemetryContext = { settings: TelemetrySettings; userId: string; bus: Bus };
-
-export type CaptureResult = {
-  status: TelemetryRequestStatus;
-  /** Bounded upstream error text; sealed with the request, never stored in plaintext. */
-  error?: { message: string; status?: number };
-  canceled?: boolean;
-};
-
-export type StartCaptureOptions = {
-  workspaceId: string;
-  apiKeyId?: string;
-  chat?: { chatId: string; userId: string };
-  telemetry: TelemetryContext;
-  /** Gateway request id: the idempotency key and the AAD parent of sealed content. */
-  requestId: string;
-  /** The request JSON as received; zod output would drop unknown fields. */
-  rawBody: unknown;
-  headers?: Headers;
-  session: Promise<RoutingSession | undefined>;
-  /** Model slug the client requested. */
-  model: string;
-  requestedServiceTier?: string;
-  stream: boolean;
-  startedAt: number;
+export type TelemetryCaptureDeps = {
+  db: Database;
+  kv: Kv;
+  secrets: SecretStore;
+  bus: Bus;
+  authSecret: string;
 };
 
 /**
@@ -108,7 +90,7 @@ type Generation = {
  * Every failure is logged with a fixed message and swallowed: capture never fails or alters the
  * request path.
  */
-export class TelemetryCapture {
+export class TelemetryCapture implements GatewayCaptureHandle {
   private readonly attempts: TelemetryAttempt[] = [];
   private readonly streamOutput = new StreamOutputAssembler();
   private responseOutput:
@@ -119,8 +101,8 @@ export class TelemetryCapture {
   private finishing: Promise<void> | undefined;
 
   constructor(
-    private readonly deps: GatewayDeps,
-    private readonly options: StartCaptureOptions,
+    private readonly deps: TelemetryCaptureDeps,
+    private readonly options: CaptureStart,
   ) {
     this.inputs = this.prepareInputs().catch(() => {
       console.error("[telemetry] input capture failed");
@@ -207,9 +189,9 @@ export class TelemetryCapture {
   }
 
   private async prepareInputs(): Promise<PreparedInputs> {
-    const { workspaceId, telemetry } = this.options;
-    const record = telemetry.settings.recordInputs;
-    const hasher = new TelemetryHasher(this.deps.env.BETTER_AUTH_SECRET, workspaceId);
+    const { workspaceId, capture } = this.options;
+    const record = capture.settings.recordInputs;
+    const hasher = new TelemetryHasher(this.deps.authSecret, workspaceId);
     const parts = decomposeRequest(this.options.rawBody, this.options.headers);
 
     const [system, params, headers, tools, messages] = await Promise.all([
@@ -286,7 +268,7 @@ export class TelemetryCapture {
     const inputs = await this.inputs;
     if (!inputs) return;
     const { options, deps } = this;
-    const { settings } = options.telemetry;
+    const { settings } = options.capture;
 
     const outputMessage = this.responseOutput
       ? this.responseOutput.message
@@ -356,7 +338,7 @@ export class TelemetryCapture {
         requestId: options.requestId,
         source: options.chat ? "chatroom" : "gateway",
         apiKeyId: options.apiKeyId,
-        userId: options.telemetry.userId,
+        userId: options.capture.userId,
         chatId: options.chat?.chatId,
         session,
         model: options.model,
@@ -398,7 +380,7 @@ export class TelemetryCapture {
       sealing?.key.fill(0);
     }
 
-    if (ingested.enqueued) await wakeJobRunners(options.telemetry.bus);
+    if (ingested.enqueued) await wakeJobRunners(this.deps.bus);
     if (!ingested.request || !ingested.contentExport) return;
 
     const delivery = deliverContent(deps, ingested.request, {

@@ -11,24 +11,26 @@ import {
   limitEvents,
   models,
   workspaceCredentials,
-} from "platform/db/schema/gateway";
+} from "gateway/db/schema/gateway";
 import { jobs } from "platform/db/schema/jobs";
 import { secrets } from "platform/db/schema/secrets";
 import { ANNOUNCE_NOTIFICATIONS_JOB } from "../notifications/jobs";
+import { notifyBestEffort } from "../notifications/notify";
 import type { Database } from "platform/ports/types";
 import { workspaceProviderSecretNamespace } from "platform/secrets/namespaces";
+import { gatewayConfig } from "gateway";
 import { createTestContext, createTestUser, getTestServices } from "../test/auth";
 import { createIdentity } from "../test/e2ee";
 import { appRouter } from "../trpc/router";
-import { pruneLimitEvents } from "./events";
+import { pruneLimitEvents } from "gateway/limits/events";
 import {
   claimDuePolls,
   claimRefresh,
   pollBackoffMs,
   refreshDueBudgets,
   runLimitsPoll,
-} from "./poll";
-import { recordAttemptLimits } from "./store";
+} from "gateway/limits/poll";
+import { recordAttemptLimits } from "gateway/limits/store";
 
 type Caller = ReturnType<typeof appRouter.createCaller>;
 type User = { id: string; email: string; caller: Caller };
@@ -143,8 +145,19 @@ async function insertCompletion(args: {
 }
 
 function pollDeps() {
-  return { db, kv: services.ports.kv, secrets: services.secrets, env: services.env };
+  return {
+    db,
+    kv: services.ports.kv,
+    secrets: services.secrets,
+    config: gatewayConfig(services.env),
+    notify: (tx: typeof db, input: Parameters<typeof notifyBestEffort>[1]) =>
+      notifyBestEffort(tx, input),
+  };
 }
+
+/** Notify port for direct recordAttemptLimits calls, as the host wires it. */
+const notifyPort = (tx: typeof db, input: Parameters<typeof notifyBestEffort>[1]) =>
+  notifyBestEffort(tx, input);
 
 function weekly(used: number, overrides: Record<string, unknown> = {}) {
   return {
@@ -455,20 +468,28 @@ describe("attempt limits and events", () => {
   test("events notify the workspace owner only, sealed; archived workspaces stay quiet", async () => {
     const { owner, member, stranger, workspace, credential } = await setup();
     const identity = await createIdentity(db, owner.id);
-    await recordAttemptLimits(db, {
-      workspaceId: workspace,
-      provider: "openrouter",
-      credentialId: credential,
-      observation: { meters: [weekly(50)] },
-      outcome: { type: "success" },
-    });
-    await recordAttemptLimits(db, {
-      workspaceId: workspace,
-      provider: "openrouter",
-      credentialId: credential,
-      observation: { meters: [weekly(85)] },
-      outcome: { type: "success" },
-    });
+    await recordAttemptLimits(
+      db,
+      {
+        workspaceId: workspace,
+        provider: "openrouter",
+        credentialId: credential,
+        observation: { meters: [weekly(50)] },
+        outcome: { type: "success" },
+      },
+      notifyPort,
+    );
+    await recordAttemptLimits(
+      db,
+      {
+        workspaceId: workspace,
+        provider: "openrouter",
+        credentialId: credential,
+        observation: { meters: [weekly(85)] },
+        outcome: { type: "success" },
+      },
+      notifyPort,
+    );
 
     const [told] = await owner.caller.notifications.recent();
     expect(told).toMatchObject({
@@ -513,12 +534,16 @@ describe("attempt limits and events", () => {
       enabled: false,
       sound: false,
     });
-    await recordAttemptLimits(db, {
-      workspaceId: workspace,
-      provider: "openrouter",
-      credentialId: credential,
-      outcome: { type: "failure", status: 401, message: "bad key" },
-    });
+    await recordAttemptLimits(
+      db,
+      {
+        workspaceId: workspace,
+        provider: "openrouter",
+        credentialId: credential,
+        outcome: { type: "failure", status: 401, message: "bad key" },
+      },
+      notifyPort,
+    );
     expect((await eventsOf(workspace)).at(-1)?.kind).toBe("credential_expired");
     expect(await owner.caller.notifications.recent()).toHaveLength(1);
 
@@ -530,12 +555,16 @@ describe("attempt limits and events", () => {
     });
     await owner.caller.workspaces.create();
     await owner.caller.workspaces.archive({ workspace });
-    await recordAttemptLimits(db, {
-      workspaceId: workspace,
-      provider: "openrouter",
-      credentialId: credential,
-      outcome: { type: "success" },
-    });
+    await recordAttemptLimits(
+      db,
+      {
+        workspaceId: workspace,
+        provider: "openrouter",
+        credentialId: credential,
+        outcome: { type: "success" },
+      },
+      notifyPort,
+    );
     expect((await eventsOf(workspace)).at(-1)?.kind).toBe("credential_restored");
     expect(await owner.caller.notifications.recent()).toHaveLength(1);
   });

@@ -12,7 +12,7 @@ export * from "./secrets";
 export * from "./jobs";
 export * from "./files";
 export * from "./logging";
-export * from "./gateway";
+export * from "./gateway-keys";
 export * from "./chats";
 export * from "./tools";
 export * from "./workers";

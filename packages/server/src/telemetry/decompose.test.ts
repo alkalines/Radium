@@ -3,7 +3,7 @@ import { expect, test } from "bun:test";
 import type {
   ChatCompletions_NotStreaming_ResponseBody_Type,
   ChatCompletions_Streaming_Chunk_Type,
-} from "../gateway/openai/types";
+} from "gateway/openai/types";
 import { canonicalJson } from "./canonical";
 import {
   assembleOutputMessage,

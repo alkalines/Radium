@@ -151,6 +151,29 @@
         "typescript": "^7",
       },
     },
+    "packages/gateway": {
+      "name": "gateway",
+      "dependencies": {
+        "@ai-sdk/anthropic": "^4.0.99",
+        "@ai-sdk/openai": "^4.0.111",
+        "@ai-sdk/openai-compatible": "^3.0.87",
+        "@ai-sdk/provider": "^4.0.37",
+        "@opencoredev/loginwithchatgpt-ai": "^0.2.0",
+        "@opencoredev/loginwithchatgpt-server": "^0.2.0",
+        "@openrouter/ai-sdk-provider": "^3.1.0",
+        "@trpc/server": "^11.32.2",
+        "ai": "^7.0.165",
+        "contracts": "workspace:*",
+        "drizzle-orm": "1.0.0-rc.6",
+        "hono": "^4.13.23",
+        "platform": "workspace:*",
+        "zod": "^4.6.7",
+      },
+      "devDependencies": {
+        "@types/bun": "^1.4.5",
+        "typescript": "^7.0.2",
+      },
+    },
     "packages/platform": {
       "name": "platform",
       "dependencies": {
@@ -199,6 +222,7 @@
         "crossws": "^0.4.17",
         "drizzle-orm": "1.0.0-rc.6",
         "effect": "4.1.0",
+        "gateway": "workspace:*",
         "hono": "^4.13.23",
         "ioredis": "^6.1.0",
         "jose": "^6.2.15",
@@ -1511,6 +1535,8 @@
 
     "fsevents": ["fsevents@2.3.3", "", { "os": "darwin" }, "sha512-5xoDfX+fL7faATnagmWPpbFtwh/R77WmMMqqHGS65C3vvB0YHrgF+B1YmZ3441tMj5n63k0212XNoJwzlhffQw=="],
 
+    "gateway": ["gateway@workspace:packages/gateway"],
+
     "gensync": ["gensync@1.0.0-beta.2", "", {}, "sha512-3hN7NaskYvMDLQY55gnW3NQ+mesEAepTqlg+VEbj7zzqEMBVNhzcGYYeqFo/TlYz6eQiFcp1HcsCZO+nGgS8zg=="],
 
     "get-caller-file": ["get-caller-file@2.0.5", "", {}, "sha512-DyFP3BM/3YHTQOCUL/w0OZHR0lpKeGrxotcHWcqNEdnltqFwXVfhEBQ94eIo34AfQpo0rGki4cyIiftY06h2Fg=="],
@@ -2544,6 +2570,8 @@
     "d3-sankey/d3-array": ["d3-array@2.12.1", "", { "dependencies": { "internmap": "^1.0.0" } }, "sha512-B0ErZK/66mHtEsR1TkPEEkwdy+WDesimkM5gpZr5Dsg54BiTA5RXtYW5qTLIAcekaS9xfZrzBLF/OAkB3Qn1YQ=="],
 
     "d3-sankey/d3-shape": ["d3-shape@1.3.7", "", { "dependencies": { "d3-path": "1" } }, "sha512-EUkvKjqPFUAZyOlhY5gzCxCeI0Aep04LwIRpsZ/mLFelJiUfnK56jo5JMDSE7yyP2kLSb6LtF+S5chMk7uqPqw=="],
+
+    "gateway/hono": ["hono@4.13.23", "", {}, "sha512-OS90dj7dcsftEEWCOef8jRbnHE5lbrOq0hNRqjSyPsOnaGZvvfof1KS05hQNb4kUOCfDq1mG3PmHoX37DMnHQg=="],
 
     "hast-util-from-parse5/@types/hast": ["@types/hast@3.0.4", "", { "dependencies": { "@types/unist": "*" } }, "sha512-WPs+bbQw5aCj+x6laNGWLH3wviHtoCv/P3+otBhbOhJgG8qtpdAMlTCxLtsTWA7LH1Oh/bFCHsBn0TPS5m30EQ=="],
 

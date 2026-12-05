@@ -1,3 +1,4 @@
+import type { NotificationKind } from "contracts/notifications/contract";
 import type { WorkerIdentity } from "contracts/worker/auth";
 
 import type { Auth } from "../auth/auth";
@@ -63,6 +64,27 @@ export type AdmitRosterWorkers = (
 ) => Promise<void>;
 
 /**
+ * One notification to create, in the caller's transaction. Owned by the notifications domain;
+ * the platform defines only this shape so domain producers (gateway limit events) can notify
+ * without importing the notifications domain.
+ */
+export type NotificationPortInput = {
+  userId: string;
+  workspaceId?: string | null;
+  kind: NotificationKind;
+  chatId?: string | null;
+  body?: string;
+  announceByJob?: boolean;
+};
+
+/**
+ * Best-effort notification creation; implemented by the notifications domain and injected by
+ * the host. Runs in the producer's transaction (a nested transaction is a savepoint, so a
+ * failed alert rolls back only itself).
+ */
+export type NotificationPort = (db: Database, input: NotificationPortInput) => Promise<unknown>;
+
+/**
  * Tells a workspace's Workers that its roster or key epoch changed, after commit. Owned by
  * the workers domain (its downlink); injected by the host.
  */
@@ -70,7 +92,7 @@ export type NotifyWorkspaceWorkers = (db: Database, kv: Kv, workspaceId: string)
 
 /**
  * What every procedure receives. Middleware (`sessionProcedure`, `workspaceProcedure`, …) adds the
- * verified identity on top; nothing here is authenticated yet. The four trailing ports are
+ * verified identity on top; nothing here is authenticated yet. The trailing ports are
  * extension points owned by domains outside the platform and wired by the host composition
  * root (`createServices` in `packages/server`); each is `null` when the host provides no
  * implementation, and platform code must then behave as if that domain does not exist (fail
@@ -107,6 +129,11 @@ export type Context = {
   admitRosterWorkers: AdmitRosterWorkers | null;
   /** Workers-owned trust-change notice; see {@link NotifyWorkspaceWorkers}. */
   notifyWorkspaceWorkers: NotifyWorkspaceWorkers | null;
+  /**
+   * Notifications-owned best-effort notify; see {@link NotificationPort}. `null` when the host
+   * wires no notifications domain, so producers record their event without notifying.
+   */
+  notifyBestEffort: NotificationPort | null;
 };
 
 /**
@@ -123,6 +150,7 @@ export interface ContextDependencies {
   canReadChat?: ChatReader | null;
   admitRosterWorkers?: AdmitRosterWorkers | null;
   notifyWorkspaceWorkers?: NotifyWorkspaceWorkers | null;
+  notifyBestEffort?: NotificationPort | null;
 }
 
 export interface ContextSource {
@@ -152,5 +180,6 @@ export async function createContext(
     canReadChat: services.canReadChat ?? null,
     admitRosterWorkers: services.admitRosterWorkers ?? null,
     notifyWorkspaceWorkers: services.notifyWorkspaceWorkers ?? null,
+    notifyBestEffort: services.notifyBestEffort ?? null,
   };
 }

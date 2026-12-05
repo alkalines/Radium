@@ -4,9 +4,9 @@ import { and, eq, isNull } from "drizzle-orm";
 import { z } from "zod";
 
 import { newId } from "platform/db/id";
-import { apiKeys } from "platform/db/schema/gateway";
+import { apiKeys } from "gateway/db/schema/gateway";
 import { workers } from "platform/db/schema/workers";
-import { hashGatewayKey, generateGatewayKey } from "../gateway/keys";
+import { hashGatewayKey, generateGatewayKey } from "gateway/keys";
 import { invalidate } from "platform/live/invalidations";
 import type { Kv } from "platform/ports/kv";
 import type { Database } from "platform/ports/types";

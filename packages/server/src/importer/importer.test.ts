@@ -6,7 +6,7 @@ import { drizzle } from "drizzle-orm/bun-sql";
 import { user, verification } from "platform/db/schema/auth";
 import { chats } from "platform/db/schema/chats";
 import { files } from "platform/db/schema/files";
-import { authors, models } from "platform/db/schema/gateway";
+import { authors, models } from "gateway/db/schema/gateway";
 import { logEvents } from "platform/db/schema/logging";
 import { secretEvents, secrets } from "platform/db/schema/secrets";
 import {

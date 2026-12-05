@@ -1,3 +1,4 @@
+import { createGateway, createGatewayDeps, gatewayConfig, type GatewayService } from "gateway";
 import { type Auth, createAuth } from "platform/auth/auth";
 import { newId } from "platform/db/id";
 import { workspaces } from "platform/db/schema/workspaces";
@@ -11,12 +12,16 @@ import { SecretStore } from "platform/secrets/store";
 import type {
   AdmitRosterWorkers,
   ChatReader,
+  NotificationPort,
   NotifyWorkspaceWorkers,
   RoutableModels,
 } from "platform/trpc/context";
+import { loadWorkspaceAccess } from "platform/workspaces/access";
 import { authorizeChat } from "../chats/access";
 import { createOpaqueHooks } from "../e2ee/hooks";
-import { routableModelSlugs } from "../gateway/routable";
+import { routableModelSlugs } from "gateway/routable";
+import { notifyBestEffort } from "../notifications/notify";
+import { TelemetryCapture } from "../telemetry/capture";
 import { notifyWorkspaceWorkers } from "../workers/downlink";
 import { loadWorkerIssuer, type WorkerIssuer } from "../workers/issuer";
 import { admitRosterWorkers } from "../workers/keys";
@@ -36,11 +41,14 @@ export interface Services {
   workerIssuer: WorkerIssuer | null;
   /** Closes Worker sockets on revocation and token expiry (`/api/ws`). */
   workerSockets: WorkerSockets;
+  /** The extracted gateway package, bound to this process's ports, secrets and capture/notify sinks. */
+  gateway: GatewayService;
   /** Platform extension ports to the remaining domains, copied onto every request context. */
   routableModels: RoutableModels;
   canReadChat: ChatReader;
   admitRosterWorkers: AdmitRosterWorkers;
   notifyWorkspaceWorkers: NotifyWorkspaceWorkers;
+  notifyBestEffort: NotificationPort;
 }
 
 /**
@@ -67,11 +75,38 @@ export async function createServices(env: ServerEnv, ports: Ports): Promise<Serv
     loadWorkerIssuer(env),
     auth.api.validateOpaqueSetup(),
   ]);
+  const secrets = new SecretStore(keyring);
+  // Composition root for the gateway package: its store/ports/secrets, its config values
+  // (hash secrets instead of this env), and the telemetry capture + notification sinks the
+  // gateway must not import.
+  const gateway = createGateway(
+    createGatewayDeps({
+      db: ports.db,
+      kv: ports.kv,
+      secrets,
+      auth,
+      config: gatewayConfig(env),
+      workspaceAccess: loadWorkspaceAccess,
+      capture: (start) =>
+        new TelemetryCapture(
+          {
+            db: ports.db,
+            kv: ports.kv,
+            secrets,
+            bus: ports.bus,
+            authSecret: env.BETTER_AUTH_SECRET,
+          },
+          start,
+        ),
+      notify: (db, input) => notifyBestEffort(db, input),
+    }),
+  );
   return {
     env,
     ports,
     auth,
-    secrets: new SecretStore(keyring),
+    secrets,
+    gateway,
     sockets: createSocketSessions({ auth, bus: ports.bus }),
     chatStreams: createChatStreams(ports),
     workerIssuer,
@@ -81,6 +116,7 @@ export async function createServices(env: ServerEnv, ports: Ports): Promise<Serv
     admitRosterWorkers,
     notifyWorkspaceWorkers: (db, kv, workspaceId) =>
       notifyWorkspaceWorkers(db, kv, workspaceId, "trust"),
+    notifyBestEffort: (db, input) => notifyBestEffort(db, input),
   };
 }
 

@@ -45,6 +45,7 @@
     "crossws": "^0.4.17",
     "drizzle-orm": "1.0.0-rc.6",
     "effect": "4.1.0",
+    "gateway": "workspace:*",
     "hono": "^4.13.23",
     "ioredis": "^6.1.0",
     "jose": "^6.2.15",

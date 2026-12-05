@@ -1,7 +1,7 @@
 import type { SystemPromptSettings } from "contracts/chatroom/system-prompt";
 import { eq } from "drizzle-orm";
 
-import { authors, models } from "platform/db/schema/gateway";
+import { authors, models } from "gateway/db/schema/gateway";
 import type { Database } from "platform/ports/types";
 
 /**

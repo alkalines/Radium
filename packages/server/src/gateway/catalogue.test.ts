@@ -3,13 +3,13 @@ import type { ImportModel } from "contracts/gateway/models";
 import { and, eq } from "drizzle-orm";
 
 import { secrets } from "platform/db/schema/secrets";
-import { workspaceProviders } from "platform/db/schema/gateway";
+import { workspaceProviders } from "gateway/db/schema/gateway";
 import type { Database } from "platform/ports/types";
 import { workspaceProviderSecretNamespace } from "platform/secrets/namespaces";
 import { createTestContext, createTestUser, getTestServices } from "../test/auth";
 import { appRouter } from "../trpc/router";
-import { authenticateGatewayKey } from "./keys";
-import { resolveRoutableProviders } from "./routable";
+import { authenticateGatewayKey } from "gateway/keys";
+import { resolveRoutableProviders } from "gateway/routable";
 
 type Caller = ReturnType<typeof appRouter.createCaller>;
 type User = { id: string; email: string; caller: Caller };

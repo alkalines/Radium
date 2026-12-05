@@ -1,7 +1,6 @@
 import { defineTask } from "nitro/task";
 
 import { getServices } from "../../src/http/services";
-import { runLimitsPoll } from "../../src/limits/poll";
 
 /**
  * Task `limits:poll`. Scheduled every minute in `nitro.config.ts`: recomputes budget meters that
@@ -11,7 +10,6 @@ import { runLimitsPoll } from "../../src/limits/poll";
 export default defineTask({
   meta: { description: "Poll provider usage limits and recompute credential budgets" },
   async run() {
-    const { ports, secrets, env } = await getServices();
-    return { result: await runLimitsPoll({ db: ports.db, kv: ports.kv, secrets, env }) };
+    return { result: await (await getServices()).gateway.runLimitsPoll() };
   },
 });

@@ -3,7 +3,7 @@ import type { TelemetryBlobMeta } from "contracts/telemetry/telemetry";
 import type {
   ChatCompletions_NotStreaming_ResponseBody_Type,
   ChatCompletions_Streaming_Chunk_Type,
-} from "../gateway/openai/types";
+} from "gateway/openai/types";
 
 /** A JSON object as parsed from a request or response body. */
 type JsonObject = Record<string, unknown>;

@@ -6,14 +6,9 @@
  */
 import { DEFAULT_ROUTING_SETTINGS } from "contracts/routing/settings";
 
-import { resolveRoutableProviders } from "../src/gateway/routable";
-import {
-  pickTarget,
-  planRouting,
-  reportAttempt,
-  type RoutableTarget,
-} from "../src/gateway/routing/state";
-import { recordCompletion } from "../src/gateway/usage";
+import { resolveRoutableProviders } from "gateway/routable";
+import { pickTarget, planRouting, reportAttempt, type RoutableTarget } from "gateway/routing/state";
+import { recordCompletion } from "gateway/usage";
 import { createTestContext, createTestUser, getTestServices } from "../src/test/auth";
 import { appRouter } from "../src/trpc/router";
 

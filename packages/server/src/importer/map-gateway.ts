@@ -3,7 +3,7 @@ import type { AlertState, CredentialBudget, Meter } from "contracts/limits/meter
 import type { LimitSettings } from "contracts/limits/settings";
 import type { ProviderRouting } from "contracts/routing/settings";
 
-import { limitAdapter } from "../limits/adapters";
+import { limitAdapter } from "gateway/limits/adapters";
 import {
   creationDate,
   msDate,

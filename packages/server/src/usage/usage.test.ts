@@ -6,7 +6,7 @@ import { and, eq, inArray, sql } from "drizzle-orm";
 
 import { newId } from "platform/db/id";
 import { acpCommands, acpSessions } from "platform/db/schema/acp";
-import { chatCompletions, models } from "platform/db/schema/gateway";
+import { chatCompletions, models } from "gateway/db/schema/gateway";
 import { jobs } from "platform/db/schema/jobs";
 import {
   acpModelPrices,

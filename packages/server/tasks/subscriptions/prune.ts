@@ -1,7 +1,7 @@
 import { defineTask } from "nitro/task";
 
 import { getPorts } from "platform/ports";
-import { pruneExpiredSessions } from "../../src/subscriptions/chatgpt-session";
+import { pruneExpiredSessions } from "gateway/subscriptions/chatgpt-session";
 
 /**
  * Task `subscriptions:prune`. Scheduled in `nitro.config.ts`; deletes ChatGPT login sessions past

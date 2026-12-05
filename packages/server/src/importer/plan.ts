@@ -28,7 +28,7 @@ import type {
   models,
   workspaceCredentials,
   workspaceProviders,
-} from "platform/db/schema/gateway";
+} from "gateway/db/schema/gateway";
 import type { logEvents } from "platform/db/schema/logging";
 import type { notifications, pushSubscriptions } from "platform/db/schema/notifications";
 import type { userPreferences } from "platform/db/schema/preferences";

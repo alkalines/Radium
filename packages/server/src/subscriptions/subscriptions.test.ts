@@ -3,31 +3,32 @@ import { encryptJson, sign, type StoredSession } from "@opencoredev/loginwithcha
 import { OPENAI_CODEX_SLUG } from "contracts/gateway/provider";
 import { eq } from "drizzle-orm";
 
-import { credentialLimits, workspaceCredentials } from "platform/db/schema/gateway";
-import { readCredentialValues } from "../gateway/credentials";
+import { credentialLimits, workspaceCredentials } from "gateway/db/schema/gateway";
+import { readCredentialValues } from "gateway/credentials";
 import { createApp } from "../http/app";
-import { CHATGPT_USAGE_URL, chatGPTLimitAdapter } from "../limits/adapters/chatgpt";
+import { createGateway, gatewayConfig } from "gateway";
+import { CHATGPT_USAGE_URL, chatGPTLimitAdapter } from "gateway/limits/adapters/chatgpt";
 import type { Database } from "platform/ports/types";
 import { subscriptionSecretNamespace } from "platform/secrets/namespaces";
 import { createTestContext, createTestUser, getTestServices } from "../test/auth";
 import { uniqueKey } from "../test/services";
 import { appRouter } from "../trpc/router";
-import { bindOAuthCredential, unbindOAuthCredential } from "./bind";
+import { bindOAuthCredential, unbindOAuthCredential } from "gateway/subscriptions/bind";
 import {
   CHATGPT_SUBSCRIPTION_NPM,
   CHATGPT_SUBSCRIPTION_PATH,
   createChatGPTSubscriptionFetch,
   getChatGPTTokens,
   type ChatGPTSubscriptionDeps,
-} from "./chatgpt";
+} from "gateway/subscriptions/chatgpt";
 import {
   CHATGPT_SESSION_COOKIE,
   chatGPTSessionId,
   createRateLimitStore,
   createSessionStore,
   pruneExpiredSessions,
-} from "./chatgpt-session";
-import { subscriptionAdapter } from "./registry";
+} from "gateway/subscriptions/chatgpt-session";
+import { subscriptionAdapter } from "gateway/subscriptions/registry";
 
 type Services = Awaited<ReturnType<typeof getTestServices>>;
 
@@ -39,6 +40,16 @@ let db: Database;
 let deps: ChatGPTSubscriptionDeps;
 
 const realFetch = globalThis.fetch;
+
+/** Poll deps over the test services, with the test subscription secret in gateway config. */
+function pollDeps() {
+  return {
+    db,
+    kv: services.ports.kv,
+    secrets: services.secrets,
+    config: { ...gatewayConfig(services.env), subscriptionSecret: LWC_SECRET },
+  };
+}
 afterEach(() => {
   globalThis.fetch = realFetch;
 });
@@ -50,7 +61,8 @@ beforeAll(async () => {
     db,
     kv: services.ports.kv,
     secrets: services.secrets,
-    env: { ...services.env, LWC_SECRET },
+    subscriptionSecret: LWC_SECRET,
+    siteUrl: services.env.SITE_URL,
   };
 });
 
@@ -344,7 +356,7 @@ describe("tokens and usage poll", () => {
 
   test("tokens and the proxy fetch need LWC_SECRET", async () => {
     const session = await seedSession({ account: "alice" });
-    const unconfigured = { ...deps, env: { ...deps.env, LWC_SECRET: undefined } };
+    const unconfigured = { ...deps, subscriptionSecret: undefined };
     await expect(getChatGPTTokens(unconfigured, session.cookie)).rejects.toThrow("LWC_SECRET");
     expect(() => createChatGPTSubscriptionFetch(unconfigured, session.cookie)).toThrow(
       "LWC_SECRET",
@@ -362,7 +374,7 @@ describe("tokens and usage poll", () => {
     }) as unknown as typeof fetch;
 
     const result = await chatGPTLimitAdapter.poll!(
-      deps,
+      pollDeps(),
       { env: [], values: { sessionCookie: session.cookie } },
       Date.now(),
     );
@@ -375,10 +387,14 @@ describe("tokens and usage poll", () => {
   test("a gone session or rejected usage endpoint fails the poll with a status", async () => {
     const gone = await sessionCookie(crypto.randomUUID());
     await expect(
-      chatGPTLimitAdapter.poll!(deps, { env: [], values: { sessionCookie: gone } }, Date.now()),
+      chatGPTLimitAdapter.poll!(
+        pollDeps(),
+        { env: [], values: { sessionCookie: gone } },
+        Date.now(),
+      ),
     ).rejects.toMatchObject({ name: "LimitPollError", status: 401 });
     await expect(
-      chatGPTLimitAdapter.poll!(deps, { env: [], values: {} }, Date.now()),
+      chatGPTLimitAdapter.poll!(pollDeps(), { env: [], values: {} }, Date.now()),
     ).rejects.toMatchObject({ status: 401 });
 
     const session = await seedSession({ account: "acct-1" });
@@ -386,7 +402,7 @@ describe("tokens and usage poll", () => {
       new Response("slow down", { status: 429 })) as unknown as typeof fetch;
     await expect(
       chatGPTLimitAdapter.poll!(
-        deps,
+        pollDeps(),
         { env: [], values: { sessionCookie: session.cookie } },
         Date.now(),
       ),
@@ -395,7 +411,14 @@ describe("tokens and usage poll", () => {
 });
 
 describe("subscription route", () => {
-  const app = () => createApp(async () => ({ ...services, env: deps.env }));
+  const app = () =>
+    createApp(async () => ({
+      ...services,
+      gateway: createGateway({
+        ...services.gateway.deps,
+        config: { ...services.gateway.deps.config, subscriptionSecret: LWC_SECRET },
+      }),
+    }));
   const request = (path: string, workspace: string, headers: Headers, init: RequestInit = {}) =>
     app().request(`${CHATGPT_SUBSCRIPTION_PATH}${path}?workspace=${workspace}`, {
       ...init,
@@ -430,7 +453,10 @@ describe("subscription route", () => {
     const { owner, workspace } = await setup();
     const response = await createApp(async () => ({
       ...services,
-      env: { ...services.env, LWC_SECRET: undefined },
+      gateway: createGateway({
+        ...services.gateway.deps,
+        config: { ...services.gateway.deps.config, subscriptionSecret: undefined },
+      }),
     })).request(`${CHATGPT_SUBSCRIPTION_PATH}/status?workspace=${workspace}`, {
       headers: owner.headers,
     });

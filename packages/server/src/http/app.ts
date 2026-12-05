@@ -4,8 +4,8 @@ import { Hono } from "hono";
 import { prepareAuthRequest } from "platform/auth/ingress";
 import { chatRoutes } from "../chats/http";
 import { filesRoutes, limitUploadBody } from "../files/routes";
-import { gatewayRoutes } from "../gateway/http";
-import { subscriptionRoutes } from "../subscriptions/routes";
+import { createGatewayRoutes } from "gateway/gateway/http";
+import { createSubscriptionRoutes } from "gateway/subscriptions/routes";
 import { checkHealth } from "platform/system/health";
 import { createContext } from "platform/trpc/context";
 import { logTRPCError } from "platform/trpc/init";
@@ -42,8 +42,14 @@ export function createApp(services: () => Promise<Services>) {
 
   app.route("/", chatRoutes(services));
   app.route("/", filesRoutes(services));
-  app.route("/", subscriptionRoutes(services));
-  app.route("/", gatewayRoutes(services));
+  app.route(
+    "/",
+    createSubscriptionRoutes(async () => (await services()).gateway.deps),
+  );
+  app.route(
+    "/",
+    createGatewayRoutes(async () => (await services()).gateway.deps),
+  );
 
   app.use(`${TRPC_ENDPOINT}/*`, limitUploadBody);
   app.all(`${TRPC_ENDPOINT}/*`, async (c) => {

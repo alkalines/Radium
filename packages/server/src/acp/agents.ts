@@ -22,7 +22,7 @@ import { toBuffer } from "platform/db/bytes";
 import { newId } from "platform/db/id";
 import { type AcpAgentRow, acpAgents, workerAgents } from "platform/db/schema/acp";
 import { lockWorkspace } from "platform/e2ee/policy";
-import { listRoutableModels } from "../gateway/routable";
+import { listRoutableModels } from "gateway/routable";
 import { invalidate } from "platform/live/invalidations";
 import type { Kv } from "platform/ports/kv";
 import type { Database } from "platform/ports/types";

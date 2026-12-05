@@ -14,7 +14,7 @@ import { sql } from "drizzle-orm";
 
 import type { ChatWorkspace } from "../chats/access";
 import type { ChatRow } from "platform/db/schema/chats";
-import { workspaceProviders } from "platform/db/schema/gateway";
+import { workspaceProviders } from "gateway/db/schema/gateway";
 import { logger } from "platform/logging/server";
 import type { Bus } from "platform/ports/bus";
 import type { Kv } from "platform/ports/kv";

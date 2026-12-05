@@ -2,8 +2,8 @@ import { generateText, type LanguageModel } from "ai";
 import { and, asc, eq, sql } from "drizzle-orm";
 import { z } from "zod";
 
-import { models } from "platform/db/schema/gateway";
-import { routableModelSlugs } from "../gateway/routable";
+import { models } from "gateway/db/schema/gateway";
+import { routableModelSlugs } from "gateway/routable";
 import type { Database } from "platform/ports/types";
 
 /*

@@ -5,7 +5,7 @@ import { eq } from "drizzle-orm";
 import { newId } from "platform/db/id";
 import { acpSessions } from "platform/db/schema/acp";
 import { chats } from "platform/db/schema/chats";
-import { apiKeys, chatCompletions, models, workspaceCredentials } from "platform/db/schema/gateway";
+import { apiKeys, chatCompletions, models, workspaceCredentials } from "gateway/db/schema/gateway";
 import { acpUsage, localUsage } from "platform/db/schema/usage";
 import { workers } from "platform/db/schema/workers";
 import type { Database } from "platform/ports/types";

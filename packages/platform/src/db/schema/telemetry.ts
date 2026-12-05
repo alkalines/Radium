@@ -26,7 +26,7 @@ import {
 
 import { user } from "./auth";
 import { chats } from "./chats";
-import { apiKeys } from "./gateway";
+import { apiKeys } from "./gateway-keys";
 import { workspaces } from "./workspaces";
 
 /*
