@@ -25,6 +25,12 @@ import { readFileBytes } from "./store";
  */
 
 const FILES_PATH = "/api/files/";
+/**
+ * Path of a legacy Convex storage URL (`<origin>/api/storage/<id>`). The importer keeps the
+ * Convex storage id as the file id, so attachments sealed inside pre-cutover messages still
+ * resolve after the Convex site is gone.
+ */
+const STORAGE_PATH = "/api/storage/";
 /** Scheme and authority of an absolute `http(s)` URL. */
 const ORIGIN_PATTERN = /^https?:\/\/[^/?#]+/;
 
@@ -43,21 +49,42 @@ export type StoredFileUrl = {
 
 /**
  * Reads a stored-file URL: `null` when `url` is not one of this app's file URLs (inline data,
- * other paths), otherwise its parts. A URL under `/api/files/` with anything but a single id
- * segment and a well-formed `#rf1.` fragment is refused (`BAD_REQUEST`), never skipped: a skipped
+ * other paths), otherwise its parts. A URL under `/api/files/` — or a legacy Convex storage URL
+ * under `/api/storage/` from an imported deployment — with anything but a single id segment and
+ * a well-formed `#rf1.` fragment is refused (`BAD_REQUEST`), never skipped: a skipped
  * attachment would silently reach a provider as a dead URL. Relative URLs always count; absolute
- * ones count for `origin` when given (the site origin, no path) and for any origin otherwise,
- * which is safe because the id is only ever looked up in this server's own store.
+ * `/api/files/` ones count for `origin` when given (the site origin, no path) and for any origin
+ * otherwise, which is safe because the id is only ever looked up in this server's own store.
  */
+/** The stored-file path prefix of `rest` (`/api/files/` or legacy `/api/storage/`), if any. */
+function storedFilePrefix(rest: string): string | null {
+  if (rest.startsWith(FILES_PATH)) return FILES_PATH;
+  if (rest.startsWith(STORAGE_PATH)) return STORAGE_PATH;
+  return null;
+}
+
 export function parseStoredFileUrl(url: string, origin?: string): StoredFileUrl | null {
   let rest = url;
+  let absolute: string | undefined;
   if (!url.startsWith("/")) {
-    const absolute = ORIGIN_PATTERN.exec(url)?.[0];
-    if (absolute === undefined || (origin !== undefined && absolute !== origin)) return null;
+    absolute = ORIGIN_PATTERN.exec(url)?.[0];
+    if (absolute === undefined) return null;
     rest = url.slice(absolute.length);
   }
-  if (!rest.startsWith(FILES_PATH)) return null;
-  rest = rest.slice(FILES_PATH.length);
+  const prefix = storedFilePrefix(rest);
+  if (prefix === null) return null;
+  // Absolute current uploads are restricted to the site origin; legacy storage URLs are waived
+  // (the Convex origin is gone after cutover and the id is only looked up in this server's own
+  // store, workspace-filtered by callers).
+  if (
+    prefix === FILES_PATH &&
+    absolute !== undefined &&
+    origin !== undefined &&
+    absolute !== origin
+  ) {
+    return null;
+  }
+  rest = rest.slice(prefix.length);
 
   const hash = rest.indexOf("#");
   if (hash === -1) throw invalidAttachment();

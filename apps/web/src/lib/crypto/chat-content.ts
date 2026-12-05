@@ -385,13 +385,32 @@ export function fileUrlWithKey(
   return `${url.split("#")[0]}#rf1.${fileId}.${chatE2eeId}.${toBase64Url(objectKey)}`;
 }
 
+/**
+ * Id segment of a legacy Convex storage URL (`<origin>/api/storage/<id>`), or null. The backend
+ * importer keeps the Convex storage id as the file id, so attachments sealed inside
+ * pre-cutover messages keep resolving after the Convex site is gone.
+ */
+function legacyStorageId(url: string): string | null {
+  const path = url.split("#")[0] ?? "";
+  const marker = "/api/storage/";
+  const at = path.indexOf(marker);
+  if (at === -1) return null;
+  // Only an origin (or nothing) may precede the storage path.
+  const before = path.slice(0, at);
+  if (before !== "" && !/^https?:\/\/[^/]+$/.test(before)) return null;
+  const id = decodeURIComponent(path.slice(at + marker.length));
+  return id && !id.includes("/") && !id.includes("?") ? id : null;
+}
+
 /** The `files` id of an attachment URL (`/api/files/<id>#rf1…`); null for any other URL. */
 export function storedFileId(url: string): string | null {
   const prefix = fileUrl("");
   const path = url.split("#")[0] ?? "";
-  if (!path.startsWith(prefix)) return null;
-  const id = decodeURIComponent(path.slice(prefix.length));
-  return id && !id.includes("/") ? id : null;
+  if (path.startsWith(prefix)) {
+    const id = decodeURIComponent(path.slice(prefix.length));
+    return id && !id.includes("/") ? id : null;
+  }
+  return legacyStorageId(path);
 }
 
 /** Parses the fragment strictly; nonencrypted URLs return null, malformed rf1 URLs throw. */
@@ -420,7 +439,11 @@ export function parseFileFragment(url: string) {
 export async function decryptFileUrl(url: string, workspaceId: string): Promise<Blob> {
   const fragment = parseFileFragment(url);
   try {
-    const response = await fetch(fragment?.storageUrl ?? url);
+    const storageUrl = fragment?.storageUrl ?? url;
+    // Imported attachments keep their Convex storage URL sealed in old messages; the id segment
+    // is the imported file id, now served same-origin.
+    const legacyId = legacyStorageId(storageUrl);
+    const response = await fetch(legacyId ? fileUrl(legacyId) : storageUrl);
     if (!response.ok) {
       throw new Error("Unable to download attachment");
     }

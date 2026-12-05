@@ -12,6 +12,7 @@ import {
   sealMessagesForFork,
   sealQueue,
   sealTitle,
+  storedFileId,
   type ChatContentKey,
   type ChatQueue,
 } from "./chat-content";
@@ -100,6 +101,33 @@ describe("sealed chat content", () => {
     } finally {
       encrypted.objectKey.fill(0);
       URL.revokeObjectURL(storageUrl);
+    }
+  });
+
+  test("legacy convex storage URLs fetch same-origin and decrypt", async () => {
+    const chat = await context();
+    const source = new Blob(["legacy attachment"], { type: "text/plain" });
+    const encrypted = await encryptFile(source, chat);
+    const id = "storage123";
+    const legacy = fileUrlWithKey(
+      `https://tidy.convex.site/api/storage/${id}`,
+      encrypted.fileId,
+      chat.e2eeId,
+      encrypted.objectKey,
+    );
+    expect(storedFileId(legacy)).toBe(id);
+    const original = globalThis.fetch;
+    const seen: string[] = [];
+    globalThis.fetch = (async (input: unknown) => {
+      seen.push(String(input));
+      return new Response(encrypted.body, { status: 200 });
+    }) as typeof fetch;
+    try {
+      expect(await (await decryptFileUrl(legacy, workspaceId)).text()).toBe(await source.text());
+      expect(seen).toEqual([`/api/files/${id}`]);
+    } finally {
+      globalThis.fetch = original;
+      encrypted.objectKey.fill(0);
     }
   });
 });

@@ -123,6 +123,21 @@ describe("chat file references", () => {
       expect(ids).toEqual(["file-a", "file-b"]);
     });
 
+    test("legacy Convex storage URLs resolve to the imported file id on any origin", () => {
+      // Attachments sealed before the cutover carry Convex storage URLs; the importer keeps the
+      // storage id as the file id, so the legacy path shape reads the same id.
+      const frag = `#rf1.${fragment.fileId}.${fragment.e2eeParent}.${toBase64Url(fragment.objectKey)}`;
+      const legacy = `https://tidy.convex.site/api/storage/storage123${frag}`;
+      expect(storedFileIds([{ parts: [{ type: "file", url: legacy }] }], ORIGIN)).toEqual([
+        "storage123",
+      ]);
+      expect(parseStoredFileUrl(`/api/storage/storage123${frag}`, ORIGIN)?.id).toBe("storage123");
+      // The current path stays restricted to the site origin.
+      expect(
+        parseStoredFileUrl(`https://elsewhere.test/api/files/file-a${frag}`, ORIGIN),
+      ).toBeNull();
+    });
+
     test("a stored-file URL with a missing or malformed fragment is refused, never skipped", () => {
       const key = toBase64Url(randomBytes(32));
       const good = encryptedFileUrl("file-a", fragment);
