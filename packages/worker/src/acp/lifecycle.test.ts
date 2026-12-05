@@ -1,11 +1,31 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { ConvexError } from "convex/values";
-import { AcpLifecycle } from "./lifecycle.js";
+import { TRPCClientError } from "@trpc/client";
+import { AcpLifecycle, acpPermanent } from "./lifecycle.js";
+import { AcpRefusal } from "./signed.js";
 
 const queues: AcpLifecycle[] = [];
+
+function serverRefusal(httpStatus: number): TRPCClientError<never> {
+  return new TRPCClientError("refused", {
+    result: { error: { message: "refused", code: -32000, data: { code: "X", httpStatus } } },
+  } as never);
+}
+
 afterEach(async () => {
   for (const queue of queues.splice(0)) await queue.close(0);
   vi.useRealTimers();
+});
+
+describe("permanent failures", () => {
+  it("treats 4xx refusals and Worker refusals as permanent, everything else as retryable", () => {
+    for (const status of [400, 403, 404, 409, 412])
+      expect(acpPermanent(serverRefusal(status))).toBe(true);
+    expect(acpPermanent(new AcpRefusal("ACP_FORBIDDEN"))).toBe(true);
+    // Token refresh, timeout, throttling and server faults pass; so do non-tRPC failures.
+    for (const status of [401, 408, 429, 499, 500, 503])
+      expect(acpPermanent(serverRefusal(status))).toBe(false);
+    expect(acpPermanent(new Error("socket closed"))).toBe(false);
+  });
 });
 
 describe("durable ACP lifecycle delivery", () => {
@@ -48,9 +68,9 @@ describe("durable ACP lifecycle delivery", () => {
     expect(delivered).toEqual(["receipt"]);
     await expect(
       queue.run("chat", async () => {
-        throw new ConvexError({ code: "ACP_DENIED" });
+        throw serverRefusal(403);
       }),
-    ).rejects.toMatchObject({ data: { code: "ACP_DENIED" } });
+    ).rejects.toBeInstanceOf(TRPCClientError);
     await queue.run("chat", async () => {
       delivered.push("later");
     });

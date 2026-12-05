@@ -1,6 +1,4 @@
-import type { LoadedBlob } from "backend/src/telemetry/store";
-import { blobValue } from "backend/src/telemetry/store";
-import { diffTools } from "backend/src/telemetry/reads";
+import { blobValue, diffTools, type TelemetryBlob } from "contracts/telemetry/reads";
 import type { RunState } from "@/components/agentic/agent-status";
 
 /** Request status as stored by the backend. */
@@ -230,16 +228,16 @@ export function prettyJson(value: unknown): string {
   }
 }
 
-/** Tool labels come only from opened content/metadata (or legacy plaintext), never ciphertext. */
-export function telemetryToolName(blob: LoadedBlob): string {
+/** Tool labels come only from opened content/metadata, never ciphertext. */
+export function telemetryToolName(blob: TelemetryBlob): string {
   const value = asRecord(blobValue(blob));
   const fn = asRecord(value?.function) ?? value;
   return blob.meta?.names?.[0] ?? (typeof fn?.name === "string" ? fn.name : "Unnamed tool");
 }
 
 /** Reuses the lineage comparison policy after decrypting both toolsets on this device. */
-export function telemetryToolChanges(from: LoadedBlob[], to: LoadedBlob[]) {
-  const named = (blobs: LoadedBlob[]) => blobs.map((blob) => ({
+export function telemetryToolChanges(from: TelemetryBlob[], to: TelemetryBlob[]) {
+  const named = (blobs: TelemetryBlob[]) => blobs.map((blob) => ({
     name: telemetryToolName(blob), hash: blob.hash, blob,
   }));
   const before = named(from);

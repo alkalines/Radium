@@ -1,8 +1,7 @@
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { createRequire } from "node:module";
-import type { ConvexClient } from "convex/browser";
-import { api } from "backend/convex/_generated/api";
+import type { ServerClient } from "../client.js";
 import {
   LOCAL_USAGE_BACKFILL_DAYS,
   LOCAL_USAGE_MODELS_MAX,
@@ -10,31 +9,31 @@ import {
   LOCAL_USAGE_SYNC_INTERVAL_MS,
   utcDay,
   type LocalUsageRow,
-} from "backend/src/usage/local_contract";
+} from "contracts/usage/local";
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 const CCUSAGE_TIMEOUT_MS = 120_000;
 /** Longest failure reason stored on the Worker's sync row. */
 const FAILURE_REASON_MAX = 200;
 
-/** The Convex calls local usage needs; replaceable by an in-memory transport in tests. */
+/** The server calls local usage needs; replaceable by an in-memory transport in tests. */
 export interface LocalUsageTransport {
   cursor(): Promise<string | null>;
   report(args: { day: string; syncedAt: number; rows: LocalUsageRow[] }): Promise<unknown>;
   finish(args: { syncedThrough?: string; error?: string }): Promise<unknown>;
 }
 
-/** Runs one ccusage report and returns its parsed JSON; `signal` stops the run. */
-export type CcusageRunner = (args: string[], signal: AbortSignal) => Promise<unknown>;
-
-/** Bind local usage to the machine-authorized Convex functions. */
-export function convexLocalUsageTransport(client: ConvexClient): LocalUsageTransport {
+/** {@link LocalUsageTransport} over the control client (`worker.localUsage.*`). */
+export function serverLocalUsageTransport(client: ServerClient): LocalUsageTransport {
   return {
-    cursor: () => client.query(api.agent_usage.localUsageCursor, {}),
-    report: (args) => client.mutation(api.agent_usage.reportLocalUsage, args),
-    finish: (args) => client.mutation(api.agent_usage.finishLocalUsageSync, args),
+    cursor: () => client.worker.localUsage.cursor.query(),
+    report: (input) => client.worker.localUsage.report.mutate(input),
+    finish: (input) => client.worker.localUsage.finish.mutate(input),
   };
 }
+
+/** Runs one ccusage report and returns its parsed JSON; `signal` stops the run. */
+export type CcusageRunner = (args: string[], signal: AbortSignal) => Promise<unknown>;
 
 /**
  * Why a ccusage run failed, short and safe to store: the first stderr line, or a timeout / exit
@@ -55,7 +54,7 @@ export function ccusageFailure(error: unknown) {
     reason = `timed out after ${CCUSAGE_TIMEOUT_MS / 1000}s`;
   else {
     const line = String(failure.stderr ?? "")
-      // eslint-disable-next-line no-control-regex -- ANSI colors in CLI output
+      // oxlint-disable-next-line eslint/no-control-regex -- Strip ANSI colors from CLI output.
       .replace(/\x1b\[[0-9;]*m/g, "")
       .split("\n")
       .map((part) => part.trim())

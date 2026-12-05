@@ -18,22 +18,21 @@ container and release paths are currently blocked and unverified pending the
 | `SECRET_STORE_KEYS`          | Yes               | Deploy/Convex              | Versioned key material used by Convex Secret Store                                                                       |
 | `OPAQUE_SERVER_SETUP`        | Yes               | Convex secret              | OPAQUE server key pair and OPRF seed for password sign-in ([below](#opaque-server-setup))                                |
 | `AUTH_PROXY_SECRET`          | Recommended       | Convex + web server secret | Same value on both sides; lets Convex rate-limit auth per client IP behind the web proxy ([below](#opaque-server-setup)) |
-| `TELEMETRY_HASH_SECRET`       | Telemetry/routing | Convex secret              | Base64url-encoded 32-byte secret for workspace-keyed content, chain and message-derived routing hashes; back up with deployment configuration |
 | `AUTH_TRUST_X_FORWARDED_FOR` | No                | Web server                 | `true` only when the web server sits behind a reverse proxy that overwrites `X-Forwarded-For`                            |
 | `AISDK_MaxRetries`           | No                | Convex                     | AI SDK retry count; defaults to `0`                                                                                      |
 | `LWC_SECRET`                 | Feature-specific  | Convex                     | Signs ChatGPT Subscription sessions                                                                                      |
 | `WORKER_AUTH_PRIVATE_JWK`    | Worker auth       | Convex secret              | Private ES256 machine-token issuer JWK with `kid`                                                                        |
 | `WORKER_AUTH_JWKS`           | Worker auth       | Convex/auth config         | Matching public JWKS for the optional custom JWT verifier                                                                |
-| `WEB_PUSH_VAPID_PUBLIC_KEY`  | Web Push          | Convex                     | VAPID public key browsers subscribe with ([Notifications](Notifications.md#configuration))                               |
-| `WEB_PUSH_VAPID_PRIVATE_KEY` | Web Push          | Convex secret              | Matching VAPID private key that signs push requests                                                                      |
-| `WEB_PUSH_SUBJECT`           | No                | Convex                     | VAPID contact (`mailto:` or `https:`); defaults to `SITE_URL`                                                            |
+| `WEB_PUSH_VAPID_PUBLIC_KEY`  | Web Push          | Server                     | VAPID public key browsers subscribe with ([Notifications](Notifications.md#configuration)); both keys or neither         |
+| `WEB_PUSH_VAPID_PRIVATE_KEY` | Web Push          | Server secret              | Matching VAPID private key that signs push requests                                                                      |
+| `WEB_PUSH_SUBJECT`           | No                | Server                     | VAPID contact (`mailto:` or `https:`); defaults to `SITE_URL`                                                            |
 
 `VITE_*` values are public and embedded at build time. Never put provider API
 keys or other secrets in a `VITE_*` variable.
 
 `packages/backend/convex/convex.config.ts` declares the custom backend runtime
 environment contract with Convex validators. `SITE_URL`, `SECRET_STORE_KEYS` and
-`OPAQUE_SERVER_SETUP` are required; `TELEMETRY_HASH_SECRET` is required for telemetry capture and message-derived routing sessions. The retry, subscription, Worker issuer, and
+`OPAQUE_SERVER_SETUP` are required. The retry, subscription, Worker issuer, and
 Web Push settings are optional. `CONVEX_CLOUD_URL` and `CONVEX_SITE_URL` are
 Convex-provided system variables, not custom app settings. Declarations do not
 set values: configure deployment values through the dashboard or `convex env`.
@@ -83,7 +82,7 @@ not public application environment variables. `SECRET_STORE_KEYS` protects the c
 
 ### Telemetry Encryption
 
-Provision `TELEMETRY_HASH_SECRET` once per deployment: generate 32 random bytes and encode as unpadded base64url (43 characters). See `packages/backend/.env.example`. Missing or invalid values suppress capture and message-derived routing fallback; explicit routing session IDs still work. Back it up with configuration. Rotation changes fingerprints, so old and new requests no longer deduplicate or share hash-derived lineage.
+Telemetry fingerprints (content, conversation-chain and message-derived routing-session hashes) are HMACs under per-workspace keys the server derives by HKDF from `BETTER_AUTH_SECRET` (`packages/server/src/telemetry/hash.ts`); no separate secret is configured. Rotating `BETTER_AUTH_SECRET` starts new fingerprints, so requests captured before and after no longer deduplicate or share hash-derived lineage.
 
 New telemetry content, blob metadata and upstream error text are sealed to the workspace owner key. Workspaces without an owner key keep metadata only; no plaintext fallback is written. Historical plaintext is retained for phase 9, not silently migrated. Owners unlock in the browser to read content and compute diffs.
 
@@ -238,17 +237,17 @@ succeed. Standard codegen requires deployment access for component analysis and
 does not deploy the generated functions. Review the generated diff before committing.
 
 For a fresh checkout without deployment access, `bun run build:components` builds
-the local workspace package from checked-in bindings. `bun run dev` builds it
-first and runs a TypeScript build watcher alongside Vite, Convex, and the Worker
-source watcher; the Worker waits until Convex's first successful push marks it ready
-via `scripts/convex-ready.ts`, then runs
-`bun --watch src/cli.ts start` in `packages/worker`. Enroll the
-local Worker before starting it; see the [Worker setup guide](../packages/worker/README.md).
+the local workspace package from checked-in bindings. `bun run dev` no longer
+runs Convex: it starts the rewrite's `packages/server`, Vite and the Worker source
+watcher (`bun --watch src/cli.ts start` in `packages/worker`); see the
+[backend rewrite plan](tasks/14_Backend_Rewrite.md). Run the Convex backend
+manually with `bun run --cwd packages/backend dev` while it remains the reference.
+Enroll the local Worker before starting it; see the [Worker setup guide](../packages/worker/README.md).
 Without enrollment the Worker reports a startup error while the other processes
 continue. Imported Worker file changes restart its process and discard in-memory
 edit sessions and previews; claimed tasks are not automatically rerun. Source API
-or schema changes still require the explicit codegen sequence above. Tests use
-the built package too; `bun run test` builds before running backend tests. See the
+or schema changes still require the explicit codegen sequence above. Backend tests
+use the built package too; `bun run test:backend` builds before running them. See the
 [Worker component guide](Worker/Component.md) for package exports and scope.
 
 ### Offline API Binding Codegen

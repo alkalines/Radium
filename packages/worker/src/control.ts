@@ -1,9 +1,19 @@
-import { ConvexClient } from "convex/browser";
-import { api } from "backend/convex/_generated/api";
+import {
+  createTRPCClient,
+  createWSClient,
+  httpBatchLink,
+  splitLink,
+  wsLink,
+  type TRPCLink,
+} from "@trpc/client";
+import { observable } from "@trpc/server/observable";
+import { WORKER_SOCKET_CLOSE_CODE } from "contracts/worker/auth";
+import type { AppRouter } from "server/trpc";
 import { createMachineTokenFetcher } from "./auth/token.js";
 import type { AuthOptions } from "./auth/proof.js";
 import type { WorkerState } from "./auth/state.js";
-import { WorkerProtocolError, type WorkerMetadata } from "./protocol.js";
+import { socketUrl, trpcErrorCode, trpcUrl, type ServerClient } from "./client.js";
+import { WorkerAuthError, WorkerProtocolError, type WorkerMetadata } from "./protocol.js";
 
 /** Why the control connection cannot currently report an authorized active identity. */
 export type WorkerControlDisconnectReason =
@@ -19,33 +29,61 @@ export type WorkerControlStatus =
   | { status: "connected"; worker: WorkerMetadata }
   | { status: "disconnected"; reason: WorkerControlDisconnectReason };
 
+/**
+ * What the downlink tells the Worker to re-read: `sync` (connected, or notices were missed:
+ * re-read everything) or the state a notice names. The `acp-*` notices name the ACP host's
+ * pending commands, warm Sessions, answered interactions and agent definitions.
+ */
+export type WorkerNotice =
+  | "sync"
+  | "tasks"
+  | "trust"
+  | "gateway"
+  | "worker"
+  | "acp-commands"
+  | "acp-warm"
+  | "acp-answers"
+  | "acp-definitions";
+
 /** One outbound connection with diagnostic state and idempotent lifecycle cleanup. */
 export interface WorkerControlConnection {
-  /** Convex client used by the Worker's task subscriptions. */
-  client: ConvexClient;
-  /** Snapshot of SDK transport state and this control connection's auth/identity state. */
+  /**
+   * Client of the Worker's machine API: subscriptions over the control socket, queries and
+   * mutations over batched HTTP with the bearer access token.
+   */
+  client: ServerClient;
+  /** Register a downlink listener; notices are best effort, so consumers also re-read on a timer. */
+  onNotice: (listener: (notice: WorkerNotice) => void) => void;
+  /** Snapshot of the socket and this connection's auth/identity state. */
   diagnostics: () => {
     socketConnected: boolean;
     authenticated: boolean;
     identityAvailable: boolean;
     tokenExchangePending: boolean;
+    /** Failed socket attempts since the socket was last open. */
     connectionRetries: number;
   };
-  /** Stop retries and subscriptions, then close the client; safe to call repeatedly. */
+  /** Stop retries and the downlink, then close the socket; safe to call repeatedly. */
   close: () => Promise<void>;
 }
 
-const INITIAL_AUTH_RETRY_MS = 5_000;
-const MAX_AUTH_RETRY_MS = 60_000;
+const INITIAL_CHECK_RETRY_MS = 5_000;
+const MAX_CHECK_RETRY_MS = 60_000;
+/** Pause before subscribing to the downlink again after the server ended it with an error. */
+const DOWNLINK_RETRY_MS = 5_000;
 
 /**
- * Start one Convex client for the saved machine identity.
- * setAuth obtains backend-signed access tokens using the Worker's saved key;
- * workers.current separately verifies that this identity is still authorized.
- * A connected socket or a valid JWT alone does not establish active authority.
- * Reports connected only when authentication, transport, and matching active metadata agree.
- * Null/stale/revoked metadata, query errors and transport loss report disconnected.
- * This module reports identity/control availability; it does not execute jobs.
+ * Start the one control connection of the saved machine identity: a tRPC client whose socket
+ * (`/api/ws`) carries the `worker.downlink` subscription and whose HTTP calls carry the access
+ * token. Tokens come from the Worker's key (proof exchange) and are cached until shortly before
+ * they expire; the server closes the socket with 4401 when its token expires or the Worker is
+ * revoked, and the client reconnects with a fresh one, resuming the downlink.
+ *
+ * `worker.current` separately verifies that this identity is still authorized: an open socket or a
+ * valid token alone does not establish active authority. Reports connected only when the socket is
+ * open and matching active metadata was read; refused tokens, stale or foreign metadata and
+ * transport loss report disconnected. This module reports identity/control availability; it does
+ * not execute jobs.
  */
 export function connectWorkerControl(
   state: WorkerState,
@@ -55,82 +93,59 @@ export function connectWorkerControl(
   const identity = state.identity;
   if (!identity) throw new WorkerProtocolError("Worker identity is not enrolled");
 
-  const client = new ConvexClient(state.setup.convexUrl);
-  const fetchMachineToken = createMachineTokenFetcher(state, options);
+  const tokens = createMachineTokenFetcher(state, options);
+  const listeners = new Set<(notice: WorkerNotice) => void>();
   let closed = false;
-  let retryTimer: ReturnType<typeof setTimeout> | undefined;
-  let retryDelay = INITIAL_AUTH_RETRY_MS;
+  let socketOpen = false;
+  let hasOpened = false;
+  let connectionRetries = 0;
   let lastWorker: WorkerMetadata | undefined;
   let authenticated = false;
-  let socketConnected = false;
-  let hasConnectedSocket = false;
+  let tokenFailed = false;
   let tokenExchangePending = false;
-  // Convex's auth callback is boolean-only, so retain the latest fetch result to
-  // distinguish a failed issuer exchange from a token rejected by the verifier.
-  let tokenFetchFailed = false;
-
-  const fetchToken = async (args: { forceRefreshToken: boolean }) => {
-    tokenExchangePending = true;
-    try {
-      const token = await fetchMachineToken(args);
-      tokenFetchFailed = token === null;
-      return token;
-    } finally {
-      tokenExchangePending = false;
-    }
-  };
-
-  const reportRestored = () => {
-    if (!closed && authenticated && socketConnected && lastWorker) {
-      onStatus({ status: "connected", worker: lastWorker });
-    }
-  };
+  let checking: Promise<void> | undefined;
+  /** A check requested while one ran; `now` if any such request may skip the backoff. */
+  let checkAgain: "now" | "later" | undefined;
+  let checkRetryTimer: ReturnType<typeof setTimeout> | undefined;
+  let checkRetryDelay = INITIAL_CHECK_RETRY_MS;
+  let downlinkRetryTimer: ReturnType<typeof setTimeout> | undefined;
 
   const disconnected = (reason: WorkerControlDisconnectReason) => {
     if (!closed) onStatus({ status: "disconnected", reason });
   };
 
-  const authChanged = (isAuthenticated: boolean) => {
-    if (closed) return;
-    authenticated = isAuthenticated;
-    if (isAuthenticated) {
-      if (retryTimer) clearTimeout(retryTimer);
-      retryTimer = undefined;
-      retryDelay = INITIAL_AUTH_RETRY_MS;
-      reportRestored();
-      return;
-    }
-    disconnected(tokenFetchFailed ? "token_http_failed" : "verifier_auth_rejected");
-    // A null token stops Convex's own refresh cycle. Re-arm auth after a bounded,
-    // jittered delay so an HTTP outage does not permanently strand this process.
-    if (retryTimer) return;
-    const delay = retryDelay * (0.75 + Math.random() * 0.25);
-    retryDelay = Math.min(retryDelay * 2, MAX_AUTH_RETRY_MS);
-    retryTimer = setTimeout(() => {
-      retryTimer = undefined;
-      if (!closed) client.setAuth(fetchToken, authChanged);
-    }, delay);
+  const reportConnected = () => {
+    if (!closed && socketOpen && lastWorker) onStatus({ status: "connected", worker: lastWorker });
   };
-  client.setAuth(fetchToken, authChanged);
 
-  const unsubscribeConnection = client.subscribeToConnectionState(
-    ({ isWebSocketConnected, connectionRetries }) => {
-      socketConnected = isWebSocketConnected;
-      if (!isWebSocketConnected) {
-        const isInitialAttempt = !hasConnectedSocket && (connectionRetries ?? 0) === 0;
-        disconnected(isInitialAttempt ? "connecting" : "transport");
-      } else {
-        hasConnectedSocket = true;
-        reportRestored();
-      }
-    },
-  );
-  const unsubscribeWorker = client.onUpdate(
-    api.workers.current,
-    {},
-    (worker) => {
+  /** The access token for a call or the socket; a failed exchange is reported, then rethrown. */
+  const token = async () => {
+    tokenExchangePending = true;
+    try {
+      const value = await tokens.token();
+      authenticated = true;
+      tokenFailed = false;
+      return value;
+    } catch (error) {
+      authenticated = false;
+      tokenFailed = true;
+      lastWorker = undefined;
+      // The issuer refuses only identities it no longer admits (revoked, re-keyed, archived).
+      disconnected(
+        error instanceof WorkerAuthError && error.code === "UNAUTHORIZED"
+          ? "identity_unavailable"
+          : "token_http_failed",
+      );
+      throw error;
+    } finally {
+      tokenExchangePending = false;
+    }
+  };
+
+  const checkIdentity = async () => {
+    try {
+      const worker = await client.worker.current.query();
       if (
-        worker === null ||
         worker.status !== "active" ||
         worker.workerId !== identity.workerId ||
         worker.workspaceId !== identity.workspaceId ||
@@ -138,37 +153,170 @@ export function connectWorkerControl(
       ) {
         lastWorker = undefined;
         disconnected("identity_unavailable");
-      } else if (!closed) {
-        lastWorker = worker;
-        reportRestored();
+        scheduleCheckRetry();
+        return;
       }
-    },
-    () => {
+      lastWorker = worker;
+      checkRetryDelay = INITIAL_CHECK_RETRY_MS;
+      reportConnected();
+    } catch (error) {
       lastWorker = undefined;
-      disconnected("identity_unavailable");
+      // A failed token exchange was already reported by `token()`.
+      if (trpcErrorCode(error) === "UNAUTHORIZED") disconnected("verifier_auth_rejected");
+      else if (!tokenFailed) disconnected("transport");
+      scheduleCheckRetry();
+    }
+  };
+
+  /**
+   * Re-read `worker.current`. `now` (socket opened, `sync`, `worker` notice) skips a pending
+   * backoff; refusals seen on other calls only ask for a check and respect it, so a refused check
+   * cannot retrigger itself.
+   */
+  const requestCheck = (now: boolean) => {
+    if (closed) return;
+    if (now && checkRetryTimer) {
+      clearTimeout(checkRetryTimer);
+      checkRetryTimer = undefined;
+    }
+    if (checkRetryTimer) return;
+    if (checking) {
+      // Requested while a check runs: its result may predate the cause, so check once more.
+      if (now) checkAgain = "now";
+      else checkAgain ??= "later";
+      return;
+    }
+    checking = checkIdentity().finally(() => {
+      checking = undefined;
+      const again = checkAgain;
+      checkAgain = undefined;
+      if (again) requestCheck(again === "now");
+    });
+  };
+
+  const scheduleCheckRetry = () => {
+    if (closed || checkRetryTimer) return;
+    const delay = checkRetryDelay * (0.75 + Math.random() * 0.25);
+    checkRetryDelay = Math.min(checkRetryDelay * 2, MAX_CHECK_RETRY_MS);
+    checkRetryTimer = setTimeout(() => {
+      checkRetryTimer = undefined;
+      requestCheck(false);
+    }, delay);
+  };
+
+  // A token the server refused is dropped, so the next call or socket exchanges a fresh one.
+  const dropRefusedTokens: TRPCLink<AppRouter> =
+    () =>
+    ({ op, next }) =>
+      observable((observer) =>
+        next(op).subscribe({
+          next: (value) => observer.next(value),
+          error: (error) => {
+            if (trpcErrorCode(error) === "UNAUTHORIZED") {
+              tokens.invalidate();
+              requestCheck(false);
+            }
+            observer.error(error);
+          },
+          complete: () => observer.complete(),
+        }),
+      );
+
+  const socket = createWSClient({
+    // Resolving the URL fetches the token before the socket opens, so a slow or failed exchange
+    // never holds an open socket; `connectionParams` then reads the cached token.
+    url: async () => {
+      await token();
+      return socketUrl(state.setup.serverUrl);
     },
-  );
+    connectionParams: async () => ({ token: await token() }),
+    // Detects a dead connection (sleep, network change) so the client reconnects and resumes.
+    keepAlive: { enabled: true, intervalMs: 30_000, pongTimeoutMs: 5_000 },
+    onClose: (cause) => {
+      if (cause?.code === WORKER_SOCKET_CLOSE_CODE) tokens.invalidate();
+    },
+  });
+
+  const client = createTRPCClient<AppRouter>({
+    links: [
+      dropRefusedTokens,
+      splitLink({
+        condition: (op) => op.type === "subscription",
+        true: wsLink({ client: socket }),
+        false: httpBatchLink({
+          url: trpcUrl(state.setup.serverUrl),
+          headers: async () => ({ authorization: `Bearer ${await token()}` }),
+        }),
+      }),
+    ],
+  });
+
+  const connectionState = socket.connectionState.subscribe({
+    next: (connection) => {
+      if (connection.state === "pending") {
+        socketOpen = true;
+        hasOpened = true;
+        connectionRetries = 0;
+        reportConnected();
+        requestCheck(true);
+        return;
+      }
+      socketOpen = false;
+      if (connection.error) connectionRetries += 1;
+      // A failed exchange was already reported with its own reason.
+      if (tokenFailed) return;
+      disconnected(hasOpened || connectionRetries > 0 ? "transport" : "connecting");
+    },
+  });
+
+  const emit = (notice: WorkerNotice) => {
+    if (notice === "sync" || notice === "worker") requestCheck(true);
+    for (const listener of listeners) listener(notice);
+  };
+
+  let downlink: { unsubscribe: () => void } | undefined;
+  const subscribeDownlink = () => {
+    downlinkRetryTimer = undefined;
+    if (closed) return;
+    downlink = client.worker.downlink.subscribe(
+      {},
+      {
+        onData: ({ data: event }) => {
+          emit(event.type === "sync" ? "sync" : event.data.notice);
+        },
+        onError: (error) => {
+          // The server ended the subscription; the socket stays up. A refused socket token is
+          // replaced by reconnecting, which sends fresh `connectionParams`.
+          if (trpcErrorCode(error) === "UNAUTHORIZED") socket.connection?.ws.close();
+          if (!closed) downlinkRetryTimer = setTimeout(subscribeDownlink, DOWNLINK_RETRY_MS);
+        },
+      },
+    );
+  };
+  subscribeDownlink();
 
   return {
     client,
-    diagnostics: () => {
-      const connection = client.connectionState();
-      return {
-        socketConnected: connection.isWebSocketConnected,
-        authenticated,
-        identityAvailable: Boolean(lastWorker),
-        tokenExchangePending,
-        connectionRetries: connection.connectionRetries,
-      };
+    onNotice: (listener) => {
+      listeners.add(listener);
     },
+    diagnostics: () => ({
+      socketConnected: socketOpen,
+      authenticated,
+      identityAvailable: Boolean(lastWorker),
+      tokenExchangePending,
+      connectionRetries,
+    }),
     close: async () => {
       if (closed) return;
       closed = true;
-      if (retryTimer) clearTimeout(retryTimer);
-      unsubscribeWorker();
-      unsubscribeConnection();
+      clearTimeout(checkRetryTimer);
+      clearTimeout(downlinkRetryTimer);
+      downlink?.unsubscribe();
+      connectionState.unsubscribe();
+      listeners.clear();
       onStatus({ status: "disconnected", reason: "shutdown" });
-      await client.close();
+      await socket.close();
     },
   };
 }

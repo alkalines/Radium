@@ -96,7 +96,7 @@ export async function subscribeToPush(publicKey: string): Promise<PushSubscripti
   });
 }
 
-/** Endpoint and keys in the shape `api.notifications.subscribe` takes. */
+/** Endpoint and keys in the shape `trpc.notifications.subscribe` takes. */
 export function pushSubscriptionFields(subscription: PushSubscription) {
   const json = subscription.toJSON();
   return {

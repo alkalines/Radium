@@ -1,0 +1,103 @@
+{
+  "$schema": "./node_modules/oxlint/configuration_schema.json",
+  "plugins": ["eslint", "typescript", "unicorn", "oxc"],
+  "jsPlugins": ["./tooling/oxlint/code-quality.mjs"],
+  "categories": {
+    "correctness": "warn"
+  },
+  "options": {
+    "reportUnusedDisableDirectives": "error",
+    "respectEslintDisableDirectives": false
+  },
+  "rules": {
+    "eslint/complexity": ["warn", 20],
+    "eslint/max-depth": ["warn", 4],
+    "eslint/no-async-promise-executor": "error",
+    "eslint/no-debugger": "error",
+    "eslint/no-duplicate-imports": ["warn", { "allowSeparateTypeImports": true }],
+    "eslint/no-eval": "error",
+    "eslint/no-nested-ternary": "warn",
+    "eslint/no-new-func": "error",
+    "eslint/no-shadow-restricted-names": "error",
+    "eslint/no-template-curly-in-string": "warn",
+    "eslint/no-unused-private-class-members": "warn",
+    "eslint/no-unused-vars": [
+      "warn",
+      {
+        "argsIgnorePattern": "^_",
+        "varsIgnorePattern": "^_",
+        "caughtErrors": "all",
+        "destructuredArrayIgnorePattern": "^_"
+      }
+    ],
+    "eslint/prefer-const": "warn",
+    "typescript/ban-ts-comment": [
+      "error",
+      {
+        "ts-expect-error": "allow-with-description",
+        "minimumDescriptionLength": 10
+      }
+    ],
+    "typescript/consistent-type-imports": "warn",
+    "typescript/no-explicit-any": "warn",
+    "unicorn/no-thenable": "warn"
+  },
+  "overrides": [
+    {
+      "files": ["**/*.{js,jsx,mjs,cjs,ts,tsx,mts,cts}"],
+      "rules": {
+        "code-quality/no-redundant-timer-guard": "warn"
+      }
+    },
+    {
+      "files": ["**/*.{ts,tsx,mts,cts}"],
+      "rules": {
+        "code-quality/no-deprecated-leftovers": "warn",
+        "code-quality/no-inline-cast-access": "warn",
+        "code-quality/no-local-is-record": "warn",
+        "code-quality/no-tiny-functions": "warn",
+        "code-quality/prefer-named-return-types": "warn",
+        "code-quality/prefer-promise-with-resolvers": "warn",
+        "code-quality/prefer-record-for-static-lookups": "warn",
+        "code-quality/prefer-static-imports": "warn"
+      }
+    },
+    {
+      "files": ["packages/{server,contracts}/**/*.ts"],
+      "rules": {
+        "eslint/no-unsafe-optional-chaining": "error",
+        "typescript/no-explicit-any": "error"
+      }
+    },
+    {
+      "files": ["**/*.{test,spec}.{js,jsx,mjs,cjs,ts,tsx,mts,cts}"],
+      "rules": {
+        "code-quality/no-real-timers-in-tests": "warn",
+        "eslint/no-restricted-properties": [
+          "error",
+          { "object": "test", "property": "only", "message": "Run the full test suite." },
+          { "object": "it", "property": "only", "message": "Run the full test suite." },
+          { "object": "describe", "property": "only", "message": "Run the full test suite." }
+        ]
+      }
+    },
+    {
+      "files": ["apps/web/**/*.{js,jsx,ts,tsx}"],
+      "plugins": ["react"],
+      "rules": {
+        "react/rules-of-hooks": "error",
+        "react/exhaustive-deps": "warn",
+        "react/no-array-index-key": "warn"
+      }
+    }
+  ],
+  "ignorePatterns": [
+    ".agents/",
+    ".claude/",
+    ".omp-tmp/",
+    "**/_generated/",
+    "apps/web/src/routeTree.gen.ts",
+    "packages/backend/",
+    "packages/server/src/db/schema/auth.ts"
+  ]
+}

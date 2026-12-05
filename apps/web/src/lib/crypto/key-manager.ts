@@ -316,7 +316,12 @@ export function createKeyManager(deps: KeyManagerDeps): KeyManager {
       await deps.devices.put({ userId: record.userId, wrappingKey: record.wrappingKey });
       deps.tabBlobs.set(record.userId, blob);
     } else {
-      await deps.devices.put({ userId: record.userId, wrappingKey: record.wrappingKey, blob, autoLockMinutes: policy.autoLockMinutes });
+      await deps.devices.put({
+        userId: record.userId,
+        wrappingKey: record.wrappingKey,
+        blob,
+        autoLockMinutes: policy.autoLockMinutes,
+      });
       deps.tabBlobs.delete(record.userId);
     }
   }
@@ -617,8 +622,17 @@ export function createKeyManager(deps: KeyManagerDeps): KeyManager {
       }
       const record = await deps.devices.get(userId);
       const policy = getDevicePolicy(userId);
-      if (record && unlocked === current && generation === currentGeneration && !policy.requirePassword) {
-        await deps.devices.put({ ...record, blob: current.blob, autoLockMinutes: policy.autoLockMinutes });
+      if (
+        record &&
+        unlocked === current &&
+        generation === currentGeneration &&
+        !policy.requirePassword
+      ) {
+        await deps.devices.put({
+          ...record,
+          blob: current.blob,
+          autoLockMinutes: policy.autoLockMinutes,
+        });
       }
     },
 
@@ -691,7 +705,7 @@ function indexedDbDeviceStore(): DeviceKeyStore {
  * Opens an identity only from the remembered IndexedDB blob. A worker never reads tab-only blobs.
  * Rechecks the record after the callback so lock, account switch and policy changes win races.
  */
-export async function useRememberedIdentity<T>(
+export async function withRememberedIdentity<T>(
   userId: string,
   keyId: string,
   fn: (identity: IdentityKeys) => Promise<T>,
@@ -700,17 +714,24 @@ export async function useRememberedIdentity<T>(
   const record = await devices.get(userId);
   if (!record?.blob || record.autoLockMinutes === undefined) throw new KeysLockedError();
   const blob = parseBlob(record.blob);
-  if (!blob || blob.userId !== userId || blob.keyId !== keyId ||
-      (record.autoLockMinutes !== null &&
-        Date.now() - blob.lastActivity > record.autoLockMinutes * 60_000)) {
+  if (
+    !blob ||
+    blob.userId !== userId ||
+    blob.keyId !== keyId ||
+    (record.autoLockMinutes !== null &&
+      Date.now() - blob.lastActivity > record.autoLockMinutes * 60_000)
+  ) {
     throw new KeysLockedError();
   }
   const keys = await openBlob(record.wrappingKey, blob);
   try {
     const result = await fn(keys.identity);
     const current = await devices.get(userId);
-    if (!current || current.blob !== record.blob ||
-        current.autoLockMinutes !== record.autoLockMinutes) {
+    if (
+      !current ||
+      current.blob !== record.blob ||
+      current.autoLockMinutes !== record.autoLockMinutes
+    ) {
       throw new KeysLockedError();
     }
     return result;
@@ -816,10 +837,13 @@ function createBrowserKeyManager(): KeyManager {
   // Previously displayed OS notifications must not retain decrypted text after lock or sign-out.
   manager.subscribe(() => {
     if (manager.getSnapshot().state === "unlocked" || !("serviceWorker" in navigator)) return;
-    void navigator.serviceWorker.getRegistration("/").then(async (registration) => {
-      const notifications = await registration?.getNotifications();
-      for (const notification of notifications ?? []) notification.close();
-    }).catch(() => {});
+    void navigator.serviceWorker
+      .getRegistration("/")
+      .then(async (registration) => {
+        const notifications = await registration?.getNotifications();
+        for (const notification of notifications ?? []) notification.close();
+      })
+      .catch(() => {});
   });
 
   // Any input counts as activity for auto-lock; the idle check runs every 15 seconds.

@@ -1,13 +1,13 @@
-import { useConvexAuth, useMutation } from "convex/react";
-
-import { api } from "backend/convex/_generated/api";
 import {
   createLoggingEnvelope,
   isLoggingEnvelopeWithinLimits,
   LOGGING_PRODUCT,
   LOGGING_SOURCES,
   type LoggingEventInput,
-} from "backend/src/logging/contract";
+} from "contracts/logging";
+
+import { useSignedIn } from "@/lib/use-signed-in";
+import { useTRPCClient } from "@/lib/use-trpc";
 
 /** Frontend event fields; the logger supplies the product and source values. */
 export type FrontendLogInput = Omit<LoggingEventInput, "product" | "source">;
@@ -15,11 +15,12 @@ export type FrontendLogInput = Omit<LoggingEventInput, "product" | "source">;
 /**
  * Create a best-effort operational logger for the authenticated browser user.
  * The returned callback drops oversized or unauthenticated events and never
- * waits for ingestion, so logging failures cannot block the caller.
+ * waits for ingestion, so logging failures (including the server's rate limit)
+ * cannot block the caller.
  */
 export function useFrontendLogger(): (input: FrontendLogInput) => void {
-  const ingest = useMutation(api.observability.events.ingest);
-  const { isAuthenticated } = useConvexAuth();
+  const client = useTRPCClient();
+  const { isAuthenticated } = useSignedIn();
 
   return (input) => {
     if (!isAuthenticated) return;
@@ -31,7 +32,7 @@ export function useFrontendLogger(): (input: FrontendLogInput) => void {
         source: LOGGING_SOURCES.frontend,
       });
       if (!isLoggingEnvelopeWithinLimits(envelope)) return;
-      void ingest(envelope).catch(() => undefined);
+      void client.logging.ingest.mutate(envelope).catch(() => undefined);
     } catch {
       // Frontend logging is best effort and must not interrupt the caller.
     }

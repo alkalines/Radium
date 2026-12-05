@@ -1,15 +1,14 @@
-import { convexQuery } from "@convex-dev/react-query";
 import { useQuery } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
-import type { FunctionReturnType } from "convex/server";
-import type { Id } from "backend/convex/_generated/dataModel";
 import { ArrowLeftIcon, CircleAlertIcon } from "lucide-react";
 
 import { WorkspacePageHeader } from "@/components/settings/workspace-page-header";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
-import { api } from "backend/convex/_generated/api";
+import { useWorkspace } from "@/components/workspaces/workspace-provider";
+import type { RouterOutputs } from "@/lib/trpc";
+import { useTRPC } from "@/lib/use-trpc";
 import { DataSection } from "./data-section";
 import {
   ChangeTags,
@@ -21,12 +20,17 @@ import { RequestConversation } from "./telemetry-conversation";
 import { RequestTree } from "./telemetry-tree";
 import { formatTelemetryDate, formatTelemetryDuration, formatTokenCount } from "./telemetry-utils";
 
-type SessionResult = FunctionReturnType<typeof api.observability.telemetry.getSession>;
+type SessionResult = RouterOutputs["telemetry"]["getSession"];
 type Entry = SessionResult["requests"][number];
 
-export function TelemetrySession({ sessionId }: { sessionId: Id<"telemetry_sessions"> }) {
+export function TelemetrySession({ sessionId }: { sessionId: string }) {
+  const trpc = useTRPC();
+  const { workspaceId } = useWorkspace();
   const { data, error } = useQuery(
-    convexQuery(api.observability.telemetry.getSession, { session: sessionId }),
+    trpc.telemetry.getSession.queryOptions(
+      { workspace: workspaceId ?? "", session: sessionId },
+      { enabled: workspaceId !== undefined },
+    ),
   );
 
   if (error) {
@@ -77,7 +81,7 @@ export function TelemetrySession({ sessionId }: { sessionId: Id<"telemetry_sessi
               Subagent of{" "}
               <Link
                 to="/gateway/telemetry/sessions/$id"
-                params={{ id: parentSession._id }}
+                params={{ id: parentSession.id }}
                 className="font-mono text-xs text-foreground underline underline-offset-2"
               >
                 {parentSession.key}
@@ -89,9 +93,9 @@ export function TelemetrySession({ sessionId }: { sessionId: Id<"telemetry_sessi
               Subagents:
               {children.map((child) => (
                 <Link
-                  key={child._id}
+                  key={child.id}
                   to="/gateway/telemetry/sessions/$id"
-                  params={{ id: child._id }}
+                  params={{ id: child.id }}
                   className="max-w-48 truncate font-mono text-xs text-foreground underline underline-offset-2"
                 >
                   {child.key}
@@ -123,12 +127,12 @@ export function TelemetrySession({ sessionId }: { sessionId: Id<"telemetry_sessi
           <p className="p-4 text-sm text-muted-foreground">No visible requests in this session.</p>
         ) : (
           data.requests.map((entry, index) => (
-            <TimelineRow key={entry._id} entry={entry} index={index + 1} />
+            <TimelineRow key={entry.id} entry={entry} index={index + 1} />
           ))
         )}
       </DataSection>
 
-      {latest && <LatestConversation requestId={latest._id} />}
+      {latest && <LatestConversation requestId={latest.id} />}
     </>
   );
 }
@@ -161,7 +165,7 @@ function TimelineRow({ entry, index }: { entry: Entry; index: number }) {
       <LineageBadge lineage={entry.lineage} />
       <Link
         to="/gateway/telemetry/$id"
-        params={{ id: entry._id }}
+        params={{ id: entry.id }}
         className="flex min-w-0 items-center gap-2 font-medium underline-offset-2 hover:underline"
       >
         <RequestProviderLogo slug={entry.provider} className="size-4" />
@@ -187,9 +191,14 @@ function TimelineRow({ entry, index }: { entry: Entry; index: number }) {
 }
 
 /** The newest request's full body, shown the way the model received it. */
-function LatestConversation({ requestId }: { requestId: Id<"telemetry_requests"> }) {
+function LatestConversation({ requestId }: { requestId: string }) {
+  const trpc = useTRPC();
+  const { workspaceId } = useWorkspace();
   const { data, error } = useQuery(
-    convexQuery(api.observability.telemetry.getRequest, { request: requestId }),
+    trpc.telemetry.getRequest.queryOptions(
+      { workspace: workspaceId ?? "", request: requestId },
+      { enabled: workspaceId !== undefined },
+    ),
   );
 
   if (error) {
@@ -202,7 +211,6 @@ function LatestConversation({ requestId }: { requestId: Id<"telemetry_requests">
     );
   }
   if (data === undefined) return <Skeleton className="h-48 rounded-2xl" />;
-  if (data.legacy) return null;
 
   return (
     <RequestConversation

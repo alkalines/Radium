@@ -1,7 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { useConvex, useQuery } from "convex/react";
-import { api } from "backend/convex/_generated/api";
-import type { Id } from "backend/convex/_generated/dataModel";
+import { useQuery } from "@tanstack/react-query";
 import { useKeyStatus } from "@/lib/crypto/use-key-status";
 import { configureCryptoClient } from "@/lib/crypto/runtime";
 import { refreshOwnPublicKey } from "@/lib/crypto/public-keys";
@@ -14,12 +12,12 @@ import {
   TrustPrompt,
   TrustRollbackDialog,
 } from "@/components/trust/trust-prompt";
+import { useTRPC, useTRPCClient } from "@/lib/use-trpc";
 import { useWorkspace } from "./workspace-provider";
 
-/** Mounted once under WorkspaceProvider; shares the existing authenticated client with crypto. */
+/** Mounted once under WorkspaceProvider; shares the router's server client with crypto. */
 export function WorkspaceKeySync() {
-  const client = useConvex();
-  configureCryptoClient(client);
+  configureCryptoClient(useTRPCClient());
   const status = useKeyStatus();
   const { workspaces } = useWorkspace();
   useEffect(() => {
@@ -43,18 +41,21 @@ export function WorkspaceKeySync() {
       <IdentityTrustSurface />
       {status.state === "unlocked"
         ? workspaces.map((workspace) => (
-            <WorkspaceSync key={workspace._id} workspaceId={workspace._id} />
+            <WorkspaceSync key={workspace.id} workspaceId={workspace.id} />
           ))
         : null}
     </>
   );
 }
-function WorkspaceSync({ workspaceId }: { workspaceId: Id<"workspaces"> }) {
-  const state = useQuery(api.e2ee.workspaceKeyState, { workspace: workspaceId });
+function WorkspaceSync({ workspaceId }: { workspaceId: string }) {
+  const trpc = useTRPC();
+  const { data: state } = useQuery(
+    trpc.e2ee.workspaceKeyState.queryOptions({ workspace: workspaceId }),
+  );
+  const isKeyedOwner = state?.role === "owner" && state.keyEpoch !== null;
   // Owners certify newly published Worker keys and drop revoked Workers from the roster.
-  const workerKeys = useQuery(
-    api.e2ee.workerKeys,
-    state?.role === "owner" && state.keyEpoch ? { workspace: workspaceId } : "skip",
+  const { data: workerKeys } = useQuery(
+    trpc.e2ee.workerKeys.queryOptions({ workspace: workspaceId }, { enabled: isKeyedOwner }),
   );
   const [prompt, setPrompt] = useState<TrustRequiredError | null>(null);
   const [revision, setRevision] = useState(0);
@@ -64,7 +65,7 @@ function WorkspaceSync({ workspaceId }: { workspaceId: Id<"workspaces"> }) {
     let active = true;
     syncWorkspaceKeys(workspaceId)
       .then(async () => {
-        if (state.role === "owner" && state.keyEpoch) await syncWorkerCertificates(workspaceId);
+        if (isKeyedOwner) await syncWorkerCertificates(workspaceId);
       })
       .then(
         () => {
@@ -78,7 +79,7 @@ function WorkspaceSync({ workspaceId }: { workspaceId: Id<"workspaces"> }) {
     return () => {
       active = false;
     };
-  }, [workspaceId, state, workerKeys, revision]);
+  }, [workspaceId, state, isKeyedOwner, workerKeys, revision]);
   if (!prompt) return null;
   return (
     <div className="fixed bottom-4 right-4 z-40 max-h-[80svh] w-[min(420px,calc(100vw-2rem))] overflow-auto">

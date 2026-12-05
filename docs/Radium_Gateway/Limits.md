@@ -30,7 +30,7 @@ Windows are labelled by length (5-hour, Weekly, 30-day), not by primary/secondar
 
 ### Events
 
-`recordLimitEvent` (`src/limits/events.ts`) is the single place events are created. Each `limit_events` row stores the whole payload (provider and credential identity, meter before and after, threshold, upstream status, the full snapshot, and the thresholds in force) so delivery channels need no other reads; `internal.limits.exportEvent` returns it with the workspace. Each event also notifies the workspace owner (toast in an open tab, else Web Push; see [Notifications](../Notifications.md)); email and webhooks are not implemented.
+`recordLimitEvent` (`src/limits/events.ts`) is the single place events are created. Each `limit_events` row stores the whole payload (provider and credential identity, meter before and after, threshold, upstream status, the full snapshot, and the thresholds in force) so delivery channels need no other reads. Each event also notifies the workspace owner, in the caller's transaction and skipped for archived workspaces (toast in an open Tab, else Web Push; see [Notifications](../Notifications.md)); email and webhooks are not implemented.
 
 | Kind                                             | Fires when                                                                                                                                                                                       |
 | ------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |

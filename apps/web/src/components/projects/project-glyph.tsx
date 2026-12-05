@@ -1,11 +1,11 @@
-import type { FunctionReturnType } from "convex/server";
+import type { ProjectSummary as ProjectRow } from "contracts/projects/project";
 
-import { api } from "backend/convex/_generated/api";
 import { ProjectTile } from "@/components/harness/project-tile";
+import type { Named } from "@/lib/crypto/use-decrypted-names";
 import { WorkspaceIcon } from "@/components/workspaces/workspace-icon";
 
-/** One Project as listed by `api.projects.list`; `folder` is only present for workspace owners. */
-export type ProjectSummary = FunctionReturnType<typeof api.projects.list>[number];
+/** One Project as listed by `projects.list`, with its opened name and icon. */
+export type ProjectSummary = Named<ProjectRow>;
 
 /**
  * A Project's tile: its color with its icon. Projects reuse the workspace icon set, so unknown
@@ -15,7 +15,7 @@ export function ProjectGlyph({
   project,
   className,
 }: {
-  project: Pick<ProjectSummary, "color" | "icon">;
+  project: { color?: string | null; icon?: string | null };
   className?: string;
 }) {
   return (

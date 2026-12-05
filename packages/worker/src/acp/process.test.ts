@@ -5,7 +5,7 @@ import { chmod, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { fileURLToPath } from "node:url";
-import { acpAgentDefinitionError, type AcpAgentDefinition } from "backend/src/acp/contract";
+import { acpAgentDefinitionError, type AcpAgentDefinition } from "contracts/acp/contract";
 import { AcpAgentProcess, agentReport, probeAgent } from "./process.js";
 
 vi.mock("node:child_process", async (original) => {
@@ -42,10 +42,9 @@ describe("ACP executable discovery", () => {
   it("reports a missing command unavailable without spawning", async () => {
     const report = await probeAgent({ ...definition, command: "missing-agent" });
     expect(Bun.which).toHaveBeenCalledWith("missing-agent");
-    expect(report).toMatchObject({
-      status: "unavailable",
-      error: "missing-agent was not found on this Worker's PATH",
-    });
+    expect(report).toMatchObject({ status: "unavailable" });
+    // Free-text reasons can carry local paths: a report never has one.
+    expect(report).not.toHaveProperty("error");
     expect(spawn).not.toHaveBeenCalled();
   });
 
@@ -55,10 +54,7 @@ describe("ACP executable discovery", () => {
     const command = join(directory, "agent");
     await writeFile(command, "not executable");
     await chmod(command, 0o600);
-    expect(await probeAgent({ ...definition, command })).toMatchObject({
-      status: "unavailable",
-      error: `${command} was not found on this Worker's PATH`,
-    });
+    expect(await probeAgent({ ...definition, command })).toMatchObject({ status: "unavailable" });
     expect(spawn).not.toHaveBeenCalled();
     expect(Bun.which).not.toHaveBeenCalled();
   });
@@ -81,10 +77,8 @@ describe("ACP executable discovery", () => {
 
   it("reports an invalid definition failed with shared validation and never spawns", async () => {
     const invalid = { ...definition, env: [{ name: "PATH", value: "/tmp" }] };
-    expect(await probeAgent(invalid)).toMatchObject({
-      status: "failed",
-      error: acpAgentDefinitionError(invalid),
-    });
+    expect(await probeAgent(invalid)).toMatchObject({ status: "failed" });
+    expect(acpAgentDefinitionError(invalid)).not.toBeNull();
     expect(spawn).not.toHaveBeenCalled();
     expect(Bun.which).not.toHaveBeenCalled();
   });

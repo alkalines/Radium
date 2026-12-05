@@ -105,8 +105,7 @@ export async function runCli(args: string[]): Promise<void> {
     if (command === "status") {
       console.info(`Enrollment: ${state.identity ? "complete" : "pending recovery"}`);
       console.info(storageDescription(state.credentialStoreMode));
-      console.info(`Backend: ${state.setup.backendUrl}`);
-      console.info(`Convex client: ${state.setup.convexUrl}`);
+      console.info(`Server: ${state.setup.serverUrl}`);
       if (state.identity) {
         console.info(`Worker: ${state.identity.workerId}`);
         console.info(`Workspace: ${state.identity.workspaceId}`);
@@ -116,7 +115,7 @@ export async function runCli(args: string[]): Promise<void> {
           ? `End-to-end encryption: paired (owner key fingerprint ${state.e2ee.owner.fingerprint})`
           : "End-to-end encryption: not paired",
       );
-      console.info("Local status only; use refresh to check authentication with the backend.");
+      console.info("Local status only; use refresh to check authentication with the server.");
       return;
     }
 

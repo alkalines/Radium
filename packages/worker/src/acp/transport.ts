@@ -1,246 +1,180 @@
-import type {
-  AcpAgentDefinition,
-  AcpAgentReport,
-  AcpAgentSessionEntry,
-  AcpCommandKind,
-  AcpCommandPayload,
-  AcpConfig,
-  AcpDeletedTarget,
-  AcpDraftConfig,
-  AcpFrameInput,
-  AcpInteractionAnswer,
-  AcpInteractionRequest,
-  AcpSessionProof,
-  AcpSessionStatus,
-  AcpSignedBinding,
-  AcpStopReason,
-  AcpCommandInfo,
-  AcpTurnReport,
-  AcpTurnUsage,
-  AcpUsage,
-  AcpProfile,
-} from "backend/src/acp/contract";
-import type { AcpGatewayAccess, AcpGatewayModel } from "backend/src/acp/gateway";
+import type { inferRouterInputs } from "@trpc/server";
+import type { AcpAgentDefinitionWire } from "contracts/acp/contract";
+import type { AppRouter } from "server/trpc";
+import type { ServerClient } from "../client.js";
+import type { WorkerControlConnection, WorkerNotice } from "../control.js";
+import type { WorkerApiOutputs } from "../protocol.js";
+
+/*
+ * The Worker's ACP boundary: `worker.acp.*` and the Worker's Gateway procedures as packages/server
+ * declares them. Ids are `id`/`chatId`/`commandId`/`interactionId`, bytes are base64url strings,
+ * and everything the server serves is untrusted until `signed.ts` verified it.
+ */
+
+type AcpOutputs = WorkerApiOutputs["acp"];
+type AcpInputs = inferRouterInputs<AppRouter>["worker"]["acp"];
+
+/** A pending command of this Worker (metadata only); its payload comes with the atomic claim. */
+export type AcpAssignment = AcpOutputs["commands"][number];
 
 /**
- * Keyed-workspace facts the server holds about a chat: the creator's signed binding and the
- * proof that its `sessionId` belongs to it. Everything here is untrusted until the Worker has
- * verified it (`signed.ts`); `null` for chats created before the workspace had keys.
+ * A claimed command: the sealed, signed payload plus the binding facts it is verified against.
+ * Execution must never be repeated merely because receipt delivery fails.
  */
-export interface AcpChatE2ee {
-  e2eeId: string;
-  creatorUserId: string;
-  /** Untrusted rotation hint; a change only invalidates the current frame capsule. */
-  keyEpoch?: number | null;
-  rekey?: boolean;
-  binding: AcpSignedBinding | null;
-  sessionProof: AcpSessionProof | null;
-}
+export type AcpClaim = NonNullable<AcpOutputs["claim"]>;
 
-/** Durable session metadata supplied when claiming a command; IDs remain opaque locally. */
-export interface AcpSessionBinding {
-  agentId: string;
-  profile: AcpProfile;
-  cwd: string;
-  sessionId: string | null;
-  status: AcpSessionStatus;
-  epoch: number;
-  warm: boolean;
-  draft: AcpDraftConfig | null;
-  config: AcpConfig | null;
-}
+/** A warm Session (someone watches it): metadata only, never transcript content. */
+export type AcpWarmSession = AcpOutputs["warmSessions"][number];
 
-/** Metadata-only pending assignment; payloads are obtained only by an atomic claim. */
-export interface AcpAssignment {
-  _id: string;
-  kind: AcpCommandKind;
-  chat: string | null;
-  createdAt: number;
-}
+/** An answered interaction waiting to be relayed to the agent, sealed to this Worker. */
+export type AcpAnsweredInteraction = AcpOutputs["answered"][number];
 
-/**
- * Claimed intent; execution must never be repeated merely because receipt delivery fails.
- *
- * Legacy (plaintext) workspaces fill `payload`. In a keyed workspace `payload` is `null` and the
- * command exists only as `signed`: the box sealed to this Worker plus the issuer's signature. A
- * paired Worker uses nothing else (not `by`, not `payload`, not `session.draft`).
- */
-export interface AcpClaim {
-  command: string;
-  kind: AcpCommandKind;
-  clientId: string;
-  payload: AcpCommandPayload | null;
-  signed: { payload: ArrayBuffer; signature: ArrayBuffer; signerKeyId: string } | null;
-  chat: string | null;
-  by: string;
-  session: (AcpSessionBinding & { e2ee: AcpChatE2ee | null }) | null;
-  /** Binding snapshot of a deleted chat, for `close`/`delete` commands (which outlive it). */
-  target: AcpDeletedTarget | null;
-  /**
-   * Fork destination recorded with a signed `fork` command (the browser creates and binds the
-   * target chat first). Untrusted until `AcpSigned` verifies its binding and creator.
-   */
-  forkTarget: {
-    chat: string;
-    agentId: string;
-    profile: AcpProfile;
-    cwd: string;
-    e2ee: AcpChatE2ee | null;
-  } | null;
-}
-
-/** Warm-session subscription contains metadata only, never transcript content. */
-export interface AcpWarmSession {
-  chat: string;
-  epoch: number;
-  agentId: string;
-  profile: AcpProfile;
-  cwd: string;
-  sessionId: string | null;
-  status: AcpSessionStatus;
-  e2ee: AcpChatE2ee | null;
-}
-
-/** A box sealed to chat key (or owner key) `epoch`. */
-export interface AcpSealedBox {
-  epoch: number;
-  box: ArrayBuffer;
-}
-
-/**
- * An interaction request sealed to the chat key (AAD `acp_interactions`/e2eeId/requestKey/
- * `request`) with the Worker's signature over the same location; `kind` is the only plaintext.
- */
-export interface AcpSealedRequest extends AcpSealedBox {
-  kind: AcpInteractionRequest["kind"];
-  signature: ArrayBuffer;
-}
-
-/** Durable decision waiting to be relayed to an agent request. */
-export interface AcpAnsweredInteraction {
-  _id: string;
-  chat: string;
-  requestKey: string;
-  /** Plaintext decision of a legacy workspace; a paired Worker never uses it. */
-  answer?: AcpInteractionAnswer;
-  /** Answer sealed to this Worker and signed by the answering user (`acpAnswerStatement`). */
-  sealed?: { answer: ArrayBuffer; signature: ArrayBuffer; signerKeyId: string };
-}
-
-/**
- * Current chat key epoch as the server stores it; the Worker verifies the signatures itself.
- * `rekey` means the chat must replace the key (a recipient was removed) before anything new is
- * sealed to it. `bindingSignature` and `bindingMembers` bind the epoch to this chat ID and
- * audience; an epoch without them (created before recipient binding) is never sealed to.
- */
-export interface AcpChatKey {
-  e2eeId: string;
-  epoch: number;
-  keyId: string;
-  suite: number;
-  publicKey: ArrayBuffer;
-  signerKeyId: string | null;
-  signature: ArrayBuffer | null;
-  bindingSignature: ArrayBuffer | null;
-  /** Raw picked members the binding signed; null unless the epoch was bound as shared. */
-  bindingMembers: string[] | null;
-  rekey: boolean;
-}
+/** A chat's current key epoch as the server stores it; the Worker verifies the signatures. */
+export type AcpChatKey = NonNullable<AcpOutputs["chatKey"]>;
 
 /** An epoch's frame capsule (to the chat key) and the Worker's signature over it. */
-export interface AcpEpochCapsule {
-  chatEpoch: number;
-  capsule: ArrayBuffer;
-  signature: ArrayBuffer;
-}
+export type AcpEpochCapsule = AcpInputs["startEpoch"]["capsule"];
+
+/** One sealed frame of an epoch. */
+export type AcpFrameInput = AcpInputs["appendFrames"]["frames"][number];
+
+/** An interaction request sealed to the chat key and signed by the Worker; `kind` is plaintext. */
+export type AcpSealedRequest = AcpInputs["openInteraction"]["sealed"];
+
+/** A lifecycle patch on the wire: titles and errors only sealed, no config or commands. */
+export type AcpSessionPatch = AcpInputs["updateSession"]["patch"];
+
+/** This Worker's Gateway access and its current key id. */
+export type AcpGatewayState = WorkerApiOutputs["gatewayState"];
 
 /**
- * Lifecycle fields mirrored by Convex; null explicitly clears an error. `title` and a string
- * `error` are plaintext and exist only on the legacy path: a paired Worker sends `sealedTitle`,
- * `sealedError`, `indexTitle` and `sessionProof` instead (design: "Worker machine API").
+ * Server state the host follows: `receive` gets the first read and then every changed value until
+ * the returned function unsubscribes.
  */
-export interface AcpSessionPatch {
-  status?: AcpSessionStatus;
-  stopReason?: AcpStopReason;
-  error?: string | null;
-  config?: AcpConfig;
-  commands?: AcpCommandInfo[];
-  usage?: AcpUsage;
-  turnUsage?: AcpTurnUsage;
-  history?: "full" | "resumed" | "none";
-  sessionId?: string;
-  title?: string;
-  /** Usage facts of the turn this patch ends (model, cost delta, prompt command). */
-  turn?: AcpTurnReport;
-  /** Title sealed to the chat key (`{title}` JSON, `aisdk_chats` title AAD). */
-  sealedTitle?: AcpSealedBox;
-  /** Error text sealed to the chat key; null clears the stored error. */
-  sealedError?: AcpSealedBox | null;
-  /** Title sealed to the workspace owner key for the Home index, with its keyed diff tag. */
-  indexTitle?: AcpSealedBox & { tag: string };
-  /** Worker signature binding a new `sessionId` to its chat; required with `sessionId`. */
-  sessionProof?: ArrayBuffer;
+export type Subscription<T> = (receive: (value: T) => void) => () => void;
+
+/** The entire authorized server boundary of the ACP host, replaceable in tests. */
+export interface AcpTransport {
+  gatewayState: Subscription<AcpGatewayState>;
+  definitions: Subscription<AcpAgentDefinitionWire[]>;
+  commands: Subscription<AcpAssignment[]>;
+  warmSessions: Subscription<AcpWarmSession[]>;
+  answered: Subscription<AcpAnsweredInteraction[]>;
+  mintGatewayKey(): Promise<WorkerApiOutputs["mintGatewayKey"]>;
+  gatewayModels(): Promise<AcpOutputs["gatewayModels"]>;
+  /** `null`: not this Worker's, or already claimed. */
+  claim(input: AcpInputs["claim"]): Promise<AcpClaim | null>;
+  /** Terminal receipt; `error` is a fixed `ACP_WORKER_ERROR_CODES` value, never free text. */
+  finish(input: AcpInputs["finish"]): Promise<unknown>;
+  /** Retries with the same `requestKey` return the same interaction. */
+  openInteraction(input: AcpInputs["openInteraction"]): Promise<{ interactionId: string }>;
+  resolveInteraction(input: AcpInputs["resolveInteraction"]): Promise<unknown>;
+  /** Answered → pending again, answer cleared: the Worker refused the answer it was given. */
+  reopenInteraction(input: AcpInputs["reopenInteraction"]): Promise<unknown>;
+  /** Current chat key epoch of a chat the Worker serves; `null` when the chat has none. */
+  chatKey(input: AcpInputs["chatKey"]): Promise<AcpChatKey | null>;
+  /**
+   * `accepted: false` while nobody watches. A retry must send identical capsule bytes; tRPC
+   * `CONFLICT` means the epoch is stale or was opened with other bytes: open a higher one.
+   */
+  startEpoch(input: AcpInputs["startEpoch"]): Promise<{ accepted: boolean }>;
+  /** `cold`: stop relaying; `restart`: open a new epoch with a snapshot. */
+  appendFrames(input: AcpInputs["appendFrames"]): Promise<AcpOutputs["appendFrames"]>;
+  updateSession(input: AcpInputs["updateSession"]): Promise<unknown>;
+  /** Replaces this Worker's agent catalog; returns every agent's stored defaults. */
+  reportAgents(input: AcpInputs["reportAgents"]): Promise<AcpOutputs["reportAgents"]>;
+  knownSessions(input: AcpInputs["knownSessions"]): Promise<AcpOutputs["knownSessions"]>;
+  syncSessions(input: AcpInputs["syncSessions"]): Promise<unknown>;
+  /** Process-start recovery: commands claimed before a restart fail and are never replayed. */
+  recover(): Promise<unknown>;
 }
 
-type Subscription<T> = (
-  receive: (value: T) => void,
-  failed: (error: unknown) => void,
-) => () => void;
+/** Followed state is re-read this often besides notices, which are best effort. */
+const POLL_MS = 30_000;
 
-/** The entire authorized Convex boundary, replaceable by an in-memory transport in tests. */
-export interface AcpTransport {
-  gatewayState: Subscription<{ access: AcpGatewayAccess; keyId?: string }>;
-  mintGatewayKey(): Promise<{ keyId: string; key: string }>;
-  gatewayModels(): Promise<AcpGatewayModel[]>;
-  agentDefinitions: Subscription<AcpAgentDefinition[]>;
-  assignedCommands: Subscription<AcpAssignment[]>;
-  warmSessions: Subscription<AcpWarmSession[]>;
-  answeredInteractions: Subscription<AcpAnsweredInteraction[]>;
-  claimCommand(args: { command: string }): Promise<AcpClaim | null>;
-  /** A paired Worker sends only a fixed `ACP_WORKER_ERROR_CODES` value as `error`. */
-  finishCommand(args: {
-    command: string;
-    status: "done" | "failed";
-    error?: string;
-    result?: string;
-  }): Promise<unknown>;
-  /** Exactly one of `request` (legacy plaintext) or `sealed` (paired Worker). */
-  openInteraction(args: {
-    chat: string;
-    requestKey: string;
-    request?: AcpInteractionRequest;
-    sealed?: AcpSealedRequest;
-  }): Promise<string>;
-  resolveInteraction(args: {
-    interaction: string;
-    status: "resolved" | "cancelled";
-  }): Promise<unknown>;
-  /** Answered → pending again, answer cleared: the Worker refused the answer it was given. */
-  reopenInteraction(args: { interaction: string }): Promise<unknown>;
-  /** Current chat key epoch of a chat the Worker serves; `null` when the chat has none. */
-  chatKey(args: { chat: string }): Promise<AcpChatKey | null>;
-  /** `capsule` is required in a keyed workspace; a retry must send identical bytes. */
-  startEpoch(args: {
-    chat: string;
-    epoch: number;
-    capsule?: AcpEpochCapsule;
-  }): Promise<{ accepted: boolean }>;
-  appendFrames(args: {
-    chat: string;
-    epoch: number;
-    frames: AcpFrameInput[];
-  }): Promise<{ accepted: boolean; bytes: number }>;
-  updateSession(args: { chat: string; patch: AcpSessionPatch }): Promise<unknown>;
-  reportAgents(args: {
-    agents: AcpAgentReport[];
-  }): Promise<Record<string, NonNullable<AcpAgentReport["defaults"]>>>;
-  knownAgentSessions(args: { agentId: string }): Promise<AcpAgentSessionEntry[]>;
-  syncAgentSessions(args: {
-    agentId: string;
-    upserts: AcpAgentSessionEntry[];
-    removals: string[];
-    start?: boolean;
-    finish?: { count: number; truncated: boolean } | { error: string };
-  }): Promise<unknown>;
-  recoverWorker(args: Record<string, never>): Promise<{ more: boolean }>;
+/**
+ * {@link AcpTransport} over the control client. Followed state (commands, warm Sessions, answers,
+ * definitions, Gateway state) is read on subscribe, then re-read on its downlink notice, on `sync`
+ * and every {@link POLL_MS}; a value is delivered only when it differs from the last one. A failed
+ * read delivers nothing: the next notice, `sync` or poll reads again.
+ */
+export function serverAcpTransport(
+  client: ServerClient,
+  control: Pick<WorkerControlConnection, "onNotice">,
+): AcpTransport {
+  const refreshers = new Set<{ notice: WorkerNotice; refresh(): void }>();
+  control.onNotice((notice) => {
+    for (const entry of refreshers)
+      if (notice === "sync" || notice === entry.notice) entry.refresh();
+  });
+
+  function follow<T>(notice: WorkerNotice, read: () => Promise<T>): Subscription<T> {
+    return (receive) => {
+      let closed = false;
+      let reading = false;
+      let again = false;
+      let last: string | undefined;
+
+      const refresh = async () => {
+        if (closed) return;
+        // A notice during a read may describe a change the read missed: read once more after it.
+        if (reading) {
+          again = true;
+          return;
+        }
+        reading = true;
+        try {
+          do {
+            again = false;
+            try {
+              const value = await read();
+              const serialized = JSON.stringify(value);
+              if (!closed && serialized !== last) {
+                last = serialized;
+                receive(value);
+              }
+            } catch {
+              // Transient: the next notice, `sync` or poll reads again.
+            }
+          } while (again && !closed);
+        } finally {
+          reading = false;
+        }
+      };
+
+      const entry = { notice, refresh: () => void refresh() };
+      refreshers.add(entry);
+      const poll = setInterval(entry.refresh, POLL_MS);
+      entry.refresh();
+      return () => {
+        closed = true;
+        clearInterval(poll);
+        refreshers.delete(entry);
+      };
+    };
+  }
+
+  const acp = client.worker.acp;
+  return {
+    gatewayState: follow("gateway", () => client.worker.gatewayState.query()),
+    definitions: follow("acp-definitions", () => acp.definitions.query()),
+    commands: follow("acp-commands", () => acp.commands.query()),
+    warmSessions: follow("acp-warm", () => acp.warmSessions.query()),
+    answered: follow("acp-answers", () => acp.answered.query()),
+    mintGatewayKey: () => client.worker.mintGatewayKey.mutate(),
+    gatewayModels: () => acp.gatewayModels.query(),
+    claim: (input) => acp.claim.mutate(input),
+    finish: (input) => acp.finish.mutate(input),
+    openInteraction: (input) => acp.openInteraction.mutate(input),
+    resolveInteraction: (input) => acp.resolveInteraction.mutate(input),
+    reopenInteraction: (input) => acp.reopenInteraction.mutate(input),
+    chatKey: (input) => acp.chatKey.query(input),
+    startEpoch: (input) => acp.startEpoch.mutate(input),
+    appendFrames: (input) => acp.appendFrames.mutate(input),
+    updateSession: (input) => acp.updateSession.mutate(input),
+    reportAgents: (input) => acp.reportAgents.mutate(input),
+    knownSessions: (input) => acp.knownSessions.query(input),
+    syncSessions: (input) => acp.syncSessions.mutate(input),
+    recover: () => acp.recover.mutate(),
+  };
 }

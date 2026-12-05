@@ -1,5 +1,4 @@
 import { Link } from "@tanstack/react-router";
-import type { FunctionReturnType } from "convex/server";
 import {
   BotIcon,
   BrainCircuitIcon,
@@ -11,7 +10,6 @@ import {
   WrenchIcon,
 } from "lucide-react";
 import { useMemo, useState } from "react";
-import { blobValue } from "backend/src/telemetry/store";
 
 import { AgentStatus } from "@/components/agentic/agent-status";
 import { Tag } from "@/components/harness/group-list";
@@ -26,7 +24,8 @@ import {
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
 import { useHighlightedCode } from "@/hooks/use-highlighted-code";
 import { cn } from "@/lib/utils";
-import type { api } from "backend/convex/_generated/api";
+import { blobValue, type TelemetryBlob, type TelemetryBlobView } from "contracts/telemetry/reads";
+import type { RouterOutputs } from "@/lib/trpc";
 import {
   asRecord,
   changeLabel,
@@ -42,13 +41,28 @@ import {
 } from "./telemetry-utils";
 import { ProviderLogo } from "./provider-logo";
 
-/** A stored blob as returned by the telemetry read functions. */
-export type TelemetryBlob = NonNullable<
-  FunctionReturnType<typeof api.observability.telemetry.getRequest>["system"]
->;
-export type RequestRow = FunctionReturnType<
-  typeof api.observability.telemetry.listRequests
->["page"][number];
+export type { TelemetryBlob };
+export type RequestRow = RouterOutputs["telemetry"]["listRequests"]["page"][number];
+
+/** `T` with every sealed blob replaced by the blob its sealed part opens to. */
+export type Opened<T> = T extends TelemetryBlobView
+  ? TelemetryBlob
+  : T extends readonly (infer Item)[]
+    ? Opened<Item>[]
+    : T extends object
+      ? { [Key in keyof T]: Opened<T[Key]> }
+      : T;
+
+type RequestResult = RouterOutputs["telemetry"]["getRequest"];
+type OpenedRequestBase = Opened<RequestResult>;
+
+/** A request read once its blobs and sealed error are opened on this device. */
+export type OpenedRequestData = Omit<OpenedRequestBase, "request"> & {
+  request: Omit<OpenedRequestBase["request"], "attempts" | "sealedError"> & {
+    error?: { message: string; status?: number };
+    attempts: (RequestResult["request"]["attempts"][number] & { message?: string })[];
+  };
+};
 
 export function RequestStatusLabel({ status }: { status: RequestStatusValue }) {
   return (
@@ -176,7 +190,7 @@ export type ToolResultView = { blob: TelemetryBlob; depth?: number; isNew?: bool
 
 /**
  * One conversation message. Recorded content renders by role; a message stored without content
- * (recording was off, or the content is in file storage) renders a placeholder that keeps the
+ * (recording was off) renders a placeholder that keeps the
  * role and tool names, which are always captured. An assistant message renders each tool call
  * together with its result from `toolResults` (keyed by `tool_call_id`) in one card.
  */
@@ -257,7 +271,7 @@ export function MessageView({
           {blob.redacted ? (
             <RedactedBody blob={blob} toolNames={toolNames} />
           ) : blob.content === undefined ? (
-            <StoredFileNotice blob={blob} />
+            <UnavailableNotice />
           ) : (
             <>
               {text !== undefined && (
@@ -357,7 +371,7 @@ function ToolResultBody({ blob }: { blob: TelemetryBlob }) {
       </p>
     );
   }
-  if (blob.content === undefined) return <StoredFileNotice blob={blob} />;
+  if (blob.content === undefined) return <UnavailableNotice />;
   const content = asRecord(value)?.content;
   const text = contentText(content);
   return text !== undefined ? (
@@ -421,7 +435,7 @@ function ToolSchema({ label, blob }: { label: string; blob: TelemetryBlob }) {
       {blob.redacted ? (
         <p>The tool definition was not recorded; only its name is kept.</p>
       ) : (
-        <StoredFileNotice blob={blob} />
+        <UnavailableNotice />
       )}
     </div>
   );
@@ -451,17 +465,7 @@ function RedactedBody({ blob, toolNames }: { blob: TelemetryBlob; toolNames: str
   );
 }
 
-/** Link to the stored file for content above the inline limit. */
-export function StoredFileNotice({ blob }: { blob: TelemetryBlob }) {
-  if (!blob.storageUrl) return null;
-  return (
-    <a
-      href={blob.storageUrl}
-      target="_blank"
-      rel="noreferrer"
-      className="text-xs underline underline-offset-2"
-    >
-      Open the full content ({blob.size.toLocaleString()} bytes)
-    </a>
-  );
+/** Shown for a blob whose content is neither recorded nor opened. */
+function UnavailableNotice() {
+  return <p className="text-xs text-muted-foreground">The content is not available.</p>;
 }

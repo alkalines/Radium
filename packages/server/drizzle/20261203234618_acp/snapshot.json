@@ -1,0 +1,5363 @@
+{
+  "type": "diff",
+  "version": "10",
+  "dialect": "postgres",
+  "id": "c4b0d5ae-95e4-4bb6-bed5-06f4c4226149",
+  "prevIds": [
+    "b4613858-8343-4241-80cd-d74f38583037"
+  ],
+  "footprints": [
+    {
+      "statementType": "create_table",
+      "statementTarget": [
+        "table",
+        "public",
+        "acp_agent_sessions"
+      ],
+      "writes": [
+        "s|tbl|public.acp_agent_sessions",
+        "n|tbl|public.acp_agent_sessions",
+        "e|tbl|public.acp_agent_sessions",
+        "n|rel|public.acp_agent_sessions",
+        "n|type|public.acp_agent_sessions",
+        "n|rel|public.acp_agent_sessions_pkey"
+      ],
+      "reads": [
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "create_table",
+      "statementTarget": [
+        "table",
+        "public",
+        "acp_agents"
+      ],
+      "writes": [
+        "s|tbl|public.acp_agents",
+        "n|tbl|public.acp_agents",
+        "e|tbl|public.acp_agents",
+        "n|rel|public.acp_agents",
+        "n|type|public.acp_agents",
+        "n|rel|public.acp_agents_pkey"
+      ],
+      "reads": [
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "create_table",
+      "statementTarget": [
+        "table",
+        "public",
+        "acp_commands"
+      ],
+      "writes": [
+        "s|tbl|public.acp_commands",
+        "n|tbl|public.acp_commands",
+        "e|tbl|public.acp_commands",
+        "n|rel|public.acp_commands",
+        "n|type|public.acp_commands",
+        "n|rel|public.acp_commands_pkey"
+      ],
+      "reads": [
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "create_table",
+      "statementTarget": [
+        "table",
+        "public",
+        "acp_interactions"
+      ],
+      "writes": [
+        "s|tbl|public.acp_interactions",
+        "n|tbl|public.acp_interactions",
+        "e|tbl|public.acp_interactions",
+        "n|rel|public.acp_interactions",
+        "n|type|public.acp_interactions",
+        "n|rel|public.acp_interactions_pkey"
+      ],
+      "reads": [
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "create_table",
+      "statementTarget": [
+        "table",
+        "public",
+        "acp_sessions"
+      ],
+      "writes": [
+        "s|tbl|public.acp_sessions",
+        "n|tbl|public.acp_sessions",
+        "e|tbl|public.acp_sessions",
+        "n|rel|public.acp_sessions",
+        "n|type|public.acp_sessions",
+        "n|rel|public.acp_sessions_pkey"
+      ],
+      "reads": [
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "create_table",
+      "statementTarget": [
+        "table",
+        "public",
+        "worker_agents"
+      ],
+      "writes": [
+        "s|tbl|public.worker_agents",
+        "n|tbl|public.worker_agents",
+        "e|tbl|public.worker_agents",
+        "n|rel|public.worker_agents",
+        "n|type|public.worker_agents",
+        "n|rel|public.worker_agents_pkey"
+      ],
+      "reads": [
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "create_table",
+      "statementTarget": [
+        "table",
+        "public",
+        "acp_model_prices"
+      ],
+      "writes": [
+        "s|tbl|public.acp_model_prices",
+        "n|tbl|public.acp_model_prices",
+        "e|tbl|public.acp_model_prices",
+        "n|rel|public.acp_model_prices",
+        "n|type|public.acp_model_prices",
+        "n|rel|public.acp_model_prices_pkey"
+      ],
+      "reads": [
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "create_table",
+      "statementTarget": [
+        "table",
+        "public",
+        "acp_usage"
+      ],
+      "writes": [
+        "s|tbl|public.acp_usage",
+        "n|tbl|public.acp_usage",
+        "e|tbl|public.acp_usage",
+        "n|rel|public.acp_usage",
+        "n|type|public.acp_usage",
+        "n|rel|public.acp_usage_pkey"
+      ],
+      "reads": [
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "create_table",
+      "statementTarget": [
+        "table",
+        "public",
+        "local_usage"
+      ],
+      "writes": [
+        "s|tbl|public.local_usage",
+        "n|tbl|public.local_usage",
+        "e|tbl|public.local_usage",
+        "n|rel|public.local_usage",
+        "n|type|public.local_usage",
+        "n|rel|public.local_usage_pkey"
+      ],
+      "reads": [
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "create_table",
+      "statementTarget": [
+        "table",
+        "public",
+        "local_usage_syncs"
+      ],
+      "writes": [
+        "s|tbl|public.local_usage_syncs",
+        "n|tbl|public.local_usage_syncs",
+        "e|tbl|public.local_usage_syncs",
+        "n|rel|public.local_usage_syncs",
+        "n|type|public.local_usage_syncs",
+        "n|rel|public.local_usage_syncs_pkey"
+      ],
+      "reads": [
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "acp_agent_sessions",
+        "acp_agent_sessions_workspace_id_agent_id_updated_at_idx"
+      ],
+      "writes": [
+        "s|idx|public.acp_agent_sessions_workspace_id_agent_id_updated_at_idx",
+        "n|idx|public.acp_agent_sessions_workspace_id_agent_id_updated_at_idx",
+        "e|idx|public.acp_agent_sessions_workspace_id_agent_id_updated_at_idx",
+        "n|rel|public.acp_agent_sessions_workspace_id_agent_id_updated_at_idx"
+      ],
+      "reads": [
+        "n|tbl|public.acp_agent_sessions",
+        "n|sch|public",
+        "n|col|public.acp_agent_sessions.workspace_id",
+        "n|col|public.acp_agent_sessions.agent_id",
+        "n|col|public.acp_agent_sessions.updated_at",
+        "n|col|public.acp_agent_sessions.session_id"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "acp_agent_sessions",
+        "acp_agent_sessions_unopened_idx"
+      ],
+      "writes": [
+        "s|idx|public.acp_agent_sessions_unopened_idx",
+        "n|idx|public.acp_agent_sessions_unopened_idx",
+        "e|idx|public.acp_agent_sessions_unopened_idx",
+        "n|rel|public.acp_agent_sessions_unopened_idx"
+      ],
+      "reads": [
+        "n|tbl|public.acp_agent_sessions",
+        "n|sch|public",
+        "n|col|public.acp_agent_sessions.workspace_id",
+        "n|col|public.acp_agent_sessions.updated_at",
+        "n|col|public.acp_agent_sessions.worker_id",
+        "n|col|public.acp_agent_sessions.agent_id",
+        "n|col|public.acp_agent_sessions.session_id"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "acp_agent_sessions",
+        "acp_agent_sessions_unopened_cwd_idx"
+      ],
+      "writes": [
+        "s|idx|public.acp_agent_sessions_unopened_cwd_idx",
+        "n|idx|public.acp_agent_sessions_unopened_cwd_idx",
+        "e|idx|public.acp_agent_sessions_unopened_cwd_idx",
+        "n|rel|public.acp_agent_sessions_unopened_cwd_idx"
+      ],
+      "reads": [
+        "n|tbl|public.acp_agent_sessions",
+        "n|sch|public",
+        "n|col|public.acp_agent_sessions.worker_id",
+        "n|col|public.acp_agent_sessions.cwd",
+        "n|col|public.acp_agent_sessions.updated_at"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "acp_agent_sessions",
+        "acp_agent_sessions_chat_id_idx"
+      ],
+      "writes": [
+        "s|idx|public.acp_agent_sessions_chat_id_idx",
+        "n|idx|public.acp_agent_sessions_chat_id_idx",
+        "e|idx|public.acp_agent_sessions_chat_id_idx",
+        "n|rel|public.acp_agent_sessions_chat_id_idx"
+      ],
+      "reads": [
+        "n|tbl|public.acp_agent_sessions",
+        "n|sch|public",
+        "n|col|public.acp_agent_sessions.chat_id"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "acp_agents",
+        "acp_agents_workspace_id_agent_id_key"
+      ],
+      "writes": [
+        "s|idx|public.acp_agents_workspace_id_agent_id_key",
+        "n|idx|public.acp_agents_workspace_id_agent_id_key",
+        "e|idx|public.acp_agents_workspace_id_agent_id_key",
+        "n|rel|public.acp_agents_workspace_id_agent_id_key"
+      ],
+      "reads": [
+        "n|tbl|public.acp_agents",
+        "n|sch|public",
+        "n|col|public.acp_agents.workspace_id",
+        "n|col|public.acp_agents.agent_id"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "acp_commands",
+        "acp_commands_worker_id_client_id_key"
+      ],
+      "writes": [
+        "s|idx|public.acp_commands_worker_id_client_id_key",
+        "n|idx|public.acp_commands_worker_id_client_id_key",
+        "e|idx|public.acp_commands_worker_id_client_id_key",
+        "n|rel|public.acp_commands_worker_id_client_id_key"
+      ],
+      "reads": [
+        "n|tbl|public.acp_commands",
+        "n|sch|public",
+        "n|col|public.acp_commands.worker_id",
+        "n|col|public.acp_commands.client_id"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "acp_commands",
+        "acp_commands_worker_id_status_idx"
+      ],
+      "writes": [
+        "s|idx|public.acp_commands_worker_id_status_idx",
+        "n|idx|public.acp_commands_worker_id_status_idx",
+        "e|idx|public.acp_commands_worker_id_status_idx",
+        "n|rel|public.acp_commands_worker_id_status_idx"
+      ],
+      "reads": [
+        "n|tbl|public.acp_commands",
+        "n|sch|public",
+        "n|col|public.acp_commands.worker_id",
+        "n|col|public.acp_commands.status",
+        "n|col|public.acp_commands.created_at"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "acp_commands",
+        "acp_commands_chat_id_status_idx"
+      ],
+      "writes": [
+        "s|idx|public.acp_commands_chat_id_status_idx",
+        "n|idx|public.acp_commands_chat_id_status_idx",
+        "e|idx|public.acp_commands_chat_id_status_idx",
+        "n|rel|public.acp_commands_chat_id_status_idx"
+      ],
+      "reads": [
+        "n|tbl|public.acp_commands",
+        "n|sch|public",
+        "n|col|public.acp_commands.chat_id",
+        "n|col|public.acp_commands.status"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "acp_commands",
+        "acp_commands_status_finished_at_idx"
+      ],
+      "writes": [
+        "s|idx|public.acp_commands_status_finished_at_idx",
+        "n|idx|public.acp_commands_status_finished_at_idx",
+        "e|idx|public.acp_commands_status_finished_at_idx",
+        "n|rel|public.acp_commands_status_finished_at_idx"
+      ],
+      "reads": [
+        "n|tbl|public.acp_commands",
+        "n|sch|public",
+        "n|col|public.acp_commands.status",
+        "n|col|public.acp_commands.finished_at"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "acp_interactions",
+        "acp_interactions_chat_id_request_key_key"
+      ],
+      "writes": [
+        "s|idx|public.acp_interactions_chat_id_request_key_key",
+        "n|idx|public.acp_interactions_chat_id_request_key_key",
+        "e|idx|public.acp_interactions_chat_id_request_key_key",
+        "n|rel|public.acp_interactions_chat_id_request_key_key"
+      ],
+      "reads": [
+        "n|tbl|public.acp_interactions",
+        "n|sch|public",
+        "n|col|public.acp_interactions.chat_id",
+        "n|col|public.acp_interactions.request_key"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "acp_interactions",
+        "acp_interactions_chat_id_status_idx"
+      ],
+      "writes": [
+        "s|idx|public.acp_interactions_chat_id_status_idx",
+        "n|idx|public.acp_interactions_chat_id_status_idx",
+        "e|idx|public.acp_interactions_chat_id_status_idx",
+        "n|rel|public.acp_interactions_chat_id_status_idx"
+      ],
+      "reads": [
+        "n|tbl|public.acp_interactions",
+        "n|sch|public",
+        "n|col|public.acp_interactions.chat_id",
+        "n|col|public.acp_interactions.status"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "acp_interactions",
+        "acp_interactions_worker_id_status_idx"
+      ],
+      "writes": [
+        "s|idx|public.acp_interactions_worker_id_status_idx",
+        "n|idx|public.acp_interactions_worker_id_status_idx",
+        "e|idx|public.acp_interactions_worker_id_status_idx",
+        "n|rel|public.acp_interactions_worker_id_status_idx"
+      ],
+      "reads": [
+        "n|tbl|public.acp_interactions",
+        "n|sch|public",
+        "n|col|public.acp_interactions.worker_id",
+        "n|col|public.acp_interactions.status"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "acp_interactions",
+        "acp_interactions_status_resolved_at_idx"
+      ],
+      "writes": [
+        "s|idx|public.acp_interactions_status_resolved_at_idx",
+        "n|idx|public.acp_interactions_status_resolved_at_idx",
+        "e|idx|public.acp_interactions_status_resolved_at_idx",
+        "n|rel|public.acp_interactions_status_resolved_at_idx"
+      ],
+      "reads": [
+        "n|tbl|public.acp_interactions",
+        "n|sch|public",
+        "n|col|public.acp_interactions.status",
+        "n|col|public.acp_interactions.resolved_at"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "acp_sessions",
+        "acp_sessions_worker_id_status_idx"
+      ],
+      "writes": [
+        "s|idx|public.acp_sessions_worker_id_status_idx",
+        "n|idx|public.acp_sessions_worker_id_status_idx",
+        "e|idx|public.acp_sessions_worker_id_status_idx",
+        "n|rel|public.acp_sessions_worker_id_status_idx"
+      ],
+      "reads": [
+        "n|tbl|public.acp_sessions",
+        "n|sch|public",
+        "n|col|public.acp_sessions.worker_id",
+        "n|col|public.acp_sessions.status"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "acp_sessions",
+        "acp_sessions_worker_id_agent_id_session_id_key"
+      ],
+      "writes": [
+        "s|idx|public.acp_sessions_worker_id_agent_id_session_id_key",
+        "n|idx|public.acp_sessions_worker_id_agent_id_session_id_key",
+        "e|idx|public.acp_sessions_worker_id_agent_id_session_id_key",
+        "n|rel|public.acp_sessions_worker_id_agent_id_session_id_key"
+      ],
+      "reads": [
+        "n|tbl|public.acp_sessions",
+        "n|sch|public",
+        "n|col|public.acp_sessions.worker_id",
+        "n|col|public.acp_sessions.agent_id",
+        "n|col|public.acp_sessions.session_id"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "acp_sessions",
+        "acp_sessions_workspace_id_session_id_idx"
+      ],
+      "writes": [
+        "s|idx|public.acp_sessions_workspace_id_session_id_idx",
+        "n|idx|public.acp_sessions_workspace_id_session_id_idx",
+        "e|idx|public.acp_sessions_workspace_id_session_id_idx",
+        "n|rel|public.acp_sessions_workspace_id_session_id_idx"
+      ],
+      "reads": [
+        "n|tbl|public.acp_sessions",
+        "n|sch|public",
+        "n|col|public.acp_sessions.workspace_id",
+        "n|col|public.acp_sessions.session_id"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "worker_agents",
+        "worker_agents_workspace_id_agent_id_idx"
+      ],
+      "writes": [
+        "s|idx|public.worker_agents_workspace_id_agent_id_idx",
+        "n|idx|public.worker_agents_workspace_id_agent_id_idx",
+        "e|idx|public.worker_agents_workspace_id_agent_id_idx",
+        "n|rel|public.worker_agents_workspace_id_agent_id_idx"
+      ],
+      "reads": [
+        "n|tbl|public.worker_agents",
+        "n|sch|public",
+        "n|col|public.worker_agents.workspace_id",
+        "n|col|public.worker_agents.agent_id"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "acp_model_prices",
+        "acp_model_prices_workspace_id_agent_key_model_key"
+      ],
+      "writes": [
+        "s|idx|public.acp_model_prices_workspace_id_agent_key_model_key",
+        "n|idx|public.acp_model_prices_workspace_id_agent_key_model_key",
+        "e|idx|public.acp_model_prices_workspace_id_agent_key_model_key",
+        "n|rel|public.acp_model_prices_workspace_id_agent_key_model_key"
+      ],
+      "reads": [
+        "n|tbl|public.acp_model_prices",
+        "n|sch|public",
+        "n|col|public.acp_model_prices.workspace_id",
+        "n|col|public.acp_model_prices.agent_key",
+        "n|col|public.acp_model_prices.model"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "acp_model_prices",
+        "acp_model_prices_queued_idx"
+      ],
+      "writes": [
+        "s|idx|public.acp_model_prices_queued_idx",
+        "n|idx|public.acp_model_prices_queued_idx",
+        "e|idx|public.acp_model_prices_queued_idx",
+        "n|rel|public.acp_model_prices_queued_idx"
+      ],
+      "reads": [
+        "n|tbl|public.acp_model_prices",
+        "n|sch|public",
+        "n|col|public.acp_model_prices.id"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "acp_usage",
+        "acp_usage_chat_id_command_id_key"
+      ],
+      "writes": [
+        "s|idx|public.acp_usage_chat_id_command_id_key",
+        "n|idx|public.acp_usage_chat_id_command_id_key",
+        "e|idx|public.acp_usage_chat_id_command_id_key",
+        "n|rel|public.acp_usage_chat_id_command_id_key"
+      ],
+      "reads": [
+        "n|tbl|public.acp_usage",
+        "n|sch|public",
+        "n|col|public.acp_usage.chat_id",
+        "n|col|public.acp_usage.command_id"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "acp_usage",
+        "acp_usage_workspace_id_ended_at_idx"
+      ],
+      "writes": [
+        "s|idx|public.acp_usage_workspace_id_ended_at_idx",
+        "n|idx|public.acp_usage_workspace_id_ended_at_idx",
+        "e|idx|public.acp_usage_workspace_id_ended_at_idx",
+        "n|rel|public.acp_usage_workspace_id_ended_at_idx"
+      ],
+      "reads": [
+        "n|tbl|public.acp_usage",
+        "n|sch|public",
+        "n|col|public.acp_usage.workspace_id",
+        "n|col|public.acp_usage.ended_at"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "acp_usage",
+        "acp_usage_pending_idx"
+      ],
+      "writes": [
+        "s|idx|public.acp_usage_pending_idx",
+        "n|idx|public.acp_usage_pending_idx",
+        "e|idx|public.acp_usage_pending_idx",
+        "n|rel|public.acp_usage_pending_idx"
+      ],
+      "reads": [
+        "n|tbl|public.acp_usage",
+        "n|sch|public",
+        "n|col|public.acp_usage.price_key"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "local_usage",
+        "local_usage_workspace_id_day_idx"
+      ],
+      "writes": [
+        "s|idx|public.local_usage_workspace_id_day_idx",
+        "n|idx|public.local_usage_workspace_id_day_idx",
+        "e|idx|public.local_usage_workspace_id_day_idx",
+        "n|rel|public.local_usage_workspace_id_day_idx"
+      ],
+      "reads": [
+        "n|tbl|public.local_usage",
+        "n|sch|public",
+        "n|col|public.local_usage.workspace_id",
+        "n|col|public.local_usage.day"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "local_usage",
+        "local_usage_price_key_idx"
+      ],
+      "writes": [
+        "s|idx|public.local_usage_price_key_idx",
+        "n|idx|public.local_usage_price_key_idx",
+        "e|idx|public.local_usage_price_key_idx",
+        "n|rel|public.local_usage_price_key_idx"
+      ],
+      "reads": [
+        "n|tbl|public.local_usage",
+        "n|sch|public",
+        "n|col|public.local_usage.price_key"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "local_usage_syncs",
+        "local_usage_syncs_workspace_id_idx"
+      ],
+      "writes": [
+        "s|idx|public.local_usage_syncs_workspace_id_idx",
+        "n|idx|public.local_usage_syncs_workspace_id_idx",
+        "e|idx|public.local_usage_syncs_workspace_id_idx",
+        "n|rel|public.local_usage_syncs_workspace_id_idx"
+      ],
+      "reads": [
+        "n|tbl|public.local_usage_syncs",
+        "n|sch|public",
+        "n|col|public.local_usage_syncs.workspace_id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "acp_agent_sessions"
+      ],
+      "writes": [
+        "s|fk|public.acp_agent_sessions.acp_agent_sessions_worker_id_workers_id_fkey",
+        "n|fk|public.acp_agent_sessions.acp_agent_sessions_worker_id_workers_id_fkey",
+        "e|fk|public.acp_agent_sessions.acp_agent_sessions_worker_id_workers_id_fkey",
+        "n|con|public.acp_agent_sessions.acp_agent_sessions_worker_id_workers_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.acp_agent_sessions",
+        "n|sch|public",
+        "n|tbl|public.workers",
+        "n|sch|public",
+        "n|col|public.acp_agent_sessions.worker_id",
+        "n|col|public.workers.id",
+        "e|uniqueness|public.workers.id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "acp_agent_sessions"
+      ],
+      "writes": [
+        "s|fk|public.acp_agent_sessions.acp_agent_sessions_workspace_id_workspaces_id_fkey",
+        "n|fk|public.acp_agent_sessions.acp_agent_sessions_workspace_id_workspaces_id_fkey",
+        "e|fk|public.acp_agent_sessions.acp_agent_sessions_workspace_id_workspaces_id_fkey",
+        "n|con|public.acp_agent_sessions.acp_agent_sessions_workspace_id_workspaces_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.acp_agent_sessions",
+        "n|sch|public",
+        "n|tbl|public.workspaces",
+        "n|sch|public",
+        "n|col|public.acp_agent_sessions.workspace_id",
+        "n|col|public.workspaces.id",
+        "e|uniqueness|public.workspaces.id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "acp_agent_sessions"
+      ],
+      "writes": [
+        "s|fk|public.acp_agent_sessions.acp_agent_sessions_chat_id_chats_id_fkey",
+        "n|fk|public.acp_agent_sessions.acp_agent_sessions_chat_id_chats_id_fkey",
+        "e|fk|public.acp_agent_sessions.acp_agent_sessions_chat_id_chats_id_fkey",
+        "n|con|public.acp_agent_sessions.acp_agent_sessions_chat_id_chats_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.acp_agent_sessions",
+        "n|sch|public",
+        "n|tbl|public.chats",
+        "n|sch|public",
+        "n|col|public.acp_agent_sessions.chat_id",
+        "n|col|public.chats.id",
+        "e|uniqueness|public.chats.id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "acp_agents"
+      ],
+      "writes": [
+        "s|fk|public.acp_agents.acp_agents_workspace_id_workspaces_id_fkey",
+        "n|fk|public.acp_agents.acp_agents_workspace_id_workspaces_id_fkey",
+        "e|fk|public.acp_agents.acp_agents_workspace_id_workspaces_id_fkey",
+        "n|con|public.acp_agents.acp_agents_workspace_id_workspaces_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.acp_agents",
+        "n|sch|public",
+        "n|tbl|public.workspaces",
+        "n|sch|public",
+        "n|col|public.acp_agents.workspace_id",
+        "n|col|public.workspaces.id",
+        "e|uniqueness|public.workspaces.id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "acp_commands"
+      ],
+      "writes": [
+        "s|fk|public.acp_commands.acp_commands_workspace_id_workspaces_id_fkey",
+        "n|fk|public.acp_commands.acp_commands_workspace_id_workspaces_id_fkey",
+        "e|fk|public.acp_commands.acp_commands_workspace_id_workspaces_id_fkey",
+        "n|con|public.acp_commands.acp_commands_workspace_id_workspaces_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.acp_commands",
+        "n|sch|public",
+        "n|tbl|public.workspaces",
+        "n|sch|public",
+        "n|col|public.acp_commands.workspace_id",
+        "n|col|public.workspaces.id",
+        "e|uniqueness|public.workspaces.id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "acp_commands"
+      ],
+      "writes": [
+        "s|fk|public.acp_commands.acp_commands_worker_id_workers_id_fkey",
+        "n|fk|public.acp_commands.acp_commands_worker_id_workers_id_fkey",
+        "e|fk|public.acp_commands.acp_commands_worker_id_workers_id_fkey",
+        "n|con|public.acp_commands.acp_commands_worker_id_workers_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.acp_commands",
+        "n|sch|public",
+        "n|tbl|public.workers",
+        "n|sch|public",
+        "n|col|public.acp_commands.worker_id",
+        "n|col|public.workers.id",
+        "e|uniqueness|public.workers.id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "acp_commands"
+      ],
+      "writes": [
+        "s|fk|public.acp_commands.acp_commands_chat_id_chats_id_fkey",
+        "n|fk|public.acp_commands.acp_commands_chat_id_chats_id_fkey",
+        "e|fk|public.acp_commands.acp_commands_chat_id_chats_id_fkey",
+        "n|con|public.acp_commands.acp_commands_chat_id_chats_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.acp_commands",
+        "n|sch|public",
+        "n|tbl|public.chats",
+        "n|sch|public",
+        "n|col|public.acp_commands.chat_id",
+        "n|col|public.chats.id",
+        "e|uniqueness|public.chats.id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "acp_commands"
+      ],
+      "writes": [
+        "s|fk|public.acp_commands.acp_commands_fork_target_chat_id_chats_id_fkey",
+        "n|fk|public.acp_commands.acp_commands_fork_target_chat_id_chats_id_fkey",
+        "e|fk|public.acp_commands.acp_commands_fork_target_chat_id_chats_id_fkey",
+        "n|con|public.acp_commands.acp_commands_fork_target_chat_id_chats_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.acp_commands",
+        "n|sch|public",
+        "n|tbl|public.chats",
+        "n|sch|public",
+        "n|col|public.acp_commands.fork_target_chat_id",
+        "n|col|public.chats.id",
+        "e|uniqueness|public.chats.id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "acp_commands"
+      ],
+      "writes": [
+        "s|fk|public.acp_commands.acp_commands_by_user_id_user_id_fkey",
+        "n|fk|public.acp_commands.acp_commands_by_user_id_user_id_fkey",
+        "e|fk|public.acp_commands.acp_commands_by_user_id_user_id_fkey",
+        "n|con|public.acp_commands.acp_commands_by_user_id_user_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.acp_commands",
+        "n|sch|public",
+        "n|tbl|public.user",
+        "n|sch|public",
+        "n|col|public.acp_commands.by_user_id",
+        "n|col|public.user.id",
+        "e|uniqueness|public.user.id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "acp_interactions"
+      ],
+      "writes": [
+        "s|fk|public.acp_interactions.acp_interactions_chat_id_chats_id_fkey",
+        "n|fk|public.acp_interactions.acp_interactions_chat_id_chats_id_fkey",
+        "e|fk|public.acp_interactions.acp_interactions_chat_id_chats_id_fkey",
+        "n|con|public.acp_interactions.acp_interactions_chat_id_chats_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.acp_interactions",
+        "n|sch|public",
+        "n|tbl|public.chats",
+        "n|sch|public",
+        "n|col|public.acp_interactions.chat_id",
+        "n|col|public.chats.id",
+        "e|uniqueness|public.chats.id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "acp_interactions"
+      ],
+      "writes": [
+        "s|fk|public.acp_interactions.acp_interactions_workspace_id_workspaces_id_fkey",
+        "n|fk|public.acp_interactions.acp_interactions_workspace_id_workspaces_id_fkey",
+        "e|fk|public.acp_interactions.acp_interactions_workspace_id_workspaces_id_fkey",
+        "n|con|public.acp_interactions.acp_interactions_workspace_id_workspaces_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.acp_interactions",
+        "n|sch|public",
+        "n|tbl|public.workspaces",
+        "n|sch|public",
+        "n|col|public.acp_interactions.workspace_id",
+        "n|col|public.workspaces.id",
+        "e|uniqueness|public.workspaces.id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "acp_interactions"
+      ],
+      "writes": [
+        "s|fk|public.acp_interactions.acp_interactions_worker_id_workers_id_fkey",
+        "n|fk|public.acp_interactions.acp_interactions_worker_id_workers_id_fkey",
+        "e|fk|public.acp_interactions.acp_interactions_worker_id_workers_id_fkey",
+        "n|con|public.acp_interactions.acp_interactions_worker_id_workers_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.acp_interactions",
+        "n|sch|public",
+        "n|tbl|public.workers",
+        "n|sch|public",
+        "n|col|public.acp_interactions.worker_id",
+        "n|col|public.workers.id",
+        "e|uniqueness|public.workers.id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "acp_interactions"
+      ],
+      "writes": [
+        "s|fk|public.acp_interactions.acp_interactions_answered_by_user_id_fkey",
+        "n|fk|public.acp_interactions.acp_interactions_answered_by_user_id_fkey",
+        "e|fk|public.acp_interactions.acp_interactions_answered_by_user_id_fkey",
+        "n|con|public.acp_interactions.acp_interactions_answered_by_user_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.acp_interactions",
+        "n|sch|public",
+        "n|tbl|public.user",
+        "n|sch|public",
+        "n|col|public.acp_interactions.answered_by",
+        "n|col|public.user.id",
+        "e|uniqueness|public.user.id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "acp_sessions"
+      ],
+      "writes": [
+        "s|fk|public.acp_sessions.acp_sessions_chat_id_chats_id_fkey",
+        "n|fk|public.acp_sessions.acp_sessions_chat_id_chats_id_fkey",
+        "e|fk|public.acp_sessions.acp_sessions_chat_id_chats_id_fkey",
+        "n|con|public.acp_sessions.acp_sessions_chat_id_chats_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.acp_sessions",
+        "n|sch|public",
+        "n|tbl|public.chats",
+        "n|sch|public",
+        "n|col|public.acp_sessions.chat_id",
+        "n|col|public.chats.id",
+        "e|uniqueness|public.chats.id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "acp_sessions"
+      ],
+      "writes": [
+        "s|fk|public.acp_sessions.acp_sessions_workspace_id_workspaces_id_fkey",
+        "n|fk|public.acp_sessions.acp_sessions_workspace_id_workspaces_id_fkey",
+        "e|fk|public.acp_sessions.acp_sessions_workspace_id_workspaces_id_fkey",
+        "n|con|public.acp_sessions.acp_sessions_workspace_id_workspaces_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.acp_sessions",
+        "n|sch|public",
+        "n|tbl|public.workspaces",
+        "n|sch|public",
+        "n|col|public.acp_sessions.workspace_id",
+        "n|col|public.workspaces.id",
+        "e|uniqueness|public.workspaces.id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "acp_sessions"
+      ],
+      "writes": [
+        "s|fk|public.acp_sessions.acp_sessions_worker_id_workers_id_fkey",
+        "n|fk|public.acp_sessions.acp_sessions_worker_id_workers_id_fkey",
+        "e|fk|public.acp_sessions.acp_sessions_worker_id_workers_id_fkey",
+        "n|con|public.acp_sessions.acp_sessions_worker_id_workers_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.acp_sessions",
+        "n|sch|public",
+        "n|tbl|public.workers",
+        "n|sch|public",
+        "n|col|public.acp_sessions.worker_id",
+        "n|col|public.workers.id",
+        "e|uniqueness|public.workers.id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "acp_sessions"
+      ],
+      "writes": [
+        "s|fk|public.acp_sessions.acp_sessions_turn_by_user_id_fkey",
+        "n|fk|public.acp_sessions.acp_sessions_turn_by_user_id_fkey",
+        "e|fk|public.acp_sessions.acp_sessions_turn_by_user_id_fkey",
+        "n|con|public.acp_sessions.acp_sessions_turn_by_user_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.acp_sessions",
+        "n|sch|public",
+        "n|tbl|public.user",
+        "n|sch|public",
+        "n|col|public.acp_sessions.turn_by",
+        "n|col|public.user.id",
+        "e|uniqueness|public.user.id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "worker_agents"
+      ],
+      "writes": [
+        "s|fk|public.worker_agents.worker_agents_worker_id_workers_id_fkey",
+        "n|fk|public.worker_agents.worker_agents_worker_id_workers_id_fkey",
+        "e|fk|public.worker_agents.worker_agents_worker_id_workers_id_fkey",
+        "n|con|public.worker_agents.worker_agents_worker_id_workers_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.worker_agents",
+        "n|sch|public",
+        "n|tbl|public.workers",
+        "n|sch|public",
+        "n|col|public.worker_agents.worker_id",
+        "n|col|public.workers.id",
+        "e|uniqueness|public.workers.id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "worker_agents"
+      ],
+      "writes": [
+        "s|fk|public.worker_agents.worker_agents_workspace_id_workspaces_id_fkey",
+        "n|fk|public.worker_agents.worker_agents_workspace_id_workspaces_id_fkey",
+        "e|fk|public.worker_agents.worker_agents_workspace_id_workspaces_id_fkey",
+        "n|con|public.worker_agents.worker_agents_workspace_id_workspaces_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.worker_agents",
+        "n|sch|public",
+        "n|tbl|public.workspaces",
+        "n|sch|public",
+        "n|col|public.worker_agents.workspace_id",
+        "n|col|public.workspaces.id",
+        "e|uniqueness|public.workspaces.id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "acp_model_prices"
+      ],
+      "writes": [
+        "s|fk|public.acp_model_prices.acp_model_prices_workspace_id_workspaces_id_fkey",
+        "n|fk|public.acp_model_prices.acp_model_prices_workspace_id_workspaces_id_fkey",
+        "e|fk|public.acp_model_prices.acp_model_prices_workspace_id_workspaces_id_fkey",
+        "n|con|public.acp_model_prices.acp_model_prices_workspace_id_workspaces_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.acp_model_prices",
+        "n|sch|public",
+        "n|tbl|public.workspaces",
+        "n|sch|public",
+        "n|col|public.acp_model_prices.workspace_id",
+        "n|col|public.workspaces.id",
+        "e|uniqueness|public.workspaces.id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "acp_usage"
+      ],
+      "writes": [
+        "s|fk|public.acp_usage.acp_usage_workspace_id_workspaces_id_fkey",
+        "n|fk|public.acp_usage.acp_usage_workspace_id_workspaces_id_fkey",
+        "e|fk|public.acp_usage.acp_usage_workspace_id_workspaces_id_fkey",
+        "n|con|public.acp_usage.acp_usage_workspace_id_workspaces_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.acp_usage",
+        "n|sch|public",
+        "n|tbl|public.workspaces",
+        "n|sch|public",
+        "n|col|public.acp_usage.workspace_id",
+        "n|col|public.workspaces.id",
+        "e|uniqueness|public.workspaces.id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "acp_usage"
+      ],
+      "writes": [
+        "s|fk|public.acp_usage.acp_usage_chat_id_chats_id_fkey",
+        "n|fk|public.acp_usage.acp_usage_chat_id_chats_id_fkey",
+        "e|fk|public.acp_usage.acp_usage_chat_id_chats_id_fkey",
+        "n|con|public.acp_usage.acp_usage_chat_id_chats_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.acp_usage",
+        "n|sch|public",
+        "n|tbl|public.chats",
+        "n|sch|public",
+        "n|col|public.acp_usage.chat_id",
+        "n|col|public.chats.id",
+        "e|uniqueness|public.chats.id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "acp_usage"
+      ],
+      "writes": [
+        "s|fk|public.acp_usage.acp_usage_user_id_user_id_fkey",
+        "n|fk|public.acp_usage.acp_usage_user_id_user_id_fkey",
+        "e|fk|public.acp_usage.acp_usage_user_id_user_id_fkey",
+        "n|con|public.acp_usage.acp_usage_user_id_user_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.acp_usage",
+        "n|sch|public",
+        "n|tbl|public.user",
+        "n|sch|public",
+        "n|col|public.acp_usage.user_id",
+        "n|col|public.user.id",
+        "e|uniqueness|public.user.id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "local_usage"
+      ],
+      "writes": [
+        "s|fk|public.local_usage.local_usage_worker_id_workers_id_fkey",
+        "n|fk|public.local_usage.local_usage_worker_id_workers_id_fkey",
+        "e|fk|public.local_usage.local_usage_worker_id_workers_id_fkey",
+        "n|con|public.local_usage.local_usage_worker_id_workers_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.local_usage",
+        "n|sch|public",
+        "n|tbl|public.workers",
+        "n|sch|public",
+        "n|col|public.local_usage.worker_id",
+        "n|col|public.workers.id",
+        "e|uniqueness|public.workers.id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "local_usage"
+      ],
+      "writes": [
+        "s|fk|public.local_usage.local_usage_workspace_id_workspaces_id_fkey",
+        "n|fk|public.local_usage.local_usage_workspace_id_workspaces_id_fkey",
+        "e|fk|public.local_usage.local_usage_workspace_id_workspaces_id_fkey",
+        "n|con|public.local_usage.local_usage_workspace_id_workspaces_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.local_usage",
+        "n|sch|public",
+        "n|tbl|public.workspaces",
+        "n|sch|public",
+        "n|col|public.local_usage.workspace_id",
+        "n|col|public.workspaces.id",
+        "e|uniqueness|public.workspaces.id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "local_usage_syncs"
+      ],
+      "writes": [
+        "s|fk|public.local_usage_syncs.local_usage_syncs_worker_id_workers_id_fkey",
+        "n|fk|public.local_usage_syncs.local_usage_syncs_worker_id_workers_id_fkey",
+        "e|fk|public.local_usage_syncs.local_usage_syncs_worker_id_workers_id_fkey",
+        "n|con|public.local_usage_syncs.local_usage_syncs_worker_id_workers_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.local_usage_syncs",
+        "n|sch|public",
+        "n|tbl|public.workers",
+        "n|sch|public",
+        "n|col|public.local_usage_syncs.worker_id",
+        "n|col|public.workers.id",
+        "e|uniqueness|public.workers.id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "local_usage_syncs"
+      ],
+      "writes": [
+        "s|fk|public.local_usage_syncs.local_usage_syncs_workspace_id_workspaces_id_fkey",
+        "n|fk|public.local_usage_syncs.local_usage_syncs_workspace_id_workspaces_id_fkey",
+        "e|fk|public.local_usage_syncs.local_usage_syncs_workspace_id_workspaces_id_fkey",
+        "n|con|public.local_usage_syncs.local_usage_syncs_workspace_id_workspaces_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.local_usage_syncs",
+        "n|sch|public",
+        "n|tbl|public.workspaces",
+        "n|sch|public",
+        "n|col|public.local_usage_syncs.workspace_id",
+        "n|col|public.workspaces.id",
+        "e|uniqueness|public.workspaces.id"
+      ]
+    }
+  ],
+  "deltas": [
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "name": "acp_agent_sessions",
+        "isRlsEnabled": false,
+        "entityType": "tables"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "name": "acp_agents",
+        "isRlsEnabled": false,
+        "entityType": "tables"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "name": "acp_commands",
+        "isRlsEnabled": false,
+        "entityType": "tables"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "name": "acp_interactions",
+        "isRlsEnabled": false,
+        "entityType": "tables"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "name": "acp_sessions",
+        "isRlsEnabled": false,
+        "entityType": "tables"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "name": "worker_agents",
+        "isRlsEnabled": false,
+        "entityType": "tables"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "name": "acp_model_prices",
+        "isRlsEnabled": false,
+        "entityType": "tables"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "name": "acp_usage",
+        "isRlsEnabled": false,
+        "entityType": "tables"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "name": "local_usage",
+        "isRlsEnabled": false,
+        "entityType": "tables"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "name": "local_usage_syncs",
+        "isRlsEnabled": false,
+        "entityType": "tables"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "acp_agent_sessions",
+        "name": "worker_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "acp_agent_sessions",
+        "name": "agent_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "acp_agent_sessions",
+        "name": "session_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "acp_agent_sessions",
+        "name": "workspace_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "acp_agent_sessions",
+        "name": "cwd",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "acp_agent_sessions",
+        "name": "sealed_title",
+        "type": "bytea",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "acp_agent_sessions",
+        "name": "sealed_title_epoch",
+        "type": "integer",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "acp_agent_sessions",
+        "name": "title_tag",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "acp_agent_sessions",
+        "name": "updated_at",
+        "type": "timestamp with time zone",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "acp_agent_sessions",
+        "name": "chat_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "acp_agents",
+        "name": "id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "acp_agents",
+        "name": "workspace_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "acp_agents",
+        "name": "agent_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "acp_agents",
+        "name": "name",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "acp_agents",
+        "name": "command",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "acp_agents",
+        "name": "args",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 1,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "acp_agents",
+        "name": "env",
+        "type": "jsonb",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "acp_agents",
+        "name": "gateway",
+        "type": "jsonb",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "acp_agents",
+        "name": "enabled",
+        "type": "boolean",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "acp_agents",
+        "name": "source",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "acp_agents",
+        "name": "icon",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "acp_agents",
+        "name": "version",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "acp_agents",
+        "name": "authorization_issued_at",
+        "type": "bigint",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "acp_agents",
+        "name": "authorization_signer_key_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "acp_agents",
+        "name": "authorization_signature",
+        "type": "bytea",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "acp_agents",
+        "name": "updated_at",
+        "type": "timestamp with time zone",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "now()",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "acp_commands",
+        "name": "id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "acp_commands",
+        "name": "workspace_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "acp_commands",
+        "name": "worker_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "acp_commands",
+        "name": "chat_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "acp_commands",
+        "name": "kind",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "acp_commands",
+        "name": "agent_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "acp_commands",
+        "name": "client_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "acp_commands",
+        "name": "payload",
+        "type": "bytea",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "acp_commands",
+        "name": "signature",
+        "type": "bytea",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "acp_commands",
+        "name": "signer_key_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "acp_commands",
+        "name": "target",
+        "type": "jsonb",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "acp_commands",
+        "name": "fork_target_chat_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "acp_commands",
+        "name": "by_user_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "acp_commands",
+        "name": "status",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "acp_commands",
+        "name": "error",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "acp_commands",
+        "name": "created_at",
+        "type": "timestamp with time zone",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "now()",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "acp_commands",
+        "name": "claimed_at",
+        "type": "timestamp with time zone",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "acp_commands",
+        "name": "finished_at",
+        "type": "timestamp with time zone",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "acp_interactions",
+        "name": "id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "acp_interactions",
+        "name": "chat_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "acp_interactions",
+        "name": "workspace_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "acp_interactions",
+        "name": "worker_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "acp_interactions",
+        "name": "request_key",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "acp_interactions",
+        "name": "kind",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "acp_interactions",
+        "name": "sealed_request",
+        "type": "bytea",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "acp_interactions",
+        "name": "sealed_request_epoch",
+        "type": "integer",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "acp_interactions",
+        "name": "request_signature",
+        "type": "bytea",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "acp_interactions",
+        "name": "status",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "acp_interactions",
+        "name": "sealed_answer",
+        "type": "bytea",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "acp_interactions",
+        "name": "answer_signature",
+        "type": "bytea",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "acp_interactions",
+        "name": "answer_signer_key_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "acp_interactions",
+        "name": "answered_by",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "acp_interactions",
+        "name": "answered_at",
+        "type": "timestamp with time zone",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "acp_interactions",
+        "name": "resolved_at",
+        "type": "timestamp with time zone",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "acp_interactions",
+        "name": "created_at",
+        "type": "timestamp with time zone",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "now()",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "acp_sessions",
+        "name": "chat_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "acp_sessions",
+        "name": "workspace_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "acp_sessions",
+        "name": "worker_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "acp_sessions",
+        "name": "agent_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "acp_sessions",
+        "name": "profile",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "acp_sessions",
+        "name": "agent_version",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "acp_sessions",
+        "name": "cwd",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "acp_sessions",
+        "name": "session_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "acp_sessions",
+        "name": "status",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "acp_sessions",
+        "name": "epoch",
+        "type": "integer",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "0",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "acp_sessions",
+        "name": "stream_capsule",
+        "type": "bytea",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "acp_sessions",
+        "name": "stream_capsule_chat_epoch",
+        "type": "integer",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "acp_sessions",
+        "name": "stream_signature",
+        "type": "bytea",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "acp_sessions",
+        "name": "stop_reason",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "acp_sessions",
+        "name": "sealed_error",
+        "type": "bytea",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "acp_sessions",
+        "name": "sealed_error_epoch",
+        "type": "integer",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "acp_sessions",
+        "name": "usage",
+        "type": "jsonb",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "acp_sessions",
+        "name": "turn_usage",
+        "type": "jsonb",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "acp_sessions",
+        "name": "history",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "'none'",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "acp_sessions",
+        "name": "turn_by",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "acp_sessions",
+        "name": "user_titled",
+        "type": "boolean",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "false",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "acp_sessions",
+        "name": "binding_version",
+        "type": "integer",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "acp_sessions",
+        "name": "binding_scope",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "acp_sessions",
+        "name": "binding_members",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 1,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "acp_sessions",
+        "name": "binding_signer_key_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "acp_sessions",
+        "name": "binding_signature",
+        "type": "bytea",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "acp_sessions",
+        "name": "session_proof_kind",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "acp_sessions",
+        "name": "session_proof_signer_key_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "acp_sessions",
+        "name": "session_proof_signature",
+        "type": "bytea",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "acp_sessions",
+        "name": "created_at",
+        "type": "timestamp with time zone",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "now()",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "acp_sessions",
+        "name": "updated_at",
+        "type": "timestamp with time zone",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "now()",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "worker_agents",
+        "name": "worker_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "worker_agents",
+        "name": "agent_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "worker_agents",
+        "name": "workspace_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "worker_agents",
+        "name": "name",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "worker_agents",
+        "name": "version",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "worker_agents",
+        "name": "icon",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "worker_agents",
+        "name": "source",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "worker_agents",
+        "name": "status",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "worker_agents",
+        "name": "capabilities",
+        "type": "jsonb",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "worker_agents",
+        "name": "auth_methods",
+        "type": "jsonb",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "worker_agents",
+        "name": "defaults",
+        "type": "jsonb",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "worker_agents",
+        "name": "sessions_sync",
+        "type": "jsonb",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "worker_agents",
+        "name": "checked_at",
+        "type": "timestamp with time zone",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "now()",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "acp_model_prices",
+        "name": "id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "acp_model_prices",
+        "name": "workspace_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "acp_model_prices",
+        "name": "agent_key",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "acp_model_prices",
+        "name": "model",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "acp_model_prices",
+        "name": "name",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "acp_model_prices",
+        "name": "description",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "acp_model_prices",
+        "name": "queued",
+        "type": "boolean",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "acp_model_prices",
+        "name": "checked_at",
+        "type": "timestamp with time zone",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "acp_model_prices",
+        "name": "match",
+        "type": "jsonb",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "acp_usage",
+        "name": "id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "acp_usage",
+        "name": "workspace_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "acp_usage",
+        "name": "chat_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "acp_usage",
+        "name": "worker_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "acp_usage",
+        "name": "agent_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "acp_usage",
+        "name": "command_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "acp_usage",
+        "name": "user_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "acp_usage",
+        "name": "started_at",
+        "type": "timestamp with time zone",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "acp_usage",
+        "name": "ended_at",
+        "type": "timestamp with time zone",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "acp_usage",
+        "name": "stop_reason",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "acp_usage",
+        "name": "model",
+        "type": "jsonb",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "acp_usage",
+        "name": "tokens",
+        "type": "jsonb",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "acp_usage",
+        "name": "agent_cost",
+        "type": "jsonb",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "acp_usage",
+        "name": "pricing",
+        "type": "jsonb",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "acp_usage",
+        "name": "pricing_status",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "acp_usage",
+        "name": "cost",
+        "type": "double precision",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "acp_usage",
+        "name": "price_key",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "local_usage",
+        "name": "worker_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "local_usage",
+        "name": "agent",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "local_usage",
+        "name": "session_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "local_usage",
+        "name": "day",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "local_usage",
+        "name": "workspace_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "local_usage",
+        "name": "synced_at",
+        "type": "timestamp with time zone",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "local_usage",
+        "name": "last_activity",
+        "type": "timestamp with time zone",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "local_usage",
+        "name": "total_tokens",
+        "type": "double precision",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "local_usage",
+        "name": "models",
+        "type": "jsonb",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "local_usage",
+        "name": "price_key",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "local_usage_syncs",
+        "name": "worker_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "local_usage_syncs",
+        "name": "workspace_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "local_usage_syncs",
+        "name": "synced_through",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "local_usage_syncs",
+        "name": "last_sync_at",
+        "type": "timestamp with time zone",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "local_usage_syncs",
+        "name": "error",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "acp_agent_sessions",
+        "name": "acp_agent_sessions_workspace_id_agent_id_updated_at_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "workspace_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "agent_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "updated_at",
+            "isExpression": false,
+            "asc": false,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "session_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "acp_agent_sessions",
+        "name": "acp_agent_sessions_unopened_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "workspace_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "updated_at",
+            "isExpression": false,
+            "asc": false,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "worker_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "agent_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "session_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": "\"chat_id\" is null",
+        "with": "",
+        "method": "btree",
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "acp_agent_sessions",
+        "name": "acp_agent_sessions_unopened_cwd_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "worker_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "cwd",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "updated_at",
+            "isExpression": false,
+            "asc": false,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": "\"chat_id\" is null",
+        "with": "",
+        "method": "btree",
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "acp_agent_sessions",
+        "name": "acp_agent_sessions_chat_id_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "chat_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": "\"chat_id\" is not null",
+        "with": "",
+        "method": "btree",
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "acp_agents",
+        "name": "acp_agents_workspace_id_agent_id_key",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "workspace_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "agent_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": true,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "acp_commands",
+        "name": "acp_commands_worker_id_client_id_key",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "worker_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "client_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": true,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "acp_commands",
+        "name": "acp_commands_worker_id_status_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "worker_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "status",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "created_at",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "acp_commands",
+        "name": "acp_commands_chat_id_status_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "chat_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "status",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "acp_commands",
+        "name": "acp_commands_status_finished_at_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "status",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "finished_at",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "acp_interactions",
+        "name": "acp_interactions_chat_id_request_key_key",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "chat_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "request_key",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": true,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "acp_interactions",
+        "name": "acp_interactions_chat_id_status_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "chat_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "status",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "acp_interactions",
+        "name": "acp_interactions_worker_id_status_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "worker_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "status",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "acp_interactions",
+        "name": "acp_interactions_status_resolved_at_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "status",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "resolved_at",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "acp_sessions",
+        "name": "acp_sessions_worker_id_status_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "worker_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "status",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "acp_sessions",
+        "name": "acp_sessions_worker_id_agent_id_session_id_key",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "worker_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "agent_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "session_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": true,
+        "where": "\"session_id\" is not null",
+        "with": "",
+        "method": "btree",
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "acp_sessions",
+        "name": "acp_sessions_workspace_id_session_id_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "workspace_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "session_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": "\"session_id\" is not null",
+        "with": "",
+        "method": "btree",
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "worker_agents",
+        "name": "worker_agents_workspace_id_agent_id_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "workspace_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "agent_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "acp_model_prices",
+        "name": "acp_model_prices_workspace_id_agent_key_model_key",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "workspace_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "agent_key",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "model",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": true,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "acp_model_prices",
+        "name": "acp_model_prices_queued_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": "\"queued\"",
+        "with": "",
+        "method": "btree",
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "acp_usage",
+        "name": "acp_usage_chat_id_command_id_key",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "chat_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "command_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": true,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "acp_usage",
+        "name": "acp_usage_workspace_id_ended_at_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "workspace_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "ended_at",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "acp_usage",
+        "name": "acp_usage_pending_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "price_key",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": "\"pricing_status\" = 'pending'",
+        "with": "",
+        "method": "btree",
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "local_usage",
+        "name": "local_usage_workspace_id_day_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "workspace_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "day",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "local_usage",
+        "name": "local_usage_price_key_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "price_key",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": "\"price_key\" is not null",
+        "with": "",
+        "method": "btree",
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "local_usage_syncs",
+        "name": "local_usage_syncs_workspace_id_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "workspace_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "acp_agent_sessions",
+        "name": "acp_agent_sessions_worker_id_workers_id_fkey",
+        "nameExplicit": false,
+        "columns": [
+          "worker_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "workers",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "CASCADE",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "acp_agent_sessions",
+        "name": "acp_agent_sessions_workspace_id_workspaces_id_fkey",
+        "nameExplicit": false,
+        "columns": [
+          "workspace_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "workspaces",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "CASCADE",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "acp_agent_sessions",
+        "name": "acp_agent_sessions_chat_id_chats_id_fkey",
+        "nameExplicit": false,
+        "columns": [
+          "chat_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "chats",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "SET NULL",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "acp_agents",
+        "name": "acp_agents_workspace_id_workspaces_id_fkey",
+        "nameExplicit": false,
+        "columns": [
+          "workspace_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "workspaces",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "CASCADE",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "acp_commands",
+        "name": "acp_commands_workspace_id_workspaces_id_fkey",
+        "nameExplicit": false,
+        "columns": [
+          "workspace_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "workspaces",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "CASCADE",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "acp_commands",
+        "name": "acp_commands_worker_id_workers_id_fkey",
+        "nameExplicit": false,
+        "columns": [
+          "worker_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "workers",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "CASCADE",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "acp_commands",
+        "name": "acp_commands_chat_id_chats_id_fkey",
+        "nameExplicit": false,
+        "columns": [
+          "chat_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "chats",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "CASCADE",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "acp_commands",
+        "name": "acp_commands_fork_target_chat_id_chats_id_fkey",
+        "nameExplicit": false,
+        "columns": [
+          "fork_target_chat_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "chats",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "SET NULL",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "acp_commands",
+        "name": "acp_commands_by_user_id_user_id_fkey",
+        "nameExplicit": false,
+        "columns": [
+          "by_user_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "user",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "CASCADE",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "acp_interactions",
+        "name": "acp_interactions_chat_id_chats_id_fkey",
+        "nameExplicit": false,
+        "columns": [
+          "chat_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "chats",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "CASCADE",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "acp_interactions",
+        "name": "acp_interactions_workspace_id_workspaces_id_fkey",
+        "nameExplicit": false,
+        "columns": [
+          "workspace_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "workspaces",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "CASCADE",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "acp_interactions",
+        "name": "acp_interactions_worker_id_workers_id_fkey",
+        "nameExplicit": false,
+        "columns": [
+          "worker_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "workers",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "CASCADE",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "acp_interactions",
+        "name": "acp_interactions_answered_by_user_id_fkey",
+        "nameExplicit": false,
+        "columns": [
+          "answered_by"
+        ],
+        "schemaTo": "public",
+        "tableTo": "user",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "SET NULL",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "acp_sessions",
+        "name": "acp_sessions_chat_id_chats_id_fkey",
+        "nameExplicit": false,
+        "columns": [
+          "chat_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "chats",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "CASCADE",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "acp_sessions",
+        "name": "acp_sessions_workspace_id_workspaces_id_fkey",
+        "nameExplicit": false,
+        "columns": [
+          "workspace_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "workspaces",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "CASCADE",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "acp_sessions",
+        "name": "acp_sessions_worker_id_workers_id_fkey",
+        "nameExplicit": false,
+        "columns": [
+          "worker_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "workers",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "CASCADE",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "acp_sessions",
+        "name": "acp_sessions_turn_by_user_id_fkey",
+        "nameExplicit": false,
+        "columns": [
+          "turn_by"
+        ],
+        "schemaTo": "public",
+        "tableTo": "user",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "SET NULL",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "worker_agents",
+        "name": "worker_agents_worker_id_workers_id_fkey",
+        "nameExplicit": false,
+        "columns": [
+          "worker_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "workers",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "CASCADE",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "worker_agents",
+        "name": "worker_agents_workspace_id_workspaces_id_fkey",
+        "nameExplicit": false,
+        "columns": [
+          "workspace_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "workspaces",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "CASCADE",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "acp_model_prices",
+        "name": "acp_model_prices_workspace_id_workspaces_id_fkey",
+        "nameExplicit": false,
+        "columns": [
+          "workspace_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "workspaces",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "CASCADE",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "acp_usage",
+        "name": "acp_usage_workspace_id_workspaces_id_fkey",
+        "nameExplicit": false,
+        "columns": [
+          "workspace_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "workspaces",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "CASCADE",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "acp_usage",
+        "name": "acp_usage_chat_id_chats_id_fkey",
+        "nameExplicit": false,
+        "columns": [
+          "chat_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "chats",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "CASCADE",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "acp_usage",
+        "name": "acp_usage_user_id_user_id_fkey",
+        "nameExplicit": false,
+        "columns": [
+          "user_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "user",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "SET NULL",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "local_usage",
+        "name": "local_usage_worker_id_workers_id_fkey",
+        "nameExplicit": false,
+        "columns": [
+          "worker_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "workers",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "CASCADE",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "local_usage",
+        "name": "local_usage_workspace_id_workspaces_id_fkey",
+        "nameExplicit": false,
+        "columns": [
+          "workspace_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "workspaces",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "CASCADE",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "local_usage_syncs",
+        "name": "local_usage_syncs_worker_id_workers_id_fkey",
+        "nameExplicit": false,
+        "columns": [
+          "worker_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "workers",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "CASCADE",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "local_usage_syncs",
+        "name": "local_usage_syncs_workspace_id_workspaces_id_fkey",
+        "nameExplicit": false,
+        "columns": [
+          "workspace_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "workspaces",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "CASCADE",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "acp_agent_sessions",
+        "name": "acp_agent_sessions_pkey",
+        "columns": [
+          "worker_id",
+          "agent_id",
+          "session_id"
+        ],
+        "nameExplicit": false,
+        "entityType": "pks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "worker_agents",
+        "name": "worker_agents_pkey",
+        "columns": [
+          "worker_id",
+          "agent_id"
+        ],
+        "nameExplicit": false,
+        "entityType": "pks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "local_usage",
+        "name": "local_usage_pkey",
+        "columns": [
+          "worker_id",
+          "session_id",
+          "day",
+          "agent"
+        ],
+        "nameExplicit": false,
+        "entityType": "pks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "acp_agents",
+        "name": "acp_agents_pkey",
+        "columns": [
+          "id"
+        ],
+        "nameExplicit": false,
+        "entityType": "pks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "acp_commands",
+        "name": "acp_commands_pkey",
+        "columns": [
+          "id"
+        ],
+        "nameExplicit": false,
+        "entityType": "pks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "acp_interactions",
+        "name": "acp_interactions_pkey",
+        "columns": [
+          "id"
+        ],
+        "nameExplicit": false,
+        "entityType": "pks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "acp_sessions",
+        "name": "acp_sessions_pkey",
+        "columns": [
+          "chat_id"
+        ],
+        "nameExplicit": false,
+        "entityType": "pks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "acp_model_prices",
+        "name": "acp_model_prices_pkey",
+        "columns": [
+          "id"
+        ],
+        "nameExplicit": false,
+        "entityType": "pks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "acp_usage",
+        "name": "acp_usage_pkey",
+        "columns": [
+          "id"
+        ],
+        "nameExplicit": false,
+        "entityType": "pks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "local_usage_syncs",
+        "name": "local_usage_syncs_pkey",
+        "columns": [
+          "worker_id"
+        ],
+        "nameExplicit": false,
+        "entityType": "pks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "acp_agent_sessions",
+        "name": "acp_agent_sessions_sealed_title_check",
+        "value": "(\"sealed_title\" is null) = (\"sealed_title_epoch\" is null)",
+        "entityType": "checks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "acp_agents",
+        "name": "acp_agents_source_check",
+        "value": "\"source\" in ('registry', 'custom')",
+        "entityType": "checks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "acp_commands",
+        "name": "acp_commands_status_check",
+        "value": "\"status\" in ('pending', 'claimed', 'done', 'failed')",
+        "entityType": "checks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "acp_commands",
+        "name": "acp_commands_payload_check",
+        "value": "(\"payload\" is null) = (\"status\" <> 'pending') and (\"payload\" is null) = (\"signature\" is null)",
+        "entityType": "checks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "acp_interactions",
+        "name": "acp_interactions_status_check",
+        "value": "\"status\" in ('pending', 'answered', 'resolved', 'cancelled')",
+        "entityType": "checks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "acp_interactions",
+        "name": "acp_interactions_answer_check",
+        "value": "(\"sealed_answer\" is null) = (\"answer_signature\" is null) and (\"sealed_answer\" is null) = (\"answer_signer_key_id\" is null)",
+        "entityType": "checks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "acp_sessions",
+        "name": "acp_sessions_status_check",
+        "value": "\"status\" in ('starting', 'idle', 'running', 'awaiting', 'failed', 'ended')",
+        "entityType": "checks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "acp_sessions",
+        "name": "acp_sessions_profile_check",
+        "value": "\"profile\" in ('native', 'gateway')",
+        "entityType": "checks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "acp_sessions",
+        "name": "acp_sessions_binding_check",
+        "value": "(\"binding_version\" is null) = (\"binding_signature\" is null) and (\"binding_version\" is null) = (\"binding_scope\" is null)",
+        "entityType": "checks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "acp_sessions",
+        "name": "acp_sessions_sealed_error_check",
+        "value": "(\"sealed_error\" is null) = (\"sealed_error_epoch\" is null)",
+        "entityType": "checks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "acp_sessions",
+        "name": "acp_sessions_stream_check",
+        "value": "(\"stream_capsule\" is null) = (\"stream_signature\" is null) and (\"stream_capsule\" is null) = (\"stream_capsule_chat_epoch\" is null)",
+        "entityType": "checks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "acp_sessions",
+        "name": "acp_sessions_session_proof_check",
+        "value": "(\"session_proof_kind\" is null) = (\"session_proof_signature\" is null) and (\"session_proof_kind\" = 'import') = (\"session_proof_signer_key_id\" is not null)",
+        "entityType": "checks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "worker_agents",
+        "name": "worker_agents_status_check",
+        "value": "\"status\" in ('ready', 'needs_auth', 'unavailable', 'failed')",
+        "entityType": "checks"
+      }
+    }
+  ]
+}

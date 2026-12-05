@@ -1,0 +1,45 @@
+import { acpRouter } from "../acp/router";
+import { chatsRouter } from "../chats/router";
+import { e2eeRouter } from "../e2ee/router";
+import { filesRouter } from "../files/router";
+import { gatewayRouter } from "../gateway/router";
+import { liveRouter } from "../live/router";
+import { loggingRouter } from "../logging/router";
+import { notificationsRouter } from "../notifications/router";
+import { preferencesRouter } from "../preferences/router";
+import { projectsRouter } from "../projects/router";
+import { systemRouter } from "../system/router";
+import { telemetryRouter } from "../telemetry/router";
+import { toolsRouter } from "../tools/router";
+import { usageRouter } from "../usage/router";
+import { workerRouter, workersRouter } from "../workers/router";
+import { workspacesRouter } from "../workspaces/router";
+import { router } from "./init";
+
+/**
+ * The root router. Domains mount their routers here; every first-party client imports
+ * `AppRouter` from `server/trpc` with `import type` only.
+ */
+export const appRouter = router({
+  acp: acpRouter,
+  chats: chatsRouter,
+  e2ee: e2eeRouter,
+  files: filesRouter,
+  gateway: gatewayRouter,
+  live: liveRouter,
+  logging: loggingRouter,
+  notifications: notificationsRouter,
+  preferences: preferencesRouter,
+  projects: projectsRouter,
+  system: systemRouter,
+  telemetry: telemetryRouter,
+  tools: toolsRouter,
+  usage: usageRouter,
+  workspaces: workspacesRouter,
+  /** Owner management of Workers (browser session). */
+  workers: workersRouter,
+  /** The Worker's own API (machine access token). */
+  worker: workerRouter,
+});
+
+export type AppRouter = typeof appRouter;

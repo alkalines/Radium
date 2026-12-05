@@ -259,11 +259,13 @@ Stop reasons and failures surface on `RunInterruptionCard`:
 
 ## Notifications
 
-Worker lifecycle mutations schedule the existing
-`internal.notifications.notifySession` with the same kinds the built-in agent
-uses: finished (`end_turn`), failed, waiting for approval (permission), waiting
-for an answer (elicitation). Stopped turns notify nobody. This lifts the current
-limit in [Notifications](../Notifications.md) that ACP agents do not notify.
+Worker lifecycle reports (`updateSession`, `src/acp/lifecycle.ts`) and
+`openInteraction` (`src/acp/interactions.ts`) call `notify`
+(`src/notifications/notify.ts`) for the user who sent the prompt
+(`acp_sessions.turn_by`), with the same kinds the built-in agent uses: finished
+(`end_turn`), failed (once), waiting for approval (permission), waiting for an
+answer (elicitation). Stopped turns notify nobody. A failing notification never
+fails the report. See [Notifications](../Notifications.md).
 
 ## Agent Picker
 

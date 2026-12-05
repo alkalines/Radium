@@ -1,5 +1,5 @@
 import { useMemo, useState, type Dispatch, type SetStateAction } from "react";
-import { useMutation } from "convex/react";
+import { useMutation } from "@tanstack/react-query";
 import {
   ArrowLeftIcon,
   BrainIcon,
@@ -36,18 +36,21 @@ import { InputGroup, InputGroupAddon, InputGroupInput } from "@/components/ui/in
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { Spinner } from "@/components/ui/spinner";
 import { Switch } from "@/components/ui/switch";
+import type { RouterOutputs } from "@/lib/trpc";
+import { useTRPC } from "@/lib/use-trpc";
 import { cn } from "@/lib/utils";
 import {
   fetchOpenRouterServiceTiers,
   mapModelsDevModel,
   type MappedModel,
-} from "backend/src/models_dev";
-import { api } from "backend/convex/_generated/api";
-import type { Id } from "backend/convex/_generated/dataModel";
+} from "contracts/gateway/models-dev";
 import { useWorkspace } from "@/components/workspaces/workspace-provider";
-import type { WorkspaceProviderView } from "backend/src/workspaces/provider";
 import { formatPerMillion, formatTokens, useModelsDevCatalogue } from "./models-dev-catalogue";
 import { ProviderLogo } from "./provider-logo";
+import { useGatewayRefresh } from "./use-gateway-refresh";
+
+/** One configured provider from `gateway.providers.list`: its snapshot plus `id`, `enabled`. */
+export type WorkspaceProviderView = RouterOutputs["gateway"]["providers"]["list"][number];
 
 type ManagerView = "list" | "catalogue" | "refresh" | "custom" | "tiers";
 
@@ -117,20 +120,23 @@ function ManagerList({
   onEditTiers,
 }: {
   provider: WorkspaceProviderView;
-  workspaceId: Id<"workspaces"> | undefined;
+  workspaceId: string | undefined;
   onAddCatalogue: () => void;
   onRefresh: () => void;
   onAddCustom: () => void;
   onEditTiers: (model: string) => void;
 }) {
-  const removeModel = useMutation(api.providers.removeProviderModel);
+  const trpc = useTRPC();
+  const removeModel = useMutation(
+    trpc.gateway.providers.removeModel.mutationOptions(useGatewayRefresh()),
+  );
   const [removing, setRemoving] = useState<string | null>(null);
 
   async function remove(model: string) {
     setRemoving(model);
     try {
       if (!workspaceId) return;
-      await removeModel({ workspace: workspaceId, slug: provider.slug, model });
+      await removeModel.mutateAsync({ workspace: workspaceId, slug: provider.slug, model });
     } catch (error) {
       toast.error(error instanceof Error ? error.message : "Failed to remove model.");
     } finally {
@@ -235,12 +241,15 @@ function AddFromCatalogue({
   refresh,
 }: {
   provider: WorkspaceProviderView;
-  workspaceId: Id<"workspaces"> | undefined;
+  workspaceId: string | undefined;
   refresh: boolean;
   onBack: () => void;
 }) {
   const { catalogue, error } = useModelsDevCatalogue(true);
-  const addModels = useMutation(api.providers.addProviderModels);
+  const trpc = useTRPC();
+  const addModels = useMutation(
+    trpc.gateway.providers.addModels.mutationOptions(useGatewayRefresh()),
+  );
 
   const existing = useMemo(
     () => new Set(provider.models.map((model) => model.model)),
@@ -318,7 +327,7 @@ function AddFromCatalogue({
               }),
             )
           : chosen;
-      await addModels({
+      await addModels.mutateAsync({
         workspace: workspaceId,
         slug: provider.slug,
         models: tiered.map((model) => {
@@ -653,10 +662,13 @@ function EditModelTiers({
 }: {
   provider: WorkspaceProviderView;
   modelId: string;
-  workspaceId: Id<"workspaces"> | undefined;
+  workspaceId: string | undefined;
   onBack: () => void;
 }) {
-  const update = useMutation(api.providers.setProviderModelServiceTiers);
+  const trpc = useTRPC();
+  const update = useMutation(
+    trpc.gateway.providers.setModelServiceTiers.mutationOptions(useGatewayRefresh()),
+  );
   const model = provider.models.find((entry) => entry.model === modelId);
   const [tierRates, setTierRates] = useState(() =>
     initialTierRates(model?.service_tiers, model?.pricing),
@@ -667,11 +679,11 @@ function EditModelTiers({
     if (!workspaceId || !model || !validTierRates(tierRates)) return;
     setSubmitting(true);
     try {
-      await update({
+      await update.mutateAsync({
         workspace: workspaceId,
         slug: provider.slug,
         model: modelId,
-        service_tiers: tierPricing(tierRates),
+        serviceTiers: tierPricing(tierRates),
       });
       toast.success("Service tiers updated.");
       onBack();
@@ -709,10 +721,13 @@ function AddCustomModel({
   onBack,
 }: {
   provider: WorkspaceProviderView;
-  workspaceId: Id<"workspaces"> | undefined;
+  workspaceId: string | undefined;
   onBack: () => void;
 }) {
-  const addModels = useMutation(api.providers.addProviderModels);
+  const trpc = useTRPC();
+  const addModels = useMutation(
+    trpc.gateway.providers.addModels.mutationOptions(useGatewayRefresh()),
+  );
 
   const [name, setName] = useState("");
   const [upstreamId, setUpstreamId] = useState("");
@@ -752,7 +767,7 @@ function AddCustomModel({
       ];
       if (tools) supported_parameters.push("tools", "tool_choice", "parallel_tool_calls");
 
-      await addModels({
+      await addModels.mutateAsync({
         workspace: workspaceId,
         slug: provider.slug,
         models: [

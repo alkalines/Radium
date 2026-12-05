@@ -1,10 +1,7 @@
-import { convexQuery } from "@convex-dev/react-query";
 import { useQuery } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
-import type { FunctionReturnType } from "convex/server";
-import type { Id } from "backend/convex/_generated/dataModel";
 import { ArrowLeftIcon, ArrowRightIcon, CircleAlertIcon, CopyIcon } from "lucide-react";
-import { blobValue } from "backend/src/telemetry/store";
+import { blobValue } from "contracts/telemetry/reads";
 
 import { AgentStatus, type RunState } from "@/components/agentic/agent-status";
 import { Tag } from "@/components/harness/group-list";
@@ -13,16 +10,18 @@ import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
 import { cn } from "@/lib/utils";
-import { api } from "backend/convex/_generated/api";
+import { useWorkspace } from "@/components/workspaces/workspace-provider";
+import type { RouterOutputs } from "@/lib/trpc";
+import { useTRPC } from "@/lib/use-trpc";
 import { DataSection } from "./data-section";
 import { ProviderLogo } from "./provider-logo";
 import {
   JsonBlock,
   RequestProviderLogo,
-  JsonSection,
   LineageBadge,
   RequestStatusLabel,
   ToolItem,
+  type OpenedRequestData,
   type TelemetryBlob,
 } from "./telemetry-parts";
 import { RequestConversation } from "./telemetry-conversation";
@@ -39,13 +38,19 @@ import {
   telemetryToolChanges,
 } from "./telemetry-utils";
 
-type RequestResult = FunctionReturnType<typeof api.observability.telemetry.getRequest>;
+type RequestResult = OpenedRequestData;
+type SealedRequestResult = RouterOutputs["telemetry"]["getRequest"];
 
-export function TelemetryDetail({ requestId }: { requestId: Id<"telemetry_requests"> }) {
+export function TelemetryDetail({ requestId }: { requestId: string }) {
+  const trpc = useTRPC();
+  const { workspaceId } = useWorkspace();
   const { data, error } = useQuery(
-    convexQuery(api.observability.telemetry.getRequest, { request: requestId }),
+    trpc.telemetry.getRequest.queryOptions(
+      { workspace: workspaceId ?? "", request: requestId },
+      { enabled: workspaceId !== undefined },
+    ),
   );
-  const content = useTelemetryContent(data, data?.request.workspace);
+  const content = useTelemetryContent<OpenedRequestData>(data, data?.request.workspace);
 
   if (error) {
     return (
@@ -62,7 +67,7 @@ export function TelemetryDetail({ requestId }: { requestId: Id<"telemetry_reques
 
   if (data === undefined) return <TelemetryDetailSkeleton />;
 
-  const { request, summary } = data;
+  const { request } = data;
 
   return (
     <>
@@ -89,12 +94,13 @@ export function TelemetryDetail({ requestId }: { requestId: Id<"telemetry_reques
       />
 
       <Lineage data={data} />
-      <Overview data={data} cost={summary.cost} />
+      <Overview data={data} />
       {content.data?.request.error && (
         <Alert variant="destructive">
           <CircleAlertIcon />
           <AlertTitle>
-            Request failed{content.data.request.error.status ? ` (${content.data.request.error.status})` : ""}
+            Request failed
+            {content.data.request.error.status ? ` (${content.data.request.error.status})` : ""}
           </AlertTitle>
           <AlertDescription className="whitespace-pre-wrap">
             {content.data.request.error.message}
@@ -104,16 +110,13 @@ export function TelemetryDetail({ requestId }: { requestId: Id<"telemetry_reques
       {content.data ? (
         <>
           {content.data.changes && <Changes data={content.data} />}
-          {content.data.legacy ? <LegacyPayloads data={content.data} /> : <RequestConversation data={content.data} />}
+          <RequestConversation data={content.data} />
           <ParamsSection params={content.data.params} headers={content.data.headers} />
         </>
-      ) : <TelemetryContentNotice state={content.state} />}
-      <Attempts request={content.data?.request ?? {
-        ...request,
-        attempts: request.sealedError
-          ? request.attempts.map((attempt) => ({ ...attempt, message: undefined }))
-          : request.attempts,
-      }} />
+      ) : (
+        <TelemetryContentNotice state={content.state} />
+      )}
+      <Attempts request={content.data?.request ?? request} />
     </>
   );
 }
@@ -149,7 +152,7 @@ const lineageDescriptions = {
     "Shares no history with earlier requests in this session, so the context was likely compacted or replaced.",
 } as const;
 
-function Lineage({ data }: { data: RequestResult }) {
+function Lineage({ data }: { data: SealedRequestResult }) {
   const { request, related, session } = data;
   const { kind } = request.lineage;
   const rewriteNote =
@@ -169,7 +172,7 @@ function Lineage({ data }: { data: RequestResult }) {
             {" "}
             <Link
               to="/gateway/telemetry/$id"
-              params={{ id: related._id }}
+              params={{ id: related.id }}
               className="text-foreground underline underline-offset-2"
             >
               the request at {formatTelemetryDate(related.startedAt)}
@@ -183,7 +186,7 @@ function Lineage({ data }: { data: RequestResult }) {
       {session && (
         <Link
           to="/gateway/telemetry/sessions/$id"
-          params={{ id: session._id }}
+          params={{ id: session.id }}
           className="ml-auto text-sm underline underline-offset-2"
         >
           View session
@@ -193,10 +196,10 @@ function Lineage({ data }: { data: RequestResult }) {
   );
 }
 
-function Overview({ data, cost }: { data: RequestResult; cost: number | undefined }) {
+function Overview({ data }: { data: SealedRequestResult }) {
   const { request, session } = data;
   const usage = request.usage;
-  const displayedCost = request.reportedCost ?? request.estimatedCost ?? cost;
+  const displayedCost = request.cost;
 
   return (
     <DataSection
@@ -387,7 +390,11 @@ function ToolChanges({ tools }: { tools: ToolChangeData }) {
 
 function ParamsDiff({ from, to }: { from: TelemetryBlob | null; to: TelemetryBlob | null }) {
   if ([from, to].some((blob) => blob && blob.content === undefined)) {
-    return <p className="text-sm text-muted-foreground">Parameters were not recorded, so no diff is available.</p>;
+    return (
+      <p className="text-sm text-muted-foreground">
+        Parameters were not recorded, so no diff is available.
+      </p>
+    );
   }
   const changes = diffParams(blobValue(from), blobValue(to));
   if (changes.length === 0) {
@@ -494,40 +501,6 @@ function Attempts({ request }: { request: RequestResult["request"] }) {
             <p className="pl-7 font-mono text-xs text-muted-foreground">
               {[attempt.status, attempt.errorKind, attempt.message].filter(Boolean).join(" · ")}
             </p>
-          )}
-        </div>
-      ))}
-    </DataSection>
-  );
-}
-
-/** Requests migrated from the old AI SDK telemetry keep their payloads as opaque JSON. */
-function LegacyPayloads({ data }: { data: RequestResult }) {
-  const legacy = data.legacy!;
-  const payloads = [
-    { label: "Input", blob: legacy.input },
-    { label: "Output", blob: legacy.output },
-    { label: "Spans", blob: legacy.spans },
-  ].filter((item): item is { label: string; blob: TelemetryBlob } => item.blob !== null);
-
-  return (
-    <DataSection
-      title="Imported payloads"
-      description={`Imported from AI SDK trace ${legacy.traceId}. These requests predate conversation tracking, so messages, tools, and lineage are unavailable.`}
-      contentClassName="flex flex-col gap-3 p-3"
-    >
-      {payloads.length === 0 && (
-        <p className="px-1 py-2 text-sm text-muted-foreground">No payloads were recorded.</p>
-      )}
-      {payloads.map(({ label, blob }) => (
-        <div key={label} className="flex flex-col gap-1.5">
-          {blob.truncated && (
-            <Tag className="self-start">truncated at the old 32,000-character limit</Tag>
-          )}
-          {blob.content !== undefined ? (
-            <JsonSection label={label} value={blobValue(blob)} />
-          ) : (
-            <p className="text-xs text-muted-foreground">{label} was not recorded.</p>
           )}
         </div>
       ))}

@@ -1,0 +1,2353 @@
+{
+  "type": "diff",
+  "version": "10",
+  "dialect": "postgres",
+  "id": "e5d86449-a232-463e-abf0-09a68f1d21bc",
+  "prevIds": [
+    "924c5b92-4790-46d2-be5f-7944de1e7114"
+  ],
+  "footprints": [
+    {
+      "statementType": "create_table",
+      "statementTarget": [
+        "table",
+        "public",
+        "e2ee_invites"
+      ],
+      "writes": [
+        "s|tbl|public.e2ee_invites",
+        "n|tbl|public.e2ee_invites",
+        "e|tbl|public.e2ee_invites",
+        "n|rel|public.e2ee_invites",
+        "n|type|public.e2ee_invites",
+        "n|rel|public.e2ee_invites_pkey"
+      ],
+      "reads": [
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "create_table",
+      "statementTarget": [
+        "table",
+        "public",
+        "e2ee_join_requests"
+      ],
+      "writes": [
+        "s|tbl|public.e2ee_join_requests",
+        "n|tbl|public.e2ee_join_requests",
+        "e|tbl|public.e2ee_join_requests",
+        "n|rel|public.e2ee_join_requests",
+        "n|type|public.e2ee_join_requests",
+        "n|rel|public.e2ee_join_requests_pkey"
+      ],
+      "reads": [
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "create_table",
+      "statementTarget": [
+        "table",
+        "public",
+        "e2ee_phrases"
+      ],
+      "writes": [
+        "s|tbl|public.e2ee_phrases",
+        "n|tbl|public.e2ee_phrases",
+        "e|tbl|public.e2ee_phrases",
+        "n|rel|public.e2ee_phrases",
+        "n|type|public.e2ee_phrases",
+        "n|rel|public.e2ee_phrases_pkey"
+      ],
+      "reads": [
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "create_table",
+      "statementTarget": [
+        "table",
+        "public",
+        "e2ee_rosters"
+      ],
+      "writes": [
+        "s|tbl|public.e2ee_rosters",
+        "n|tbl|public.e2ee_rosters",
+        "e|tbl|public.e2ee_rosters",
+        "n|rel|public.e2ee_rosters",
+        "n|type|public.e2ee_rosters",
+        "n|rel|public.e2ee_rosters_pkey"
+      ],
+      "reads": [
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "create_table",
+      "statementTarget": [
+        "table",
+        "public",
+        "e2ee_trust_stores"
+      ],
+      "writes": [
+        "s|tbl|public.e2ee_trust_stores",
+        "n|tbl|public.e2ee_trust_stores",
+        "e|tbl|public.e2ee_trust_stores",
+        "n|rel|public.e2ee_trust_stores",
+        "n|type|public.e2ee_trust_stores",
+        "n|rel|public.e2ee_trust_stores_pkey"
+      ],
+      "reads": [
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "create_table",
+      "statementTarget": [
+        "table",
+        "public",
+        "e2ee_workspace_epochs"
+      ],
+      "writes": [
+        "s|tbl|public.e2ee_workspace_epochs",
+        "n|tbl|public.e2ee_workspace_epochs",
+        "e|tbl|public.e2ee_workspace_epochs",
+        "n|rel|public.e2ee_workspace_epochs",
+        "n|type|public.e2ee_workspace_epochs",
+        "n|rel|public.e2ee_workspace_epochs_pkey"
+      ],
+      "reads": [
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "create_table",
+      "statementTarget": [
+        "table",
+        "public",
+        "e2ee_workspace_grants"
+      ],
+      "writes": [
+        "s|tbl|public.e2ee_workspace_grants",
+        "n|tbl|public.e2ee_workspace_grants",
+        "e|tbl|public.e2ee_workspace_grants",
+        "n|rel|public.e2ee_workspace_grants",
+        "n|type|public.e2ee_workspace_grants",
+        "n|rel|public.e2ee_workspace_grants_pkey"
+      ],
+      "reads": [
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "e2ee_invites",
+        "e2ee_invites_invite_id_key"
+      ],
+      "writes": [
+        "s|idx|public.e2ee_invites_invite_id_key",
+        "n|idx|public.e2ee_invites_invite_id_key",
+        "e|idx|public.e2ee_invites_invite_id_key",
+        "n|rel|public.e2ee_invites_invite_id_key"
+      ],
+      "reads": [
+        "n|tbl|public.e2ee_invites",
+        "n|sch|public",
+        "n|col|public.e2ee_invites.invite_id"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "e2ee_invites",
+        "e2ee_invites_workspace_id_invited_user_id_key"
+      ],
+      "writes": [
+        "s|idx|public.e2ee_invites_workspace_id_invited_user_id_key",
+        "n|idx|public.e2ee_invites_workspace_id_invited_user_id_key",
+        "e|idx|public.e2ee_invites_workspace_id_invited_user_id_key",
+        "n|rel|public.e2ee_invites_workspace_id_invited_user_id_key"
+      ],
+      "reads": [
+        "n|tbl|public.e2ee_invites",
+        "n|sch|public",
+        "n|col|public.e2ee_invites.workspace_id",
+        "n|col|public.e2ee_invites.invited_user_id"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "e2ee_invites",
+        "e2ee_invites_expires_at_idx"
+      ],
+      "writes": [
+        "s|idx|public.e2ee_invites_expires_at_idx",
+        "n|idx|public.e2ee_invites_expires_at_idx",
+        "e|idx|public.e2ee_invites_expires_at_idx",
+        "n|rel|public.e2ee_invites_expires_at_idx"
+      ],
+      "reads": [
+        "n|tbl|public.e2ee_invites",
+        "n|sch|public",
+        "n|col|public.e2ee_invites.expires_at"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "e2ee_join_requests",
+        "e2ee_join_requests_identity_key"
+      ],
+      "writes": [
+        "s|idx|public.e2ee_join_requests_identity_key",
+        "n|idx|public.e2ee_join_requests_identity_key",
+        "e|idx|public.e2ee_join_requests_identity_key",
+        "n|rel|public.e2ee_join_requests_identity_key"
+      ],
+      "reads": [
+        "n|tbl|public.e2ee_join_requests",
+        "n|sch|public",
+        "n|col|public.e2ee_join_requests.workspace_id",
+        "n|col|public.e2ee_join_requests.user_id",
+        "n|col|public.e2ee_join_requests.key_id"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "e2ee_phrases",
+        "e2ee_phrases_workspace_id_epoch_key"
+      ],
+      "writes": [
+        "s|idx|public.e2ee_phrases_workspace_id_epoch_key",
+        "n|idx|public.e2ee_phrases_workspace_id_epoch_key",
+        "e|idx|public.e2ee_phrases_workspace_id_epoch_key",
+        "n|rel|public.e2ee_phrases_workspace_id_epoch_key"
+      ],
+      "reads": [
+        "n|tbl|public.e2ee_phrases",
+        "n|sch|public",
+        "n|col|public.e2ee_phrases.workspace_id",
+        "n|col|public.e2ee_phrases.epoch"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "e2ee_rosters",
+        "e2ee_rosters_workspace_id_version_key"
+      ],
+      "writes": [
+        "s|idx|public.e2ee_rosters_workspace_id_version_key",
+        "n|idx|public.e2ee_rosters_workspace_id_version_key",
+        "e|idx|public.e2ee_rosters_workspace_id_version_key",
+        "n|rel|public.e2ee_rosters_workspace_id_version_key"
+      ],
+      "reads": [
+        "n|tbl|public.e2ee_rosters",
+        "n|sch|public",
+        "n|col|public.e2ee_rosters.workspace_id",
+        "n|col|public.e2ee_rosters.version"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "e2ee_workspace_epochs",
+        "e2ee_workspace_epochs_workspace_id_epoch_key"
+      ],
+      "writes": [
+        "s|idx|public.e2ee_workspace_epochs_workspace_id_epoch_key",
+        "n|idx|public.e2ee_workspace_epochs_workspace_id_epoch_key",
+        "e|idx|public.e2ee_workspace_epochs_workspace_id_epoch_key",
+        "n|rel|public.e2ee_workspace_epochs_workspace_id_epoch_key"
+      ],
+      "reads": [
+        "n|tbl|public.e2ee_workspace_epochs",
+        "n|sch|public",
+        "n|col|public.e2ee_workspace_epochs.workspace_id",
+        "n|col|public.e2ee_workspace_epochs.epoch"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "e2ee_workspace_grants",
+        "e2ee_workspace_grants_recipient_key"
+      ],
+      "writes": [
+        "s|idx|public.e2ee_workspace_grants_recipient_key",
+        "n|idx|public.e2ee_workspace_grants_recipient_key",
+        "e|idx|public.e2ee_workspace_grants_recipient_key",
+        "n|rel|public.e2ee_workspace_grants_recipient_key"
+      ],
+      "reads": [
+        "n|tbl|public.e2ee_workspace_grants",
+        "n|sch|public",
+        "n|col|public.e2ee_workspace_grants.workspace_id",
+        "n|col|public.e2ee_workspace_grants.user_id",
+        "n|col|public.e2ee_workspace_grants.epoch",
+        "n|col|public.e2ee_workspace_grants.purpose"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "e2ee_workspace_grants",
+        "e2ee_workspace_grants_workspace_id_epoch_idx"
+      ],
+      "writes": [
+        "s|idx|public.e2ee_workspace_grants_workspace_id_epoch_idx",
+        "n|idx|public.e2ee_workspace_grants_workspace_id_epoch_idx",
+        "e|idx|public.e2ee_workspace_grants_workspace_id_epoch_idx",
+        "n|rel|public.e2ee_workspace_grants_workspace_id_epoch_idx"
+      ],
+      "reads": [
+        "n|tbl|public.e2ee_workspace_grants",
+        "n|sch|public",
+        "n|col|public.e2ee_workspace_grants.workspace_id",
+        "n|col|public.e2ee_workspace_grants.epoch"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "e2ee_invites"
+      ],
+      "writes": [
+        "s|fk|public.e2ee_invites.e2ee_invites_workspace_id_workspaces_id_fkey",
+        "n|fk|public.e2ee_invites.e2ee_invites_workspace_id_workspaces_id_fkey",
+        "e|fk|public.e2ee_invites.e2ee_invites_workspace_id_workspaces_id_fkey",
+        "n|con|public.e2ee_invites.e2ee_invites_workspace_id_workspaces_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.e2ee_invites",
+        "n|sch|public",
+        "n|tbl|public.workspaces",
+        "n|sch|public",
+        "n|col|public.e2ee_invites.workspace_id",
+        "n|col|public.workspaces.id",
+        "e|uniqueness|public.workspaces.id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "e2ee_invites"
+      ],
+      "writes": [
+        "s|fk|public.e2ee_invites.e2ee_invites_invited_user_id_user_id_fkey",
+        "n|fk|public.e2ee_invites.e2ee_invites_invited_user_id_user_id_fkey",
+        "e|fk|public.e2ee_invites.e2ee_invites_invited_user_id_user_id_fkey",
+        "n|con|public.e2ee_invites.e2ee_invites_invited_user_id_user_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.e2ee_invites",
+        "n|sch|public",
+        "n|tbl|public.user",
+        "n|sch|public",
+        "n|col|public.e2ee_invites.invited_user_id",
+        "n|col|public.user.id",
+        "e|uniqueness|public.user.id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "e2ee_invites"
+      ],
+      "writes": [
+        "s|fk|public.e2ee_invites.e2ee_invites_created_by_user_id_fkey",
+        "n|fk|public.e2ee_invites.e2ee_invites_created_by_user_id_fkey",
+        "e|fk|public.e2ee_invites.e2ee_invites_created_by_user_id_fkey",
+        "n|con|public.e2ee_invites.e2ee_invites_created_by_user_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.e2ee_invites",
+        "n|sch|public",
+        "n|tbl|public.user",
+        "n|sch|public",
+        "n|col|public.e2ee_invites.created_by",
+        "n|col|public.user.id",
+        "e|uniqueness|public.user.id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "e2ee_join_requests"
+      ],
+      "writes": [
+        "s|fk|public.e2ee_join_requests.e2ee_join_requests_workspace_id_workspaces_id_fkey",
+        "n|fk|public.e2ee_join_requests.e2ee_join_requests_workspace_id_workspaces_id_fkey",
+        "e|fk|public.e2ee_join_requests.e2ee_join_requests_workspace_id_workspaces_id_fkey",
+        "n|con|public.e2ee_join_requests.e2ee_join_requests_workspace_id_workspaces_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.e2ee_join_requests",
+        "n|sch|public",
+        "n|tbl|public.workspaces",
+        "n|sch|public",
+        "n|col|public.e2ee_join_requests.workspace_id",
+        "n|col|public.workspaces.id",
+        "e|uniqueness|public.workspaces.id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "e2ee_join_requests"
+      ],
+      "writes": [
+        "s|fk|public.e2ee_join_requests.e2ee_join_requests_user_id_user_id_fkey",
+        "n|fk|public.e2ee_join_requests.e2ee_join_requests_user_id_user_id_fkey",
+        "e|fk|public.e2ee_join_requests.e2ee_join_requests_user_id_user_id_fkey",
+        "n|con|public.e2ee_join_requests.e2ee_join_requests_user_id_user_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.e2ee_join_requests",
+        "n|sch|public",
+        "n|tbl|public.user",
+        "n|sch|public",
+        "n|col|public.e2ee_join_requests.user_id",
+        "n|col|public.user.id",
+        "e|uniqueness|public.user.id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "e2ee_phrases"
+      ],
+      "writes": [
+        "s|fk|public.e2ee_phrases.e2ee_phrases_workspace_id_workspaces_id_fkey",
+        "n|fk|public.e2ee_phrases.e2ee_phrases_workspace_id_workspaces_id_fkey",
+        "e|fk|public.e2ee_phrases.e2ee_phrases_workspace_id_workspaces_id_fkey",
+        "n|con|public.e2ee_phrases.e2ee_phrases_workspace_id_workspaces_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.e2ee_phrases",
+        "n|sch|public",
+        "n|tbl|public.workspaces",
+        "n|sch|public",
+        "n|col|public.e2ee_phrases.workspace_id",
+        "n|col|public.workspaces.id",
+        "e|uniqueness|public.workspaces.id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "e2ee_phrases"
+      ],
+      "writes": [
+        "s|fk|public.e2ee_phrases.e2ee_phrases_created_by_user_id_fkey",
+        "n|fk|public.e2ee_phrases.e2ee_phrases_created_by_user_id_fkey",
+        "e|fk|public.e2ee_phrases.e2ee_phrases_created_by_user_id_fkey",
+        "n|con|public.e2ee_phrases.e2ee_phrases_created_by_user_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.e2ee_phrases",
+        "n|sch|public",
+        "n|tbl|public.user",
+        "n|sch|public",
+        "n|col|public.e2ee_phrases.created_by",
+        "n|col|public.user.id",
+        "e|uniqueness|public.user.id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "e2ee_rosters"
+      ],
+      "writes": [
+        "s|fk|public.e2ee_rosters.e2ee_rosters_workspace_id_workspaces_id_fkey",
+        "n|fk|public.e2ee_rosters.e2ee_rosters_workspace_id_workspaces_id_fkey",
+        "e|fk|public.e2ee_rosters.e2ee_rosters_workspace_id_workspaces_id_fkey",
+        "n|con|public.e2ee_rosters.e2ee_rosters_workspace_id_workspaces_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.e2ee_rosters",
+        "n|sch|public",
+        "n|tbl|public.workspaces",
+        "n|sch|public",
+        "n|col|public.e2ee_rosters.workspace_id",
+        "n|col|public.workspaces.id",
+        "e|uniqueness|public.workspaces.id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "e2ee_trust_stores"
+      ],
+      "writes": [
+        "s|fk|public.e2ee_trust_stores.e2ee_trust_stores_user_id_user_id_fkey",
+        "n|fk|public.e2ee_trust_stores.e2ee_trust_stores_user_id_user_id_fkey",
+        "e|fk|public.e2ee_trust_stores.e2ee_trust_stores_user_id_user_id_fkey",
+        "n|con|public.e2ee_trust_stores.e2ee_trust_stores_user_id_user_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.e2ee_trust_stores",
+        "n|sch|public",
+        "n|tbl|public.user",
+        "n|sch|public",
+        "n|col|public.e2ee_trust_stores.user_id",
+        "n|col|public.user.id",
+        "e|uniqueness|public.user.id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "e2ee_workspace_epochs"
+      ],
+      "writes": [
+        "s|fk|public.e2ee_workspace_epochs.e2ee_workspace_epochs_workspace_id_workspaces_id_fkey",
+        "n|fk|public.e2ee_workspace_epochs.e2ee_workspace_epochs_workspace_id_workspaces_id_fkey",
+        "e|fk|public.e2ee_workspace_epochs.e2ee_workspace_epochs_workspace_id_workspaces_id_fkey",
+        "n|con|public.e2ee_workspace_epochs.e2ee_workspace_epochs_workspace_id_workspaces_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.e2ee_workspace_epochs",
+        "n|sch|public",
+        "n|tbl|public.workspaces",
+        "n|sch|public",
+        "n|col|public.e2ee_workspace_epochs.workspace_id",
+        "n|col|public.workspaces.id",
+        "e|uniqueness|public.workspaces.id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "e2ee_workspace_epochs"
+      ],
+      "writes": [
+        "s|fk|public.e2ee_workspace_epochs.e2ee_workspace_epochs_created_by_user_id_fkey",
+        "n|fk|public.e2ee_workspace_epochs.e2ee_workspace_epochs_created_by_user_id_fkey",
+        "e|fk|public.e2ee_workspace_epochs.e2ee_workspace_epochs_created_by_user_id_fkey",
+        "n|con|public.e2ee_workspace_epochs.e2ee_workspace_epochs_created_by_user_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.e2ee_workspace_epochs",
+        "n|sch|public",
+        "n|tbl|public.user",
+        "n|sch|public",
+        "n|col|public.e2ee_workspace_epochs.created_by",
+        "n|col|public.user.id",
+        "e|uniqueness|public.user.id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "e2ee_workspace_grants"
+      ],
+      "writes": [
+        "s|fk|public.e2ee_workspace_grants.e2ee_workspace_grants_user_id_user_id_fkey",
+        "n|fk|public.e2ee_workspace_grants.e2ee_workspace_grants_user_id_user_id_fkey",
+        "e|fk|public.e2ee_workspace_grants.e2ee_workspace_grants_user_id_user_id_fkey",
+        "n|con|public.e2ee_workspace_grants.e2ee_workspace_grants_user_id_user_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.e2ee_workspace_grants",
+        "n|sch|public",
+        "n|tbl|public.user",
+        "n|sch|public",
+        "n|col|public.e2ee_workspace_grants.user_id",
+        "n|col|public.user.id",
+        "e|uniqueness|public.user.id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "e2ee_workspace_grants"
+      ],
+      "writes": [
+        "s|fk|public.e2ee_workspace_grants.e2ee_workspace_grants_granter_user_id_user_id_fkey",
+        "n|fk|public.e2ee_workspace_grants.e2ee_workspace_grants_granter_user_id_user_id_fkey",
+        "e|fk|public.e2ee_workspace_grants.e2ee_workspace_grants_granter_user_id_user_id_fkey",
+        "n|con|public.e2ee_workspace_grants.e2ee_workspace_grants_granter_user_id_user_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.e2ee_workspace_grants",
+        "n|sch|public",
+        "n|tbl|public.user",
+        "n|sch|public",
+        "n|col|public.e2ee_workspace_grants.granter_user_id",
+        "n|col|public.user.id",
+        "e|uniqueness|public.user.id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "e2ee_workspace_grants"
+      ],
+      "writes": [
+        "s|fk|public.e2ee_workspace_grants.e2ee_workspace_grants_epoch_fk",
+        "n|fk|public.e2ee_workspace_grants.e2ee_workspace_grants_epoch_fk",
+        "e|fk|public.e2ee_workspace_grants.e2ee_workspace_grants_epoch_fk",
+        "n|con|public.e2ee_workspace_grants.e2ee_workspace_grants_epoch_fk"
+      ],
+      "reads": [
+        "n|tbl|public.e2ee_workspace_grants",
+        "n|sch|public",
+        "n|tbl|public.e2ee_workspace_epochs",
+        "n|sch|public",
+        "n|col|public.e2ee_workspace_grants.workspace_id",
+        "n|col|public.e2ee_workspace_grants.epoch",
+        "n|col|public.e2ee_workspace_epochs.workspace_id",
+        "n|col|public.e2ee_workspace_epochs.epoch",
+        "e|uniqueness|public.e2ee_workspace_epochs.epoch.workspace_id"
+      ]
+    }
+  ],
+  "deltas": [
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "name": "e2ee_invites",
+        "isRlsEnabled": false,
+        "entityType": "tables"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "name": "e2ee_join_requests",
+        "isRlsEnabled": false,
+        "entityType": "tables"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "name": "e2ee_phrases",
+        "isRlsEnabled": false,
+        "entityType": "tables"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "name": "e2ee_rosters",
+        "isRlsEnabled": false,
+        "entityType": "tables"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "name": "e2ee_trust_stores",
+        "isRlsEnabled": false,
+        "entityType": "tables"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "name": "e2ee_workspace_epochs",
+        "isRlsEnabled": false,
+        "entityType": "tables"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "name": "e2ee_workspace_grants",
+        "isRlsEnabled": false,
+        "entityType": "tables"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "e2ee_invites",
+        "name": "id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "e2ee_invites",
+        "name": "workspace_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "e2ee_invites",
+        "name": "invite_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "e2ee_invites",
+        "name": "invited_user_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "e2ee_invites",
+        "name": "epoch",
+        "type": "integer",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "e2ee_invites",
+        "name": "sealed",
+        "type": "bytea",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "e2ee_invites",
+        "name": "owner_secret",
+        "type": "bytea",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "e2ee_invites",
+        "name": "created_by",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "e2ee_invites",
+        "name": "expires_at",
+        "type": "timestamp with time zone",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "e2ee_join_requests",
+        "name": "id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "e2ee_join_requests",
+        "name": "workspace_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "e2ee_join_requests",
+        "name": "user_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "e2ee_join_requests",
+        "name": "key_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "e2ee_join_requests",
+        "name": "source",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "e2ee_join_requests",
+        "name": "mac",
+        "type": "bytea",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "e2ee_join_requests",
+        "name": "owner_secret",
+        "type": "bytea",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "e2ee_join_requests",
+        "name": "source_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "e2ee_join_requests",
+        "name": "epoch",
+        "type": "integer",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "e2ee_join_requests",
+        "name": "created_at",
+        "type": "timestamp with time zone",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "now()",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "e2ee_phrases",
+        "name": "id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "e2ee_phrases",
+        "name": "workspace_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "e2ee_phrases",
+        "name": "epoch",
+        "type": "integer",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "e2ee_phrases",
+        "name": "phrase_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "e2ee_phrases",
+        "name": "wrapper",
+        "type": "bytea",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "e2ee_phrases",
+        "name": "owner_secret",
+        "type": "bytea",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "e2ee_phrases",
+        "name": "created_by",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "e2ee_phrases",
+        "name": "created_at",
+        "type": "timestamp with time zone",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "now()",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "e2ee_rosters",
+        "name": "id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "e2ee_rosters",
+        "name": "workspace_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "e2ee_rosters",
+        "name": "version",
+        "type": "integer",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "e2ee_rosters",
+        "name": "body",
+        "type": "bytea",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "e2ee_rosters",
+        "name": "signature",
+        "type": "bytea",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "e2ee_rosters",
+        "name": "signer_key_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "e2ee_rosters",
+        "name": "created_at",
+        "type": "timestamp with time zone",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "now()",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "e2ee_trust_stores",
+        "name": "user_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "e2ee_trust_stores",
+        "name": "version",
+        "type": "integer",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "e2ee_trust_stores",
+        "name": "envelope",
+        "type": "bytea",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "e2ee_trust_stores",
+        "name": "updated_at",
+        "type": "timestamp with time zone",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "e2ee_workspace_epochs",
+        "name": "id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "e2ee_workspace_epochs",
+        "name": "workspace_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "e2ee_workspace_epochs",
+        "name": "epoch",
+        "type": "integer",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "e2ee_workspace_epochs",
+        "name": "suite",
+        "type": "integer",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "e2ee_workspace_epochs",
+        "name": "member_key_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "e2ee_workspace_epochs",
+        "name": "member_public_key",
+        "type": "bytea",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "e2ee_workspace_epochs",
+        "name": "owner_key_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "e2ee_workspace_epochs",
+        "name": "owner_public_key",
+        "type": "bytea",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "e2ee_workspace_epochs",
+        "name": "created_by",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "e2ee_workspace_epochs",
+        "name": "created_at",
+        "type": "timestamp with time zone",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "now()",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "e2ee_workspace_epochs",
+        "name": "roster_archive_hash",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "e2ee_workspace_grants",
+        "name": "id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "e2ee_workspace_grants",
+        "name": "workspace_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "e2ee_workspace_grants",
+        "name": "epoch",
+        "type": "integer",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "e2ee_workspace_grants",
+        "name": "purpose",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "e2ee_workspace_grants",
+        "name": "user_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "e2ee_workspace_grants",
+        "name": "recipient_key_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "e2ee_workspace_grants",
+        "name": "granter_user_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "e2ee_workspace_grants",
+        "name": "granter_key_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "e2ee_workspace_grants",
+        "name": "sealed",
+        "type": "bytea",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "e2ee_workspace_grants",
+        "name": "signature",
+        "type": "bytea",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "e2ee_workspace_grants",
+        "name": "created_at",
+        "type": "timestamp with time zone",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "now()",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "e2ee_invites",
+        "name": "e2ee_invites_invite_id_key",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "invite_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": true,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "e2ee_invites",
+        "name": "e2ee_invites_workspace_id_invited_user_id_key",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "workspace_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "invited_user_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": true,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "e2ee_invites",
+        "name": "e2ee_invites_expires_at_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "expires_at",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "e2ee_join_requests",
+        "name": "e2ee_join_requests_identity_key",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "workspace_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "user_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "key_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": true,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "e2ee_phrases",
+        "name": "e2ee_phrases_workspace_id_epoch_key",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "workspace_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "epoch",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": true,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "e2ee_rosters",
+        "name": "e2ee_rosters_workspace_id_version_key",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "workspace_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "version",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": true,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "e2ee_workspace_epochs",
+        "name": "e2ee_workspace_epochs_workspace_id_epoch_key",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "workspace_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "epoch",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": true,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "e2ee_workspace_grants",
+        "name": "e2ee_workspace_grants_recipient_key",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "workspace_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "user_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "epoch",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "purpose",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": true,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "e2ee_workspace_grants",
+        "name": "e2ee_workspace_grants_workspace_id_epoch_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "workspace_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "epoch",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "e2ee_invites",
+        "name": "e2ee_invites_workspace_id_workspaces_id_fkey",
+        "nameExplicit": false,
+        "columns": [
+          "workspace_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "workspaces",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "CASCADE",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "e2ee_invites",
+        "name": "e2ee_invites_invited_user_id_user_id_fkey",
+        "nameExplicit": false,
+        "columns": [
+          "invited_user_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "user",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "CASCADE",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "e2ee_invites",
+        "name": "e2ee_invites_created_by_user_id_fkey",
+        "nameExplicit": false,
+        "columns": [
+          "created_by"
+        ],
+        "schemaTo": "public",
+        "tableTo": "user",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "CASCADE",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "e2ee_join_requests",
+        "name": "e2ee_join_requests_workspace_id_workspaces_id_fkey",
+        "nameExplicit": false,
+        "columns": [
+          "workspace_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "workspaces",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "CASCADE",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "e2ee_join_requests",
+        "name": "e2ee_join_requests_user_id_user_id_fkey",
+        "nameExplicit": false,
+        "columns": [
+          "user_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "user",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "CASCADE",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "e2ee_phrases",
+        "name": "e2ee_phrases_workspace_id_workspaces_id_fkey",
+        "nameExplicit": false,
+        "columns": [
+          "workspace_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "workspaces",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "CASCADE",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "e2ee_phrases",
+        "name": "e2ee_phrases_created_by_user_id_fkey",
+        "nameExplicit": false,
+        "columns": [
+          "created_by"
+        ],
+        "schemaTo": "public",
+        "tableTo": "user",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "CASCADE",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "e2ee_rosters",
+        "name": "e2ee_rosters_workspace_id_workspaces_id_fkey",
+        "nameExplicit": false,
+        "columns": [
+          "workspace_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "workspaces",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "CASCADE",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "e2ee_trust_stores",
+        "name": "e2ee_trust_stores_user_id_user_id_fkey",
+        "nameExplicit": false,
+        "columns": [
+          "user_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "user",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "CASCADE",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "e2ee_workspace_epochs",
+        "name": "e2ee_workspace_epochs_workspace_id_workspaces_id_fkey",
+        "nameExplicit": false,
+        "columns": [
+          "workspace_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "workspaces",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "CASCADE",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "e2ee_workspace_epochs",
+        "name": "e2ee_workspace_epochs_created_by_user_id_fkey",
+        "nameExplicit": false,
+        "columns": [
+          "created_by"
+        ],
+        "schemaTo": "public",
+        "tableTo": "user",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "CASCADE",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "e2ee_workspace_grants",
+        "name": "e2ee_workspace_grants_user_id_user_id_fkey",
+        "nameExplicit": false,
+        "columns": [
+          "user_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "user",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "CASCADE",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "e2ee_workspace_grants",
+        "name": "e2ee_workspace_grants_granter_user_id_user_id_fkey",
+        "nameExplicit": false,
+        "columns": [
+          "granter_user_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "user",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "CASCADE",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "e2ee_workspace_grants",
+        "name": "e2ee_workspace_grants_epoch_fk",
+        "nameExplicit": true,
+        "columns": [
+          "workspace_id",
+          "epoch"
+        ],
+        "schemaTo": "public",
+        "tableTo": "e2ee_workspace_epochs",
+        "columnsTo": [
+          "workspace_id",
+          "epoch"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "CASCADE",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "e2ee_invites",
+        "name": "e2ee_invites_pkey",
+        "columns": [
+          "id"
+        ],
+        "nameExplicit": false,
+        "entityType": "pks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "e2ee_join_requests",
+        "name": "e2ee_join_requests_pkey",
+        "columns": [
+          "id"
+        ],
+        "nameExplicit": false,
+        "entityType": "pks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "e2ee_phrases",
+        "name": "e2ee_phrases_pkey",
+        "columns": [
+          "id"
+        ],
+        "nameExplicit": false,
+        "entityType": "pks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "e2ee_rosters",
+        "name": "e2ee_rosters_pkey",
+        "columns": [
+          "id"
+        ],
+        "nameExplicit": false,
+        "entityType": "pks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "e2ee_trust_stores",
+        "name": "e2ee_trust_stores_pkey",
+        "columns": [
+          "user_id"
+        ],
+        "nameExplicit": false,
+        "entityType": "pks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "e2ee_workspace_epochs",
+        "name": "e2ee_workspace_epochs_pkey",
+        "columns": [
+          "id"
+        ],
+        "nameExplicit": false,
+        "entityType": "pks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "e2ee_workspace_grants",
+        "name": "e2ee_workspace_grants_pkey",
+        "columns": [
+          "id"
+        ],
+        "nameExplicit": false,
+        "entityType": "pks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "e2ee_join_requests",
+        "name": "e2ee_join_requests_source_check",
+        "value": "\"source\" in ('invite', 'phrase', 'request')",
+        "entityType": "checks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "e2ee_workspace_grants",
+        "name": "e2ee_workspace_grants_purpose_check",
+        "value": "\"purpose\" in ('member', 'owner')",
+        "entityType": "checks"
+      }
+    }
+  ]
+}

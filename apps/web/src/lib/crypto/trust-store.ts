@@ -1,4 +1,4 @@
-import { api } from "backend/convex/_generated/api";
+import { TRPCClientError } from "@trpc/client";
 import {
   CryptoError,
   decodeEnvelope,
@@ -15,7 +15,7 @@ import {
 import { keyManager } from "./key-manager";
 import {
   advanceHighWater,
-  buffer,
+  wire,
   bytes,
   cryptoClient,
   currentUserId,
@@ -149,7 +149,7 @@ async function load(force = false): Promise<void> {
   if (loading) return loading;
   loading = keyManager
     .useAmk(async (amk, identity) => {
-      const row = await cryptoClient().query(api.e2ee.getTrustStore, {});
+      const row = await cryptoClient().e2ee.getTrustStore.query();
       const marker = `radium.e2ee.trust.v1:${userId}`;
       if ((row?.version ?? 0) < highWater(marker)) {
         status = "rollback";
@@ -241,10 +241,10 @@ export const trust = {
             userId: currentUserId(),
             store: next,
           });
-          await cryptoClient().mutation(api.e2ee.saveTrustStore, {
+          await cryptoClient().e2ee.saveTrustStore.mutate({
             expectedVersion,
             version: next.version,
-            envelope: buffer(envelope),
+            envelope: wire(envelope),
           });
         });
         if (keyManager.getSnapshot().state !== "unlocked")
@@ -254,14 +254,8 @@ export const trust = {
         emit();
         return;
       } catch (error) {
-        const data = error && typeof error === "object" && "data" in error ? error.data : null;
-        if (
-          !data ||
-          typeof data !== "object" ||
-          !("code" in data) ||
-          data.code !== "TRUST_STORE_CONFLICT"
-        )
-          throw error;
+        // Another device saved first (`expectedVersion` compare-and-set): reload and retry.
+        if (!(error instanceof TRPCClientError) || error.data?.code !== "CONFLICT") throw error;
       }
     }
     throw new CryptoError("BAD_INPUT", "Trust store changed concurrently; try again");

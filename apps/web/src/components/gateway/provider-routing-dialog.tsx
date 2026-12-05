@@ -1,6 +1,5 @@
 import { Fragment, useRef, useState } from "react";
-import { useMutation } from "convex/react";
-import type { FunctionReturnType } from "convex/server";
+import { useMutation } from "@tanstack/react-query";
 import { PlusIcon, Trash2Icon } from "lucide-react";
 import { toast } from "sonner";
 
@@ -33,20 +32,20 @@ import {
 import { Spinner } from "@/components/ui/spinner";
 import { Switch } from "@/components/ui/switch";
 import { Textarea } from "@/components/ui/textarea";
-import { api } from "backend/convex/_generated/api";
-import type { Id } from "backend/convex/_generated/dataModel";
+import type { RouterOutputs } from "@/lib/trpc";
+import { useTRPC } from "@/lib/use-trpc";
 import {
   ROUTING_LIMITS,
   type ErrorRule,
   type ErrorRuleAction,
   type ProviderRouting,
   type RoutingStrategy,
-} from "backend/src/routing/settings";
+} from "contracts/routing/settings";
 import { ProviderLogo } from "./provider-logo";
+import { useGatewayRefresh } from "./use-gateway-refresh";
 
-export type RoutingProvider = FunctionReturnType<
-  typeof api.routing.getConfiguration
->["providers"][number];
+export type RoutingProvider =
+  RouterOutputs["gateway"]["routing"]["configuration"]["providers"][number];
 
 const actionOptions: Array<{ value: ErrorRuleAction; label: string }> = [
   { value: "stop", label: "Stop" },
@@ -72,7 +71,7 @@ type RoutingDraft = {
 };
 
 type CredentialDraft = {
-  credential: Id<"workspace_credentials">;
+  credential: string;
   name: string;
   enabled: boolean;
   priority: string;
@@ -80,7 +79,7 @@ type CredentialDraft = {
 };
 
 type CredentialPlacement = {
-  credential: Id<"workspace_credentials">;
+  credential: string;
   priority: number;
   weight: number;
 };
@@ -98,7 +97,7 @@ export function parseInteger(text: string, min: number, max: number): number | u
 /**
  * Edits one provider's routing overrides (priority, weight, cooling, error rules) and its
  * credentials' priority and weight inside the provider, saved together through
- * `api.routing.setProviderRouting` (overrides as a full replacement, only changed credentials).
+ * `gateway.routing.setProviderRouting` (overrides as a full replacement, only changed credentials).
  * Owner only; the route gates members.
  */
 export function ProviderRoutingDialog({
@@ -111,7 +110,7 @@ export function ProviderRoutingDialog({
   provider: RoutingProvider | null;
   strategy: RoutingStrategy;
   workspaceCoolingDisabled: boolean;
-  workspaceId: Id<"workspaces"> | undefined;
+  workspaceId: string | undefined;
   onOpenChange: (open: boolean) => void;
 }) {
   return (
@@ -142,10 +141,13 @@ function ProviderRoutingForm({
   provider: RoutingProvider;
   strategy: RoutingStrategy;
   workspaceCoolingDisabled: boolean;
-  workspaceId: Id<"workspaces">;
+  workspaceId: string;
   onClose: () => void;
 }) {
-  const save = useMutation(api.routing.setProviderRouting);
+  const trpc = useTRPC();
+  const save = useMutation(
+    trpc.gateway.routing.setProviderRouting.mutationOptions(useGatewayRefresh()),
+  );
   const initial = provider.routing;
   const [priority, setPriority] = useState(String(initial.priority));
   const [weight, setWeight] = useState(String(initial.weight));
@@ -157,7 +159,7 @@ function ProviderRoutingForm({
   const nextRuleKey = useRef(initial.errorRules.length);
   const [credentials, setCredentials] = useState<CredentialDraft[]>(() =>
     provider.credentials.map((credential) => ({
-      credential: credential._id,
+      credential: credential.id,
       name: credential.name,
       enabled: credential.enabled,
       priority: String(credential.priority),
@@ -184,7 +186,7 @@ function ProviderRoutingForm({
   }
 
   function updateCredential(
-    credential: Id<"workspace_credentials">,
+    credential: string,
     patch: Partial<Pick<CredentialDraft, "priority" | "weight">>,
   ) {
     setCredentials((current) =>
@@ -217,7 +219,7 @@ function ProviderRoutingForm({
     setError(null);
     setSubmitting(true);
     try {
-      await save({
+      await save.mutateAsync({
         workspace: workspaceId,
         provider: provider.slug,
         routing,
@@ -549,7 +551,7 @@ function buildCredentialPlacements(
       return `${draft.name}: weight must be a whole number from 0 to ${ROUTING_LIMITS.maxWeight}.`;
     }
 
-    const current = saved.find((credential) => credential._id === draft.credential);
+    const current = saved.find((credential) => credential.id === draft.credential);
     if (current?.priority !== priority || current.weight !== weight) {
       placements.push({ credential: draft.credential, priority, weight });
     }

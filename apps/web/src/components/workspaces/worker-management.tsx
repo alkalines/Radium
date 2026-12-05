@@ -1,9 +1,6 @@
 import { useEffect, useRef, useState, type FormEvent } from "react";
-import { convexQuery } from "@convex-dev/react-query";
-import { useQuery } from "@tanstack/react-query";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
-import { useMutation, useQuery as useConvexQuery } from "convex/react";
-import type { FunctionReturnType } from "convex/server";
 import {
   CheckIcon,
   CopyIcon,
@@ -14,8 +11,6 @@ import {
 } from "lucide-react";
 import { toast } from "sonner";
 
-import { api } from "backend/convex/_generated/api";
-import type { Id } from "backend/convex/_generated/dataModel";
 import { AgentStatus } from "@/components/agentic/agent-status";
 import {
   AlertDialog,
@@ -56,7 +51,6 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { Spinner } from "@/components/ui/spinner";
 import { Switch } from "@/components/ui/switch";
 import { Textarea } from "@/components/ui/textarea";
-import { acpActionError } from "@/components/session/acp/use-acp-session";
 import { EncryptionNotice } from "@/components/auth/encryption-notice";
 import { useKeyStatus } from "@/lib/crypto/use-key-status";
 import {
@@ -65,9 +59,11 @@ import {
   workerPairingStates,
   type WorkerPairingState,
 } from "@/lib/crypto/workers";
+import type { RouterOutputs } from "@/lib/trpc";
+import { useTRPC } from "@/lib/use-trpc";
 import { useWorkspace } from "./workspace-provider";
 
-type WorkerList = Exclude<FunctionReturnType<typeof api.workers.list>, string>;
+type WorkerList = RouterOutputs["workers"]["list"];
 
 /** A secret setup (`kind: "setup"`) or pairing code; it never leaves this dialog's state. */
 type EnrollmentCode = {
@@ -75,8 +71,12 @@ type EnrollmentCode = {
   code: string;
   enrollmentId?: string;
   expiresAt: number;
-  workspace: Id<"workspaces">;
+  workspace: string;
 };
+
+function actionMessage(error: unknown, fallback: string): string {
+  return error instanceof Error ? error.message : fallback;
+}
 
 const pairingLabels: Record<WorkerPairingState, string> = {
   paired: "Paired",
@@ -88,29 +88,39 @@ const pairingRunStates: Record<WorkerPairingState, "succeeded" | "idle" | "faile
   unpaired: "idle",
   failed: "failed",
 };
-
+/**
+ * Settings → Workers: the owner enrolls Workers with a setup code (keyed workspaces only: the
+ * code carries a pairing secret sealed to the owner's keys), pairs enrolled ones again, revokes
+ * them, and manages their Gateway access. Members see an owner-only notice.
+ */
 export function WorkerManagement() {
   const { workspace, workspaceId } = useWorkspace();
   const isOwner = workspace?.role === "owner";
+  const trpc = useTRPC();
+  const queryClient = useQueryClient();
+  const ownerInput = { workspace: workspaceId ?? "" };
+  const isOwnerWorkspace = isOwner && workspaceId !== undefined;
   const { data, error } = useQuery(
-    convexQuery(api.workers.list, isOwner && workspaceId ? { workspace: workspaceId } : "skip"),
+    trpc.workers.list.queryOptions(ownerInput, { enabled: isOwnerWorkspace }),
   );
-  const keyState = useConvexQuery(
-    api.e2ee.workspaceKeyState,
-    isOwner && workspaceId ? { workspace: workspaceId } : "skip",
+  const { data: keyState } = useQuery(
+    trpc.e2ee.workspaceKeyState.queryOptions(ownerInput, { enabled: isOwnerWorkspace }),
   );
   const keyed = Boolean(keyState?.keyEpoch);
   const keyStatus = useKeyStatus();
   const unlocked = keyStatus.state === "unlocked";
-  const workerKeys = useConvexQuery(
-    api.e2ee.workerKeys,
-    isOwner && keyed && workspaceId ? { workspace: workspaceId } : "skip",
+  const { data: workerKeys } = useQuery(
+    trpc.e2ee.workerKeys.queryOptions(ownerInput, { enabled: isOwnerWorkspace && keyed }),
   );
   const [pairing, setPairing] = useState<Map<string, WorkerPairingState> | null>(null);
-  const revokeWorker = useMutation(api.workers.revoke);
-  const revokeEnrollment = useMutation(api.workers.revokeEnrollment);
-  const setGatewayAccess = useMutation(api.workers.setGatewayAccess);
-  const setGatewayTelemetry = useMutation(api.workers.setGatewayTelemetry);
+  // The live feed announces every change too; refreshing here makes the page follow at once.
+  const refresh = { onSettled: () => queryClient.invalidateQueries(trpc.workers.pathFilter()) };
+  const revokeWorker = useMutation(trpc.workers.revoke.mutationOptions(refresh));
+  const revokeEnrollment = useMutation(trpc.workers.revokeEnrollment.mutationOptions());
+  const setGatewayAccess = useMutation(trpc.workers.setGatewayAccess.mutationOptions(refresh));
+  const setGatewayTelemetry = useMutation(
+    trpc.workers.setGatewayTelemetry.mutationOptions(refresh),
+  );
 
   const [name, setName] = useState("");
   const [dialogOpen, setDialogOpen] = useState(false);
@@ -165,7 +175,7 @@ export function WorkerManagement() {
     return () => window.clearTimeout(timeout);
   }, [enrollmentCode]);
 
-  const workers = Array.isArray(data) ? data : ([] as WorkerList);
+  const workers = data ?? [];
 
   function clearEnrollment() {
     setEnrollmentCode(null);
@@ -194,11 +204,7 @@ export function WorkerManagement() {
       setExpired(false);
       toast.success("Worker setup code created.");
     } catch (actionError) {
-      toast.error(
-        actionError instanceof Error
-          ? actionError.message
-          : "Could not create a worker setup code.",
-      );
+      toast.error(actionMessage(actionError, "Could not create a Worker setup code."));
     } finally {
       setPendingAction(null);
     }
@@ -216,9 +222,7 @@ export function WorkerManagement() {
       setEnrollmentCode({ ...result, kind: "pair", workspace: workspaceAtStart });
     } catch (actionError) {
       setDialogOpen(false);
-      toast.error(
-        actionError instanceof Error ? actionError.message : "Could not create a pairing code.",
-      );
+      toast.error(actionMessage(actionError, "Could not create a pairing code."));
     } finally {
       setPendingAction(null);
     }
@@ -247,18 +251,14 @@ export function WorkerManagement() {
     const enrollmentId = enrollmentCode.enrollmentId;
     setPendingAction("revoke-enrollment");
     try {
-      await revokeEnrollment({ workspace: workspaceAtStart, enrollmentId });
+      await revokeEnrollment.mutateAsync({ workspace: workspaceAtStart, enrollmentId });
       if (workspaceIdRef.current === workspaceAtStart) {
         clearEnrollment();
         setDialogOpen(false);
       }
       toast.success("Worker setup code revoked.");
     } catch (actionError) {
-      toast.error(
-        actionError instanceof Error
-          ? actionError.message
-          : "Could not revoke the worker setup code.",
-      );
+      toast.error(actionMessage(actionError, "Could not revoke the Worker setup code."));
     } finally {
       setPendingAction(null);
     }
@@ -270,30 +270,23 @@ export function WorkerManagement() {
     const workerId = revokeTarget.workerId;
     setPendingAction(`revoke-worker:${workerId}`);
     try {
-      await revokeWorker({ workspace: workspaceAtStart, workerId });
+      await revokeWorker.mutateAsync({ workspace: workspaceAtStart, workerId });
       if (workspaceIdRef.current === workspaceAtStart) setRevokeTarget(null);
       toast.success("Worker identity revoked.");
     } catch (actionError) {
-      toast.error(
-        actionError instanceof Error
-          ? actionError.message
-          : "Could not revoke the worker identity.",
-      );
+      toast.error(actionMessage(actionError, "Could not revoke the Worker identity."));
     } finally {
       setPendingAction(null);
     }
   }
 
-  async function updateGateway(
-    workerId: string,
-    update: (workspace: Id<"workspaces">) => Promise<null>,
-  ) {
+  async function updateGateway(workerId: string, update: (workspace: string) => Promise<void>) {
     if (!workspaceId || pendingAction) return;
     setPendingAction(`gateway:${workerId}`);
     try {
       await update(workspaceId);
     } catch (actionError) {
-      toast.error(acpActionError(actionError) ?? "Could not update Gateway access.");
+      toast.error(actionMessage(actionError, "Could not update Gateway access."));
     } finally {
       setPendingAction(null);
     }
@@ -311,8 +304,13 @@ export function WorkerManagement() {
       ? enrollmentCode
       : null;
 
+  // The server refuses enrollments without workspace keys: the code must carry a pairing secret.
+  const isKeyless = keyState !== undefined && !keyed;
   let addWorkerDescription = "Name the Worker to generate its setup code.";
-  if (keyed && !unlocked) {
+  if (isKeyless) {
+    addWorkerDescription =
+      "Set up workspace keys before adding a Worker: its setup code carries a pairing secret sealed to your keys.";
+  } else if (!unlocked) {
     addWorkerDescription =
       "Unlock to create a setup code. It carries a pairing secret sealed to your keys, so the Worker's keys can be verified.";
   } else if (expired) {
@@ -349,18 +347,18 @@ export function WorkerManagement() {
           workers={workers}
           workspaceId={workspaceId}
           disabled={pendingAction !== null}
-          pairing={keyed ? pairing : undefined}
+          pairing={pairing}
           canPair={keyed && unlocked}
           onPair={(worker) => void issuePairingCode(worker)}
           onRevoke={setRevokeTarget}
           onGatewayAccess={(worker, enabled) =>
             void updateGateway(worker.workerId, (workspace) =>
-              setGatewayAccess({ workspace, workerId: worker.workerId, enabled }),
+              setGatewayAccess.mutateAsync({ workspace, workerId: worker.workerId, enabled }),
             )
           }
           onGatewayTelemetry={(worker, enabled) =>
             void updateGateway(worker.workerId, (workspace) =>
-              setGatewayTelemetry({
+              setGatewayTelemetry.mutateAsync({
                 workspace,
                 workerId: worker.workerId,
                 telemetry: enabled ? "workspace" : "off",
@@ -478,6 +476,18 @@ export function WorkerManagement() {
                 <DialogTitle>Add Worker</DialogTitle>
                 <DialogDescription>{addWorkerDescription}</DialogDescription>
               </DialogHeader>
+              {isKeyless ? (
+                <p className="pt-4 text-sm text-muted-foreground">
+                  Set them up in{" "}
+                  <Link
+                    to="/settings/workspace"
+                    className="text-foreground underline underline-offset-4"
+                  >
+                    Workspace settings
+                  </Link>
+                  .
+                </p>
+              ) : null}
               {keyed && !unlocked ? (
                 <div className="pt-4">
                   <EncryptionNotice />
@@ -509,7 +519,7 @@ export function WorkerManagement() {
                 </Button>
                 <Button
                   type="submit"
-                  disabled={pendingAction !== null || !name.trim() || (keyed && !unlocked)}
+                  disabled={pendingAction !== null || !name.trim() || !keyed || !unlocked}
                 >
                   {pendingAction === "create-enrollment" ? (
                     <Spinner data-icon="inline-start" />
@@ -585,10 +595,10 @@ function WorkerRows({
   hasError: boolean;
   isLoading: boolean;
   workers: WorkerList;
-  workspaceId: Id<"workspaces"> | undefined;
+  workspaceId: string | undefined;
   disabled: boolean;
-  /** Keyed workspaces only: per-Worker pairing state, `null` until known (locked or loading). */
-  pairing: Map<string, WorkerPairingState> | null | undefined;
+  /** Per-Worker pairing state, `null` until known (locked or loading). */
+  pairing: Map<string, WorkerPairingState> | null;
   canPair: boolean;
   onPair: (worker: WorkerList[number]) => void;
   onRevoke: (worker: WorkerList[number]) => void;
@@ -644,7 +654,7 @@ function WorkerRows({
       worker={worker}
       workspaceId={workspaceId}
       disabled={disabled}
-      pairing={pairing === undefined ? undefined : (pairing?.get(worker.workerId) ?? null)}
+      pairing={pairing?.get(worker.workerId) ?? null}
       onPair={canPair ? () => onPair(worker) : undefined}
       onRevoke={() => onRevoke(worker)}
       onGatewayAccess={(enabled) => onGatewayAccess(worker, enabled)}
@@ -656,14 +666,13 @@ function WorkerRows({
 const gatewayAccessLabels: Record<WorkerList[number]["gateway"]["access"], string> = {
   off: "Lets the Worker's Gateway agents call models with a key the Worker creates.",
   pending: "Waiting for the Worker",
-  active: "Active",
-  missing: "Key deleted",
+  active: "Active. Issue a new key if this Worker's key was revoked under API keys.",
 };
 
 /**
  * One Worker identity: name, id, authorization status, and owner actions in a `…` menu. An
- * authorized Worker also shows its end-to-end encryption pairing (keyed workspaces), its Gateway
- * access and, while on, its Gateway telemetry.
+ * authorized Worker also shows its end-to-end encryption pairing, its Gateway access and, while
+ * on, its Gateway telemetry.
  */
 function WorkerRow({
   worker,
@@ -676,10 +685,10 @@ function WorkerRow({
   onGatewayTelemetry,
 }: {
   worker: WorkerList[number];
-  workspaceId: Id<"workspaces"> | undefined;
+  workspaceId: string | undefined;
   disabled: boolean;
-  /** `undefined`: keyless workspace (no row); `null`: unknown until unlocked. */
-  pairing: WorkerPairingState | null | undefined;
+  /** `null`: unknown until unlocked and checked. */
+  pairing: WorkerPairingState | null;
   /** Present when the owner can create a pairing code now (keyed workspace, unlocked). */
   onPair: (() => void) | undefined;
   onRevoke: () => void;
@@ -737,7 +746,7 @@ function WorkerRow({
           </DropdownMenu>
         ) : null}
       </Row>
-      {isActive && pairing !== undefined ? (
+      {isActive ? (
         <Row
           className="pl-7"
           title="End-to-end encryption"
@@ -762,16 +771,8 @@ function WorkerRow({
         </Row>
       ) : null}
       {isActive ? (
-        <Row
-          className="pl-7"
-          title="Gateway access"
-          description={
-            <span className={access === "missing" ? "text-destructive" : undefined}>
-              {gatewayAccessLabels[access]}
-            </span>
-          }
-        >
-          {access === "missing" && workspaceId ? (
+        <Row className="pl-7" title="Gateway access" description={gatewayAccessLabels[access]}>
+          {access === "active" && workspaceId ? (
             <IssueGatewayKeyButton
               workspace={workspaceId}
               workerId={worker.workerId}
@@ -808,30 +809,32 @@ function WorkerRow({
   );
 }
 
-/** Replaces a deleted Worker Gateway key: the Worker creates the new one when it next connects. */
+/**
+ * Replaces a Worker's Gateway key (for example one revoked under API keys): the Worker creates the
+ * new one when it next connects.
+ */
 export function IssueGatewayKeyButton({
   workspace,
   workerId,
   disabled,
 }: {
-  workspace: Id<"workspaces">;
+  workspace: string;
   workerId: string;
   disabled?: boolean;
 }) {
-  const issueGatewayKey = useMutation(api.workers.issueGatewayKey);
-  const [busy, setBusy] = useState(false);
+  const trpc = useTRPC();
+  const issueGatewayKey = useMutation(trpc.workers.issueGatewayKey.mutationOptions());
 
   async function issue() {
-    setBusy(true);
     try {
-      await issueGatewayKey({ workspace, workerId });
+      await issueGatewayKey.mutateAsync({ workspace, workerId });
       toast.success("New Gateway key requested. The Worker creates it when it is online.");
     } catch (actionError) {
-      toast.error(acpActionError(actionError) ?? "Could not issue a new Gateway key.");
-    } finally {
-      setBusy(false);
+      toast.error(actionMessage(actionError, "Could not issue a new Gateway key."));
     }
   }
+
+  const busy = issueGatewayKey.isPending;
 
   return (
     <Button size="xs" variant="outline" disabled={disabled || busy} onClick={() => void issue()}>

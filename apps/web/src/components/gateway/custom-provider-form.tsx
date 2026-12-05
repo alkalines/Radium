@@ -1,5 +1,5 @@
 import { useMemo, useState } from "react";
-import { useMutation } from "convex/react";
+import { useMutation } from "@tanstack/react-query";
 import { ArrowLeftIcon } from "lucide-react";
 import { toast } from "sonner";
 
@@ -15,10 +15,10 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { Spinner } from "@/components/ui/spinner";
-import { SUPPORTED_NPM } from "backend/src/models_dev";
-import type { AIProviderNpmPackage } from "backend/src/types/ai_provider";
-import { api } from "backend/convex/_generated/api";
-import type { Id } from "backend/convex/_generated/dataModel";
+import { useTRPC } from "@/lib/use-trpc";
+import { SUPPORTED_NPM } from "contracts/gateway/models-dev";
+import type { ProviderNpm as AIProviderNpmPackage } from "contracts/gateway/provider";
+import { useGatewayRefresh } from "./use-gateway-refresh";
 
 /** Sensible default credential env var for each SDK package. */
 const DEFAULT_ENV: Partial<Record<AIProviderNpmPackage, string>> = {
@@ -48,11 +48,14 @@ export function CustomProviderForm({
   onDone,
 }: {
   importedSlugs: string[];
-  workspaceId: Id<"workspaces"> | undefined;
+  workspaceId: string | undefined;
   onBack: () => void;
   onDone: () => void;
 }) {
-  const importProvider = useMutation(api.providers.importProvider);
+  const trpc = useTRPC();
+  const importProvider = useMutation(
+    trpc.gateway.providers.import.mutationOptions(useGatewayRefresh()),
+  );
 
   const [name, setName] = useState("");
   const [slug, setSlug] = useState("");
@@ -93,7 +96,7 @@ export function CustomProviderForm({
     if (!valid || !workspaceId) return;
     setSubmitting(true);
     try {
-      await importProvider({
+      await importProvider.mutateAsync({
         workspace: workspaceId,
         provider: {
           slug: effectiveSlug,

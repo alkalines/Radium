@@ -1,0 +1,242 @@
+import { TRPCError } from "@trpc/server";
+import { WORKER_ENROLLMENT_TTL_MS, workerEnrollmentBundleSchema } from "contracts/worker/auth";
+import { workerDirectorySchema, workerIdSchema } from "contracts/worker/chat-tools";
+import { and, asc, eq, sql } from "drizzle-orm";
+import { z } from "zod";
+
+import { workerAcpRouter } from "../acp/router";
+import { localUsageMachineProcedures } from "../usage/local";
+import { newId } from "../db/id";
+import { workerEnrollments, workers } from "../db/schema/workers";
+import { invalidate } from "../live/invalidations";
+import { liveInput, liveSubscription } from "../live/subscription";
+import { takeRateLimit } from "../rate-limit/limits";
+import { router } from "../trpc/init";
+import { ownedWorkspaceProcedure } from "../workspaces/procedures";
+import { workerDownlink, type WorkerNotice } from "./downlink";
+import {
+  revokeWorkerGatewayKey,
+  workerGatewayMachineProcedures,
+  workerGatewayProcedures,
+} from "./gateway";
+import { workerAuthProcedures } from "./identity";
+import { randomToken, tokenDigest, workerAuthUnavailable } from "./issuer";
+import { deleteWorkerKeys, workerKeyQueries, workerTrustProcedures } from "./keys";
+import { clearPresence, lastSeen, reportPresence } from "./presence";
+import { workerProcedure } from "./procedures";
+import { WORKER_REVOKED_CHANNEL } from "./sockets";
+import { workerTaskProcedures } from "./tasks";
+
+/** Workers listed per workspace (identities, revoked ones included). */
+const MAX_LISTED_WORKERS = 100;
+
+const workerSummarySchema = z.object({
+  workerId: z.string(),
+  name: z.string(),
+  status: z.enum(["active", "revoked"]),
+  identityEpoch: z.number(),
+  createdAt: z.number(),
+  /** Last heartbeat (epoch ms) while inside the online window, else `null`. */
+  lastSeenAt: z.number().nullable(),
+  tempDirectory: z.string().nullable(),
+  gateway: z.object({
+    access: z.enum(["off", "pending", "active"]),
+    telemetry: z.enum(["workspace", "off"]),
+  }),
+});
+
+const workerMetadataSchema = z.object({
+  workerId: z.string(),
+  workspaceId: z.string(),
+  name: z.string(),
+  status: z.literal("active"),
+  identityEpoch: z.number(),
+});
+
+/**
+ * Owner management of a workspace's Workers (`workers.*`). Worker configuration is owner-only, as
+ * in Convex; members see Workers only through the chats the owner configured.
+ */
+export const workersRouter = router({
+  /**
+   * The workspace's Worker identities with presence and Gateway state, oldest first. Active means
+   * not revoked, not online: compare `lastSeenAt` with `isWorkerOnline`.
+   */
+  list: ownedWorkspaceProcedure.output(z.array(workerSummarySchema)).query(async ({ ctx }) => {
+    const rows = await ctx.db
+      .select()
+      .from(workers)
+      .where(eq(workers.workspaceId, ctx.workspace.id))
+      .orderBy(asc(workers.createdAt))
+      .limit(MAX_LISTED_WORKERS);
+    const seen = await lastSeen(
+      ctx.kv,
+      rows.filter((row) => row.status === "active").map((row) => row.id),
+    );
+    return rows.map((row) => ({
+      workerId: row.id,
+      name: row.name,
+      status: row.status,
+      identityEpoch: row.identityEpoch,
+      createdAt: row.createdAt.getTime(),
+      lastSeenAt: seen.get(row.id) ?? null,
+      tempDirectory: row.tempDirectory,
+      gateway: { access: row.gatewayAccess, telemetry: row.gatewayTelemetry },
+    }));
+  }),
+
+  /**
+   * Creates a setup code for a new Worker: stores only the token's digest and returns the server
+   * half of the code (`contracts/worker/auth` `WorkerEnrollmentBundle`), shown once. The browser
+   * adds a pairing secret the server never sees, so the workspace needs keys first. Owner only.
+   */
+  createEnrollment: ownedWorkspaceProcedure
+    .input(z.object({ name: z.string().trim().min(1).max(80) }))
+    .output(workerEnrollmentBundleSchema)
+    .mutation(async ({ ctx, input }) => {
+      const issuer = ctx.workerIssuer ?? workerAuthUnavailable();
+      if (ctx.workspace.keyEpoch === null) {
+        throw new TRPCError({
+          code: "PRECONDITION_FAILED",
+          message: "Set up workspace keys before adding a Worker.",
+        });
+      }
+      const limited = await takeRateLimit(ctx.kv, "workerSetup", ctx.workspace.id);
+      if (!limited.ok) {
+        throw new TRPCError({ code: "TOO_MANY_REQUESTS", message: "Too many setup codes." });
+      }
+
+      const token = randomToken();
+      const tokenHash = (await tokenDigest(token))!;
+      const id = newId();
+      const expiresAt = Date.now() + WORKER_ENROLLMENT_TTL_MS;
+      await ctx.db.insert(workerEnrollments).values({
+        id,
+        workspaceId: ctx.workspace.id,
+        tokenHash,
+        name: input.name,
+        expiresAt: new Date(expiresAt),
+      });
+      return { serverUrl: issuer.origin, enrollmentId: id, token, expiresAt };
+    }),
+
+  /** Cancels an unused setup code; an enrolled Worker is revoked with `revoke`. Owner only. */
+  revokeEnrollment: ownedWorkspaceProcedure
+    .input(z.object({ enrollmentId: z.string().min(1).max(64) }))
+    .mutation(async ({ ctx, input }) => {
+      const [row] = await ctx.db
+        .select({ workerId: workerEnrollments.workerId })
+        .from(workerEnrollments)
+        .where(
+          and(
+            eq(workerEnrollments.id, input.enrollmentId),
+            eq(workerEnrollments.workspaceId, ctx.workspace.id),
+          ),
+        );
+      if (!row) throw new TRPCError({ code: "NOT_FOUND", message: "Setup code not found." });
+      if (row.workerId !== null) {
+        throw new TRPCError({ code: "CONFLICT", message: "This setup code was already used." });
+      }
+      await ctx.db
+        .update(workerEnrollments)
+        .set({ revoked: true })
+        .where(eq(workerEnrollments.id, input.enrollmentId));
+    }),
+
+  /**
+   * Revokes a Worker for good: bumps its identity epoch (its tokens stop working on the next
+   * call), revokes its Gateway key, deletes its E2EE keys and pairings (nothing is sealed to it
+   * even before the owner signs a roster without it) and closes its sockets on every server
+   * process. Idempotent. Owner only.
+   */
+  revoke: ownedWorkspaceProcedure
+    .input(z.object({ workerId: workerIdSchema }))
+    .mutation(async ({ ctx, input }) => {
+      const revoked = await ctx.db.transaction(async (tx) => {
+        const [worker] = await tx
+          .update(workers)
+          .set({
+            status: "revoked",
+            // Concurrent revokes cannot lose an increment.
+            identityEpoch: sql`${workers.identityEpoch} + 1`,
+            revokedAt: new Date(),
+            gatewayAccess: "off",
+            gatewayKeyId: null,
+          })
+          .where(
+            and(
+              eq(workers.id, input.workerId),
+              eq(workers.workspaceId, ctx.workspace.id),
+              eq(workers.status, "active"),
+            ),
+          )
+          .returning({ id: workers.id });
+        if (!worker) return false;
+        await revokeWorkerGatewayKey(tx, worker.id);
+        await deleteWorkerKeys(tx, worker.id);
+        return true;
+      });
+      if (!revoked) return;
+
+      await Promise.all([
+        ctx.bus.publish(WORKER_REVOKED_CHANNEL, input.workerId),
+        clearPresence(ctx.kv, input.workerId),
+        invalidate(
+          ctx.kv,
+          [ctx.workspace.ownerId],
+          [
+            ...workerKeyQueries(ctx.workspace.id),
+            { path: ["gateway", "keys", "list"], input: { workspace: ctx.workspace.id } },
+          ],
+        ),
+      ]);
+    }),
+
+  ...workerGatewayProcedures,
+});
+
+/** The Worker's own API (`worker.*`), authenticated by its access token. */
+export const workerRouter = router({
+  auth: router(workerAuthProcedures),
+
+  /** The calling Worker's own identity; fails for revoked or stale tokens like every call. */
+  current: workerProcedure.output(workerMetadataSchema).query(({ ctx }) => ({
+    workerId: ctx.worker.id,
+    workspaceId: ctx.worker.workspaceId,
+    name: ctx.worker.name,
+    status: "active" as const,
+    identityEpoch: ctx.worker.identityEpoch,
+  })),
+
+  /**
+   * Heartbeat: the calling Worker is connected and its temp directory is `tempDirectory` (used for
+   * chats without a Project folder on it). Sent on connect and every
+   * `WORKER_HEARTBEAT_INTERVAL_MS`. Advisory: online state never authorizes dispatch.
+   */
+  reportPresence: workerProcedure
+    .input(z.object({ tempDirectory: workerDirectorySchema }))
+    .mutation(async ({ ctx, input }) => {
+      await reportPresence(ctx, ctx.worker.id, input.tempDirectory);
+    }),
+
+  /**
+   * The Worker's downlink: change notices (`WorkerNotice`) after which it re-reads that state.
+   * Starts at the current end with a `sync`; a `sync` with `reset` (missed notices) means re-read
+   * everything. Resumes after `lastEventId`; the socket closes on revocation and token expiry.
+   */
+  downlink: workerProcedure.input(liveInput).subscription(({ ctx, input, signal }) =>
+    liveSubscription(ctx, {
+      topic: workerDownlink(ctx.worker.id),
+      lastEventId: input.lastEventId,
+      from: "end",
+      signal,
+      parse: (data) => JSON.parse(data) as { notice: WorkerNotice },
+    }),
+  ),
+
+  tasks: router(workerTaskProcedures),
+  acp: workerAcpRouter,
+  localUsage: router(localUsageMachineProcedures),
+  ...workerTrustProcedures,
+  ...workerGatewayMachineProcedures,
+});

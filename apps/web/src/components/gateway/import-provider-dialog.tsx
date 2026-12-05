@@ -1,5 +1,5 @@
 import { useMemo, useState } from "react";
-import { useMutation } from "convex/react";
+import { useMutation } from "@tanstack/react-query";
 import {
   ArrowLeftIcon,
   BrainIcon,
@@ -35,6 +35,7 @@ import { InputGroup, InputGroupAddon, InputGroupInput } from "@/components/ui/in
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { Separator } from "@/components/ui/separator";
 import { Spinner } from "@/components/ui/spinner";
+import { useTRPC } from "@/lib/use-trpc";
 import { cn } from "@/lib/utils";
 import {
   fetchOpenRouterServiceTiers,
@@ -43,14 +44,15 @@ import {
   type MappedModel,
   type ModelsDevApi,
   type ModelsDevProvider,
-} from "backend/src/models_dev";
-import type { AIProviderNpmPackage } from "backend/src/types/ai_provider";
-import { api } from "backend/convex/_generated/api";
-import type { Id } from "backend/convex/_generated/dataModel";
+} from "contracts/gateway/models-dev";
+import {
+  OPENAI_CODEX_SLUG,
+  type ProviderNpm as AIProviderNpmPackage,
+} from "contracts/gateway/provider";
 import { formatPerMillion, formatTokens, useModelsDevCatalogue } from "./models-dev-catalogue";
 import { CustomProviderForm } from "./custom-provider-form";
 import { ProviderLogo } from "./provider-logo";
-import { OPENAI_CODEX_SLUG } from "backend/src/provider_slugs";
+import { useGatewayRefresh } from "./use-gateway-refresh";
 
 type SupportedProvider = ModelsDevProvider & {
   npm: AIProviderNpmPackage;
@@ -68,7 +70,7 @@ export function ImportProviderDialog({
   open: boolean;
   onOpenChange: (open: boolean) => void;
   importedSlugs: string[];
-  workspaceId: Id<"workspaces"> | undefined;
+  workspaceId: string | undefined;
 }) {
   const { catalogue, error: loadError } = useModelsDevCatalogue(open);
   const [selectedProvider, setSelectedProvider] = useState<SupportedProvider | null>(null);
@@ -263,12 +265,14 @@ function ConfigureProvider({
 }: {
   provider: SupportedProvider;
   alreadyImported: boolean;
-  workspaceId: Id<"workspaces"> | undefined;
+  workspaceId: string | undefined;
   onBack: () => void;
   onDone: () => void;
 }) {
-  const importProvider = useMutation(api.providers.importProvider);
-  const createCredential = useMutation(api.providers.createCredential);
+  const trpc = useTRPC();
+  const refresh = useGatewayRefresh();
+  const importProvider = useMutation(trpc.gateway.providers.import.mutationOptions(refresh));
+  const createCredential = useMutation(trpc.gateway.credentials.create.mutationOptions(refresh));
 
   const mapped = useMemo<MappedModel[]>(
     () =>
@@ -347,7 +351,7 @@ function ConfigureProvider({
               }),
             )
           : chosen;
-      await importProvider({
+      await importProvider.mutateAsync({
         workspace: workspaceId,
         provider: {
           slug: provider.id,
@@ -374,10 +378,10 @@ function ConfigureProvider({
       });
 
       if (provider.credential_type !== "oauth" && addKeyNow && (provider.env?.length ?? 0) > 0) {
-        await createCredential({
+        await createCredential.mutateAsync({
           workspace: workspaceId,
           provider: provider.id,
-          credentials,
+          values: credentials,
         });
       }
 

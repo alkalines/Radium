@@ -28,11 +28,11 @@ import {
   wipeAndUnlinkPrivateFile,
 } from "./private-files.js";
 import { deleteTrustMarks, TrustMarks } from "../e2ee/marks.js";
+import type { WorkerIdentity } from "contracts/worker/auth";
 import {
   type PrivateP256Jwk,
   type PublicP256Jwk,
   type StoredWorkerSetup,
-  type WorkerIdentity,
   type WorkerOwnerPin,
   type WorkerSetup,
   WorkerProtocolError,
@@ -46,6 +46,13 @@ const STATE_FILE_MODE = 0o600;
 const MAX_STATE_BYTES = 32 * 1024;
 const PRIVATE_KEY_ID_PATTERN =
   /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+
+/**
+ * State files of versions 1–3 belong to Workers enrolled with the previous (Convex) backend. Those
+ * enrollments were not migrated, so such a Worker must enroll again; `forget` still removes them.
+ */
+const PREVIOUS_BACKEND_STATE =
+  "This Worker was set up for the previous Radium backend and must enroll again: remove its state directory (`radium-worker forget --yes`), then run setup with a new setup code from the Workers page.";
 
 /**
  * Public half of a paired Worker's E2EE key set (Keys.md "Workers") and the owner it pinned from the
@@ -67,17 +74,16 @@ export interface WorkerE2eeKeys extends WorkerE2eeState {
 
 /**
  * Crash-recovery state kept outside future agent workloads.
- * `setup` retains only URLs, selector and expiry, never the one-time token or pairing secret.
- * The private key is hydrated in memory from the selected credential store;
- * state files since version 2 contain its public key and store mode, never the private
- * JWK. The key and requestId are made durable before networking, so a lost
- * completion response can be recovered without creating a second Worker.
- * `identity` is added only after enrollment or recovery succeeds. Machine JWTs
- * are short-lived and are not part of this durable state. Version 3 adds `e2ee` once the Worker
- * is paired; its seeds live in the credential store next to the machine key.
+ * `setup` retains only the server origin, selector and expiry, never the one-time token or pairing
+ * secret. The private key is hydrated in memory from the selected credential store; the state file
+ * contains its public key and store mode, never the private JWK. The key and requestId are made
+ * durable before networking, so a lost completion response can be recovered without creating a
+ * second Worker. `identity` is added only after enrollment or recovery succeeds. Access tokens are
+ * short-lived and are not part of this durable state. `e2ee` is added once the Worker is paired;
+ * its seeds live in the credential store next to the machine key.
  */
 export interface WorkerState {
-  version: 3;
+  version: 4;
   credentialStoreMode: WorkerCredentialStoreMode;
   setup: StoredWorkerSetup;
   requestId: string;
@@ -121,7 +127,7 @@ export async function createPendingState(
 
   // Automatic storage selection settles only after the key has been saved.
   const state: WorkerState = {
-    version: 3,
+    version: 4,
     credentialStoreMode: credentialStore.mode,
     setup: storedSetup(setup),
     requestId,
@@ -140,7 +146,7 @@ export async function createPendingState(
   return state;
 }
 
-/** Read or locally migrate a state file without making a network request. */
+/** Read the state file and hydrate its keys without making a network request. */
 export async function readWorkerState(
   stateDirectory: string,
   options: WorkerStateOptions = {},
@@ -186,20 +192,7 @@ export async function readWorkerState(
   } catch {
     throw new WorkerProtocolError("Worker state is invalid");
   }
-  const validated = validatePersistedState(parsed);
-  if (validated.kind === "legacy") {
-    const credentialStore = getCredentialStore(stateDirectory, options);
-    await credentialStore.set(validated.state.requestId, serializePrivateKey(validated.privateKey));
-    const migrated: WorkerState = {
-      ...validated.state,
-      credentialStoreMode: credentialStore.mode,
-      privateKey: validated.privateKey,
-    };
-    await replaceStateContents(stateDirectory, raw, persistedState(migrated));
-    return migrated;
-  }
-
-  const { e2ee: persistedE2ee, ...persisted } = validated.state;
+  const { e2ee: persistedE2ee, ...persisted } = validatePersistedState(parsed);
   const credentialStore = getCredentialStore(
     stateDirectory,
     options,
@@ -214,10 +207,6 @@ export async function readWorkerState(
   const privateKey = parseStoredPrivateKey(storedKey);
   assertKeyPair(privateKey, persisted.publicKey);
   const state: WorkerState = { ...persisted, privateKey };
-  // Version 2 differs only by lacking E2EE keys; rewrite it as version 3 like the v1 migration.
-  if (validated.migrate) {
-    await replaceStateContents(stateDirectory, raw, persistedState(state));
-  }
   if (persistedE2ee && !options.skipE2eeKeys) {
     state.e2ee = await loadE2eeKeys(credentialStore, persisted.requestId, persistedE2ee);
   }
@@ -225,7 +214,7 @@ export async function readWorkerState(
 }
 
 /**
- * Durably replaces the Worker's E2EE keys and owner pin (`setup` with a v2 code, or `pair`). The
+ * Durably replaces the Worker's E2EE keys and owner pin (`setup`, or `pair`). The
  * new seeds are saved under their own credential entry before the state names them, and the
  * previous entry is removed only afterwards, so a crash never leaves the state pointing at
  * missing seeds.
@@ -258,18 +247,17 @@ export async function saveWorkerE2ee(
     const raw = await readFile(path);
     const current = validatePersistedState(JSON.parse(raw.toString("utf8")));
     if (
-      current.kind !== "external" ||
-      current.state.requestId !== state.requestId ||
-      current.state.credentialStoreMode !== state.credentialStoreMode ||
-      current.state.publicKey.x !== state.publicKey.x ||
-      current.state.publicKey.y !== state.publicKey.y ||
-      !current.state.identity ||
+      current.requestId !== state.requestId ||
+      current.credentialStoreMode !== state.credentialStoreMode ||
+      current.publicKey.x !== state.publicKey.x ||
+      current.publicKey.y !== state.publicKey.y ||
+      !current.identity ||
       !state.identity ||
-      !sameIdentity(current.state.identity, state.identity)
+      !sameIdentity(current.identity, state.identity)
     ) {
       throw new WorkerProtocolError("Worker state changed while pairing; refusing to replace it");
     }
-    previousKeyId = current.state.e2ee?.keyId;
+    previousKeyId = current.e2ee?.keyId;
     await replaceStateContents(stateDirectory, raw, persistedState(next));
   } catch (error) {
     // A failed directory sync can follow a successful rename; never orphan the state's seeds.
@@ -360,7 +348,10 @@ export async function forgetWorkerState(
   }
   if (
     !isRecord(parsed) ||
-    (parsed.version !== 1 && parsed.version !== 2 && parsed.version !== 3) ||
+    (parsed.version !== 1 &&
+      parsed.version !== 2 &&
+      parsed.version !== 3 &&
+      parsed.version !== 4) ||
     typeof parsed.requestId !== "string" ||
     !PRIVATE_KEY_ID_PATTERN.test(parsed.requestId)
   ) {
@@ -394,9 +385,7 @@ export async function forgetWorkerState(
 /** Refuse a different setup code when a pending or completed identity already exists. */
 export function assertSetupMatches(state: WorkerState, setup: WorkerSetup): void {
   if (
-    state.setup.version !== setup.version ||
-    state.setup.backendUrl !== setup.backendUrl ||
-    state.setup.convexUrl !== setup.convexUrl ||
+    state.setup.serverUrl !== setup.serverUrl ||
     state.setup.enrollmentId !== setup.enrollmentId ||
     state.setup.expiresAt !== setup.expiresAt
   ) {
@@ -526,14 +515,14 @@ async function replaceStateContents(
 async function stateNamesE2eeKey(path: string, keyId: string): Promise<boolean> {
   try {
     const current = validatePersistedState(JSON.parse((await readFile(path)).toString("utf8")));
-    return current.kind === "external" && current.state.e2ee?.keyId === keyId;
+    return current.e2ee?.keyId === keyId;
   } catch {
     return false;
   }
 }
 
 interface PersistedWorkerState {
-  version: 3;
+  version: 4;
   credentialStoreMode: WorkerCredentialStoreMode;
   setup: StoredWorkerSetup;
   requestId: string;
@@ -542,25 +531,12 @@ interface PersistedWorkerState {
   e2ee?: WorkerE2eeState;
 }
 
-type ValidatedPersistedState =
-  | {
-      kind: "legacy";
-      state: Omit<WorkerState, "credentialStoreMode" | "privateKey" | "e2ee">;
-      privateKey: PrivateP256Jwk;
-    }
-  | {
-      kind: "external";
-      state: PersistedWorkerState;
-      /** Version 2 file: rewrite as version 3. */
-      migrate: boolean;
-    };
-
-function validatePersistedState(value: unknown): ValidatedPersistedState {
-  if (
-    !isRecord(value) ||
-    !isRecord(value.setup) ||
-    (value.version !== 1 && value.version !== 2 && value.version !== 3)
-  ) {
+function validatePersistedState(value: unknown): PersistedWorkerState {
+  if (!isRecord(value)) throw new WorkerProtocolError("Worker state is invalid");
+  if (value.version === 1 || value.version === 2 || value.version === 3) {
+    throw new WorkerProtocolError(PREVIOUS_BACKEND_STATE);
+  }
+  if (value.version !== 4 || !isRecord(value.setup)) {
     throw new WorkerProtocolError("Worker state is invalid");
   }
 
@@ -571,23 +547,9 @@ function validatePersistedState(value: unknown): ValidatedPersistedState {
   const publicKey = validatePublicKey(value.publicKey);
   const identity = value.identity === undefined ? undefined : validateIdentity(value.identity);
 
-  if (value.version === 1) {
-    const privateKey = validatePrivateKey(value.privateKey);
-    assertKeyPair(privateKey, publicKey);
-    const state: Omit<WorkerState, "credentialStoreMode" | "privateKey" | "e2ee"> = {
-      version: 3,
-      setup,
-      requestId: value.requestId,
-      publicKey,
-      ...(identity ? { identity } : {}),
-    };
-    return { kind: "legacy", state, privateKey };
-  }
-
   if (
     "privateKey" in value ||
-    (value.credentialStoreMode !== "keyring" && value.credentialStoreMode !== "file") ||
-    (value.version === 2 && value.e2ee !== undefined)
+    (value.credentialStoreMode !== "keyring" && value.credentialStoreMode !== "file")
   ) {
     throw new WorkerProtocolError("Worker state is invalid");
   }
@@ -595,17 +557,13 @@ function validatePersistedState(value: unknown): ValidatedPersistedState {
   const e2ee = value.e2ee === undefined ? undefined : validateE2eeState(value.e2ee);
   if (e2ee && !identity) throw new WorkerProtocolError("Worker state is invalid");
   return {
-    kind: "external",
-    state: {
-      version: 3,
-      credentialStoreMode: value.credentialStoreMode,
-      setup,
-      requestId: value.requestId,
-      publicKey,
-      ...(identity ? { identity } : {}),
-      ...(e2ee ? { e2ee } : {}),
-    },
-    migrate: value.version === 2,
+    version: 4,
+    credentialStoreMode: value.credentialStoreMode,
+    setup,
+    requestId: value.requestId,
+    publicKey,
+    ...(identity ? { identity } : {}),
+    ...(e2ee ? { e2ee } : {}),
   };
 }
 
@@ -685,10 +643,8 @@ async function loadE2eeKeys(
 
 function validateStoredSetup(value: Record<string, unknown>): StoredWorkerSetup {
   if (
-    Object.keys(value).length !== 5 ||
-    (value.version !== 1 && value.version !== 2) ||
-    typeof value.backendUrl !== "string" ||
-    typeof value.convexUrl !== "string" ||
+    Object.keys(value).length !== 3 ||
+    typeof value.serverUrl !== "string" ||
     typeof value.enrollmentId !== "string" ||
     typeof value.expiresAt !== "number" ||
     !Number.isSafeInteger(value.expiresAt) ||
@@ -699,9 +655,7 @@ function validateStoredSetup(value: Record<string, unknown>): StoredWorkerSetup 
     throw new WorkerProtocolError("Worker state is invalid");
   }
   return {
-    version: value.version === 2 ? 2 : 1,
-    backendUrl: validateOrigin(value.backendUrl, "backendUrl"),
-    convexUrl: validateOrigin(value.convexUrl, "convexUrl"),
+    serverUrl: validateOrigin(value.serverUrl, "serverUrl"),
     enrollmentId: value.enrollmentId,
     expiresAt: value.expiresAt,
   };
@@ -710,7 +664,7 @@ function validateStoredSetup(value: Record<string, unknown>): StoredWorkerSetup 
 function storedCredentialStoreMode(
   value: Record<string, unknown>,
 ): WorkerCredentialStoreMode | undefined {
-  return (value.version === 2 || value.version === 3) &&
+  return value.version !== 1 &&
     (value.credentialStoreMode === "keyring" || value.credentialStoreMode === "file")
     ? value.credentialStoreMode
     : undefined;
@@ -718,7 +672,7 @@ function storedCredentialStoreMode(
 
 function persistedState(state: WorkerState): PersistedWorkerState {
   return {
-    version: 3,
+    version: 4,
     credentialStoreMode: state.credentialStoreMode,
     setup: state.setup,
     requestId: state.requestId,

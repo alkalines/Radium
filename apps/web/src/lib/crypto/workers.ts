@@ -1,5 +1,4 @@
-import { api } from "backend/convex/_generated/api";
-import type { Id } from "backend/convex/_generated/dataModel";
+import { WORKER_SETUP_PREFIX } from "contracts/worker/auth";
 import {
   CryptoError,
   equalBytes,
@@ -17,10 +16,11 @@ import {
   type AadParts,
   type RosterWorker,
 } from "radium-crypto";
+import type { RouterOutputs } from "@/lib/trpc";
 import { keyManager } from "./key-manager";
-import { buffer, bytes, cryptoClient, currentUserId, newKeyId } from "./runtime";
+import { bytes, cryptoClient, currentUserId, newKeyId, wire } from "./runtime";
 import { trust, workerPinKey } from "./trust-store";
-import { keyedWorkspaceClaim, publishRosterWorkers, verifyWorkspaceState } from "./workspace-keys";
+import { publishRosterWorkers, verifyWorkspaceState } from "./workspace-keys";
 
 /** A Worker's public E2EE keys after verification. */
 export type TrustedWorkerKeys = {
@@ -29,17 +29,8 @@ export type TrustedWorkerKeys = {
   signingPublicKey: Uint8Array;
 };
 
-/** One `e2ee.workerKeys` row (public data served by the backend; verify before use). */
-export type WorkerKeyRow = {
-  workerId: string;
-  keyId: string;
-  suite: number;
-  encryptionPublicKey: ArrayBuffer;
-  signingPublicKey: ArrayBuffer;
-  selfSignature: ArrayBuffer;
-  pairingMac: ArrayBuffer;
-  pairingId: string;
-};
+/** One `e2ee.workerKeys` row (public data served by the server; verify before use). */
+export type WorkerKeyRow = RouterOutputs["e2ee"]["workerKeys"][number];
 
 /** Per-Worker pairing state for the Workers page. */
 export type WorkerPairingState = "paired" | "unpaired" | "failed";
@@ -57,13 +48,13 @@ export class WorkerNotPairedError extends Error {
  * row of the same keyId and fingerprint and a valid self-signature. Throws `WorkerNotPairedError`.
  */
 export async function trustedWorker(
-  workspaceId: Id<"workspaces">,
+  workspaceId: string,
   workerId: string,
 ): Promise<TrustedWorkerKeys> {
   const state = await verifyWorkspaceState(workspaceId);
   const listed = state.verifiedRoster.workers.find((worker) => worker.workerId === workerId);
   if (!listed) throw new WorkerNotPairedError(workerId);
-  const rows = await cryptoClient().query(api.e2ee.workerKeys, { workspace: workspaceId });
+  const rows = await cryptoClient().e2ee.workerKeys.query({ workspace: workspaceId });
   const row = rows.find((entry) => entry.workerId === workerId && entry.keyId === listed.keyId);
   const keys = row ? await verifiedWorkerKeys({ workspaceId, row }).catch(() => null) : null;
   if (!keys || keys.fingerprint !== listed.fingerprint) throw new WorkerNotPairedError(workerId);
@@ -139,7 +130,7 @@ const pairingAad = (workspaceId: string, ownerUserId: string, pairingId: string)
  * the key that actually signs rosters.
  */
 async function newPairing(
-  workspaceId: Id<"workspaces">,
+  workspaceId: string,
   target: { kind: "enrollment"; enrollmentId: string } | { kind: "worker"; workerId: string },
 ) {
   const state = await verifyWorkspaceState(workspaceId);
@@ -164,10 +155,10 @@ async function newPairing(
         signingPublicKey: identity.signing.publicKey,
       };
     });
-    const { expiresAt } = await cryptoClient().mutation(api.e2ee.createWorkerPairing, {
+    const { expiresAt } = await cryptoClient().e2ee.createWorkerPairing.mutate({
       workspace: workspaceId,
       pairingId,
-      sealedSecret: buffer(sealedSecret),
+      sealedSecret: wire(sealedSecret),
       target,
     });
     return {
@@ -187,46 +178,36 @@ const encodeCode = (prefix: string, value: unknown) =>
   `${prefix}${toBase64Url(utf8(JSON.stringify(value)))}`;
 
 /**
- * Creates a Worker setup code. Keyless workspaces get the server's `radium-worker-v1.` code; keyed
- * ones a `radium-worker-v2.` code that adds the pairing secret and owner pin, built here so the
- * secret never reaches the backend. A workspace this device verified as keyed never gets a v1 code
- * (`KeylessDowngradeError`). The returned code is secret: keep it out of logs.
+ * Creates a `radium-worker-v3.` setup code: the server's enrollment bundle plus a pairing secret
+ * and owner pin, built here so the secret never reaches the server. Workspaces need keys first
+ * (the server answers `PRECONDITION_FAILED` otherwise); an enrollment whose pairing could not be
+ * stored simply expires. The returned code is secret: keep it out of logs.
  */
 export async function createWorkerSetupCode(
-  workspaceId: Id<"workspaces">,
+  workspaceId: string,
   name: string,
 ): Promise<{ code: string; enrollmentId: string; expiresAt: number }> {
-  const state = await cryptoClient().query(api.e2ee.workspaceKeyState, { workspace: workspaceId });
-  const keyed = keyedWorkspaceClaim(workspaceId, state.keyEpoch != null);
-  const enrollment = await cryptoClient().action(api.workers.createEnrollment, {
+  const enrollment = await cryptoClient().workers.createEnrollment.mutate({
     workspace: workspaceId,
     name,
   });
-  if (!keyed) {
-    return {
-      code: enrollment.code,
-      enrollmentId: enrollment.enrollmentId,
-      expiresAt: enrollment.expiresAt,
-    };
-  }
   const pairing = await newPairing(workspaceId, {
     kind: "enrollment",
     enrollmentId: enrollment.enrollmentId,
   });
-  const expiresAt = Math.min(enrollment.expiresAt, pairing.expiresAt);
   return {
-    code: encodeCode("radium-worker-v2.", { ...enrollment.bundle, version: 2, ...pairing.fields }),
+    code: encodeCode(WORKER_SETUP_PREFIX, { version: 3, ...enrollment, ...pairing.fields }),
     enrollmentId: enrollment.enrollmentId,
-    expiresAt,
+    expiresAt: Math.min(enrollment.expiresAt, pairing.expiresAt),
   };
 }
 
 /**
- * Creates a `radium-worker-pair-v1.` code for an enrolled Worker of a keyed workspace
- * (`radium-worker pair`). The returned code is secret: keep it out of logs.
+ * Creates a `radium-worker-pair-v1.` code for an enrolled Worker (`radium-worker pair`). The
+ * returned code is secret: keep it out of logs.
  */
 export async function createWorkerPairingCode(
-  workspaceId: Id<"workspaces">,
+  workspaceId: string,
   workerId: string,
 ): Promise<{ code: string; expiresAt: number }> {
   const pairing = await newPairing(workspaceId, { kind: "worker", workerId });
@@ -251,13 +232,15 @@ type WorkerAssessment = {
 };
 
 /** Read-only: classifies each active Worker and verifies newly published keys with their MAC. */
-async function assessWorkers(workspaceId: Id<"workspaces">): Promise<WorkerAssessment | null> {
+async function assessWorkers(workspaceId: string): Promise<WorkerAssessment | null> {
   const state = await verifyWorkspaceState(workspaceId);
   if (state.role !== "owner" || !state.keyEpoch) return null;
+  const client = cryptoClient();
+  const input = { workspace: workspaceId };
   const [rows, pairings, workers] = await Promise.all([
-    cryptoClient().query(api.e2ee.workerKeys, { workspace: workspaceId }),
-    cryptoClient().query(api.e2ee.workerPairings, { workspace: workspaceId }),
-    cryptoClient().query(api.workers.list, { workspace: workspaceId }),
+    client.e2ee.workerKeys.query(input),
+    client.e2ee.workerPairings.query(input),
+    client.workers.list.query(input),
   ]);
   const assessment: WorkerAssessment = { states: new Map(), certified: [], verified: [] };
   const active = new Set(
@@ -282,7 +265,7 @@ async function assessWorkers(workspaceId: Id<"workspaces">): Promise<WorkerAsses
     }
     const pairing = pairings.find((entry) => entry.pairingId === row.pairingId);
     // Without the owner's copy of the secret (expired, or created elsewhere) there is nothing to check.
-    if (!pairing || (pairing.workerId !== undefined && pairing.workerId !== row.workerId)) continue;
+    if (!pairing || (pairing.workerId !== null && pairing.workerId !== row.workerId)) continue;
 
     const keys = await keyManager
       .useAmk(async (_, identity) => {
@@ -303,7 +286,7 @@ async function assessWorkers(workspaceId: Id<"workspaces">): Promise<WorkerAsses
         throw error;
       });
     if (!keys) {
-      // A backend that swapped the Worker's keys cannot produce the MAC: never certify.
+      // A server that swapped the Worker's keys cannot produce the MAC: never certify.
       assessment.states.set(row.workerId, "failed");
       continue;
     }
@@ -323,7 +306,7 @@ async function assessWorkers(workspaceId: Id<"workspaces">): Promise<WorkerAsses
  * certifiable now, `failed` when its published keys fail the pairing MAC). Empty for non-owners.
  */
 export async function workerPairingStates(
-  workspaceId: Id<"workspaces">,
+  workspaceId: string,
 ): Promise<Map<string, WorkerPairingState>> {
   return (await assessWorkers(workspaceId))?.states ?? new Map();
 }
@@ -333,7 +316,7 @@ export async function workerPairingStates(
  * each as `verified`), keeps already certified ones, drops revoked or re-keyed ones, and publishes
  * the roster when its Worker list changed. Runs in the regular key sync.
  */
-export async function syncWorkerCertificates(workspaceId: Id<"workspaces">): Promise<void> {
+export async function syncWorkerCertificates(workspaceId: string): Promise<void> {
   const assessment = await assessWorkers(workspaceId);
   if (!assessment) return;
   for (const keys of assessment.verified) {

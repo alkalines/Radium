@@ -1,5 +1,5 @@
 import { Link } from "@tanstack/react-router";
-import { ChevronsUpDownIcon, RotateCcwIcon, SettingsIcon } from "lucide-react";
+import { ChevronsUpDownIcon, SettingsIcon } from "lucide-react";
 
 import { ProjectTile } from "@/components/harness/project-tile";
 import { Button } from "@/components/ui/button";
@@ -21,25 +21,16 @@ import { useWorkspace } from "./workspace-provider";
 /**
  * Changes the current workspace (Window state, `docs/Interface_Design.md` §4). `chip` is the flat
  * Tab strip control beside the User menu; `heading` is the Settings workspace section heading.
- * Selection persists through `WorkspaceProvider`; a failed personal-workspace setup offers retry.
+ * Selection persists through `WorkspaceProvider`.
  */
 export function WorkspaceSwitcher({ variant }: { variant: "chip" | "heading" }) {
-  const {
-    workspaces,
-    workspace,
-    workspaceId,
-    isLoading,
-    isProvisioning,
-    provisionError,
-    retryProvisioning,
-    setWorkspace,
-  } = useWorkspace();
+  const { workspaces, workspace, workspaceId, isLoading, setWorkspace } = useWorkspace();
 
-  if ((isLoading || isProvisioning) && !workspace) {
+  if (isLoading && !workspace) {
     return <Skeleton className={variant === "chip" ? "h-6 w-24" : "h-5 w-28"} />;
   }
 
-  const name = workspace?.name ?? (provisionError ? "Workspace setup failed" : "No workspace");
+  const name = workspace?.name ?? "No workspace";
   const label = `Workspace: ${name}`;
 
   return (
@@ -83,23 +74,15 @@ export function WorkspaceSwitcher({ variant }: { variant: "chip" | "heading" }) 
         className={variant === "chip" ? "w-60" : "w-(--radix-dropdown-menu-trigger-width) min-w-60"}
       >
         <DropdownMenuLabel>Workspaces</DropdownMenuLabel>
-        {provisionError ? (
-          <DropdownMenuGroup>
-            <DropdownMenuItem onSelect={retryProvisioning}>
-              <RotateCcwIcon />
-              Retry workspace setup
-            </DropdownMenuItem>
-          </DropdownMenuGroup>
-        ) : null}
         <DropdownMenuRadioGroup
           value={workspaceId ?? ""}
           onValueChange={(id) => {
-            const next = workspaces.find((candidate) => candidate._id === id);
-            if (next) setWorkspace(next._id);
+            const next = workspaces.find((candidate) => candidate.id === id);
+            if (next) setWorkspace(next.id);
           }}
         >
           {workspaces.map((candidate) => (
-            <DropdownMenuRadioItem key={candidate._id} value={candidate._id}>
+            <DropdownMenuRadioItem key={candidate.id} value={candidate.id}>
               <ProjectTile color={candidate.color}>
                 <WorkspaceIcon name={candidate.icon} />
               </ProjectTile>

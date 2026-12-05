@@ -1,10 +1,9 @@
 import { useState } from "react";
-import { useMutation } from "convex/react";
+import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { MoreHorizontalIcon, PencilIcon, Trash2Icon } from "lucide-react";
 import { toast } from "sonner";
 
-import { api } from "backend/convex/_generated/api";
-import type { Id } from "backend/convex/_generated/dataModel";
+import { useTRPC } from "@/lib/use-trpc";
 import {
   AlertDialog,
   AlertDialogAction,
@@ -34,21 +33,26 @@ import type { ProjectSummary } from "./project-glyph";
 export function ProjectActionsMenu({
   project,
   workspaceId,
-  isOwner,
 }: {
   project: ProjectSummary;
-  workspaceId: Id<"workspaces">;
-  isOwner: boolean;
+  workspaceId: string;
 }) {
+  const trpc = useTRPC();
+  const queryClient = useQueryClient();
   const [isEditOpen, setIsEditOpen] = useState(false);
   const [isDeleteOpen, setIsDeleteOpen] = useState(false);
   const [isDeleting, setIsDeleting] = useState(false);
-  const removeProject = useMutation(api.projects.remove);
+  // The server announces the removal on the live feed too; invalidating here makes the list follow at once.
+  const removeProject = useMutation(
+    trpc.projects.remove.mutationOptions({
+      onSuccess: () => queryClient.invalidateQueries(trpc.projects.pathFilter()),
+    }),
+  );
 
   async function confirmDelete() {
     setIsDeleting(true);
     try {
-      await removeProject({ project: project._id });
+      await removeProject.mutateAsync({ workspace: workspaceId, project: project.id });
       toast.success("Project deleted. Its sessions are kept.");
       setIsDeleteOpen(false);
     } catch (error) {
@@ -83,7 +87,6 @@ export function ProjectActionsMenu({
         open={isEditOpen}
         onOpenChange={setIsEditOpen}
         workspaceId={workspaceId}
-        isOwner={isOwner}
         project={project}
       />
 

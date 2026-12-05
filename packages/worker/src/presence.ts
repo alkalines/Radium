@@ -1,13 +1,11 @@
-import type { ConvexClient } from "convex/browser";
 import { mkdir } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { api } from "backend/convex/_generated/api";
-import { WORKER_HEARTBEAT_INTERVAL_MS } from "backend/src/worker/presence";
+import { WORKER_HEARTBEAT_INTERVAL_MS } from "contracts/worker/presence";
 
 /**
  * Create (if missing) and return the Worker's temp working directory: `radium` under the OS temp
- * folder (`/tmp` on Linux, `$TMPDIR` on macOS, `%TEMP%` on Windows). The backend uses it as the
+ * folder (`/tmp` on Linux, `$TMPDIR` on macOS, `%TEMP%` on Windows). The server uses it as the
  * working directory for chats without a Project folder on this Worker.
  */
 export async function prepareTempDirectory(baseDirectory: string = tmpdir()): Promise<string> {
@@ -26,20 +24,17 @@ export interface PresenceReporter {
 }
 
 /**
- * Report presence and the temp directory through `workers.reportPresence` while the control
+ * Report presence (`report`, i.e. `worker.reportPresence` with the temp directory) while the control
  * connection is authorized, then every `WORKER_HEARTBEAT_INTERVAL_MS`. Failures are ignored:
  * presence is advisory display state and the next heartbeat retries. No paths or errors are
  * logged.
  */
-export function startPresenceReporter(
-  client: ConvexClient,
-  tempDirectory: string,
-): PresenceReporter {
+export function startPresenceReporter(report: () => Promise<unknown>): PresenceReporter {
   let timer: ReturnType<typeof setInterval> | undefined;
   let closed = false;
 
-  const report = () => {
-    void client.mutation(api.workers.reportPresence, { tempDirectory }).catch(() => undefined);
+  const heartbeat = () => {
+    void report().catch(() => undefined);
   };
 
   const stop = () => {
@@ -55,8 +50,8 @@ export function startPresenceReporter(
         return;
       }
       if (timer) return;
-      report();
-      timer = setInterval(report, WORKER_HEARTBEAT_INTERVAL_MS);
+      heartbeat();
+      timer = setInterval(heartbeat, WORKER_HEARTBEAT_INTERVAL_MS);
     },
     close() {
       closed = true;

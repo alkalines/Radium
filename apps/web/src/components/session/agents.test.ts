@@ -1,5 +1,4 @@
 import { describe, expect, test } from "bun:test";
-import type { Id } from "backend/convex/_generated/dataModel";
 import {
   agentAvailability,
   agentListed,
@@ -15,7 +14,7 @@ import {
 import { readTabState } from "./tab-state";
 
 const definition: SessionAgentDefinition = {
-  _id: "definition" as Id<"acp_agents">,
+  id: "definition",
   agentId: "codex",
   name: "Codex",
   command: "codex",
@@ -24,21 +23,22 @@ const definition: SessionAgentDefinition = {
   enabled: true,
   source: "custom",
   updatedAt: 0,
+  authorization: { issuedAt: 0, signerKeyId: "key", signature: "signature" },
 };
 const now = 100_000;
 function worker(
   workerId: string,
-  lastSeenAt: number | undefined = now,
+  lastSeenAt: number | null = now,
   access: SessionWorker["gateway"]["access"] = "off",
 ): SessionWorker {
   return {
     workerId,
     name: workerId,
-    workspaceId: "workspace",
     status: "active",
-    capabilities: [],
-    identityEpoch: 0,
+    identityEpoch: 1,
+    createdAt: 0,
     lastSeenAt,
+    tempDirectory: null,
     gateway: { access, telemetry: "workspace" },
   };
 }
@@ -49,10 +49,7 @@ const gatewayDefinition: SessionAgentDefinition = {
 };
 function report(worker: string, status: SessionAgentRow["status"] = "ready"): SessionAgentRow {
   return {
-    _id: `${worker}-agent` as Id<"worker_agents">,
-    _creationTime: 0,
-    workspace: "workspace" as Id<"workspaces">,
-    worker,
+    workerId: worker,
     checkedAt: 0,
     agentId: "codex",
     name: "Codex",
@@ -114,7 +111,7 @@ describe("workspace ACP agent selection", () => {
       report("two", "needs_auth"),
     ]);
     expect(sessionAgentById("acp:codex", agents)).toMatchObject({
-      installation: { worker: "two", status: "needs_auth" },
+      installation: { workerId: "two", status: "needs_auth" },
     });
   });
 
@@ -124,9 +121,7 @@ describe("workspace ACP agent selection", () => {
       const rows = [report("one", status)];
       expect(agentAvailability(agent, undefined, now, rows)).toBe("no_worker");
       expect(agentAvailability(agent, worker("one", now - 60_001), now, rows)).toBe("offline");
-      expect(agentAvailability(agent, { ...worker("one"), lastSeenAt: undefined }, now, rows)).toBe(
-        "offline",
-      );
+      expect(agentAvailability(agent, worker("one", null), now, rows)).toBe("offline");
       expect(agentAvailability(agent, worker("one"), now, rows)).toBe(
         status === "ready" ? "ready" : status === "needs_auth" ? "needs_auth" : "unavailable",
       );
@@ -221,7 +216,7 @@ describe("workspace ACP agent selection", () => {
       agentId: "codex",
       profile: "gateway",
       name: "Codex · Gateway",
-      installation: { worker: "one" },
+      installation: { workerId: "one" },
     });
     expect(sessionAgentById("acp:codex", agents)).toMatchObject({ profile: "native" });
     // The legacy Worker-qualified id still means the native profile.
@@ -245,7 +240,7 @@ describe("workspace ACP agent selection", () => {
     expect(agentListed(gateway, worker("one"), [worker("one")])).toBe(false);
     expect(agentListed(gateway, worker("one", now, "pending"), [])).toBe(true);
     expect(agentListed(gateway, undefined, [worker("one"), worker("two")])).toBe(false);
-    expect(agentListed(gateway, undefined, [worker("one"), worker("two", now, "missing")])).toBe(
+    expect(agentListed(gateway, undefined, [worker("one"), worker("two", now, "active")])).toBe(
       true,
     );
     expect(
@@ -264,9 +259,6 @@ describe("workspace ACP agent selection", () => {
     expect(agentAvailability(gateway, undefined, now, [])).toBe("no_worker");
     expect(agentAvailability(gateway, worker("one", now, "pending"), now, [report("one")])).toBe(
       "gateway_pending",
-    );
-    expect(agentAvailability(gateway, worker("one", now, "missing"), now, [report("one")])).toBe(
-      "gateway_missing",
     );
     for (const status of ["ready", "needs_auth", "unavailable", "failed"] as const) {
       expect(

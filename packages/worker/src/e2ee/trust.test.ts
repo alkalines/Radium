@@ -58,9 +58,9 @@ async function user(userId: string) {
     userId,
     keyId: binding.keyId,
     suite: 1,
-    encryptionPublicKey: encryptionPublicKey.slice().buffer,
-    signingPublicKey: signingPublicKey.slice().buffer,
-    selfSignature: selfSignature.slice().buffer,
+    encryptionPublicKey: toBase64Url(encryptionPublicKey),
+    signingPublicKey: toBase64Url(signingPublicKey),
+    selfSignature: toBase64Url(selfSignature),
     status: "active",
   };
   return { seed, signingPublicKey, binding, row };
@@ -81,10 +81,9 @@ describe("setup and pairing codes", () => {
     secret: toBase64Url(randomBytes(32)),
     owner: ownerPin(),
   };
-  const v2 = {
-    version: 2,
-    backendUrl: "https://radium.example.convex.site",
-    convexUrl: "https://radium.example.convex.cloud",
+  const v3 = {
+    version: 3,
+    serverUrl: "https://radium.example",
     enrollmentId: "enrollment",
     token: toBase64Url(randomBytes(32)),
     expiresAt: now + 60_000,
@@ -98,32 +97,27 @@ describe("setup and pairing codes", () => {
     expiresAt: now + 60_000,
   };
 
-  it("accepts exact v2 setup and pairing codes and keeps the secret out of stored setup", () => {
-    const setup = parseSetupCode(encode("radium-worker-v2.", v2), now);
-    expect(setup.version).toBe(2);
-    expect(setup.pairing?.owner).toEqual(pairing.owner);
-    expect(setup.pairing?.secret).toHaveLength(32);
+  it("accepts exact setup and pairing codes and keeps the secret out of stored setup", () => {
+    const setup = parseSetupCode(encode("radium-worker-v3.", v3), now);
+    expect(setup.pairing.owner).toEqual(pairing.owner);
+    expect(setup.pairing.secret).toHaveLength(32);
     expect(parsePairingCode(encode("radium-worker-pair-v1.", pair), now).workerId).toBe("worker");
   });
 
-  it("refuses codes with keys that do not belong to their version or malformed pairing data", () => {
-    const { pairingId: _pairingId, secret: _secret, owner: _owner, ...v1Fields } = v2;
-    const cases: [string, unknown][] = [
-      // v1 code carrying pairing material, v2 code without it, v2 data under the v1 prefix.
-      ["radium-worker-v1.", { ...v1Fields, version: 1, secret: pairing.secret }],
-      ["radium-worker-v2.", { ...v1Fields, version: 2 }],
-      ["radium-worker-v1.", v2],
-      ["radium-worker-v2.", { ...v2, extra: true }],
-      ["radium-worker-v2.", { ...v2, secret: toBase64Url(randomBytes(16)) }],
-      ["radium-worker-v2.", { ...v2, owner: { ...pairing.owner, signingPublicKey: "AA" } }],
-      ["radium-worker-v2.", { ...v2, owner: { ...pairing.owner, extra: 1 } }],
-      ["radium-worker-v2.", { ...v2, expiresAt: now }],
+  it("refuses malformed pairing data and codes of the other kind", () => {
+    const cases: unknown[] = [
+      { ...v3, secret: toBase64Url(randomBytes(16)) },
+      { ...v3, owner: { ...pairing.owner, signingPublicKey: "AA" } },
+      { ...v3, owner: { ...pairing.owner, extra: 1 } },
+      { ...v3, owner: { ...pairing.owner, fingerprint: "not a fingerprint" } },
     ];
-    for (const [prefix, value] of cases) {
-      expect(() => parseSetupCode(encode(prefix, value), now)).toThrow(WorkerProtocolError);
+    for (const value of cases) {
+      expect(() => parseSetupCode(encode("radium-worker-v3.", value), now)).toThrow(
+        WorkerProtocolError,
+      );
     }
     for (const value of [
-      { ...pair, token: v2.token },
+      { ...pair, token: v3.token },
       { ...pair, version: 2 },
       { ...pair, pairingId: "short" },
       { ...pair, expiresAt: now - 1 },
@@ -132,7 +126,10 @@ describe("setup and pairing codes", () => {
         WorkerProtocolError,
       );
     }
-    expect(() => parsePairingCode(encode("radium-worker-v2.", v2), now)).toThrow(
+    expect(() => parsePairingCode(encode("radium-worker-v3.", v3), now)).toThrow(
+      WorkerProtocolError,
+    );
+    expect(() => parseSetupCode(encode("radium-worker-pair-v1.", pair), now)).toThrow(
       WorkerProtocolError,
     );
   });
@@ -173,10 +170,9 @@ describe("WorkerTrust", () => {
       trustState: async () => served.state,
       identities: async (keyIds: string[]) =>
         keyIds.map((keyId) => served.identities.find((row) => row.keyId === keyId) ?? null),
-      close: () => undefined,
     };
     const open = async () =>
-      (await WorkerTrust.open({ stateDirectory: directory, state, transport: () => transport }))!;
+      (await WorkerTrust.open({ stateDirectory: directory, state, transport }))!;
     return { served, self, open };
   }
 
@@ -214,8 +210,8 @@ describe("WorkerTrust", () => {
     served.state = {
       roster: {
         version: signed.version,
-        body: signed.body.slice().buffer,
-        signature: signed.signature.slice().buffer,
+        body: toBase64Url(signed.body),
+        signature: toBase64Url(signed.signature),
         signerKeyId: signed.signerKeyId,
       },
       epochs: [],
@@ -317,15 +313,15 @@ describe("WorkerTrust", () => {
     served.state = {
       roster: {
         version: signed.version,
-        body: signed.body.slice().buffer,
-        signature: signed.signature.slice().buffer,
+        body: toBase64Url(signed.body),
+        signature: toBase64Url(signed.signature),
         signerKeyId: signed.signerKeyId,
       },
       epochs: [
         {
           ...row,
-          memberPublicKey: row.memberPublicKey.slice().buffer,
-          ownerPublicKey: ownerPublicKey.slice().buffer,
+          memberPublicKey: toBase64Url(row.memberPublicKey),
+          ownerPublicKey: toBase64Url(ownerPublicKey),
         },
       ],
     };
