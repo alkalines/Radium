@@ -15,6 +15,16 @@ Convex backend is the only way back for existing deployments.
 - **Docs describe, specs decide**: rewritten docs link to
   `openspec/specs/*` for behavior and keep only operational/how-to content
   locally (deployment runbook, env examples aligned with executable config).
+- **One-shot import stays, no Convex process**: the sole remaining Convex
+  touchpoint is data migration into Postgres. The importer
+  (`packages/server/src/importer`, `bun run --cwd packages/server import:convex`)
+  parses a `convex export` ZIP offline; it needs no backend code and no
+  running Convex deployment on the new stack. Producing that export —
+  including finishing the Convex-side backfill and `verify*` checks on the
+  old deployment — is a one-off operator step against the existing
+  deployment, done before importing. Nothing Convex runs in `bun run dev`,
+  the Docker images, or compose; `packages/backend` and
+  `packages/worker-component` are deleted all the same.
 
 ## Risks
 

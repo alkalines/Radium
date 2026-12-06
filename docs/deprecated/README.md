@@ -1,6 +1,6 @@
-# Radium Documentation
+# Radium Documentation (deprecated originals)
 
-This directory contains operational and developer documentation for Radium.
+Everything in this directory is preserved history, not current behavior: behavior lives in [`openspec/specs/`](../../openspec/specs/), and the current guides are the [deployment runbook](../deployment.md), [architecture](../architecture.md), and [API reference](../api.md). Entry guides whose systems were replaced at cutover (`architecture.md`, `api.md`, `Worker.md`, `ACP.md`, `Worker/Convex_Transport.md`, `ACP/Transport.md`, `Worker/Component.md`) are now stubs pointing at the current pages; the research and task documents below are retained as the historical record the specs were migrated from.
 The root [README](../README.md) is the short project overview and local quick
 start.
 

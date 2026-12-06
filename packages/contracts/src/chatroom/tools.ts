@@ -248,6 +248,56 @@ export function uniqueToolName(tools: Record<string, unknown>, name: string): st
   return `${name}_${counter}`;
 }
 
+/* Session tools (question / todo_write) */
+
+/**
+ * One question the model asks in a `question` call; the shapes follow OpenCode's
+ * `question` tool and ACP plan entries so the web client renders them directly.
+ */
+export const questionPromptSchema = z.object({
+  question: z.string().min(1).describe("Complete question"),
+  header: z.string().min(1).describe("Very short label (max 30 chars)"),
+  options: z
+    .array(
+      z.object({
+        label: z.string().min(1).describe("Display text (1-5 words, concise)"),
+        description: z.string().optional().describe("Explanation of the choice"),
+      }),
+    )
+    .max(10)
+    .describe("Available choices"),
+  multiple: z.boolean().optional().describe("Allow selecting multiple choices"),
+});
+
+/** The `question` tool input: the questions asked in one call. */
+export const questionInputSchema = z.object({
+  questions: z.array(questionPromptSchema).min(1).max(8).describe("Questions to ask"),
+});
+
+export type QuestionPrompt = z.infer<typeof questionPromptSchema>;
+
+/**
+ * The browser's answer to a `question` call, one entry per question in call order. An empty
+ * entry means the user left that question unanswered. A dismissed prompt is an `output-error`
+ * whose text tells the model the user declined to answer.
+ */
+export type QuestionOutput = { answers: string[][] };
+
+/** Todo statuses; the list renders above the Composer. */
+export const TODO_STATUSES = ["pending", "in_progress", "completed"] as const;
+
+export const todoItemSchema = z.object({
+  content: z.string().min(1).describe("Brief description of the task"),
+  status: z.enum(TODO_STATUSES).describe("pending, in_progress, or completed"),
+});
+
+/** The `todo_write` tool input: the complete updated todo list. */
+export const todoInputSchema = z.object({
+  todos: z.array(todoItemSchema).max(50).describe("The complete updated todo list"),
+});
+
+export type TodoItem = z.infer<typeof todoItemSchema>;
+
 /* Code Mode */
 
 /** Name of the model tool that runs a Code Mode program (`{ code: string }`). */

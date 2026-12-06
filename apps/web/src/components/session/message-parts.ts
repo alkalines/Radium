@@ -11,7 +11,7 @@ import { codeModeCallPart, getCodeModeOutput, type CodeModeToolPart } from "./to
 /**
  * Pure readers over AI SDK `UIMessage`s for the Session screen and thread. Metadata fields
  * (`usage`, `performance`, `model`, `provider`) are written by the Chatroom handler
- * (`packages/backend/src/http/aisdk.chat.ts`); every reader tolerates their absence because
+ * (`packages/chatroom`'s turn pipeline); every reader tolerates their absence because
  * persisted chats predate some of them.
  */
 

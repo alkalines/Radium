@@ -21,7 +21,7 @@ export function agentEnvironment(
   extra: { name: string; value: string }[] = [],
 ): NodeJS.ProcessEnv {
   const env = Object.fromEntries(
-    Object.entries(process.env).filter(([key]) => !/^(RADIUM_|CONVEX_)/i.test(key)),
+    Object.entries(process.env).filter(([key]) => !/^RADIUM_/i.test(key)),
   );
   for (const rows of [definition.env, extra])
     for (const { name, value } of rows) {

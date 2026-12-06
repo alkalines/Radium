@@ -98,7 +98,6 @@
     ".omp-tmp/",
     "**/_generated/",
     "apps/web/src/routeTree.gen.ts",
-    "packages/backend/",
     "packages/platform/src/db/schema/auth.ts"
   ]
 }

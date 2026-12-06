@@ -71,50 +71,68 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
-      - name: Full image metadata
-        id: meta_full
+      - name: Server image metadata
+        id: meta_server
         uses: docker/metadata-action@v6
         with:
-          images: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}
+          images: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}-server
           tags: |
             type=raw,value=${{ steps.version.outputs.version }}
             type=raw,value=latest
             type=sha,prefix=sha-
 
-      - name: Frontend image metadata
-        id: meta_frontend
+      - name: Web image metadata
+        id: meta_web
         uses: docker/metadata-action@v6
         with:
-          images: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}-frontend
+          images: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}-web
           tags: |
             type=raw,value=${{ steps.version.outputs.version }}
             type=raw,value=latest
             type=sha,prefix=sha-
 
-      - name: Build and push full image
+      - name: Build and push server image
         uses: docker/build-push-action@v7
         with:
           context: .
-          file: Dockerfile
+          file: packages/server/Dockerfile
           push: true
-          tags: ${{ steps.meta_full.outputs.tags }}
-          labels: ${{ steps.meta_full.outputs.labels }}
-          cache-from: type=gha,scope=full
-          cache-to: type=gha,mode=max,scope=full
+          tags: ${{ steps.meta_server.outputs.tags }}
+          labels: ${{ steps.meta_server.outputs.labels }}
+          cache-from: type=gha,scope=server
+          cache-to: type=gha,mode=max,scope=server
 
-      - name: Build and push frontend image
+      - name: Build and push web image
         uses: docker/build-push-action@v7
         with:
           context: .
-          file: Dockerfile.frontend
+          file: apps/web/Dockerfile
           push: true
-          build-args: |
-            VITE_CONVEX_URL=${{ vars.VITE_CONVEX_URL || 'http://localhost:3210' }}
-            VITE_CONVEX_SITE_URL=${{ vars.VITE_CONVEX_SITE_URL || 'http://localhost:3211' }}
-          tags: ${{ steps.meta_frontend.outputs.tags }}
-          labels: ${{ steps.meta_frontend.outputs.labels }}
-          cache-from: type=gha,scope=frontend
-          cache-to: type=gha,mode=max,scope=frontend
+          tags: ${{ steps.meta_web.outputs.tags }}
+          labels: ${{ steps.meta_web.outputs.labels }}
+          cache-from: type=gha,scope=web
+          cache-to: type=gha,mode=max,scope=web
+
+      - name: All-in-one image metadata
+        id: meta_all_in_one
+        uses: docker/metadata-action@v6
+        with:
+          images: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}-all-in-one
+          tags: |
+            type=raw,value=${{ steps.version.outputs.version }}
+            type=raw,value=latest
+            type=sha,prefix=sha-
+
+      - name: Build and push all-in-one image
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          file: docker/Dockerfile.all-in-one
+          push: true
+          tags: ${{ steps.meta_all_in_one.outputs.tags }}
+          labels: ${{ steps.meta_all_in_one.outputs.labels }}
+          cache-from: type=gha,scope=all-in-one
+          cache-to: type=gha,mode=max,scope=all-in-one
 
       - name: Create GitHub release
         env:

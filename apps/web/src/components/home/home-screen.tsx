@@ -13,7 +13,6 @@ import {
 } from "lucide-react";
 import { toast } from "sonner";
 
-import type { Id } from "backend/convex/_generated/dataModel";
 import type { ProjectSummary as ProjectRow } from "contracts/projects/project";
 import { isWorkerOnline } from "contracts/worker/presence";
 import { AgentStatus } from "@/components/agentic/agent-status";
@@ -418,10 +417,7 @@ export function HomeScreen() {
             {selectedProject.name}
           </h1>
           {isOwner ? (
-            <ProjectUsageButton
-              workspaceId={workspaceId}
-              project={selectedProject.id as Id<"projects">}
-            />
+            <ProjectUsageButton workspaceId={workspaceId} project={selectedProject.id} />
           ) : null}
           <Button variant="ghost" size="sm" onClick={() => openNewSession(selectedProject.id)}>
             <SquarePenIcon data-icon="inline-start" />

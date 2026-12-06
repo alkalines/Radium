@@ -19,7 +19,7 @@ handles the providers behind it.
 - Route streaming and non-streaming chat completions across configured models
   and providers.
 - Configure workspace-local provider endpoints, model mappings, and bring-your-own
-  provider credentials through Convex Secret Store.
+  provider credentials through the server's Secret Store.
 - Use the shared model catalogue while each workspace controls provider
   availability, pricing, context limits, and supported parameters.
 - Issue hashed, workspace-scoped `rad-sk-...` API keys.
@@ -34,7 +34,7 @@ POST /api/openai/v1/chat/completions
 GET  /api/openai/v1/models
 ```
 
-[Explore the Gateway API](docs/deprecated/api.md)
+[Explore the Gateway API](docs/api.md)
 
 ### Radium Chatroom
 
@@ -48,7 +48,7 @@ models and shared chats while their personal chats remain private. The Chatroom
 and public Gateway API share workspace configuration, credentials, usage records,
 and the internal completion pipeline.
 
-[See how requests move through Radium](docs/deprecated/architecture.md)
+[See how requests move through Radium](docs/architecture.md)
 [Read the Chatroom ownership model](docs/deprecated/Radium_Chatroom.md)
 
 ### Radium Telemetry
@@ -69,23 +69,18 @@ collectors or webhooks.
 
 ### Self-Hosted By Design
 
-The repository contains intended full-image and frontend-only container paths for
-self-hosting. Those container and release paths are currently blocked and
-unverified pending the [workspace-layout audit](docs/tasks/09_Workspace_Operations.md);
-do not treat the command below as a working quickstart until that task is
-resolved. The verified development path uses the website package and Convex
-Cloud described below.
-
-Intended full-image invocation (currently blocked/unverified):
+One Compose stack runs the whole system on your infrastructure: Caddy in front of the web app and the server on a single origin, with Postgres and Valkey alongside. There are no required hosted services and no prepaid billing — you bring your own provider keys.
 
 ```bash
 SECRET_STORE_KEYS="1:$(openssl rand -base64 32)" \
-docker compose up --build
+BETTER_AUTH_SECRET="$(openssl rand -base64 32)" \
+OPAQUE_SERVER_SETUP="$(bunx better-auth-opaque create-setup)" \
+AUTH_PROXY_SECRET="$(openssl rand -hex 32)" \
+POSTGRES_PASSWORD="$(openssl rand -base64 32)" \
+docker compose up -d
 ```
 
-The intended full image would deploy the bundled Convex functions at startup and
-persist backend state in a Docker volume; this behavior is not currently a
-verified release path.
+Then open <http://localhost:3000>. Migrating an existing Convex deployment instead of starting empty is a one-off import documented in the deployment guide.
 
 [Read the deployment guide](docs/deployment.md)
 
@@ -102,45 +97,41 @@ The open-source, self-hostable foundation remains central to Radium.
 
 ## Technology
 
-Radium is built with TanStack Start, React 19, Convex, AI SDK, Better Auth,
-Tailwind CSS, shadcn/ui, and Bun.
+Radium is built with TanStack Start, React 19, the AI SDK, Better Auth,
+Postgres and Valkey, Tailwind CSS, shadcn/ui, and Bun.
 
 ## Local Development
 
 ### Prerequisites
 
 - [Bun](https://bun.sh)
-- A Convex account and deployment
+- Docker Compose (for the Postgres/Valkey dev services)
 - Credentials for at least one supported AI provider
 
 ### Quick Start
 
-1. Install dependencies and create the frontend environment file.
+1. Install dependencies and create the server environment file.
 
    ```bash
    bun install
-   cp apps/web/.env.example apps/web/.env.local
+   cp packages/server/.env.example packages/server/.env
    ```
 
-2. Link or create a Convex development deployment from the backend package.
+2. Fill in the required secrets in `packages/server/.env` (`SECRET_STORE_KEYS`,
+   `BETTER_AUTH_SECRET`, `OPAQUE_SERVER_SETUP`; see the
+   [deployment guide](docs/deployment.md)).
+
+3. Start Postgres and Valkey, then run everything together.
 
    ```bash
-   bun run --cwd packages/backend dev
+   bun run dev:services
+   bun run dev
    ```
 
-3. Configure the required Convex runtime values from
-   `packages/backend/.env.example` using the
-   [deployment guide](docs/deployment.md#convex-cloud-development). Set
-   `VITE_CONVEX_URL` and `VITE_CONVEX_SITE_URL` in `apps/web/.env.local` to this
-   deployment's client and HTTP origins.
+   `bun run dev` runs the server (port 3001), Vite (port 3000; the web app forwards
+   `/api/*` to the server) and the Worker source watcher in parallel.
 
-4. In another terminal, start the web application.
-
-   ```bash
-   bun run --cwd apps/web vite:dev
-   ```
-
-5. Open <http://localhost:3000> and create an account.
+4. Open <http://localhost:3000> and create an account.
 
 The application provisions a personal workspace after sign-in. The workspace
 owner can import a provider, configure its credentials, and issue API keys under
@@ -148,21 +139,16 @@ owner can import a provider, configure its credentials, and issue API keys under
 operation. Owners can add existing Better Auth users directly as workspace
 members; there is no invitation-acceptance flow.
 
-The backend is being rewritten from Convex to `packages/server` (see the
-[rewrite plan](docs/deprecated/tasks/14_Backend_Rewrite.md)); until cutover the steps above
-describe the Convex stack. For the new server, `bun run dev:services` starts
-Postgres and Valkey with Docker Compose, then `bun run dev` runs the server,
-Vite (the web app forwards `/api` to the server) and the Worker source watcher together.
 Enroll the local Worker first using [Worker setup](packages/worker/README.md);
 without enrollment its startup reports an error while the other development
 processes continue.
 
 ## Try The API
 
-OpenAI-compatible endpoints are served from `VITE_CONVEX_SITE_URL`:
+OpenAI-compatible endpoints are served from the deployment origin:
 
 ```bash
-curl "$VITE_CONVEX_SITE_URL/api/openai/v1/chat/completions" \
+curl "http://localhost:3000/api/openai/v1/chat/completions" \
   -H "Authorization: Bearer $RADIUM_API_KEY" \
   -H "Content-Type: application/json" \
   -d '{
@@ -175,30 +161,29 @@ curl "$VITE_CONVEX_SITE_URL/api/openai/v1/chat/completions" \
 ## Documentation
 
 - [Documentation index](docs/README.md)
-- [Architecture](docs/deprecated/architecture.md)
-- [API reference](docs/deprecated/api.md)
+- [Architecture](docs/architecture.md)
+- [API reference](docs/api.md)
 - [Deployment and configuration](docs/deployment.md)
-- [Gateway ownership](docs/deprecated/Radium_Gateway/Ownership.md)
-- [Chatroom](docs/deprecated/Radium_Chatroom.md)
+- [Gateway ownership](docs/deprecated/Radium_Gateway/Ownership.md) (history)
+- [Chatroom](docs/deprecated/Radium_Chatroom.md) (history)
 - [Interface design](docs/Interface_Design.md)
-- [Offline API binding codegen](docs/deployment.md#offline-api-binding-codegen)
 
 ## Commands
 
-| Command                              | Purpose                                                                                   |
-| ------------------------------------ | ----------------------------------------------------------------------------------------- |
-| `bun run dev`                        | Build/watch components, start Vite, Convex, and the Worker watcher once Convex has pushed |
-| `bun run dev:worker`                 | Watch and restart an enrolled Worker; see [Worker setup](packages/worker/README.md)       |
-| `bun run build:components`           | Build local Convex component packages from checked-in bindings                            |
-| `bun run codegen`                    | Generate Worker bindings, build the package, then generate backend bindings               |
-| `bun run --cwd apps/web vite:dev`    | Start only the web app on port 3000                                                       |
-| `bun run --cwd packages/backend dev` | Start and develop against Convex                                                          |
-| `bun run --cwd apps/web vite:build`  | Build the production application                                                          |
-| `bun run --cwd apps/web vite:start`  | Run the built application                                                                 |
-| `bun run lint`                       | Lint with Oxlint                                                                          |
-| `bun run format`                     | Format supported files with Oxfmt                                                         |
-| `bun run format:check`               | Check formatting without writing changes                                                  |
-| `bun run test`                       | Run backend unit and Convex handler tests with Vitest                                     |
+| Command                             | Purpose                                                                             |
+| ----------------------------------- | ----------------------------------------------------------------------------------- |
+| `bun run dev`                       | Start the server, Vite, and the Worker watcher together                             |
+| `bun run dev:services`              | Start Postgres + Valkey (and optionally RustFS/Caddy profiles) with Docker Compose  |
+| `bun run dev:worker`                | Watch and restart an enrolled Worker; see [Worker setup](packages/worker/README.md) |
+| `docker compose up -d`              | Run the production stack from published GHCR images (Caddy, web, server, Postgres, Valkey) on one origin |
+| `docker compose --profile all-in-one up -d all-in-one` | Run everything (incl. Postgres/Valkey) from the single all-in-one image |
+| `bun run --cwd apps/web vite:dev`   | Start only the web app on port 3000                                                 |
+| `bun run --cwd apps/web vite:build` | Build the production application                                                    |
+| `bun run --cwd apps/web vite:start` | Run the built application                                                           |
+| `bun run lint`                      | Lint with Oxlint                                                                    |
+| `bun run format`                    | Format supported files with Oxfmt                                                   |
+| `bun run format:check`              | Check formatting without writing changes                                            |
+| `bun run test`                      | Run the server packages' tests against real Postgres/Valkey                         |
 
 ## Contributing
 
@@ -213,6 +198,6 @@ bun run test
 
 Pass paths from the repository root to scope lint and formatting checks to the files you changed.
 
-The test script runs all backend unit and Convex handler tests through Vitest.
+The test script runs the server packages' suites (Bun tests against real Postgres/Valkey from `bun run dev:services`).
 Update the relevant documentation whenever behavior,
 configuration, commands, or public APIs change.

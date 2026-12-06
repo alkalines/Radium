@@ -2,7 +2,6 @@ import { createContext, useContext, useEffect, useRef, useState, type ReactNode 
 import { useQuery } from "@tanstack/react-query";
 import type { WorkspaceSummary as WorkspaceRow } from "contracts/workspaces/workspace";
 
-import type { Id } from "backend/convex/_generated/dataModel";
 import { useSignedIn } from "@/lib/use-signed-in";
 import { selectWorkspace } from "@/lib/workspace-selection";
 import { useDecryptedNames, type Named } from "@/lib/crypto/use-decrypted-names";
@@ -14,8 +13,8 @@ export type WorkspaceSummary = Named<WorkspaceRow>;
 type WorkspaceContextValue = {
   workspaces: WorkspaceSummary[];
   workspace?: WorkspaceSummary;
-  /** The active workspace's ID, typed as the Convex ID that the domains not yet moved to packages/server still take. */
-  workspaceId?: Id<"workspaces">;
+  /** The active workspace's ID (a Postgres text id; imported ids keep their original form). */
+  workspaceId?: string;
   isLoading: boolean;
   error: { message: string } | null;
   setWorkspace: (workspaceId: string) => void;
@@ -79,7 +78,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
       value={{
         workspaces,
         workspace,
-        workspaceId: workspace?.id as Id<"workspaces"> | undefined,
+        workspaceId: workspace?.id,
         isLoading: authLoading || (isAuthenticated && isPending),
         error,
         setWorkspace,

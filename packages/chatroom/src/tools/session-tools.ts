@@ -1,54 +1,22 @@
 import { tool, type ToolSet } from "ai";
 import { z } from "zod";
-import { QUESTION_TOOL_ID, TODO_TOOL_ID } from "contracts/chatroom/tools";
+import {
+  QUESTION_TOOL_ID,
+  TODO_TOOL_ID,
+  questionInputSchema,
+  todoInputSchema,
+  type QuestionOutput,
+  type QuestionPrompt,
+  type TodoItem,
+} from "contracts/chatroom/tools";
 
 /**
  * Session tools: harness primitives that act only on the conversation itself (no credentials,
  * Worker, or network). Each is a default-on built-in tool set of the same id
  * (`BUILTIN_TOOL_SETS` in `./tools`), so it can be switched off per workspace or chat. Their
- * shapes follow OpenCode's `question` and `todowrite` tools and ACP plan entries so a future ACP
- * agent's prompts and plans can render through the same UI.
+ * shapes (`contracts/chatroom/tools`) follow OpenCode's `question` and `todowrite` tools and
+ * ACP plan entries so a future ACP agent's prompts and plans can render through the same UI.
  */
-
-const questionOptionSchema = z.object({
-  label: z.string().min(1).describe("Display text (1-5 words, concise)"),
-  description: z.string().optional().describe("Explanation of the choice"),
-});
-
-const questionSchema = z.object({
-  question: z.string().min(1).describe("Complete question"),
-  header: z.string().min(1).describe("Very short label (max 30 chars)"),
-  options: z.array(questionOptionSchema).max(10).describe("Available choices"),
-  multiple: z.boolean().optional().describe("Allow selecting multiple choices"),
-});
-
-const questionInputSchema = z.object({
-  questions: z.array(questionSchema).min(1).max(8).describe("Questions to ask"),
-});
-
-/** One question the model asks; the user also gets a free-form answer field. */
-export type QuestionPrompt = z.infer<typeof questionSchema>;
-
-/**
- * The browser's answer to a `question` call, one entry per question in call order. An empty
- * entry means the user left that question unanswered. A dismissed prompt is an `output-error`
- * whose text tells the model the user declined to answer.
- */
-export type QuestionOutput = { answers: string[][] };
-
-/** ACP plan entry statuses; the list renders above the Composer. */
-export const TODO_STATUSES = ["pending", "in_progress", "completed"] as const;
-
-const todoItemSchema = z.object({
-  content: z.string().min(1).describe("Brief description of the task"),
-  status: z.enum(TODO_STATUSES).describe("pending, in_progress, or completed"),
-});
-
-const todoInputSchema = z.object({
-  todos: z.array(todoItemSchema).max(50).describe("The complete updated todo list"),
-});
-
-export type TodoItem = z.infer<typeof todoItemSchema>;
 
 /** The model-facing text for answered questions, matching OpenCode's wording. */
 export function formatQuestionAnswers(questions: QuestionPrompt[], output: QuestionOutput) {

@@ -1,7 +1,7 @@
 import { readEnv, type ServerEnv } from "../env";
 
 /**
- * Real Postgres and Valkey from `compose.dev.yml` (CI uses service containers with the same
+ * Real Postgres and Valkey from `docker-compose-dev.yml` (CI uses service containers with the same
  * defaults). Tests never mock persistence. The database is separate from development data; Valkey
  * is shared, so tests use {@link uniqueKey} for every key and channel.
  *

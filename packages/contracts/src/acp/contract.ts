@@ -383,7 +383,7 @@ export function forbiddenAgentEnv(key: string): boolean {
   return (
     /^(PATH|LD_.*|DYLD_.*|NODE_OPTIONS|NODE_PATH|NODE_EXTRA_CA_CERTS|.*_PROXY|SSL_CERT_FILE|SSL_CERT_DIR|REQUESTS_CA_BUNDLE|CURL_CA_BUNDLE|PYTHONPATH|PYTHONHOME|RUBYOPT|PERL5OPT|BUN_.*)$/i.test(
       key,
-    ) || /^(RADIUM_|CONVEX_)/i.test(key)
+    ) || /^RADIUM_/i.test(key)
   );
 }
 

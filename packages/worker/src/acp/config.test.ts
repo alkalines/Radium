@@ -33,7 +33,6 @@ describe("agent launch environment", () => {
       "PERL5OPT",
       "BUN_OPTIONS",
       "RADIUM_PRIVATE_KEY",
-      "CONVEX_URL",
     ]) {
       expect(forbiddenAgentEnv(name)).toBe(true);
       expect(() => agentEnvironment({ ...definition, env: [{ name, value: "unsafe" }] })).toThrow(
@@ -43,14 +42,12 @@ describe("agent launch environment", () => {
   });
   it("does not inherit machine configuration or tokens but retains agent credentials", () => {
     vi.stubEnv("RADIUM_WORKER_TOKEN", "machine-secret");
-    vi.stubEnv("CONVEX_URL", "machine-url");
     vi.stubEnv("ANTHROPIC_API_KEY", "agent-key");
     const environment = agentEnvironment({
       ...definition,
       env: [{ name: "AGENT_COLOR", value: "blue" }],
     });
     expect(environment.RADIUM_WORKER_TOKEN).toBeUndefined();
-    expect(environment.CONVEX_URL).toBeUndefined();
     expect(environment.ANTHROPIC_API_KEY).toBe("agent-key");
     expect(environment.AGENT_COLOR).toBe("blue");
   });

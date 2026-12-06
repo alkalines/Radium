@@ -1,34 +1,144 @@
+# Radium self-hosted stack, from published GHCR images (no local builds).
+# Images are published by .github/workflows/release.yml on release:
+#   ghcr.io/alkalines/radium-server, ghcr.io/alkalines/radium-web,
+#   ghcr.io/alkalines/radium-all-in-one
+# Pin a version with RADIUM_VERSION (default: latest).
+#
+#   SECRET_STORE_KEYS="1:$(openssl rand -base64 32)" \
+#   BETTER_AUTH_SECRET="$(openssl rand -base64 32)" \
+#   OPAQUE_SERVER_SETUP="$(bunx better-auth-opaque create-setup)" \
+#   AUTH_PROXY_SECRET="$(openssl rand -hex 32)" \
+#   POSTGRES_PASSWORD="$(openssl rand -base64 32)" \
+#   docker compose up -d
+#
+# Then open http://localhost:${PORT:-3000}. The Worker is not part of this stack:
+# it runs on the machine(s) whose files/commands Radium may use (packages/worker).
+# To migrate an existing Convex deployment instead of starting empty, stop the
+# server first and follow the one-off import in docs/deployment.md.
+#
+# Single-image alternative (everything in one container, one /data volume):
+#   docker compose --profile all-in-one up -d all-in-one
 services:
-  radium:
-    build:
-      context: packages/website
-      dockerfile: Dockerfile
-      args:
-        VITE_CONVEX_URL: ${VITE_CONVEX_URL:-http://localhost:3210}
-        VITE_CONVEX_SITE_URL: ${VITE_CONVEX_SITE_URL:-http://localhost:3211}
-    image: radium:local
-    ports:
-      - "${PORT:-3000}:3000"
-      - "${CONVEX_PORT:-3210}:3210"
-      - "${CONVEX_SITE_PORT:-3211}:3211"
-    volumes:
-      - convex-data:/convex/data
+  postgres:
+    image: postgres:18-alpine
     environment:
-      SITE_URL: ${SITE_URL:-http://localhost:3000}
+      POSTGRES_USER: ${POSTGRES_USER:-radium}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD}
+      POSTGRES_DB: ${POSTGRES_DB:-radium}
+    # Loopback only: for `import:convex` and debugging from the host. Production
+    # traffic goes Caddy -> server inside the compose network.
+    ports:
+      - "127.0.0.1:${POSTGRES_PORT:-5432}:5432"
+    volumes:
+      - postgres-data:/var/lib/postgresql
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-radium} -d ${POSTGRES_DB:-radium}"]
+      interval: 2s
+      timeout: 3s
+      retries: 15
+
+  valkey:
+    image: valkey/valkey:9-alpine
+    healthcheck:
+      test: ["CMD", "valkey-cli", "ping"]
+      interval: 2s
+      timeout: 3s
+      retries: 15
+
+  server:
+    image: ghcr.io/alkalines/radium-server:${RADIUM_VERSION:-latest}
+    environment:
+      # The entrypoint assembles (and percent-encodes) DATABASE_URL from these parts:
+      # a generated password can contain '/' and other URL metacharacters.
+      POSTGRES_USER: ${POSTGRES_USER:-radium}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD}
+      POSTGRES_DB: ${POSTGRES_DB:-radium}
+      POSTGRES_HOST: postgres
+      VALKEY_URL: "redis://valkey:6379"
+      SITE_URL: ${SITE_URL:-http://localhost:${PORT:-3000}}
+      BETTER_AUTH_SECRET: ${BETTER_AUTH_SECRET:?Set BETTER_AUTH_SECRET (openssl rand -base64 32)}
+      OPAQUE_SERVER_SETUP: ${OPAQUE_SERVER_SETUP:?Set OPAQUE_SERVER_SETUP (bunx better-auth-opaque create-setup)}
       SECRET_STORE_KEYS: ${SECRET_STORE_KEYS:?Set SECRET_STORE_KEYS to 1:<base64-32-byte-key>}
-      Openrouter_API_Key: ${Openrouter_API_Key:-}
-      AISDK_MaxRetries: ${AISDK_MaxRetries:-0}
-      INSTANCE_NAME: ${INSTANCE_NAME:-}
-      INSTANCE_SECRET: ${INSTANCE_SECRET:-}
-      CONVEX_CLOUD_ORIGIN: ${CONVEX_CLOUD_ORIGIN:-http://localhost:3210}
-      CONVEX_SITE_ORIGIN: ${CONVEX_SITE_ORIGIN:-http://localhost:3211}
-      CONVEX_URL: ${CONVEX_URL:-http://localhost:3210}
-      CONVEX_SITE_URL: ${CONVEX_SITE_URL:-http://localhost:3211}
-      VITE_CONVEX_URL: ${VITE_CONVEX_URL:-http://localhost:3210}
-      VITE_CONVEX_SITE_URL: ${VITE_CONVEX_SITE_URL:-http://localhost:3211}
-      DISABLE_BEACON: ${DISABLE_BEACON:-}
-      RUST_LOG: ${RUST_LOG:-info}
+      AUTH_PROXY_SECRET: ${AUTH_PROXY_SECRET:?Set AUTH_PROXY_SECRET (openssl rand -hex 32)}
+      LWC_SECRET: ${LWC_SECRET:-}
+      WORKER_AUTH_PRIVATE_JWK: ${WORKER_AUTH_PRIVATE_JWK:-}
+      WORKER_AUTH_JWKS: ${WORKER_AUTH_JWKS:-}
+      WEB_PUSH_VAPID_PUBLIC_KEY: ${WEB_PUSH_VAPID_PUBLIC_KEY:-}
+      WEB_PUSH_VAPID_PRIVATE_KEY: ${WEB_PUSH_VAPID_PRIVATE_KEY:-}
+      WEB_PUSH_SUBJECT: ${WEB_PUSH_SUBJECT:-mailto:admin@example.com}
+      BLOBS_DRIVER: ${BLOBS_DRIVER:-fs}
+      BLOBS_DIR: /data/blobs
+      # Only read when BLOBS_DRIVER=s3; the default keeps the URL valid (and ignored) otherwise.
+      S3_ENDPOINT: ${S3_ENDPOINT:-http://localhost:9000}
+      S3_BUCKET: ${S3_BUCKET:-}
+      S3_REGION: ${S3_REGION:-auto}
+      S3_ACCESS_KEY_ID: ${S3_ACCESS_KEY_ID:-}
+      S3_SECRET_ACCESS_KEY: ${S3_SECRET_ACCESS_KEY:-}
+    volumes:
+      - server-data:/data
+    depends_on:
+      postgres:
+        condition: service_healthy
+      valkey:
+        condition: service_healthy
+    restart: unless-stopped
+
+  web:
+    image: ghcr.io/alkalines/radium-web:${RADIUM_VERSION:-latest}
+    environment:
+      # Caddy routes /api/* straight to the server; this is the web app's own
+      # fallback forwarding when it is reached first.
+      SERVER_URL: "http://server:3001"
+      AUTH_PROXY_SECRET: ${AUTH_PROXY_SECRET:?Set AUTH_PROXY_SECRET (openssl rand -hex 32)}
+    depends_on:
+      - server
+    restart: unless-stopped
+
+  caddy:
+    image: caddy:2-alpine
+    ports:
+      - "${PORT:-3000}:80"
+    environment:
+      RADIUM_ADDRESS: ":80"
+      SERVER_UPSTREAM: "server:3001"
+      WEB_UPSTREAM: "web:3000"
+      AUTH_PROXY_SECRET: ${AUTH_PROXY_SECRET:?Set AUTH_PROXY_SECRET (openssl rand -hex 32)}
+    volumes:
+      - ./docker/Caddyfile:/etc/caddy/Caddyfile:ro
+    depends_on:
+      - web
+      - server
+    restart: unless-stopped
+
+  # All-in-one: Postgres, Valkey, server, web and Caddy in a single image under
+  # supervisord, with all state under /data. Opt-in via the profile and an explicit
+  # service target so it never collides with the stack above:
+  #   docker compose --profile all-in-one up -d all-in-one
+  all-in-one:
+    profiles: ["all-in-one"]
+    image: ghcr.io/alkalines/radium-all-in-one:${RADIUM_VERSION:-latest}
+    ports:
+      - "${PORT:-3000}:80"
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-radium}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD}
+      POSTGRES_DB: ${POSTGRES_DB:-radium}
+      SITE_URL: ${SITE_URL:-http://localhost:${PORT:-3000}}
+      BETTER_AUTH_SECRET: ${BETTER_AUTH_SECRET:?Set BETTER_AUTH_SECRET (openssl rand -base64 32)}
+      OPAQUE_SERVER_SETUP: ${OPAQUE_SERVER_SETUP:?Set OPAQUE_SERVER_SETUP (bunx better-auth-opaque create-setup)}
+      SECRET_STORE_KEYS: ${SECRET_STORE_KEYS:?Set SECRET_STORE_KEYS to 1:<base64-32-byte-key>}
+      AUTH_PROXY_SECRET: ${AUTH_PROXY_SECRET:?Set AUTH_PROXY_SECRET (openssl rand -hex 32)}
+      LWC_SECRET: ${LWC_SECRET:-}
+      WORKER_AUTH_PRIVATE_JWK: ${WORKER_AUTH_PRIVATE_JWK:-}
+      WORKER_AUTH_JWKS: ${WORKER_AUTH_JWKS:-}
+      WEB_PUSH_VAPID_PUBLIC_KEY: ${WEB_PUSH_VAPID_PUBLIC_KEY:-}
+      WEB_PUSH_VAPID_PRIVATE_KEY: ${WEB_PUSH_VAPID_PRIVATE_KEY:-}
+      BLOBS_DRIVER: ${BLOBS_DRIVER:-fs}
+    volumes:
+      - all-in-one-data:/data
     restart: unless-stopped
 
 volumes:
-  convex-data:
+  postgres-data:
+  server-data:
+  all-in-one-data:
