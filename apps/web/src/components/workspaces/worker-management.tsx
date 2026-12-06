@@ -55,6 +55,7 @@ import { EncryptionNotice } from "@/components/auth/encryption-notice";
 import { useKeyStatus } from "@/lib/crypto/use-key-status";
 import {
   createWorkerPairingCode,
+  createWorkerReenrollmentCode,
   createWorkerSetupCode,
   workerPairingStates,
   type WorkerPairingState,
@@ -65,9 +66,9 @@ import { useWorkspace } from "./workspace-provider";
 
 type WorkerList = RouterOutputs["workers"]["list"];
 
-/** A secret setup (`kind: "setup"`) or pairing code; it never leaves this dialog's state. */
+/** A secret setup, re-enrollment or pairing code; it never leaves this dialog's state. */
 type EnrollmentCode = {
-  kind: "setup" | "pair";
+  kind: "setup" | "pair" | "reenroll";
   code: string;
   enrollmentId?: string;
   expiresAt: number;
@@ -165,8 +166,8 @@ export function WorkerManagement() {
     const timeout = window.setTimeout(
       () => {
         setEnrollmentCode((current) => (current?.code === enrollmentCode.code ? null : current));
-        // An expired pairing code has no form to fall back to.
-        if (enrollmentCode.kind === "pair") setDialogOpen(false);
+        // An expired pairing or re-enrollment code has no form to fall back to.
+        if (enrollmentCode.kind !== "setup") setDialogOpen(false);
         else setExpired(true);
         setCopied(false);
       },
@@ -223,6 +224,24 @@ export function WorkerManagement() {
     } catch (actionError) {
       setDialogOpen(false);
       toast.error(actionMessage(actionError, "Could not create a pairing code."));
+    } finally {
+      setPendingAction(null);
+    }
+  }
+
+  async function issueReenrollmentCode(worker: WorkerList[number]) {
+    if (!workspaceId || !isOwner || pendingAction) return;
+    const workspaceAtStart = workspaceId;
+    clearEnrollment();
+    setDialogOpen(true);
+    setPendingAction(`reenroll:${worker.workerId}`);
+    try {
+      const result = await createWorkerReenrollmentCode(workspaceAtStart, worker.workerId);
+      if (workspaceIdRef.current !== workspaceAtStart) return;
+      setEnrollmentCode({ ...result, kind: "reenroll", workspace: workspaceAtStart });
+    } catch (actionError) {
+      setDialogOpen(false);
+      toast.error(actionMessage(actionError, "Could not create a re-enrollment code."));
     } finally {
       setPendingAction(null);
     }
@@ -303,6 +322,18 @@ export function WorkerManagement() {
     enrollmentCode.expiresAt > Date.now()
       ? enrollmentCode
       : null;
+  let codeTitle = "Worker setup code";
+  let codeLabel = "Setup code";
+  let codeCommand = "bun run --cwd packages/worker setup";
+  if (visibleEnrollmentCode?.kind === "pair") {
+    codeTitle = "Worker pairing code";
+    codeLabel = "Pairing code";
+    codeCommand = "bun run --cwd packages/worker pair";
+  } else if (visibleEnrollmentCode?.kind === "reenroll") {
+    codeTitle = "Worker re-enrollment code";
+    codeLabel = "Re-enrollment code";
+  }
+  const pendingReenroll = pendingAction?.startsWith("reenroll:") ?? false;
 
   // The server refuses enrollments without workspace keys: the code must carry a pairing secret.
   const isKeyless = keyState !== undefined && !keyed;
@@ -350,6 +381,7 @@ export function WorkerManagement() {
           pairing={pairing}
           canPair={keyed && unlocked}
           onPair={(worker) => void issuePairingCode(worker)}
+          onReenroll={(worker) => void issueReenrollmentCode(worker)}
           onRevoke={setRevokeTarget}
           onGatewayAccess={(worker, enabled) =>
             void updateGateway(worker.workerId, (workspace) =>
@@ -386,11 +418,7 @@ export function WorkerManagement() {
           {visibleEnrollmentCode ? (
             <>
               <DialogHeader>
-                <DialogTitle>
-                  {visibleEnrollmentCode.kind === "pair"
-                    ? "Worker pairing code"
-                    : "Worker setup code"}
-                </DialogTitle>
+                <DialogTitle>{codeTitle}</DialogTitle>
                 <DialogDescription>
                   Keep this code private. It expires {formatExpiry(visibleEnrollmentCode.expiresAt)}
                   .
@@ -398,9 +426,7 @@ export function WorkerManagement() {
               </DialogHeader>
               <FieldGroup>
                 <Field>
-                  <FieldLabel htmlFor="worker-setup-code">
-                    {visibleEnrollmentCode.kind === "pair" ? "Pairing code" : "Setup code"}
-                  </FieldLabel>
+                  <FieldLabel htmlFor="worker-setup-code">{codeLabel}</FieldLabel>
                   <Textarea
                     id="worker-setup-code"
                     readOnly
@@ -409,13 +435,8 @@ export function WorkerManagement() {
                     value={visibleEnrollmentCode.code}
                   />
                   <FieldDescription>
-                    Run{" "}
-                    <code>
-                      {visibleEnrollmentCode.kind === "pair"
-                        ? "bun run --cwd packages/worker pair"
-                        : "bun run --cwd packages/worker setup"}
-                    </code>{" "}
-                    on the machine and paste this code into the prompt.
+                    Run <code>{codeCommand}</code> on the machine and paste this code into the
+                    prompt.
                   </FieldDescription>
                 </Field>
               </FieldGroup>
@@ -462,12 +483,16 @@ export function WorkerManagement() {
                 </div>
               </DialogFooter>
             </>
-          ) : pendingAction?.startsWith("pair:") ? (
+          ) : pendingAction?.startsWith("pair:") || pendingReenroll ? (
             <DialogHeader>
-              <DialogTitle>Worker pairing code</DialogTitle>
+              <DialogTitle>
+                {pendingReenroll ? "Worker re-enrollment code" : "Worker pairing code"}
+              </DialogTitle>
               <DialogDescription className="flex items-center gap-2">
                 <Spinner />
-                Creating the pairing code…
+                {pendingReenroll
+                  ? "Creating the re-enrollment code…"
+                  : "Creating the pairing code…"}
               </DialogDescription>
             </DialogHeader>
           ) : (
@@ -587,6 +612,7 @@ function WorkerRows({
   pairing,
   canPair,
   onPair,
+  onReenroll,
   onRevoke,
   onGatewayAccess,
   onGatewayTelemetry,
@@ -601,6 +627,7 @@ function WorkerRows({
   pairing: Map<string, WorkerPairingState> | null;
   canPair: boolean;
   onPair: (worker: WorkerList[number]) => void;
+  onReenroll: (worker: WorkerList[number]) => void;
   onRevoke: (worker: WorkerList[number]) => void;
   onGatewayAccess: (worker: WorkerList[number], enabled: boolean) => void;
   onGatewayTelemetry: (worker: WorkerList[number], enabled: boolean) => void;
@@ -656,6 +683,7 @@ function WorkerRows({
       disabled={disabled}
       pairing={pairing?.get(worker.workerId) ?? null}
       onPair={canPair ? () => onPair(worker) : undefined}
+      onReenroll={canPair ? () => onReenroll(worker) : undefined}
       onRevoke={() => onRevoke(worker)}
       onGatewayAccess={(enabled) => onGatewayAccess(worker, enabled)}
       onGatewayTelemetry={(enabled) => onGatewayTelemetry(worker, enabled)}
@@ -670,6 +698,25 @@ const gatewayAccessLabels: Record<WorkerList[number]["gateway"]["access"], strin
 };
 
 /**
+ * What the pairing row explains. `canPair` is offered only while unlocked, so its absence means
+ * the owner key is locked and the state cannot be checked yet.
+ */
+function workerPairingDescription(pairing: WorkerPairingState | null, canPair: boolean): string {
+  if (pairing === "paired") {
+    return "Verified with a pairing code; it accepts only signed commands.";
+  }
+  if (pairing === "unpaired") {
+    return "Pair this Worker to run agents and tools in this workspace.";
+  }
+  if (pairing === "failed") {
+    return "Its published keys did not match the pairing code. Pair it again with a new code.";
+  }
+  return canPair
+    ? "Checking this Worker's encryption keys…"
+    : "Unlock to check this Worker's encryption keys.";
+}
+
+/**
  * One Worker identity: name, id, authorization status, and owner actions in a `…` menu. An
  * authorized Worker also shows its end-to-end encryption pairing, its Gateway access and, while
  * on, its Gateway telemetry.
@@ -680,6 +727,7 @@ function WorkerRow({
   disabled,
   pairing,
   onPair,
+  onReenroll,
   onRevoke,
   onGatewayAccess,
   onGatewayTelemetry,
@@ -691,25 +739,15 @@ function WorkerRow({
   pairing: WorkerPairingState | null;
   /** Present when the owner can create a pairing code now (keyed workspace, unlocked). */
   onPair: (() => void) | undefined;
+  /** Present like `onPair`: a re-enrollment code carries a pairing secret sealed to the owner. */
+  onReenroll: (() => void) | undefined;
   onRevoke: () => void;
   onGatewayAccess: (enabled: boolean) => void;
   onGatewayTelemetry: (enabled: boolean) => void;
 }) {
   const isActive = worker.status === "active";
   const { access, telemetry } = worker.gateway;
-
-  // `onPair` is offered only while unlocked, so its absence means the owner key is locked.
-  let pairingDescription = onPair
-    ? "Checking this Worker's encryption keys…"
-    : "Unlock to check this Worker's encryption keys.";
-  if (pairing === "paired") {
-    pairingDescription = "Verified with a pairing code; it accepts only signed commands.";
-  } else if (pairing === "unpaired") {
-    pairingDescription = "Pair this Worker to run agents and tools in this workspace.";
-  } else if (pairing === "failed") {
-    pairingDescription =
-      "Its published keys did not match the pairing code. Pair it again with a new code.";
-  }
+  const pairingDescription = workerPairingDescription(pairing, onPair !== undefined);
 
   return (
     <>
@@ -738,6 +776,9 @@ function WorkerRow({
             <DropdownMenuContent align="end">
               <DropdownMenuGroup>
                 {onPair ? <DropdownMenuItem onSelect={onPair}>Pair</DropdownMenuItem> : null}
+                {onReenroll ? (
+                  <DropdownMenuItem onSelect={onReenroll}>Re-enroll</DropdownMenuItem>
+                ) : null}
                 <DropdownMenuItem variant="destructive" onSelect={onRevoke}>
                   Revoke
                 </DropdownMenuItem>

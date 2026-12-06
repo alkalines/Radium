@@ -1,6 +1,10 @@
 import type { inferRouterOutputs } from "@trpc/server";
 import type { JWK } from "jose";
-import { WORKER_SETUP_PREFIX, type WorkerEnrollmentBundle } from "contracts/worker/auth";
+import {
+  WORKER_REENROLLMENT_PREFIX,
+  WORKER_SETUP_PREFIX,
+  type WorkerEnrollmentBundle,
+} from "contracts/worker/auth";
 import type { AppRouter } from "server/trpc";
 
 const PAIRING_PREFIX = "radium-worker-pair-v1.";
@@ -43,8 +47,13 @@ export interface WorkerPairing {
 /**
  * Validated contents of a short-lived, one-time setup code: the server's enrollment bundle plus the
  * pairing the owner's browser added (every enrollment pairs, since only keyed workspaces enroll).
+ * A v4 code instead re-enrolls the Worker it names: `workerId` pins the identity the completed
+ * enrollment must return, and setup replaces (never migrates) the local state it finds.
  */
-export type WorkerSetup = WorkerEnrollmentBundle & { pairing: WorkerPairing };
+export type WorkerSetup = WorkerEnrollmentBundle & { pairing: WorkerPairing } & (
+    | { kind: "enroll" }
+    | { kind: "reenroll"; workerId: string }
+  );
 
 /** Persistable setup metadata, deliberately excluding the one-time token and pairing secret. */
 export type StoredWorkerSetup = Omit<WorkerEnrollmentBundle, "token">;
@@ -89,14 +98,17 @@ export class WorkerAuthError extends WorkerProtocolError {
 }
 
 /**
- * Validate a `radium-worker-v3.` setup code without echoing it: base64url JSON with exactly
- * `{version: 3, serverUrl, enrollmentId, token, expiresAt, pairingId, secret, owner: {userId,
- * keyId, fingerprint, signingPublicKey}}`. Rejects malformed, expired, oversized or non-origin
- * values, and codes of the previous (Convex) backend with guidance to create a new one.
+ * Validate a `radium-worker-v3.` setup code or a `radium-worker-v4.` re-enrollment code without
+ * echoing it: base64url JSON with exactly `{version: 3, serverUrl, enrollmentId, token,
+ * expiresAt, pairingId, secret, owner: {userId, keyId, fingerprint, signingPublicKey}}`, plus
+ * `{kind: "reenroll", workerId}` at version 4 for a re-enrollment. Rejects malformed, expired,
+ * oversized or non-origin values, and codes of the previous (Convex) backend with guidance to
+ * create a new one.
  */
 export function parseSetupCode(input: string, now = Date.now()): WorkerSetup {
   const code = input.trim();
-  if (!code.startsWith(WORKER_SETUP_PREFIX)) {
+  const reenroll = code.startsWith(WORKER_REENROLLMENT_PREFIX);
+  if (!reenroll && !code.startsWith(WORKER_SETUP_PREFIX)) {
     if (PREVIOUS_SETUP_PREFIXES.some((prefix) => code.startsWith(prefix))) {
       throw new WorkerProtocolError(
         "This setup code is for the previous Radium backend; create a new setup code on the Workers page",
@@ -104,50 +116,76 @@ export function parseSetupCode(input: string, now = Date.now()): WorkerSetup {
     }
     throw new WorkerProtocolError("Setup code has an unsupported format");
   }
-  const value = decodeCodeJson(code.slice(WORKER_SETUP_PREFIX.length), "Setup code");
-
-  if (
-    !hasExactKeys(value, [
-      "version",
-      "serverUrl",
-      "enrollmentId",
-      "token",
-      "expiresAt",
-      "pairingId",
-      "secret",
-      "owner",
-    ]) ||
-    value.version !== 3 ||
-    typeof value.serverUrl !== "string" ||
-    typeof value.enrollmentId !== "string" ||
-    typeof value.token !== "string" ||
-    typeof value.expiresAt !== "number"
-  ) {
+  const prefix = reenroll ? WORKER_REENROLLMENT_PREFIX : WORKER_SETUP_PREFIX;
+  const value = decodeCodeJson(code.slice(prefix.length), "Setup code");
+  if (!hasSetupShape(value, reenroll)) {
     throw new WorkerProtocolError("Setup code has invalid data");
   }
 
+  const bundle = parseSetupBundle(value, now);
+  if (!reenroll) return { ...bundle, kind: "enroll" };
+
+  const workerId = value.workerId;
+  if (!isSelector(workerId)) {
+    throw new WorkerProtocolError("Setup code has an invalid Worker selector");
+  }
+  return { ...bundle, kind: "reenroll", workerId };
+}
+
+/** The exact keys and field types of a decoded setup code, v3 or v4 (see {@link parseSetupCode}). */
+function hasSetupShape(value: Record<string, unknown>, reenroll: boolean): boolean {
+  const bundleKeys = [
+    "version",
+    "serverUrl",
+    "enrollmentId",
+    "token",
+    "expiresAt",
+    "pairingId",
+    "secret",
+    "owner",
+  ];
+  return (
+    hasExactKeys(value, reenroll ? [...bundleKeys, "kind", "workerId"] : bundleKeys) &&
+    value.version === (reenroll ? 4 : 3) &&
+    (!reenroll || value.kind === "reenroll") &&
+    typeof value.serverUrl === "string" &&
+    typeof value.enrollmentId === "string" &&
+    typeof value.token === "string" &&
+    typeof value.expiresAt === "number"
+  );
+}
+
+/** The bundle and pairing of a shape-checked setup code, with selector, expiry and token checks. */
+function parseSetupBundle(
+  value: Record<string, unknown>,
+  now: number,
+): WorkerEnrollmentBundle & { pairing: WorkerPairing } {
   const enrollmentId = value.enrollmentId;
   if (!isSelector(enrollmentId)) {
     throw new WorkerProtocolError("Setup code has an invalid enrollment selector");
   }
-
-  if (!Number.isSafeInteger(value.expiresAt) || value.expiresAt <= now) {
+  const expiresAt = value.expiresAt;
+  if (typeof expiresAt !== "number" || !Number.isSafeInteger(expiresAt) || expiresAt <= now) {
     throw new WorkerProtocolError("Setup code has expired");
   }
-
-  const tokenBytes = decodeBase64Url(
-    value.token,
-    "Setup code has an invalid enrollment credential",
-  );
+  const token = value.token;
+  if (typeof token !== "string") {
+    throw new WorkerProtocolError("Setup code has invalid data");
+  }
+  const tokenBytes = decodeBase64Url(token, "Setup code has an invalid enrollment credential");
   if (tokenBytes.byteLength !== 32) {
     throw new WorkerProtocolError("Setup code has an invalid enrollment credential");
   }
+  const serverUrl = value.serverUrl;
+  if (typeof serverUrl !== "string") {
+    throw new WorkerProtocolError("Setup code has invalid data");
+  }
 
   return {
-    serverUrl: validateOrigin(value.serverUrl, "serverUrl"),
+    serverUrl: validateOrigin(serverUrl, "serverUrl"),
     enrollmentId,
-    token: value.token,
-    expiresAt: value.expiresAt,
+    token,
+    expiresAt,
     pairing: parsePairing(value, "Setup code"),
   };
 }

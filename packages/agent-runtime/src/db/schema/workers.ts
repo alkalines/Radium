@@ -30,7 +30,9 @@ const timestamptz = (name: string) => timestamp(name, { withTimezone: true, mode
  * A setup code: the SHA-256 of its one-time token (the token itself is never stored), the Worker
  * name, expiry and, once used, the Worker it produced and the retry request id that produced it.
  * Completed rows stay as receipts for key-bound recovery after a crash during setup; unused ones
- * are pruned after expiry.
+ * are pruned after expiry. A `reenroll` row is instead pre-bound to the existing Worker whose key
+ * its completion rotates: `workerId` names the target from minting, and `requestId` arrives only
+ * at completion, so completion is `requestId is not null` for both kinds.
  */
 export const workerEnrollments = pgTable(
   "worker_enrollments",
@@ -39,6 +41,9 @@ export const workerEnrollments = pgTable(
     workspaceId: text("workspace_id")
       .notNull()
       .references(() => workspaces.id, { onDelete: "cascade" }),
+    kind: text("kind", { enum: ["enroll", "reenroll"] })
+      .notNull()
+      .default("enroll"),
     tokenHash: text("token_hash").notNull(),
     name: text("name").notNull(),
     expiresAt: timestamptz("expires_at").notNull(),
@@ -50,13 +55,17 @@ export const workerEnrollments = pgTable(
   (table) => [
     uniqueIndex("worker_enrollments_token_hash_key").on(table.tokenHash),
     index("worker_enrollments_workspace_id_idx").on(table.workspaceId),
+    // Unused rows only: enrollments that produced no Worker, re-enrollments not yet completed.
     index("worker_enrollments_expires_at_idx")
       .on(table.expiresAt)
-      .where(sql`${table.workerId} is null`),
+      .where(
+        sql`(${table.kind} = 'enroll' and ${table.workerId} is null) or (${table.kind} = 'reenroll' and ${table.requestId} is null)`,
+      ),
     check(
       "worker_enrollments_completion_check",
-      sql`(${table.workerId} is null) = (${table.requestId} is null)`,
+      sql`(${table.kind} = 'reenroll' and ${table.workerId} is not null) or (${table.kind} = 'enroll' and (${table.workerId} is null) = (${table.requestId} is null))`,
     ),
+    check("worker_enrollments_kind_check", sql`${table.kind} in ('enroll', 'reenroll')`),
   ],
 );
 

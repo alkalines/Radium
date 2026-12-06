@@ -288,7 +288,9 @@ describe("Worker credential persistence", () => {
 
     await forgetWorkerState(directory, { credentialStore: store });
     expect(store.values.size).toBe(0);
-    await expect(readFile(join(directory, "e2ee-marks.json"))).rejects.toMatchObject({ code: "ENOENT" });
+    await expect(readFile(join(directory, "e2ee-marks.json"))).rejects.toMatchObject({
+      code: "ENOENT",
+    });
   });
 
   it("preserves unknown state versions without deleting an injected credential", async () => {
@@ -372,6 +374,7 @@ async function makeLegacyState() {
 
 function makeSetup(): WorkerSetup {
   return {
+    kind: "enroll",
     serverUrl: "https://radium.example",
     enrollmentId: "opaque-enrollment-selector",
     token: Buffer.alloc(32, 7).toString("base64url"),

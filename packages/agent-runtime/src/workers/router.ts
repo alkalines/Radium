@@ -114,9 +114,59 @@ export const workersRouter = router({
       await ctx.db.insert(workerEnrollments).values({
         id,
         workspaceId: ctx.workspace.id,
+        kind: "enroll",
         tokenHash,
         name: input.name,
         expiresAt: new Date(expiresAt),
+      });
+      return { serverUrl: issuer.origin, enrollmentId: id, token, expiresAt };
+    }),
+
+  /**
+   * Creates a re-enrollment code for an existing active Worker, under the same gates as
+   * `createEnrollment`: the enrollment row is pre-bound to that Worker, so completing it rotates
+   * the Worker's key in place instead of inserting a new identity. The browser builds the
+   * `radium-worker-v4.` code from this bundle (see `contracts/worker/auth`). Owner only.
+   */
+  createReenrollment: ownedWorkspaceProcedure
+    .input(z.object({ workerId: workerIdSchema }))
+    .output(workerEnrollmentBundleSchema)
+    .mutation(async ({ ctx, input }) => {
+      const issuer = ctx.workerIssuer ?? workerAuthUnavailable();
+      if (ctx.workspace.keyEpoch === null) {
+        throw new TRPCError({
+          code: "PRECONDITION_FAILED",
+          message: "Set up workspace keys before adding a Worker.",
+        });
+      }
+      const [target] = await ctx.db
+        .select({ name: workers.name })
+        .from(workers)
+        .where(
+          and(
+            eq(workers.id, input.workerId),
+            eq(workers.workspaceId, ctx.workspace.id),
+            eq(workers.status, "active"),
+          ),
+        );
+      if (!target) throw new TRPCError({ code: "NOT_FOUND", message: "Worker not found." });
+      const limited = await takeRateLimit(ctx.kv, "workerSetup", ctx.workspace.id);
+      if (!limited.ok) {
+        throw new TRPCError({ code: "TOO_MANY_REQUESTS", message: "Too many setup codes." });
+      }
+
+      const token = randomToken();
+      const tokenHash = (await tokenDigest(token))!;
+      const id = newId();
+      const expiresAt = Date.now() + WORKER_ENROLLMENT_TTL_MS;
+      await ctx.db.insert(workerEnrollments).values({
+        id,
+        workspaceId: ctx.workspace.id,
+        kind: "reenroll",
+        tokenHash,
+        name: target.name,
+        expiresAt: new Date(expiresAt),
+        workerId: input.workerId,
       });
       return { serverUrl: issuer.origin, enrollmentId: id, token, expiresAt };
     }),
@@ -126,7 +176,7 @@ export const workersRouter = router({
     .input(z.object({ enrollmentId: z.string().min(1).max(64) }))
     .mutation(async ({ ctx, input }) => {
       const [row] = await ctx.db
-        .select({ workerId: workerEnrollments.workerId })
+        .select({ requestId: workerEnrollments.requestId })
         .from(workerEnrollments)
         .where(
           and(
@@ -135,7 +185,9 @@ export const workersRouter = router({
           ),
         );
       if (!row) throw new TRPCError({ code: "NOT_FOUND", message: "Setup code not found." });
-      if (row.workerId !== null) {
+      // Completed means a completion stamped its request id; a re-enrollment row carries its
+      // target Worker from minting, so `workerId` alone no longer proves use.
+      if (row.requestId !== null) {
         throw new TRPCError({ code: "CONFLICT", message: "This setup code was already used." });
       }
       await ctx.db

@@ -92,10 +92,19 @@ export const workerAccessTokenSchema = z.object({ token: z.string(), expiresAt: 
 export const WORKER_SETUP_PREFIX = "radium-worker-v3.";
 
 /**
- * The server half of a setup code (`workers.createEnrollment`). The browser adds the pairing
- * secret, which the server never sees, and encodes `{ version: 3, ...bundle, pairingId, secret,
- * owner }` as base64url JSON after {@link WORKER_SETUP_PREFIX}. `serverUrl` is the one origin the
- * Worker talks to (`/api/trpc`, `/api/ws`).
+ * Prefix of a re-enrollment code the owner's browser builds for an existing Worker
+ * (`workers.createReenrollment`). It encodes `{ version: 4, kind: "reenroll", workerId, ...bundle,
+ * pairingId, secret, owner }` as base64url JSON after this prefix, where `workerId` pins the
+ * Worker the fresh key must enroll as; the server bundle is the same one a v3 code carries.
+ */
+export const WORKER_REENROLLMENT_PREFIX = "radium-worker-v4.";
+
+/**
+ * The server half of a setup code (`workers.createEnrollment`, or `workers.createReenrollment`
+ * for a v4 code). The browser adds the pairing secret, which the server never sees, and encodes
+ * `{ version: 3, ...bundle, pairingId, secret, owner }` as base64url JSON after
+ * {@link WORKER_SETUP_PREFIX}. `serverUrl` is the one origin the Worker talks to (`/api/trpc`,
+ * `/api/ws`).
  */
 export const workerEnrollmentBundleSchema = z.object({
   serverUrl: z.string(),

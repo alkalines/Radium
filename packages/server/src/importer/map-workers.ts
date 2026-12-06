@@ -151,6 +151,7 @@ function mapWorkerEnrollments(ctx: ImportContext): Set<string> {
       ctx.plan.workerEnrollments.push({
         id: row._id,
         workspaceId,
+        kind: "enroll",
         tokenHash,
         name: reqString(row, where, "name"),
         expiresAt: msDate(expiresAt),

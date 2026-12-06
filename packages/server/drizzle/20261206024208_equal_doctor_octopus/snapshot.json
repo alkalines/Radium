@@ -1,0 +1,133 @@
+{
+  "type": "diff",
+  "version": "10",
+  "dialect": "postgres",
+  "id": "5478993a-866a-435c-bd09-2b1dd75f58b6",
+  "prevIds": [
+    "6dac661c-24c2-4558-be1d-33e8e446c82c"
+  ],
+  "footprints": [
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "worker_enrollments",
+        "kind"
+      ],
+      "writes": [
+        "s|col|public.worker_enrollments.kind",
+        "n|col|public.worker_enrollments.kind",
+        "e|col|public.worker_enrollments.kind"
+      ],
+      "reads": [
+        "n|tbl|public.worker_enrollments",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "recreate_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "worker_enrollments",
+        "worker_enrollments_expires_at_idx"
+      ],
+      "writes": [
+        "s|idx|public.worker_enrollments_expires_at_idx",
+        "n|idx|public.worker_enrollments_expires_at_idx",
+        "e|idx|public.worker_enrollments_expires_at_idx",
+        "n|rel|public.worker_enrollments_expires_at_idx"
+      ],
+      "reads": [
+        "n|tbl|public.worker_enrollments",
+        "n|sch|public",
+        "n|col|public.worker_enrollments.expires_at"
+      ],
+      "sharedWrites": [],
+      "sqlHash": "2beca0b2ea5448e3"
+    },
+    {
+      "statementType": "add_check",
+      "statementTarget": [
+        "table",
+        "public",
+        "worker_enrollments"
+      ],
+      "writes": [
+        "s|ck|public.worker_enrollments.worker_enrollments_kind_check",
+        "n|ck|public.worker_enrollments.worker_enrollments_kind_check",
+        "e|ck|public.worker_enrollments.worker_enrollments_kind_check",
+        "n|con|public.worker_enrollments.worker_enrollments_kind_check"
+      ],
+      "reads": [
+        "n|tbl|public.worker_enrollments",
+        "n|sch|public",
+        "n|col|public.worker_enrollments.kind"
+      ]
+    },
+    {
+      "statementType": "alter_check",
+      "statementTarget": [
+        "table",
+        "public",
+        "worker_enrollments"
+      ],
+      "writes": [
+        "s|ck|public.worker_enrollments.worker_enrollments_completion_check"
+      ],
+      "reads": [
+        "n|tbl|public.worker_enrollments",
+        "n|sch|public",
+        "n|col|public.worker_enrollments.kind",
+        "n|col|public.worker_enrollments.worker_id",
+        "n|col|public.worker_enrollments.request_id",
+        "e|col|public.worker_enrollments.worker_id",
+        "e|col|public.worker_enrollments.request_id"
+      ],
+      "sqlHash": "c731a6a6e723dd3a"
+    }
+  ],
+  "deltas": [
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "worker_enrollments",
+        "name": "kind",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "'enroll'",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "worker_enrollments",
+        "name": "worker_enrollments_kind_check",
+        "value": "\"kind\" in ('enroll', 'reenroll')",
+        "entityType": "checks"
+      }
+    },
+    {
+      "op": "alter",
+      "key": "indexes\u0000[\"public\",\"worker_enrollments_expires_at_idx\"]",
+      "set": {
+        "where": "(\"kind\" = 'enroll' and \"worker_id\" is null) or (\"kind\" = 'reenroll' and \"request_id\" is null)"
+      }
+    },
+    {
+      "op": "alter",
+      "key": "checks\u0000[\"public\",\"worker_enrollments\",\"worker_enrollments_completion_check\"]",
+      "set": {
+        "value": "(\"kind\" = 'reenroll' and \"worker_id\" is not null) or (\"kind\" = 'enroll' and (\"worker_id\" is null) = (\"request_id\" is null))"
+      }
+    }
+  ]
+}

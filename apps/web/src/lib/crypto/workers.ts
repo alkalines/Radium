@@ -1,4 +1,4 @@
-import { WORKER_SETUP_PREFIX } from "contracts/worker/auth";
+import { WORKER_REENROLLMENT_PREFIX, WORKER_SETUP_PREFIX } from "contracts/worker/auth";
 import {
   CryptoError,
   equalBytes,
@@ -197,6 +197,34 @@ export async function createWorkerSetupCode(
   });
   return {
     code: encodeCode(WORKER_SETUP_PREFIX, { version: 3, ...enrollment, ...pairing.fields }),
+    enrollmentId: enrollment.enrollmentId,
+    expiresAt: Math.min(enrollment.expiresAt, pairing.expiresAt),
+  };
+}
+
+/**
+ * Creates a `radium-worker-v4.` re-enrollment code for an existing Worker: the server's
+ * re-enrollment bundle (bound to that Worker) plus a fresh pairing secret targeted at the Worker,
+ * built here so the secret never reaches the server. Completing it rotates the Worker's key under
+ * the same Worker ID. The returned code is secret: keep it out of logs.
+ */
+export async function createWorkerReenrollmentCode(
+  workspaceId: string,
+  workerId: string,
+): Promise<{ code: string; enrollmentId: string; expiresAt: number }> {
+  const enrollment = await cryptoClient().workers.createReenrollment.mutate({
+    workspace: workspaceId,
+    workerId,
+  });
+  const pairing = await newPairing(workspaceId, { kind: "worker", workerId });
+  return {
+    code: encodeCode(WORKER_REENROLLMENT_PREFIX, {
+      version: 4,
+      kind: "reenroll",
+      workerId,
+      ...enrollment,
+      ...pairing.fields,
+    }),
     enrollmentId: enrollment.enrollmentId,
     expiresAt: Math.min(enrollment.expiresAt, pairing.expiresAt),
   };

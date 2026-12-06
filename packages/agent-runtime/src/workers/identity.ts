@@ -8,7 +8,7 @@ import {
   type WorkerIdentity,
   workerIdentitySchema,
 } from "contracts/worker/auth";
-import { and, eq, isNull, lte } from "drizzle-orm";
+import { and, eq, isNull, lte, or, sql } from "drizzle-orm";
 import { z } from "zod";
 
 import { newId } from "platform/db/id";
@@ -27,6 +27,7 @@ import {
   type WorkerIssuer,
   type WorkerPublicKey,
 } from "./issuer";
+import { revokeWorkerGatewayKey } from "./gateway";
 import { workerAuthDenied } from "./procedures";
 
 /*
@@ -67,12 +68,21 @@ function challengeKey(id: string) {
 
 /**
  * Deletes setup codes that expired unused (or were revoked and expired); completed ones stay as
- * receipts for key-bound recovery. Called by `workers:prune`.
+ * receipts for key-bound recovery. A re-enrollment is unused until a completion stamps its
+ * request id (its target Worker is bound from minting). Called by `workers:prune`.
  */
 export async function pruneEnrollments(db: Database): Promise<number> {
   const deleted = await db
     .delete(workerEnrollments)
-    .where(and(isNull(workerEnrollments.workerId), lte(workerEnrollments.expiresAt, new Date())))
+    .where(
+      and(
+        or(
+          and(eq(workerEnrollments.kind, "enroll"), isNull(workerEnrollments.workerId)),
+          and(eq(workerEnrollments.kind, "reenroll"), isNull(workerEnrollments.requestId)),
+        ),
+        lte(workerEnrollments.expiresAt, new Date()),
+      ),
+    )
     .returning({ id: workerEnrollments.id });
   return deleted.length;
 }
@@ -147,7 +157,71 @@ async function createChallenge(
 }
 
 /**
- * Completes an enrollment for a proven key: creates the Worker and records it on the enrollment.
+ * Rotates an existing Worker's machine key for a proven fresh key, in the caller's transaction
+ * (the enrollment row is already locked): new key material and selector, identity epoch bumped
+ * so tokens under the old key stop working at once, and the Gateway key revoked (the Worker
+ * mints a fresh one through the machine procedures once it is back). The Worker ID — and
+ * everything bound to it — is unchanged. A revoked or foreign target, or a key another Worker
+ * already owns, refuses without touching the row.
+ */
+async function rotateReenrolledWorker(
+  tx: Database,
+  enrollment: typeof workerEnrollments.$inferSelect,
+  challenge: KeyChallenge,
+): Promise<WorkerIdentity> {
+  const targetId = enrollment.workerId;
+  if (targetId === null) return workerAuthDenied();
+  const [target] = await tx
+    .select({ gatewayAccess: workers.gatewayAccess })
+    .from(workers)
+    .where(
+      and(
+        eq(workers.id, targetId),
+        eq(workers.workspaceId, enrollment.workspaceId),
+        eq(workers.status, "active"),
+      ),
+    )
+    .for("update");
+  if (!target) return workerAuthDenied();
+  // One key registers one Worker, as on the enroll insert below.
+  const [conflict] = await tx
+    .select({ id: workers.id })
+    .from(workers)
+    .where(eq(workers.thumbprint, challenge.thumbprint));
+  if (conflict && conflict.id !== targetId) return workerAuthDenied();
+
+  const keyId = newId();
+  await revokeWorkerGatewayKey(tx, targetId);
+  const [rotated] = await tx
+    .update(workers)
+    .set({
+      keyId,
+      publicKey: challenge.material,
+      thumbprint: challenge.thumbprint,
+      // Concurrent revokes/rotations cannot lose an increment.
+      identityEpoch: sql`${workers.identityEpoch} + 1`,
+      gatewayKeyId: null,
+      gatewayAccess: target.gatewayAccess === "off" ? "off" : "pending",
+    })
+    .where(eq(workers.id, targetId))
+    .returning({ identityEpoch: workers.identityEpoch });
+  if (!rotated) return workerAuthDenied();
+
+  await tx
+    .update(workerEnrollments)
+    .set({ requestId: challenge.requestId })
+    .where(eq(workerEnrollments.id, enrollment.id));
+  return {
+    workerId: targetId,
+    keyId,
+    workspaceId: enrollment.workspaceId,
+    identityEpoch: rotated.identityEpoch,
+  };
+}
+
+/**
+ * Completes an enrollment for a proven key: creates the Worker and records it on the enrollment,
+ * or, for a re-enrollment, rotates the pre-bound Worker's key (see {@link rotateReenrolledWorker}).
  * Retries with the same request id and key return the same identity; anything else after
  * completion is refused. The enrollment row lock serializes concurrent completions.
  */
@@ -170,11 +244,20 @@ async function completeEnrollment(
       .for("update");
     if (!enrollment || enrollment.revoked) return workerAuthDenied();
 
-    if (enrollment.workerId !== null) {
-      if (enrollment.requestId !== challenge.requestId) return workerAuthDenied();
+    // A stamped request id is the completed marker for both kinds (a re-enrollment carries its
+    // target Worker before completion), so recovery runs first and stays idempotent after a
+    // rotation, ahead of the expiry check that guards only the not-yet-completed path.
+    if (enrollment.requestId !== null) {
+      if (enrollment.requestId !== challenge.requestId || enrollment.workerId === null) {
+        return workerAuthDenied();
+      }
       return recoveredIdentity(tx, enrollment.workerId, challenge.thumbprint);
     }
     if (enrollment.expiresAt.getTime() <= Date.now()) return workerAuthDenied();
+
+    if (enrollment.kind === "reenroll") {
+      return rotateReenrolledWorker(tx, enrollment, challenge);
+    }
 
     const workerId = newId();
     const keyId = newId();

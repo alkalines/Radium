@@ -1,7 +1,7 @@
-import { mkdtemp, readFile, rm, stat } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { importJWK, jwtVerify } from "jose";
+import { exportJWK, generateKeyPair, importJWK, jwtVerify } from "jose";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { WorkerIdentity } from "contracts/worker/auth";
 import { recoverPendingIdentity, setupWorker } from "./auth/enrollment.js";
@@ -73,6 +73,29 @@ function trpcServer(handle: (call: Call) => unknown, calls: Call[] = []): Worker
   };
 }
 
+/**
+ * A fake server for a full `setupWorker` run: recovery is refused, enrollment returns `returned`,
+ * token exchange and key publishing succeed.
+ */
+function enrollmentFetch(returned: WorkerIdentity, now: number): WorkerFetch {
+  const challenges = new Map<string, string>();
+  return trpcServer(({ path, input }) => {
+    if (path === "worker.auth.challenge") {
+      const id = `challenge-${challenges.size + 1}`;
+      challenges.set(id, String(input.kind));
+      return { challengeId: id, expiresAt: now + 60_000, audience: serverUrl };
+    }
+    if (path === "worker.auth.complete") {
+      const kind = challenges.get(String(input.challengeId));
+      if (kind === "recover") return new Refusal("UNAUTHORIZED", 401);
+      if (kind === "enroll") return returned;
+      return { token: "access-token", expiresAt: now + 300_000 };
+    }
+    expect(path).toBe("worker.publishKeys");
+    return null;
+  });
+}
+
 describe("Worker setup codes", () => {
   const now = 2_000_000_000_000;
 
@@ -109,12 +132,54 @@ describe("Worker setup codes", () => {
     }
   });
 
+  it("accepts exactly a v4 re-enrollment code and refuses malformed variants", () => {
+    const fields = reenrollFields(now);
+    const setup = parseSetupCode(encodeSetup(fields, "radium-worker-v4."), now);
+    expect(setup).toMatchObject({
+      kind: "reenroll",
+      workerId: fields.workerId,
+      enrollmentId: fields.enrollmentId,
+      serverUrl,
+    });
+    expect(setup.pairing.secret).toHaveLength(32);
+
+    const { workerId: _workerId, ...withoutWorker } = fields;
+    const { kind: _kind, ...withoutKind } = fields;
+    for (const invalid of [
+      { ...fields, kind: "enroll" },
+      { ...fields, kind: "setup" },
+      withoutWorker,
+      withoutKind,
+      { ...fields, workerId: "" },
+      { ...fields, extra: true },
+      { ...fields, version: 3 },
+      { ...fields, expiresAt: now },
+    ]) {
+      expect(() => parseSetupCode(encodeSetup(invalid, "radium-worker-v4."), now)).toThrow(
+        WorkerProtocolError,
+      );
+    }
+    // The v4 fields are not a v3 code, and a v3 code is not a re-enrollment.
+    expect(() => parseSetupCode(encodeSetup(fields), now)).toThrow(WorkerProtocolError);
+    expect(() => parseSetupCode(encodeSetup(setupFields(now), "radium-worker-v4."), now)).toThrow(
+      WorkerProtocolError,
+    );
+  });
+
   it("accepts any HTTP(S) origin but warns about plain HTTP beyond this machine", () => {
     const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
-    const lan = parseSetupCode(encodeSetup({ ...setupFields(now), serverUrl: "http://10.0.0.5:3001" }), now);
+    const lan = parseSetupCode(
+      encodeSetup({ ...setupFields(now), serverUrl: "http://10.0.0.5:3001" }),
+      now,
+    );
     expect(lan.serverUrl).toBe("http://10.0.0.5:3001");
 
-    for (const origin of ["https://radium.example", "http://localhost:3001", "http://127.0.0.1:3001", "http://[::1]:3001"]) {
+    for (const origin of [
+      "https://radium.example",
+      "http://localhost:3001",
+      "http://127.0.0.1:3001",
+      "http://[::1]:3001",
+    ]) {
       warnIfInsecureOrigin(origin);
     }
     expect(warn).not.toHaveBeenCalled();
@@ -207,7 +272,11 @@ describe("Worker machine authentication", () => {
       if (path === "worker.auth.challenge") {
         requestId = input.requestId;
         publicKey = input.publicKey;
-        return { challengeId: `first-${String(input.kind)}`, expiresAt: now + 60_000, audience: serverUrl };
+        return {
+          challengeId: `first-${String(input.kind)}`,
+          expiresAt: now + 60_000,
+          audience: serverUrl,
+        };
       }
       if (input.challengeId === "first-recover") return new Refusal("UNAUTHORIZED", 401);
       throw new TypeError("simulated lost completion response");
@@ -248,9 +317,9 @@ describe("Worker machine authentication", () => {
       expiresAt: now + 60_000,
       audience: "https://other.example",
     }));
-    await expect(requestMachineToken(state, { fetchImpl: foreign, now: () => now })).rejects.toThrow(
-      "challenge is invalid",
-    );
+    await expect(
+      requestMachineToken(state, { fetchImpl: foreign, now: () => now }),
+    ).rejects.toThrow("challenge is invalid");
 
     const limited = trpcServer(() => new Refusal("TOO_MANY_REQUESTS", 429));
     const error = await requestMachineToken(state, { fetchImpl: limited, now: () => now }).catch(
@@ -294,9 +363,9 @@ describe("Worker machine authentication", () => {
         ? { challengeId: "c", expiresAt: now + 60_000, audience: serverUrl }
         : { token: "expired", expiresAt: now },
     );
-    await expect(createMachineTokenFetcher(state, { fetchImpl, now: () => now }).token()).rejects.toThrow(
-      "invalid token",
-    );
+    await expect(
+      createMachineTokenFetcher(state, { fetchImpl, now: () => now }).token(),
+    ).rejects.toThrow("invalid token");
   });
 
   it("does not replace a completed identity", async () => {
@@ -315,6 +384,81 @@ describe("Worker machine authentication", () => {
     const after = await readWorkerState(directory);
     expect(after?.requestId).toBe(completed.requestId);
     expect(after?.identity).toEqual(identity);
+  });
+
+  it("re-enrollment setup replaces previous-backend state and enrolls under the pinned Worker", async () => {
+    const now = 2_000_000_000_000;
+    const directory = await newStateDirectory();
+    const legacy = await writePreviousBackendState(directory);
+    const fields = reenrollFields(now);
+
+    const result = await setupWorker(directory, encodeSetup(fields, "radium-worker-v4."), {
+      fetchImpl: enrollmentFetch(identity, now),
+      now: () => now,
+    });
+
+    expect(result).toEqual(identity);
+    const saved = await readWorkerState(directory);
+    expect(saved?.identity).toEqual(identity);
+    expect(saved?.requestId).not.toBe(legacy.requestId);
+    expect(saved?.setup.enrollmentId).toBe(fields.enrollmentId);
+  });
+
+  it("re-enrollment setup replaces state whose credential entry is missing", async () => {
+    const now = 2_000_000_000_000;
+    const directory = await newStateDirectory();
+    const fields = reenrollFields(now);
+    const pending = await createPendingState(
+      directory,
+      parseSetupCode(encodeSetup(setupFields(now)), now),
+    );
+    const completed = await saveWorkerIdentity(directory, pending, identity);
+    await rm(join(directory, `.worker-credential-${completed.requestId}.json`));
+    await expect(readWorkerState(directory)).rejects.toThrow("private key is missing");
+
+    const result = await setupWorker(directory, encodeSetup(fields, "radium-worker-v4."), {
+      fetchImpl: enrollmentFetch(identity, now),
+      now: () => now,
+    });
+
+    expect(result).toEqual(identity);
+    const saved = await readWorkerState(directory);
+    expect(saved?.identity).toEqual(identity);
+    expect(saved?.requestId).not.toBe(completed.requestId);
+  });
+
+  it("a v3 setup code against previous-backend state still refuses and writes nothing", async () => {
+    const now = 2_000_000_000_000;
+    const directory = await newStateDirectory();
+    const legacy = await writePreviousBackendState(directory);
+    let called = false;
+    const fetchImpl: WorkerFetch = async () => {
+      called = true;
+      throw new Error("network must not be reached");
+    };
+
+    await expect(
+      setupWorker(directory, encodeSetup(setupFields(now)), { fetchImpl, now: () => now }),
+    ).rejects.toThrow("previous Radium backend");
+    expect(called).toBe(false);
+    expect(JSON.parse(await readFile(join(directory, "worker-state.json"), "utf8"))).toEqual(
+      legacy,
+    );
+  });
+
+  it("re-enrollment setup refuses an identity for a different Worker than the code pins", async () => {
+    const now = 2_000_000_000_000;
+    const directory = await newStateDirectory();
+    const fields = reenrollFields(now);
+
+    await expect(
+      setupWorker(directory, encodeSetup(fields, "radium-worker-v4."), {
+        fetchImpl: enrollmentFetch({ ...identity, workerId: "someone-else" }, now),
+        now: () => now,
+      }),
+    ).rejects.toThrow("different Worker");
+    const pending = await readWorkerState(directory);
+    expect(pending?.identity).toBeUndefined();
   });
 
   it("bounds authentication response bodies", async () => {
@@ -366,9 +510,51 @@ function encodeSetup(fields: object, prefix = "radium-worker-v3."): string {
   return `${prefix}${Buffer.from(JSON.stringify(fields), "utf8").toString("base64url")}`;
 }
 
+/** The JSON of a v4 re-enrollment code as the owner's browser builds it, pinning `identity`. */
+function reenrollFields(now: number, expiresAt = now + 600_000) {
+  return {
+    ...setupFields(now, expiresAt),
+    version: 4,
+    kind: "reenroll",
+    workerId: identity.workerId,
+  };
+}
+
+/** A minimal version-2 state file: unreadable now, but `forget` must still remove it. */
+async function writePreviousBackendState(directory: string): Promise<Record<string, unknown>> {
+  const pair = await generateKeyPair("ES256", { extractable: true });
+  const publicKey = await exportJWK(pair.publicKey);
+  const state: Record<string, unknown> = {
+    version: 2,
+    credentialStoreMode: "file",
+    setup: {
+      version: 2,
+      backendUrl: "https://radium.example",
+      enrollmentId: "legacy-enrollment",
+      expiresAt: 2_000_000_600_000,
+    },
+    requestId: "2f1dd46c-d9ee-4614-8f12-1ce8c9bec056",
+    publicKey: { kty: "EC", crv: "P-256", x: publicKey.x, y: publicKey.y },
+    identity: {
+      workerId: "legacy-worker-id",
+      keyId: "legacy-key-id",
+      workspaceId: "legacy-workspace-id",
+      identityEpoch: 1,
+    },
+  };
+  await mkdir(directory, { recursive: true, mode: 0o700 });
+  await writeFile(join(directory, "worker-state.json"), `${JSON.stringify(state)}\n`, {
+    mode: 0o600,
+  });
+  return state;
+}
+
 async function enrolledState(now: number): Promise<WorkerState> {
   const directory = await newStateDirectory();
-  const pending = await createPendingState(directory, parseSetupCode(encodeSetup(setupFields(now)), now));
+  const pending = await createPendingState(
+    directory,
+    parseSetupCode(encodeSetup(setupFields(now)), now),
+  );
   return saveWorkerIdentity(directory, pending, identity);
 }
 

@@ -5477,7 +5477,10 @@ var SESSION_NOTIFICATION_KINDS = [
   "session_failed"
 ];
 var sessionNotificationKindSchema = _enum(SESSION_NOTIFICATION_KINDS);
-var notificationKindSchema = union([sessionNotificationKindSchema, limitEventKindSchema]);
+var notificationKindSchema = union([
+  sessionNotificationKindSchema,
+  limitEventKindSchema
+]);
 var NOTIFICATION_KINDS = [
   ...SESSION_NOTIFICATION_KINDS,
   ...limitEventKindSchema.options

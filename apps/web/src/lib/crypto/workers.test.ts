@@ -23,6 +23,7 @@ import { configureCryptoClient } from "./runtime";
 import { fakeServerClient } from "./test-server";
 import { trust } from "./trust-store";
 import {
+  createWorkerReenrollmentCode,
   syncWorkerCertificates,
   verifiedWorkerKeys,
   workerPairingStates,
@@ -243,5 +244,151 @@ describe("Worker certification", () => {
     expect(body.workers).toEqual([certified.entry, paired.entry]);
     // The newly certified Worker is pinned before the roster lists it; the forged one is not.
     expect(pin.mock.calls.map(([pinKey]) => pinKey)).toEqual(["worker:paired"]);
+  });
+});
+
+describe("Worker re-enrollment codes", () => {
+  afterEach(() => mock.restore());
+
+  test("builds a v4 code pinning the Worker, with the pairing targeted at it", async () => {
+    const workspace = "reenroll-code";
+    const owner = await createAccountKeys();
+    const ownerKeyId = toBase64Url(owner.identity.keyId);
+    const ownerPrint = await fingerprint({
+      encryptionPublicKey: owner.identity.encryption.publicKey,
+      signingPublicKey: owner.identity.signing.publicKey,
+    });
+    const memberPublicKey = randomBytes(1216);
+    const ownerPublicKey = randomBytes(1216);
+    const epoch = {
+      epoch: 1,
+      suite: 1,
+      memberKeyId: toBase64Url(randomBytes(16)),
+      memberPublicKey: toBase64Url(memberPublicKey),
+      ownerKeyId: toBase64Url(randomBytes(16)),
+      ownerPublicKey: toBase64Url(ownerPublicKey),
+      createdBy: "owner",
+      createdAt: 1,
+      rosterArchiveHash: null,
+    };
+    const roster = await signRoster(
+      {
+        workspace,
+        version: 2,
+        epoch: 1,
+        owner: { userId: "owner", keyId: ownerKeyId, fingerprint: ownerPrint },
+        archive: { ...EMPTY_ROSTER_ARCHIVE },
+        epochs: [
+          {
+            epoch: 1,
+            memberKeyId: epoch.memberKeyId,
+            memberKeyHash: toBase64Url(await sha256(memberPublicKey)),
+            ownerKeyId: epoch.ownerKeyId,
+            ownerKeyHash: toBase64Url(await sha256(ownerPublicKey)),
+          },
+        ],
+        members: [],
+        workers: [],
+      },
+      owner.identity.signing.seed,
+    );
+    const selfSignature = await identitySelfSignature(owner.identity);
+    const bundle = {
+      serverUrl: "https://radium.example",
+      enrollmentId: "reenroll-enrollment",
+      token: toBase64Url(randomBytes(32)),
+      expiresAt: 2_000_000_000_000,
+    };
+    const calls: { path: string; input: unknown }[] = [];
+
+    spyOn(keyManager, "getSnapshot").mockImplementation(() => ({
+      state: "unlocked",
+      userId: "owner",
+      keyId: ownerKeyId,
+      fingerprint: ownerPrint,
+    }));
+    spyOn(keyManager, "useAmk").mockImplementation(async (fn) => fn(owner.amk, owner.identity));
+    spyOn(trust, "check").mockImplementation(async () => "self");
+    configureCryptoClient(
+      fakeServerClient(async ({ path, input }) => {
+        calls.push({ path, input });
+        switch (path) {
+          case "e2ee.identityKeys":
+            return [
+              {
+                userId: "owner",
+                keyId: ownerKeyId,
+                suite: owner.identity.suite,
+                encryptionPublicKey: toBase64Url(owner.identity.encryption.publicKey),
+                signingPublicKey: toBase64Url(owner.identity.signing.publicKey),
+                selfSignature: toBase64Url(selfSignature),
+              },
+            ];
+          case "e2ee.workspaceKeyState":
+            return {
+              role: "owner",
+              ownerId: "owner",
+              keyEpoch: 1,
+              epochs: [epoch],
+              roster: {
+                version: roster.version,
+                body: toBase64Url(roster.body),
+                signature: toBase64Url(roster.signature),
+                signerKeyId: roster.signerKeyId,
+              },
+              myGrants: [],
+              members: [{ userId: "owner", role: "owner", keyId: ownerKeyId, grantedEpoch: null }],
+              joinRequests: [],
+              phrase: null,
+              invites: [],
+            };
+          case "workers.createReenrollment":
+            return bundle;
+          case "e2ee.createWorkerPairing":
+            return { expiresAt: bundle.expiresAt + 60_000 };
+        }
+        throw new Error(`Unexpected call ${path}`);
+      }),
+    );
+
+    const result = await createWorkerReenrollmentCode(workspace, "worker-1");
+    expect(result.enrollmentId).toBe(bundle.enrollmentId);
+    expect(result.expiresAt).toBe(bundle.expiresAt);
+
+    const mint = calls.find(({ path }) => path === "workers.createReenrollment");
+    expect(mint?.input).toEqual({ workspace, workerId: "worker-1" });
+    const pairing = calls.find(({ path }) => path === "e2ee.createWorkerPairing");
+    const pairingInput = pairing?.input as RouterInputs["e2ee"]["createWorkerPairing"];
+    expect(pairingInput.workspace).toBe(workspace);
+    expect(pairingInput.target).toEqual({ kind: "worker", workerId: "worker-1" });
+
+    expect(result.code.startsWith("radium-worker-v4.")).toBe(true);
+    const decoded: Record<string, unknown> = JSON.parse(
+      new TextDecoder().decode(fromBase64Url(result.code.slice("radium-worker-v4.".length))),
+    );
+    expect(decoded).toMatchObject({
+      version: 4,
+      kind: "reenroll",
+      workerId: "worker-1",
+      serverUrl: bundle.serverUrl,
+      enrollmentId: bundle.enrollmentId,
+      token: bundle.token,
+      expiresAt: bundle.expiresAt,
+      pairingId: pairingInput.pairingId,
+      owner: { userId: "owner", keyId: ownerKeyId, fingerprint: ownerPrint },
+    });
+    expect(decoded.secret as string).toHaveLength(43);
+    expect(Object.keys(decoded).sort()).toEqual([
+      "enrollmentId",
+      "expiresAt",
+      "kind",
+      "owner",
+      "pairingId",
+      "secret",
+      "serverUrl",
+      "token",
+      "version",
+      "workerId",
+    ]);
   });
 });

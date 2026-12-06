@@ -17,7 +17,15 @@ import {
 } from "radium-crypto";
 
 import { authorizeChat } from "chatroom/chats/access";
-import { e2eeWorkerPairings, workerChatCalls, workerTasks } from "agent-runtime/db/schema/workers";
+import {
+  e2eeWorkerPairings,
+  workerChatCalls,
+  workerEnrollments,
+  workerTasks,
+} from "agent-runtime/db/schema/workers";
+import { tokenDigest } from "agent-runtime/workers/issuer";
+import { apiKeys } from "gateway/db/schema/gateway";
+import { workers as workersTable } from "platform/db/schema/workers";
 import { workspaces } from "platform/db/schema/workspaces";
 import type { Services } from "../http/services";
 import type { LiveEvent } from "platform/live/subscription";
@@ -299,6 +307,219 @@ describe("enrollment and machine authentication", () => {
     await expect(
       setup.member.caller.workers.list({ workspace: setup.workspace }),
     ).rejects.toMatchObject({ code: "FORBIDDEN" });
+  });
+});
+
+describe("worker re-enrollment", () => {
+  async function mintReenrollment(setup: KeyedTeam, workerId: string) {
+    return setup.owner.caller.workers.createReenrollment({
+      workspace: setup.workspace,
+      workerId,
+    });
+  }
+
+  async function completeWith(
+    bundle: { enrollmentId: string; token: string },
+    machine: MachineKey,
+    requestId: string,
+  ) {
+    const challenge = await anonymous.worker.auth.challenge({
+      kind: "enroll",
+      enrollmentId: bundle.enrollmentId,
+      requestId,
+      publicKey: machine.publicKey,
+    });
+    return anonymous.worker.auth.complete({
+      challengeId: challenge.challengeId,
+      proof: await machine.prove(challenge.challengeId),
+      token: bundle.token,
+    });
+  }
+
+  test("minting is owner-only and needs an active Worker of the workspace", async () => {
+    const setup = await keyedTeam();
+    const worker = await enroll(setup);
+    await expect(
+      setup.member.caller.workers.createReenrollment({
+        workspace: setup.workspace,
+        workerId: worker.id,
+      }),
+    ).rejects.toMatchObject({ code: "FORBIDDEN" });
+    await expect(
+      setup.stranger.caller.workers.createReenrollment({
+        workspace: setup.workspace,
+        workerId: worker.id,
+      }),
+    ).rejects.toMatchObject({ code: "NOT_FOUND" });
+    await expect(
+      anonymous.workers.createReenrollment({ workspace: setup.workspace, workerId: worker.id }),
+    ).rejects.toMatchObject({ code: "UNAUTHORIZED" });
+    await expect(mintReenrollment(setup, crypto.randomUUID())).rejects.toMatchObject({
+      code: "NOT_FOUND",
+    });
+
+    // A Worker of another workspace is not this workspace's to re-enroll.
+    const outsider = await keyedTeam();
+    const foreign = await enroll(outsider);
+    await expect(mintReenrollment(setup, foreign.id)).rejects.toMatchObject({
+      code: "NOT_FOUND",
+    });
+
+    // Revoked Workers stay revoked for good.
+    const revoked = await enroll(setup, "Doomed");
+    await setup.owner.caller.workers.revoke({ workspace: setup.workspace, workerId: revoked.id });
+    await expect(mintReenrollment(setup, revoked.id)).rejects.toMatchObject({ code: "NOT_FOUND" });
+
+    // The key-epoch gate matches `createEnrollment`.
+    const { id: keyless } = await setup.owner.caller.workspaces.create();
+    await expect(
+      setup.owner.caller.workers.createReenrollment({ workspace: keyless, workerId: worker.id }),
+    ).rejects.toMatchObject({ code: "PRECONDITION_FAILED" });
+  });
+
+  test("a fresh key rotates the Worker in place; old-key tokens die and retries are idempotent", async () => {
+    const setup = await keyedTeam();
+    const worker = await enroll(setup);
+    await setup.owner.caller.workers.setGatewayAccess({
+      workspace: setup.workspace,
+      workerId: worker.id,
+      enabled: true,
+    });
+    const gatewayKey = await worker.caller.worker.mintGatewayKey();
+
+    const bundle = await mintReenrollment(setup, worker.id);
+    const key = await machineKey();
+    const requestId = crypto.randomUUID();
+    const identity = await completeWith(bundle, key, requestId);
+    if (!("workerId" in identity)) throw new Error("Expected an identity");
+    expect(identity).toMatchObject({
+      workerId: worker.id,
+      workspaceId: setup.workspace,
+      identityEpoch: 2,
+    });
+    expect(identity.keyId).not.toBe(worker.keyId);
+
+    // The same key and request id retried returns the rotated identity without rotating again.
+    expect(await completeWith(bundle, key, requestId)).toEqual(identity);
+    await expect(
+      setup.owner.caller.workers.revokeEnrollment({
+        workspace: setup.workspace,
+        enrollmentId: bundle.enrollmentId,
+      }),
+    ).rejects.toMatchObject({ code: "CONFLICT" });
+
+    expect(await setup.owner.caller.workers.list({ workspace: setup.workspace })).toMatchObject([
+      { workerId: worker.id, status: "active", identityEpoch: 2, gateway: { access: "pending" } },
+    ]);
+    const [row] = await db
+      .select({ keyId: workersTable.keyId, gatewayKeyId: workersTable.gatewayKeyId })
+      .from(workersTable)
+      .where(eq(workersTable.id, worker.id));
+    expect(row?.keyId).toBe(identity.keyId);
+    expect(row?.gatewayKeyId).toBeNull();
+    const [revokedKey] = await db
+      .select({ revokedAt: apiKeys.revokedAt })
+      .from(apiKeys)
+      .where(eq(apiKeys.id, gatewayKey.keyId));
+    expect(revokedKey?.revokedAt).not.toBeNull();
+
+    // Proofs and tokens under the previous key stop working at the epoch bump.
+    await expect(worker.caller.worker.current()).rejects.toMatchObject({ code: "UNAUTHORIZED" });
+    await expect(
+      accessToken(
+        { workerId: worker.id, keyId: worker.keyId, workspaceId: setup.workspace },
+        worker.key,
+      ),
+    ).rejects.toMatchObject({ code: "UNAUTHORIZED" });
+
+    const token = await accessToken(identity, key);
+    const rotated = await workerCaller(token);
+    expect(await rotated.worker.current()).toMatchObject({
+      workerId: worker.id,
+      identityEpoch: 2,
+    });
+    // Gateway access survives as `pending`: the rotated Worker mints its fresh key itself.
+    expect((await rotated.worker.mintGatewayKey()).keyId).not.toBe(gatewayKey.keyId);
+  });
+
+  test("a different key cannot complete a finished re-enrollment", async () => {
+    const setup = await keyedTeam();
+    const worker = await enroll(setup);
+    const bundle = await mintReenrollment(setup, worker.id);
+    const key = await machineKey();
+    const requestId = crypto.randomUUID();
+    const identity = await completeWith(bundle, key, requestId);
+    if (!("workerId" in identity)) throw new Error("Expected an identity");
+
+    const impostor = await machineKey();
+    await expect(completeWith(bundle, impostor, requestId)).rejects.toMatchObject({
+      code: "UNAUTHORIZED",
+    });
+    await expect(completeWith(bundle, impostor, crypto.randomUUID())).rejects.toMatchObject({
+      code: "UNAUTHORIZED",
+    });
+    await expect(accessToken(identity, impostor)).rejects.toMatchObject({ code: "UNAUTHORIZED" });
+    expect(await setup.owner.caller.workers.list({ workspace: setup.workspace })).toMatchObject([
+      { workerId: worker.id, identityEpoch: 2 },
+    ]);
+  });
+
+  test("expired and revoked re-enrollment codes refuse without touching the Worker", async () => {
+    const setup = await keyedTeam();
+    const worker = await enroll(setup);
+
+    const expired = await mintReenrollment(setup, worker.id);
+    await db
+      .update(workerEnrollments)
+      .set({ expiresAt: new Date(Date.now() - 1_000) })
+      .where(eq(workerEnrollments.id, expired.enrollmentId));
+    await expect(
+      completeWith(expired, await machineKey(), crypto.randomUUID()),
+    ).rejects.toMatchObject({
+      code: "UNAUTHORIZED",
+    });
+
+    const revoked = await mintReenrollment(setup, worker.id);
+    await setup.owner.caller.workers.revokeEnrollment({
+      workspace: setup.workspace,
+      enrollmentId: revoked.enrollmentId,
+    });
+    await expect(
+      completeWith(revoked, await machineKey(), crypto.randomUUID()),
+    ).rejects.toMatchObject({
+      code: "UNAUTHORIZED",
+    });
+
+    expect(await setup.owner.caller.workers.list({ workspace: setup.workspace })).toMatchObject([
+      { workerId: worker.id, identityEpoch: 1 },
+    ]);
+    expect(await worker.caller.worker.current()).toMatchObject({ identityEpoch: 1 });
+  });
+
+  test("a code bound across workspaces cannot rotate another workspace's Worker", async () => {
+    const setup = await keyedTeam();
+    const worker = await enroll(setup);
+    const other = await keyedTeam();
+
+    // No procedure mints this row; inserted by hand to prove completion itself refuses it.
+    const token = toBase64Url(randomBytes(32));
+    const enrollmentId = crypto.randomUUID();
+    await db.insert(workerEnrollments).values({
+      id: enrollmentId,
+      workspaceId: other.workspace,
+      kind: "reenroll",
+      tokenHash: (await tokenDigest(token))!,
+      name: "Laptop",
+      expiresAt: new Date(Date.now() + 600_000),
+      workerId: worker.id,
+    });
+    await expect(
+      completeWith({ enrollmentId, token }, await machineKey(), crypto.randomUUID()),
+    ).rejects.toMatchObject({ code: "UNAUTHORIZED" });
+    expect(await setup.owner.caller.workers.list({ workspace: setup.workspace })).toMatchObject([
+      { workerId: worker.id, identityEpoch: 1 },
+    ]);
+    expect(await worker.caller.worker.current()).toMatchObject({ identityEpoch: 1 });
   });
 });
 
@@ -752,5 +973,87 @@ describe("sealed tasks", () => {
     expect(await pending).toMatchObject({ code: "WORKER_OUTCOME_UNKNOWN" });
     expect(await worker.caller.worker.tasks.assigned({ status: "sent" })).toHaveLength(1);
     link.close();
+  });
+
+  test("a re-enrolled and re-paired Worker still runs sealed tasks for chats bound to it", async () => {
+    const { setup, worker, chat, link } = await readyChat();
+
+    // Rotate the machine key, then publish fresh E2EE keys from a pairing targeted at the same
+    // Worker and certify them, exactly as `worker setup` after a re-enrollment code does.
+    const bundle = await setup.owner.caller.workers.createReenrollment({
+      workspace: setup.workspace,
+      workerId: worker.id,
+    });
+    const key = await machineKey();
+    const challenge = await anonymous.worker.auth.challenge({
+      kind: "enroll",
+      enrollmentId: bundle.enrollmentId,
+      requestId: crypto.randomUUID(),
+      publicKey: key.publicKey,
+    });
+    const identity = await anonymous.worker.auth.complete({
+      challengeId: challenge.challengeId,
+      proof: await key.prove(challenge.challengeId),
+      token: bundle.token,
+    });
+    if (!("workerId" in identity)) throw new Error("Expected an identity");
+    expect(identity).toMatchObject({ workerId: worker.id, identityEpoch: 2 });
+    link.close();
+
+    const token = await accessToken(identity, key);
+    const pairingId = randomKeyId();
+    await setup.owner.caller.e2ee.createWorkerPairing({
+      workspace: setup.workspace,
+      pairingId,
+      sealedSecret: fakeSealedKey(),
+      target: { kind: "worker", workerId: worker.id },
+    });
+    const keys = await publishKeys(
+      {
+        id: identity.workerId,
+        keyId: identity.keyId,
+        workspaceId: identity.workspaceId,
+        key,
+        token,
+        caller: await workerCaller(token),
+      },
+      pairingId,
+    );
+    await setup.owner.caller.e2ee.publishRoster({
+      workspace: setup.workspace,
+      roster: await setup.workspaceKeys.roster([setup.member.identity, setup.other.identity], {
+        workers: [keys.rosterEntry],
+      }),
+    });
+    const reenrolled = {
+      id: identity.workerId,
+      keyId: identity.keyId,
+      workspaceId: identity.workspaceId,
+      key,
+      token,
+      caller: await workerCaller(token),
+      enrollmentId: bundle.enrollmentId,
+      keys,
+    };
+    const renewed = downlink(token);
+    await renewed.ready;
+
+    // The chat was bound to this Worker ID before rotation and runs against the new keys.
+    const { tools } = await chatTools(setup, chat.id, setup.owner.id);
+    const [output, served] = await Promise.all([
+      runTool(tools, "worker_read", { path: "README.md" }, { toolCallId: "call-reenrolled" }),
+      serveOneTask(reenrolled, renewed, () => ({
+        ok: true,
+        output: JSON.stringify({ ok: true, text: "again" }),
+      })),
+    ]);
+    expect(output).toEqual({ ok: true, text: "again" });
+    expect(served.request).toMatchObject({
+      workerId: worker.id,
+      directory: "/tmp/radium",
+      tool: "read",
+      toolCallId: "call-reenrolled",
+    });
+    renewed.close();
   });
 });

@@ -1,0 +1,5 @@
+ALTER TABLE "worker_enrollments" ADD COLUMN "kind" text DEFAULT 'enroll' NOT NULL;--> statement-breakpoint
+DROP INDEX "worker_enrollments_expires_at_idx";--> statement-breakpoint
+CREATE INDEX "worker_enrollments_expires_at_idx" ON "worker_enrollments" ("expires_at") WHERE ("kind" = 'enroll' and "worker_id" is null) or ("kind" = 'reenroll' and "request_id" is null);--> statement-breakpoint
+ALTER TABLE "worker_enrollments" ADD CONSTRAINT "worker_enrollments_kind_check" CHECK ("kind" in ('enroll', 'reenroll'));--> statement-breakpoint
+ALTER TABLE "worker_enrollments" DROP CONSTRAINT "worker_enrollments_completion_check", ADD CONSTRAINT "worker_enrollments_completion_check" CHECK (("kind" = 'reenroll' and "worker_id" is not null) or ("kind" = 'enroll' and ("worker_id" is null) = ("request_id" is null)));

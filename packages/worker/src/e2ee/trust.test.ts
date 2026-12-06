@@ -96,12 +96,32 @@ describe("setup and pairing codes", () => {
     ...pairing,
     expiresAt: now + 60_000,
   };
+  const v4 = { ...v3, version: 4, kind: "reenroll", workerId: "worker" };
 
   it("accepts exact setup and pairing codes and keeps the secret out of stored setup", () => {
     const setup = parseSetupCode(encode("radium-worker-v3.", v3), now);
     expect(setup.pairing.owner).toEqual(pairing.owner);
     expect(setup.pairing.secret).toHaveLength(32);
     expect(parsePairingCode(encode("radium-worker-pair-v1.", pair), now).workerId).toBe("worker");
+  });
+
+  it("accepts an exact v4 re-enrollment code and refuses malformed variants", () => {
+    const setup = parseSetupCode(encode("radium-worker-v4.", v4), now);
+    expect(setup).toMatchObject({ kind: "reenroll", workerId: "worker" });
+    expect(setup.pairing.owner).toEqual(pairing.owner);
+
+    const { workerId: _workerId, ...withoutWorker } = v4;
+    for (const value of [
+      { ...v4, kind: "enroll" },
+      withoutWorker,
+      { ...v4, extra: true },
+      { ...v4, expiresAt: now - 1 },
+    ]) {
+      expect(() => parseSetupCode(encode("radium-worker-v4.", value), now)).toThrow(
+        WorkerProtocolError,
+      );
+    }
+    expect(() => parseSetupCode(encode("radium-worker-v3.", v4), now)).toThrow(WorkerProtocolError);
   });
 
   it("refuses malformed pairing data and codes of the other kind", () => {
