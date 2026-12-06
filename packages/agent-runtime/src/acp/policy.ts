@@ -13,7 +13,7 @@ import { chatAudience } from "chatroom/chats/audience";
 import { chatKeyIsStale } from "chatroom/chats/keys";
 import { toBuffer } from "platform/db/bytes";
 import { newId } from "platform/db/id";
-import { acpCommands, type AcpSessionRow, acpSessions } from "platform/db/schema/acp";
+import { acpCommands, type AcpSessionRow, acpSessions } from "../db/schema/acp";
 import { type ChatRow, chats } from "platform/db/schema/chats";
 import { workspaces } from "platform/db/schema/workspaces";
 import { activeIdentity } from "platform/e2ee/policy";

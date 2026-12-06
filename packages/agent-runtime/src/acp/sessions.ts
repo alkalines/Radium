@@ -39,7 +39,7 @@ import { chatKeyIsStale } from "chatroom/chats/keys";
 import { createInput, insertChat } from "chatroom/chats/router";
 import { validateChatBox } from "chatroom/chats/sealing";
 import { toBuffer } from "platform/db/bytes";
-import { acpSessions } from "platform/db/schema/acp";
+import { acpSessions } from "../db/schema/acp";
 import { chats, e2eeChatKeys } from "platform/db/schema/chats";
 import { workers } from "platform/db/schema/workers";
 import type { Database } from "platform/ports/types";

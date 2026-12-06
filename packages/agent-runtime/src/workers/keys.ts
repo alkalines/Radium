@@ -19,12 +19,9 @@ import { z } from "zod";
 import { toBuffer } from "platform/db/bytes";
 import { newId } from "platform/db/id";
 import { e2eeIdentities, e2eeRosters, e2eeWorkspaceEpochs } from "platform/db/schema/e2ee";
-import {
-  e2eeWorkerKeys,
-  e2eeWorkerPairings,
-  workerEnrollments,
-  workers,
-} from "platform/db/schema/workers";
+import { workers } from "platform/db/schema/workers";
+
+import { e2eeWorkerKeys, e2eeWorkerPairings, workerEnrollments } from "../db/schema/workers";
 import { invalidKeys, lockWorkspace, workspaceUsers } from "platform/e2ee/policy";
 import { invalidate } from "platform/live/invalidations";
 import type { Kv } from "platform/ports/kv";

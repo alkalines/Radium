@@ -12,7 +12,8 @@ import { and, eq, isNull, lte } from "drizzle-orm";
 import { z } from "zod";
 
 import { newId } from "platform/db/id";
-import { workerEnrollments, workers } from "platform/db/schema/workers";
+import { workers } from "platform/db/schema/workers";
+import { workerEnrollments } from "../db/schema/workers";
 import { workspaces } from "platform/db/schema/workspaces";
 import type { Kv } from "platform/ports/kv";
 import type { Database } from "platform/ports/types";

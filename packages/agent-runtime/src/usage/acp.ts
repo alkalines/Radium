@@ -10,8 +10,8 @@ import {
 import { and, eq } from "drizzle-orm";
 
 import { newId } from "platform/db/id";
-import { acpCommands } from "platform/db/schema/acp";
-import { acpUsage } from "platform/db/schema/usage";
+import { acpCommands } from "../db/schema/acp";
+import { acpUsage } from "../db/schema/usage";
 import { enqueue, type Transaction } from "platform/jobs/enqueue";
 import { PRICE_USAGE_JOB } from "./pricing";
 

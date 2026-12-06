@@ -133,8 +133,9 @@ export const app = a;
     );
 
     expect(result.exitCode).toBe(1);
-    expect(hits).toHaveLength(2);
+    expect(hits).toHaveLength(3);
     expect(hits.map(({ filename }) => filename.split("/src/")[1]).sort()).toEqual([
+      "e2ee/router.ts",
       "workspaces/probe.ts",
       "workspaces/probe.ts",
     ]);

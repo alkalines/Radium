@@ -9,7 +9,7 @@ Server side of machine Workers: enrollment/pairing, machine authentication (chal
 
 ## Allowed upstream imports
 
-- **Allowed (tier 4 → tiers 0–4):** `acp/router` (nested machine surface), `chatroom/chats/*`, `chatroom/tools/code-mode-runtime` (type), `gateway/keys`, `platform/e2ee/policy`, `usage/local`, `platform/workspaces`, `platform/db`, `platform/ports`, `platform/trpc`, `platform/live`, `platform/rate-limit`, and root `env.ts`. No upward imports are allowlisted for this domain. Chatroom reaches this domain only through the host-wired ports (`ChatToolsPort`, `WorkerSelectionPort`, downlink notifier in `http/services.ts`).
+- **Allowed:** `../acp/router` and `../usage/local` (this package's own `worker.*` assembly), `../db/schema/*` (own fragments), `chatroom/chats/*`, `chatroom/tools/code-mode-runtime` (type), `gateway/keys` + `gateway/db/schema/gateway`, `platform/*` (`e2ee/policy`, `workspaces`, `db`, `ports`, `trpc`, `live`, `rate-limit`, `env`). No upward imports: chatroom reaches this domain only through the host-wired ports (`ChatToolsPort`, `WorkerSelectionPort`, downlink notifier in `http/services.ts`); Worker E2EE key procedures (in `keys.ts`) mount into the host's flat `e2ee.*` router, as chatroom's chat-key procedures do.
 
 ## Spec
 
@@ -17,7 +17,7 @@ Server side of machine Workers: enrollment/pairing, machine authentication (chal
 
 ## Tests
 
-- **Primary:** `workers.test.ts`.
+- **Primary:** `workers.test.ts` (stays with the server suites in `packages/server/src/workers/` as a host-composition test).
 
 ## Start here, not there
 

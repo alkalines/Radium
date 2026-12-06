@@ -4,14 +4,14 @@ The E2EE key authority: sealed identities, workspace keys/epochs, grants and ros
 
 ## Start here
 
-- **Entry router:** `router.ts` (`e2eeRouter`, the host assembly that merges chat-key procedures from the chatroom package's `chats/keys.ts` into the flat `e2ee.*` namespace).
-- **Policy:** `policy.ts` (`lockWorkspace`, `workspaceUsers`, `invalidKeys`) — locking and roster invariants live here.
+- **Entry router:** `router.ts` (`e2eeRouter`, the host assembly that merges chat-key procedures from the chatroom package's `chats/keys.ts` and Worker-key procedures from the agent-runtime package into the flat `e2ee.*` namespace).
+- **Policy:** `platform/e2ee/policy.ts` (`lockWorkspace`, `workspaceUsers`, `invalidKeys`) — locking and roster invariants live here.
 - **Services:** `records.ts` (`commitBundle`/`activateBundle`), `workspace-keys.ts`, `directory.ts`, `account.ts`, `invites.ts`, `hooks.ts` (OPAQUE sign-up hooks consumed by `auth`).
 
 ## Allowed upstream imports
 
 - **Allowed (to platform):** `platform/auth/transaction`, `platform/workspaces/{access,procedures}`, `platform/db`, `platform/ports`, `platform/trpc`, `platform/live`, `platform/rate-limit`; the identity directory reads chats through the platform context's `canReadChat` port.
-- **Host assembly:** `router.ts` imports the chatroom package's chat-key procedures (bare package specifier, outside the server tiers); `workers/keys` stays an allowlisted upward edge until the workers extraction.
+- **Host assembly:** `router.ts` imports the chatroom package's chat-key procedures and the agent-runtime package's Worker-key procedures (`agent-runtime/workers/keys`) — bare package specifiers, outside the server tiers — into the flat `e2ee.*` namespace. The shared policy (`lockWorkspace`, `invalidKeys`, `workspaceUsers`) stays in `platform/e2ee/policy`.
 
 ## Spec
 

@@ -20,9 +20,8 @@ import { z } from "zod";
 
 import { toBuffer } from "platform/db/bytes";
 import { newId } from "platform/db/id";
-import { type AcpAgentRow, acpAgents, workerAgents } from "platform/db/schema/acp";
+import { type AcpAgentRow, acpAgents, workerAgents } from "../db/schema/acp";
 import { lockWorkspace } from "platform/e2ee/policy";
-import { listRoutableModels } from "gateway/routable";
 import { invalidate } from "platform/live/invalidations";
 import type { Kv } from "platform/ports/kv";
 import type { Database } from "platform/ports/types";
@@ -469,16 +468,10 @@ export const acpAgentMachineProcedures = {
       ),
     )
     .query(async ({ ctx }) => {
-      const routable = await listRoutableModels(ctx.db, ctx.worker.workspaceId);
-      return routable.map(({ model, providers }) => {
-        const offer = providers[0]!.offer;
-        return {
-          slug: model.slug,
-          name: model.name,
-          ...(offer.context != null ? { context: offer.context } : {}),
-          ...(offer.max_output != null ? { output: offer.max_output } : {}),
-        };
-      });
+      // The routable set is gateway-owned and arrives through the host's read port; without the
+      // port a Gateway-profile agent simply gets no models in its environment.
+      if (!ctx.routableModelList) return [];
+      return ctx.routableModelList(ctx.db, ctx.worker.workspaceId);
     }),
 
   /**

@@ -56,6 +56,25 @@ export type RoutableModels = (
 ) => Promise<Set<string>>;
 
 /**
+ * One routable model as an agent environment serves it: slug and display name, plus the first
+ * provider's context/output limits when offered. Owned by the gateway domain (its catalogue
+ * decides the routable set) and injected by the host composition root; the agent-runtime package
+ * reads it through this port instead of importing the gateway routable list.
+ */
+export type RoutableModelSummary = {
+  slug: string;
+  name: string;
+  context?: number;
+  output?: number;
+};
+
+/** Every model a workspace can route right now, as {@link RoutableModelSummary} rows. */
+export type RoutableModelList = (
+  db: Database,
+  workspaceId: string,
+) => Promise<RoutableModelSummary[]>;
+
+/**
  * Whether `userId` may read chat `chatId`, by the chatroom domain's visibility rule (personal
  * chats private even from owners). Injected by the host; E2EE directory lookups for a chat
  * epoch fail closed when no reader is wired.
@@ -298,6 +317,8 @@ export type Context = {
   workerIssuer: WorkerIssuerPort | null;
   /** Gateway-owned routability check for stored default/title models; see {@link RoutableModels}. */
   routableModels: RoutableModels | null;
+  /** Gateway-owned routable listing for ACP agent environments; see {@link RoutableModelList}. */
+  routableModelList: RoutableModelList | null;
   /** Chatroom-owned chat visibility check; see {@link ChatReader}. */
   canReadChat: ChatReader | null;
   /** Workers-owned roster admission; see {@link AdmitRosterWorkers}. */
@@ -330,6 +351,7 @@ export interface ContextDependencies {
   secrets: SecretStore;
   workerIssuer?: WorkerIssuerPort | null;
   routableModels?: RoutableModels | null;
+  routableModelList?: RoutableModelList | null;
   canReadChat?: ChatReader | null;
   admitRosterWorkers?: AdmitRosterWorkers | null;
   notifyWorkspaceWorkers?: NotifyWorkspaceWorkers | null;
@@ -364,6 +386,7 @@ export async function createContext(
     connectionParams: source.connectionParams,
     workerIssuer: services.workerIssuer ?? null,
     routableModels: services.routableModels ?? null,
+    routableModelList: services.routableModelList ?? null,
     canReadChat: services.canReadChat ?? null,
     admitRosterWorkers: services.admitRosterWorkers ?? null,
     notifyWorkspaceWorkers: services.notifyWorkspaceWorkers ?? null,

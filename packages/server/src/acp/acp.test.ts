@@ -13,16 +13,16 @@ import {
 } from "radium-crypto";
 
 import { CHAT_DELETED_JOB, chatDeletedPayloadSchema } from "chatroom/chats/deletion";
-import { acpCommands, acpSessions } from "platform/db/schema/acp";
+import { acpCommands, acpSessions } from "agent-runtime/db/schema/acp";
 import { drainJobs } from "platform/jobs/drain";
 import { defineJob } from "platform/jobs/registry";
 import type { Services } from "../http/services";
 import { getTestServices } from "../test/auth";
 import { type ChatTestUser, keyedTeam, type KeyedTeam, TestChatKeys } from "../test/chats";
 import { certifiedWorker, type TestWorker } from "../test/workers";
-import { createChatDeletedHandler } from "./chat-deleted";
-import { pruneAcp } from "./retention";
-import type { AcpStreamEvent } from "./stream";
+import { createChatDeletedHandler } from "agent-runtime/acp/chat-deleted";
+import { pruneAcp } from "agent-runtime/acp/retention";
+import type { AcpStreamEvent } from "agent-runtime/acp/stream";
 
 let services: Services;
 

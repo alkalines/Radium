@@ -8,7 +8,7 @@ import {
 import type { ProviderPricing } from "contracts/gateway/provider";
 import type { CompletionUsage } from "contracts/gateway/usage";
 
-import type { ModelsDevMatch } from "platform/db/schema/usage";
+import type { ModelsDevMatch } from "../db/schema/usage";
 
 /*
  * Agent model pricing rules. Agents call their own providers, so Radium never sees the requests:

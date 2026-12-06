@@ -2,7 +2,7 @@ import { ACP_STOP_REASONS } from "contracts/acp/contract";
 import type { AcpTurnModel, AcpTurnUsage } from "contracts/acp/contract";
 import type { LoggingMetadata } from "contracts/logging";
 import { NOTIFICATION_KINDS } from "contracts/notifications/contract";
-import type { AgentTurnPricing, ModelsDevMatch } from "platform/db/schema/usage";
+import type { AgentTurnPricing, ModelsDevMatch } from "agent-runtime/db/schema/usage";
 import type { SecretMetadata } from "platform/secrets/namespaces";
 
 import { toBuffer } from "platform/db/bytes";

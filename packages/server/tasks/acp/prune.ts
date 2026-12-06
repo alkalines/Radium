@@ -1,6 +1,6 @@
 import { defineTask } from "nitro/task";
 
-import { pruneAcp } from "../../src/acp/retention";
+import { pruneAcp } from "agent-runtime/acp/retention";
 import { getPorts } from "platform/ports";
 
 /**

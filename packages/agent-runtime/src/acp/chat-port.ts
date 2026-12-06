@@ -1,7 +1,7 @@
 import { ACP_BUSY_STATUSES } from "contracts/acp/contract";
 import { and, eq, inArray, sql } from "drizzle-orm";
 
-import { acpAgents, acpSessions, type AcpSessionRow } from "platform/db/schema/acp";
+import { acpAgents, acpSessions, type AcpSessionRow } from "../db/schema/acp";
 import type { AcpChatPort, AcpSessionInfo } from "platform/trpc/context";
 
 import { announceAcpChange, findAcpSession, verifyNextBinding } from "./policy";
@@ -9,9 +9,8 @@ import { announceAcpChange, findAcpSession, verifyNextBinding } from "./policy";
 /**
  * The host adapter for the chatroom package's {@link AcpChatPort}: ACP session facts and binding
  * writes the chatroom needs synchronously, over this domain's policy (`policy.ts`). Chatroom
- * never imports ACP; when the agent-runtime package extracts, this adapter moves with it and the
- * host wires the same object. Lifecycle reactions to a deleted chat are not here: they ride the
- * `chat.deleted` outbox job (see `chat-deleted.ts`).
+ * never imports ACP; the host wires this adapter into chatroom's deps. Lifecycle reactions to a
+ * deleted chat are not here: they ride the `chat.deleted` outbox job (see `chat-deleted.ts`).
  */
 export function createAcpChatPort(): AcpChatPort {
   return {

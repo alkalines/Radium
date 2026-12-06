@@ -17,7 +17,7 @@ import {
 } from "radium-crypto";
 
 import { authorizeChat } from "chatroom/chats/access";
-import { e2eeWorkerPairings, workerChatCalls, workerTasks } from "platform/db/schema/workers";
+import { e2eeWorkerPairings, workerChatCalls, workerTasks } from "agent-runtime/db/schema/workers";
 import { workspaces } from "platform/db/schema/workspaces";
 import type { Services } from "../http/services";
 import type { LiveEvent } from "platform/live/subscription";
@@ -40,9 +40,9 @@ import {
 import { createContext } from "platform/trpc/context";
 import { type AppRouter, appRouter } from "../trpc/router";
 import { createTRPCWebSocketHooks } from "platform/trpc/ws-bridge";
-import { buildWorkerChatTools } from "./chat-tools";
-import type { WorkerNotice } from "./downlink";
-import { pruneWorkerTasks } from "./tasks";
+import { buildWorkerChatTools } from "agent-runtime/workers/chat-tools";
+import type { WorkerNotice } from "agent-runtime/workers/downlink";
+import { pruneWorkerTasks } from "agent-runtime/workers/tasks";
 
 type Caller = ReturnType<typeof appRouter.createCaller>;
 

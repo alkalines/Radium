@@ -25,7 +25,7 @@ import {
   acpInteractions,
   type AcpSessionRow,
   acpSessions,
-} from "platform/db/schema/acp";
+} from "../db/schema/acp";
 import { chats } from "platform/db/schema/chats";
 import { workers } from "platform/db/schema/workers";
 import { workspaces } from "platform/db/schema/workspaces";

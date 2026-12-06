@@ -30,7 +30,7 @@ import {
   acpCommands,
   acpSessions,
   workerAgents,
-} from "platform/db/schema/acp";
+} from "../db/schema/acp";
 import { chatMembers, chats } from "platform/db/schema/chats";
 import { projects } from "platform/db/schema/projects";
 import { projectFolders } from "platform/db/schema/workers";

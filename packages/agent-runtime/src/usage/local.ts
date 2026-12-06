@@ -7,7 +7,7 @@ import {
 import { eq, sql } from "drizzle-orm";
 import { z } from "zod";
 
-import { localUsage, localUsageSyncs } from "platform/db/schema/usage";
+import { localUsage, localUsageSyncs } from "../db/schema/usage";
 import { enqueue, wakeJobRunners } from "platform/jobs/enqueue";
 import { workerProcedure } from "../workers/procedures";
 import { PRICE_USAGE_JOB } from "./pricing";

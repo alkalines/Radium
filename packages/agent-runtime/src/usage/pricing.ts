@@ -16,7 +16,7 @@ import {
   type AgentTurnPricing,
   localUsage,
   type LocalUsageRow,
-} from "platform/db/schema/usage";
+} from "../db/schema/usage";
 import { enqueue, type Transaction, wakeJobRunners } from "platform/jobs/enqueue";
 import { defineJob } from "platform/jobs/registry";
 import { getPorts } from "platform/ports";

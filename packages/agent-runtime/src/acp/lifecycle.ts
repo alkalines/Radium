@@ -19,10 +19,9 @@ import { z } from "zod";
 import type { ChatWorkspace } from "chatroom/chats/access";
 import { chatKeyIsStale } from "chatroom/chats/keys";
 import { toBuffer } from "platform/db/bytes";
-import { acpAgentSessions, type AcpSessionRow, acpSessions } from "platform/db/schema/acp";
+import { acpAgentSessions, type AcpSessionRow, acpSessions } from "../db/schema/acp";
 import { type ChatRow, chats } from "platform/db/schema/chats";
 import { wakeJobRunners } from "platform/jobs/enqueue";
-import { announceNotification, notifyBestEffort } from "../notifications/notify";
 import type { Database } from "platform/ports/types";
 import { recordAcpTurn } from "../usage/acp";
 import { workerProcedure } from "../workers/procedures";
@@ -230,18 +229,20 @@ export const acpLifecycleMachineProcedures = {
               set: { chatId: sql`excluded.chat_id`, ...title },
             });
         }
-        // The alert is best effort: a failure rolls back only its savepoint.
+        // The alert is best effort through the notifications port: a failure rolls back only its
+        // savepoint, and open Tabs are told by the announce job.
         const kind = session.turnBy
           ? turnNotification(session, patch.status, patch.stopReason)
           : undefined;
-        const notified = kind
-          ? await notifyBestEffort(tx, {
-              userId: session.turnBy!,
-              workspaceId: workspace.id,
-              chatId: chat.id,
-              kind,
-            })
-          : null;
+        if (kind && session.turnBy && ctx.notifyBestEffort) {
+          await ctx.notifyBestEffort(tx, {
+            userId: session.turnBy,
+            workspaceId: workspace.id,
+            chatId: chat.id,
+            kind,
+            announceByJob: true,
+          });
+        }
         const recorded =
           patch.turn && (patch.status === "idle" || patch.status === "failed")
             ? await recordAcpTurn(tx, {
@@ -251,11 +252,10 @@ export const acpLifecycleMachineProcedures = {
                 stopReason: patch.stopReason,
               })
             : false;
-        return { recorded, notified };
+        return { recorded };
       });
 
       if (outcome.recorded) await wakeJobRunners(ctx.bus);
-      await announceNotification(ctx.kv, outcome.notified);
       if (indexChanged) await announceAgentSessions(ctx.kv, workspace);
       await announceAcpChange(ctx.db, ctx.kv, chat, workspace, {
         lists: Object.keys(chatColumns).length > 0,

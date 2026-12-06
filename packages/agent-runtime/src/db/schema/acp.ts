@@ -34,10 +34,10 @@ import {
   uniqueIndex,
 } from "drizzle-orm/pg-core";
 
-import { user } from "./auth";
-import { chats } from "./chats";
-import { workers } from "./workers";
-import { workspaces } from "./workspaces";
+import { user } from "platform/db/schema/auth";
+import { chats } from "platform/db/schema/chats";
+import { workers } from "platform/db/schema/workers";
+import { workspaces } from "platform/db/schema/workspaces";
 
 /*
  * ACP tables (`src/acp/`, `src/usage/`). Only durable intent and metadata live here: frames and

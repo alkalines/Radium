@@ -18,7 +18,7 @@ import { z } from "zod";
 import { toBuffer } from "platform/db/bytes";
 import { newId } from "platform/db/id";
 import type { ChatRow } from "platform/db/schema/chats";
-import { workerChatCalls, workerTasks } from "platform/db/schema/workers";
+import { workerChatCalls, workerTasks } from "../db/schema/workers";
 import { authorizeChat, type ChatWorkspace } from "chatroom/chats/access";
 import { lockChat } from "chatroom/chats/keys";
 import type { Bus } from "platform/ports/bus";

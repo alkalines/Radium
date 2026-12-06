@@ -9,7 +9,7 @@ import {
 import { and, eq } from "drizzle-orm";
 import { z } from "zod";
 
-import { acpSessions } from "platform/db/schema/acp";
+import { acpSessions } from "../db/schema/acp";
 import { followLog } from "platform/live/follow";
 import { appendToLog, LOG_OFFSET, type LiveTopic, topicKeys } from "platform/live/log";
 import type { Bus } from "platform/ports/bus";

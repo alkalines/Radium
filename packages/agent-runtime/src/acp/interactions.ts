@@ -14,10 +14,9 @@ import { authorizeChat } from "chatroom/chats/access";
 import { chatKeyIsStale } from "chatroom/chats/keys";
 import { toBuffer } from "platform/db/bytes";
 import { newId } from "platform/db/id";
-import { acpInteractions, acpSessions } from "platform/db/schema/acp";
+import { acpInteractions, acpSessions } from "../db/schema/acp";
 import { chats } from "platform/db/schema/chats";
 import { workspaces } from "platform/db/schema/workspaces";
-import { announceNotification, notifyBestEffort } from "../notifications/notify";
 import type { Kv } from "platform/ports/kv";
 import type { Database } from "platform/ports/types";
 import { notifyWorkers } from "../workers/downlink";
@@ -243,24 +242,25 @@ export const acpInteractionMachineProcedures = {
                 eq(acpInteractions.requestKey, input.requestKey),
               ),
             );
-          return { id: raced!.id, notified: null };
+          return { id: raced!.id };
         }
         await tx
           .update(acpSessions)
           .set({ status: "awaiting", updatedAt: new Date() })
           .where(and(eq(acpSessions.chatId, chat.id), eq(acpSessions.status, "running")));
-        // Tells the user whose turn waits; best effort, a failure rolls back only its savepoint.
-        const notified = session.turnBy
-          ? await notifyBestEffort(tx, {
-              userId: session.turnBy,
-              workspaceId: workspace.id,
-              chatId: chat.id,
-              kind: input.sealed.kind === "permission" ? "session_approval" : "session_question",
-            })
-          : null;
-        return { id: inserted.id, notified };
+        // Tells the user whose turn waits, through the notifications port: best effort, a
+        // failure rolls back only its savepoint, and open Tabs are told by the announce job.
+        if (session.turnBy && ctx.notifyBestEffort) {
+          await ctx.notifyBestEffort(tx, {
+            userId: session.turnBy,
+            workspaceId: workspace.id,
+            chatId: chat.id,
+            kind: input.sealed.kind === "permission" ? "session_approval" : "session_question",
+            announceByJob: true,
+          });
+        }
+        return { id: inserted.id };
       });
-      await announceNotification(ctx.kv, opened.notified);
       await announceAcpChange(ctx.db, ctx.kv, chat, workspace);
       return { interactionId: opened.id };
     }),

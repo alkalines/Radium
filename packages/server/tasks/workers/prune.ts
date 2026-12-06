@@ -1,9 +1,9 @@
 import { defineTask } from "nitro/task";
 
 import { getPorts } from "platform/ports";
-import { pruneEnrollments } from "../../src/workers/identity";
-import { pruneWorkerPairings } from "../../src/workers/keys";
-import { pruneWorkerTasks } from "../../src/workers/tasks";
+import { pruneEnrollments } from "agent-runtime/workers/identity";
+import { pruneWorkerPairings } from "agent-runtime/workers/keys";
+import { pruneWorkerTasks } from "agent-runtime/workers/tasks";
 
 /**
  * Task `workers:prune`. Scheduled every five minutes in `nitro.config.ts`; deletes terminal Worker

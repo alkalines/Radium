@@ -5,7 +5,7 @@ import {
 } from "contracts/acp/contract";
 import { and, eq, inArray, lt } from "drizzle-orm";
 
-import { acpCommands, acpInteractions, acpSessions } from "platform/db/schema/acp";
+import { acpCommands, acpInteractions, acpSessions } from "../db/schema/acp";
 import { chats } from "platform/db/schema/chats";
 import type { Database } from "platform/ports/types";
 
