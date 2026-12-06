@@ -11,8 +11,8 @@ import { testEnv } from "../testkit/services";
 import { createBlobs } from "./blobs";
 
 /*
- * The blob port on both drivers. The `s3` variant needs RustFS (`docker compose -f docker-compose-dev.yml
- * --profile s3 up -d`) or any S3 endpoint named by TEST_S3_*; it is skipped, loudly, when the
+ * The blob port on both drivers. The `s3` variant needs RustFS (`bun run dev:services`)
+ * or any S3 endpoint named by TEST_S3_*; it is skipped, loudly, when the
  * endpoint is unreachable.
  */
 
@@ -44,7 +44,7 @@ const s3Problem = await prepareS3Bucket();
 if (s3Problem !== null) {
   console.warn(
     `[blobs.test] SKIPPING the s3 variant: ${s3Problem}. Start RustFS with ` +
-      "`docker compose -f docker-compose-dev.yml --profile s3 up -d` or point TEST_S3_* at an S3 endpoint.",
+      "`bun run dev:services` or point TEST_S3_* at an S3 endpoint.",
   );
 }
 

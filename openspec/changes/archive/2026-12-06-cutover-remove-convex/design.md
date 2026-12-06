@@ -25,6 +25,9 @@ Convex backend is the only way back for existing deployments.
   deployment, done before importing. Nothing Convex runs in `bun run dev`,
   the Docker images, or compose; `packages/backend` and
   `packages/worker-component` are deleted all the same.
+- **Separate entry points**: the full local build includes the infrastructure Compose file and shares its dev project. The default release file references published images only. A standalone all-in-one file selects one service; its existing volume key and filesystem blob default stay compatible. RustFS runs inside the all-in-one under Supervisor alongside real Valkey.
+- **Cutover tooling**: bundle the existing offline importer into the server and all-in-one images so the operator can import directly into the same database and blob storage the application will use. The all-in-one import command starts only its storage processes. Keep the source-side backfill in the last pre-cutover checkout; document its exact revision and how to target the source explicitly.
+- **Automated cutover**: a host command drives the pinned legacy CLI with explicit connection details and probes the deployed migration queries. Keep source backups and final exports in a private run directory. Wait for the required runners, exhaust the ownership verifiers before plaintext conversions that retire the old tables, and hand the final ZIP to the existing importer. Do not run the old plaintext-write migrations on an already E2EE-cutover source; reject remaining legacy telemetry that the importer would skip. Leave the application stopped for post-import review. There is no startup hook or Convex dependency in the new runtime.
 
 ## Risks
 

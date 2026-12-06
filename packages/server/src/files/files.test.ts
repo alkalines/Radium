@@ -24,7 +24,7 @@ import { linkChatFiles } from "chatroom/files/chat-files";
 
 /*
  * One suite, run once per blob driver. `fs` always runs. `s3` needs an S3-compatible endpoint
- * (RustFS from `docker compose -f docker-compose-dev.yml --profile s3 up -d`; override with
+ * (RustFS from `bun run dev:services`; override with
  * TEST_S3_ENDPOINT, TEST_S3_BUCKET, TEST_S3_REGION, TEST_S3_ACCESS_KEY_ID,
  * TEST_S3_SECRET_ACCESS_KEY) and is reported as skipped, with the reason on stderr, when it is not
  * reachable: a missing service must never look like a pass.
@@ -64,7 +64,7 @@ const s3Problem = await prepareS3Bucket();
 if (s3Problem !== null) {
   console.warn(
     `[files.test] SKIPPING the s3 variant: ${s3Problem}. Start RustFS with ` +
-      "`docker compose -f docker-compose-dev.yml --profile s3 up -d` or point TEST_S3_* at an S3 endpoint.",
+      "`bun run dev:services` or point TEST_S3_* at an S3 endpoint.",
   );
 }
 

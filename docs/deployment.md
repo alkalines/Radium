@@ -6,7 +6,16 @@ Operational runbook for running Radium: the Compose quickstart, local developmen
 
 ## Quickstart (Docker Compose)
 
-The production stack is five services on one origin: Caddy in front, the web app (`apps/web`) and the server (`packages/server`) behind it, plus Postgres (system of record) and Valkey (ephemeral/live state). [`docker-compose.yml`](../docker-compose.yml) only pulls published images from GHCR (`ghcr.io/alkalines/radium-server`, `ghcr.io/alkalines/radium-web`; pin a version with `RADIUM_VERSION`) — it never builds. The Worker is not part of the stack — it runs on each machine whose files and commands Radium may use; see [`packages/worker/README.md`](../packages/worker/README.md).
+Choose the Compose file for what you want to run:
+
+| Mode                  | Command                                                       | Services                                                                            |
+| --------------------- | ------------------------------------------------------------- | ----------------------------------------------------------------------------------- |
+| Dev infrastructure    | `bun run dev:services`                                        | Postgres, Valkey, RustFS on loopback                                                |
+| Full dev build        | `docker compose -f docker-compose-dev-full.yml up -d --build` | Dev infrastructure, Caddy, and server/web images built from the checkout            |
+| Multi-service release | `docker compose up -d`                                        | Caddy, Postgres, Valkey and the published GHCR server/web images                    |
+| All-in-one release    | `docker compose -f docker-compose-aio.yml up -d`              | One published GHCR image containing Caddy, Postgres, Valkey, RustFS, server and web |
+
+The two release modes use published images only. Pin Radium's images with `RADIUM_VERSION`. The Worker runs on each machine whose files and commands Radium may use; see [`packages/worker/README.md`](../packages/worker/README.md).
 
 Generate the required secrets once and keep them: losing `SECRET_STORE_KEYS` loses every stored credential, and `OPAQUE_SERVER_SETUP` never rotates.
 
@@ -27,13 +36,15 @@ Set `SITE_URL` when the deployment has a public origin other than `http://localh
 
 ### All-in-one image
 
-For a single-container deployment, the same stack runs from one image — Postgres, Valkey, server, web and Caddy under supervisord, with all state (database, Valkey AOF, blobs) in one `/data` volume:
+The [all-in-one configuration](../docker-compose-aio.yml) uses the same secrets as the multi-service release. It runs Supervisor and keeps state in one `/data` volume (`all-in-one-data`).
 
 ```sh
-$ docker compose --profile all-in-one up -d all-in-one
+$ docker compose -f docker-compose-aio.yml up -d
 ```
 
-Set the same secrets as the Compose quickstart (the `all-in-one` service in [`docker-compose.yml`](../docker-compose.yml) forwards them); `POSTGRES_PASSWORD` is applied when the data directory is first initialized. The image is `ghcr.io/alkalines/radium-all-in-one`, built from [`docker/Dockerfile.all-in-one`](../docker/Dockerfile.all-in-one). Prefer the multi-service stack when you want independent scaling or separate backups per component.
+Only Caddy exposes a host port. The server defaults to filesystem blobs. To use the embedded RustFS on a fresh deployment, set `BLOBS_DRIVER=s3`, `S3_BUCKET`, `S3_ACCESS_KEY_ID`, and `S3_SECRET_ACCESS_KEY`; leave `S3_ENDPOINT` at its default. The image creates the bucket before starting the server or importing. For external S3 in either release, set `S3_ENDPOINT` to your storage and provision the bucket there first. Switching drivers does not move existing attachments.
+
+If you previously used the `all-in-one` profile, stop that container before starting the standalone file. Use the same Compose project name and project directory to reuse its volume.
 
 ### Images without Compose
 
@@ -44,7 +55,7 @@ $ docker build -f packages/server/Dockerfile .
 $ docker build -f apps/web/Dockerfile .
 ```
 
-The release workflow ([`.github/workflows/release.yml`](../.github/workflows/release.yml)) publishes `radium-server`, `radium-web`, and `radium-all-in-one` images on release tags. Until the first release publishes them, build locally with the commands above (or build the all-in-one with `docker build -f docker/Dockerfile.all-in-one .`) and tag/push to GHCR yourself.
+The release workflow ([`.github/workflows/release.yml`](../.github/workflows/release.yml)) publishes `radium-server`, `radium-web`, and `radium-all-in-one`. The release Compose files need a published tag that includes this packaging.
 
 ---
 
@@ -52,12 +63,12 @@ The release workflow ([`.github/workflows/release.yml`](../.github/workflows/rel
 
 ```sh
 $ bun install
-$ docker compose -f docker-compose-dev.yml up -d     # Postgres + Valkey on loopback
+$ bun run dev:services                            # Postgres, Valkey, RustFS on loopback
 $ cp packages/server/.env.example packages/server/.env   # then fill in the secrets
 $ bun run dev                                  # server (3001), Vite (3000), Worker watcher
 ```
 
-`bun run dev:services` is the same Compose command with `--wait`. Add `--profile s3` to `docker-compose-dev.yml` for the S3 blob test store, or `--profile proxy` to put Caddy in front of the host processes on port 8080. To run the web app and server in Docker instead of as host processes (against the same dev database), add `--profile app` and `--build`: `docker compose -f docker-compose-dev.yml --profile app up --build` serves <http://localhost:3000> (export a real `OPAQUE_SERVER_SETUP` first; the other app-profile secrets default to throwaway dev values). Enroll the Worker first (`bun run --cwd packages/worker setup`); without enrollment its startup fails while the other processes continue.
+To run the web app and server in Docker, stop the host app processes, export a real `OPAQUE_SERVER_SETUP`, and run `docker compose -f docker-compose-dev-full.yml up -d --build`. Caddy serves <http://localhost:3000> by default. The full build shares the infrastructure-only project's database and uses development-only defaults. If you opt into S3 for the app, create the configured bucket in the dev RustFS first. Enroll the Worker first (`bun run --cwd packages/worker setup`); without enrollment its startup fails while the other processes continue.
 
 Web-only work is `bun run --cwd apps/web vite:dev`. The web app forwards `/api/*` (including Better Auth at `/api/auth/*`) to the server at `SERVER_URL` (default `http://localhost:3001`) and relays `/api/ws` through its Nitro route; in Compose, Caddy routes `/api/*` directly and the forward is only a fallback.
 
@@ -69,52 +80,77 @@ Web-only work is `bun run --cwd apps/web vite:dev`. The web app forwards `/api/*
 
 This is the one place Convex still appears, and it is one-off operator tooling, not a running service: the importer parses a `convex export` ZIP offline and writes Postgres and the blob store. Nothing Convex runs in `bun run dev`, the Docker images, or Compose. If you are starting fresh, skip this section.
 
-The importer moves a `convex export` ZIP into the new server's Postgres and blob store before first boot on real data. Imported rows keep their Convex and Better Auth ids exactly, Secret Store rows copy byte-for-byte, and Worker identities, enrollment receipts and project folders import so existing Workers recover by key proof. (A Worker enrolled through the old Convex backend must still re-enroll with a new setup code — see [`packages/worker/README.md`](../packages/worker/README.md).) Legacy plaintext (chat titles, queued prompts, messages, workspace/project names) is custody-sealed during the import and released to native sealed fields when you unlock and keys appear — it is never stored plaintext. The import refuses — writing nothing — unless the Convex-side preconditions below are complete.
+The importer loads a Convex export ZIP into a fresh Postgres database and the destination's blob store. It preserves existing record IDs and Secret Store envelopes and seals legacy plaintext. For the details, see the [platform spec](../openspec/specs/platform/spec.md).
 
-### Before you import
+### Automated cutover
 
-- **Finish the ownership backfill on Convex first:** `migrations.ts runAll` plus every `verify*` check must be complete, and the E2EE migration must not be frozen mid-run. Do this against the existing deployment — the functions are already deployed there; if you must redeploy them, use the pre-cutover code from git history, briefly, for this one-off step only. The E2EE cutover itself does not need to have run — plaintext and custody rows are sealed/carried by the importer — but workspace attribution from the backfill does. See the verification steps in [`deprecated/Radium_Gateway/Ownership.md`](./deprecated/Radium_Gateway/Ownership.md) and the [E2EE Phase 9 rollout](./deprecated/deployment.md#e2ee-phase-9-rollout-approval-required) in the preserved deployment runbook.
-- **Keep `BETTER_AUTH_SECRET` and `OPAQUE_SERVER_SETUP` unchanged** from the Convex deployment: unexpired Better Auth sessions import only under the same auth secret, and OPAQUE password sign-in only works under the original server setup, which is never rotated.
-- **Put every Convex KEK version in `SECRET_STORE_KEYS`** on the new server before importing. The importer refuses when the export contains a key version your keyring lacks.
-- **Import into a fresh, empty database.** The importer refuses a non-empty target unless `--allow-nonempty` is passed; primary-key collisions refuse either way. In Compose, import before starting the `server` service (or with it stopped), against the published loopback Postgres port, from a host checkout of this repository — the importer is host tooling, not part of the server image:
+Install the pinned legacy CLI in a detached worktree. Keep the source deployment and its code available until you verify the import.
 
 ```sh
-$ DATABASE_URL="postgres://radium:<password>@localhost:5432/radium" \
-  bun run --cwd packages/server import:convex /tmp/radium-export.zip --dry-run
+$ git worktree add --detach ../radium-pre-cutover 8a5271f3f625182d071e4f4c041f7837d2f2ee05
+$ (cd ../radium-pre-cutover && bun install --frozen-lockfile)
+$ export RADIUM_CONVEX_BACKEND_DIR="$(cd ../radium-pre-cutover/packages/backend && pwd)"
+$ export RADIUM_CONVEX_SOURCE_URL=https://your-deployment.convex.cloud
+$ bun run --cwd packages/server cutover:convex --check
 ```
 
-### Run the import
+Supply `RADIUM_CONVEX_SOURCE_ADMIN_KEY` through your shell's secret manager before running the check. Use an admin key for that exact deployment. The URL is the Convex backend origin, not the old web app or the `.convex.site` action origin. Check mode makes authenticated read-only calls. With no source configured it reports that and exits. If the check detects an incompatible source, confirm the URL and key and check that the legacy migration functions are deployed. The command never deploys source code.
 
-Export from the Convex deployment, then do a dry run first:
+For apply, quiesce writes to the source, including Workers and any scheduled jobs that modify data being moved. Stop the destination application and configure a fresh database and blob store with the [source secrets](#import-into-the-release). Run one cutover per destination. Use `--apply release` for multi-service Compose, `--apply aio` for all-in-one, or `--apply host` for a host-run server. For example:
 
 ```sh
-$ bunx convex export --include-file-storage --path /tmp/radium-export.zip
-$ bun run --cwd packages/server import:convex /tmp/radium-export.zip --dry-run
+$ bun run --cwd packages/server cutover:convex --apply release
 ```
 
-Read the dry-run report (per-table exported → imported counts, tables not carried, unknown tables, and counted repairs/drops) before the real run:
+The command prints a private backup directory, saves `source-backup.zip` with file storage, runs the applicable backfills, and checks every ownership verification page. Then it downloads `final-export.zip`, dry-runs the importer, and loads the destination. The default backup location is your home directory; set `RADIUM_CUTOVER_DIR` to an existing private directory with enough space for both exports. Keep both ZIPs private: they contain application data and may contain legacy plaintext.
+
+If E2EE cutover already completed on the source, the command verifies ownership without trying to rerun the old plaintext-write migrations. A frozen source, a failed check, or nonempty unmapped tables (including unreconciled legacy telemetry tables) stop the automated cutover. The importer's normal privacy rules still apply: it reports legacy plaintext telemetry payloads that are kept only in the source backup, not loaded into Postgres. Review the report before switching traffic.
+
+Keep the ZIPs and resolve the reported issue before retrying. If only the destination import failed, you can reuse the verified `final-export.zip` with the manual importer and `--reject-unmapped-data`, after checking the [recovery guidance](#if-the-import-fails).
+
+The cutover leaves the destination application stopped. Start it, sign in, and verify old chats and their attachments before moving traffic.
+
+### Prepare an export manually
+
+Finish `migrations:runAll` and every paginated `verify*` check on the existing Convex deployment. The [ownership verification runbook](./deprecated/Radium_Gateway/Ownership.md#verification) lists the checks. Ensure the [E2EE migration](./deprecated/deployment.md#e2ee-phase-9-rollout-approval-required) is not frozen mid-run; completing a full E2EE cutover is unnecessary for this import.
+
+Run the CLI from `packages/backend` in the detached worktree above. Configure it for your existing source deployment and confirm the selected project and deployment before running any backfill. Quiesce writes to the old application before taking the final export. For the selected Convex project's production deployment, export to a private directory outside either worktree:
 
 ```sh
-$ bun run --cwd packages/server import:convex /tmp/radium-export.zip
+$ bunx convex export --prod --include-file-storage --path "$HOME/radium-export.zip"
 ```
 
-Expected output ends like:
+If the source is a different deployment, use the [CLI deployment selector](https://docs.convex.dev/cli/reference/export) for that source instead of `--prod`. Keep the ZIP private; it contains application data and may contain legacy plaintext.
 
-```text
-Import complete.
+### Import into the release
 
-Tables (exported -> imported):
-  aisdk_chats: 12 -> 12
-  workspaces: 2 -> 2
-  ...
+Set the destination's `BETTER_AUTH_SECRET` and `OPAQUE_SERVER_SETUP` to the values from Convex. Include every source key version in `SECRET_STORE_KEYS`. Use a fresh database and blob store, and configure the final blob driver before importing. Run from the **new checkout** with the release environment loaded. Read the dry-run report before the real import, including skipped or unknown tables and any repairs. The dry run examines the export without touching the target; the import command initializes the schema and checks the target before loading data.
 
-Blobs: wrote 3 of 5 stored file(s) in the export.
+For the multi-service release:
+
+```sh
+$ docker compose stop server web caddy
+$ docker compose up -d --wait postgres valkey
+$ docker compose run --rm -v "$HOME/radium-export.zip:/import.zip:ro" server import:convex /import.zip --dry-run
+$ docker compose run --rm -v "$HOME/radium-export.zip:/import.zip:ro" server import:convex /import.zip
+$ docker compose up -d
 ```
 
-After the import, verify before trusting the data: sign in, unlock your keys, open an old chat and confirm its content decrypts, and check the report's repairs section for anything you did not expect (dropped folders, unlinked keys, skipped tables). Existing Workers recover their identity with their original setup code or key proof; ACP chats open without their old Worker bindings until a fresh session starts. Chats and names that were plaintext or custody-sealed in the export stay encrypted under custody until your unlock creates keys — creating a chat's first key epoch (or a workspace epoch, for names) releases them to native sealed fields automatically.
+For the all-in-one release, the import container uses the same `/data` volume and starts only the storage processes. Keep the normal container stopped until the import exits:
+
+```sh
+$ docker compose -f docker-compose-aio.yml stop all-in-one
+$ docker compose -f docker-compose-aio.yml run --rm -v "$HOME/radium-export.zip:/import.zip:ro" all-in-one import:convex /import.zip --dry-run
+$ docker compose -f docker-compose-aio.yml run --rm -v "$HOME/radium-export.zip:/import.zip:ro" all-in-one import:convex /import.zip
+$ docker compose -f docker-compose-aio.yml up -d
+```
+
+For a host-run destination, run `bun run --cwd packages/server db:migrate`, then `bun run --cwd packages/server import:convex "$HOME/radium-export.zip"` with the same database and blob configuration you'll use to start the server.
+
+After the import, sign in, unlock your keys, and verify an old chat and its attachments. Check the report for unexpected repairs or drops. Workers enrolled through the old Convex backend need a fresh setup code; see the [Worker setup instructions](../packages/worker/README.md#setup-and-run).
 
 ### If the import fails
 
-- **Refusals write nothing.** Planning maps the whole export before any write, so a refusal (incomplete backfill or cutover, custody rows, unsealed names, missing KEK version, missing stored files) leaves the target untouched — fix the export or the environment and re-run the same command.
+- **Refusals load no rows or blobs.** Storage and the target schema may already be initialized. Fix the issue in the report (for example a frozen migration, unavailable KEK version, or missing stored file), then retry.
 - **A failed run can be re-run as-is.** Blobs written before the row transaction are removed again when it fails, and rows insert in one transaction, so re-running against the same target is safe.
 - **Post-commit verification failure is the exception:** if the importer reports that verification failed after rows were committed, wipe the target database and re-run the import from scratch. `--allow-nonempty` is for tests and deliberate recovery, not for resuming a partial import.

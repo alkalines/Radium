@@ -2,7 +2,7 @@
  * One-shot import of a `convex export` ZIP into this server's Postgres and blob store (T11).
  *
  *   bunx convex export --include-file-storage --path /tmp/radium-export.zip   (on Convex)
- *   bun run import:convex /tmp/radium-export.zip [--dry-run] [--allow-nonempty]
+ *   bun run import:convex /tmp/radium-export.zip [--dry-run] [--allow-nonempty] [--reject-unmapped-data]
  *
  * The target database must be empty (it refuses otherwise); `--allow-nonempty` is for tests and
  * recovery. `--dry-run` parses, maps and reports without touching the database or blob store.
@@ -25,10 +25,13 @@ import { SecretStore } from "platform/secrets/store";
 const args = process.argv.slice(2);
 const dryRun = args.includes("--dry-run");
 const allowNonempty = args.includes("--allow-nonempty");
+const rejectUnmappedData = args.includes("--reject-unmapped-data");
 const zipPath = args.find((arg) => !arg.startsWith("--"));
 
 if (!zipPath) {
-  console.error("Usage: bun run import:convex <export.zip> [--dry-run] [--allow-nonempty]");
+  console.error(
+    "Usage: bun run import:convex <export.zip> [--dry-run] [--allow-nonempty] [--reject-unmapped-data]",
+  );
   process.exit(2);
 }
 
@@ -62,7 +65,7 @@ function printReport(report: ImportReport, dry: boolean): void {
     }
   }
   console.log(
-    `\nBlobs: wrote ${report.blobsWritten} of ${report.storageFilesExported} stored file(s) in the export.`,
+    `\nBlobs: ${dry ? "would write" : "wrote"} ${report.blobsWritten} of ${report.storageFilesExported} stored file(s) in the export.`,
   );
 }
 
@@ -76,21 +79,35 @@ try {
     throw new ImportRefusedError(planned.issues);
   }
 
-  if (dryRun) {
-    printReport(buildReport(planned), true);
-    process.exit(0);
+  if (dryRun || rejectUnmappedData) {
+    const report = buildReport(planned);
+    const remaining = [
+      ...Object.keys(report.unknown).filter((name) => (report.unknown[name] ?? 0) > 0),
+      ...["telemetry_traces", "telemetry_spans", "telemetry_payloads"].filter(
+        (name) => (report.skipped[name] ?? 0) > 0,
+      ),
+    ];
+    if (rejectUnmappedData && remaining.length > 0) {
+      throw new Error(
+        `Cutover refused: ${remaining.join(", ")} would be skipped. Keep the export and review these tables before importing.`,
+      );
+    }
+    if (dryRun) {
+      printReport(report, true);
+      process.exit(0);
+    }
   }
 
   const keyring = await loadSecretKeyring(env.SECRET_STORE_KEYS);
   const ports = await createPorts(env);
   try {
-    const report = await runImport(planned, {
+    const result = await runImport(planned, {
       db: ports.db,
       blobs: ports.blobs,
       allowNonempty,
       secretStore: new SecretStore(keyring),
     });
-    printReport(report, false);
+    printReport(result, false);
   } finally {
     await ports.close();
   }

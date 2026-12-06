@@ -21,6 +21,7 @@
     "secrets:rotate": "bun scripts/rotate-secret-keys.ts",
     "worker:issuer": "bun scripts/worker-issuer.ts",
     "import:convex": "bun scripts/import-convex.ts",
+    "cutover:convex": "bun scripts/cutover-convex.ts",
     "test": "bun test",
     "typecheck": "tsc --noEmit"
   },

@@ -4,7 +4,9 @@
 FROM oven/bun:1 AS builder
 WORKDIR /app
 COPY . .
-RUN bun install --frozen-lockfile && bun run --cwd packages/server build
+RUN bun install --frozen-lockfile \
+ && bun run --cwd packages/server build \
+ && bun build packages/server/scripts/import-convex.ts --target=bun --outfile=/app/import-convex.mjs
 
 FROM oven/bun:1 AS runner
 WORKDIR /app
@@ -21,6 +23,7 @@ COPY --from=builder /app/packages/server/drizzle ./packages/server/drizzle
 COPY --from=builder /app/packages/server/src ./packages/server/src
 COPY --from=builder /app/packages/server/drizzle.config.ts ./packages/server/drizzle.config.ts
 COPY --from=builder /app/packages/server/package.json ./packages/server/package.json
+COPY --from=builder /app/import-convex.mjs ./packages/server/import-convex.mjs
 COPY --from=builder /app/packages/server/docker-entrypoint.sh ./packages/server/docker-entrypoint.sh
 RUN chmod +x /app/packages/server/docker-entrypoint.sh
 WORKDIR /app/packages/server

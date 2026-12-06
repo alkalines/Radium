@@ -11,7 +11,8 @@ the repo carries two backends and a stale architectural story.
 ## What Changes
 
 - Delete `packages/backend` and `packages/worker-component`, all Convex dependencies, env vars, dev scripts, and remaining type-only `backend/*` imports
-- New Dockerfile + compose (web, server, Postgres, Valkey, Caddy) verified from a clean `docker compose up`
+- Separate Compose entry points for dev infrastructure, a full local build, published multi-service images, and a published all-in-one image. Keep the offline migration usable with the deployed Postgres and blob store.
+- Add an explicit operator command that detects a configured legacy Radium source and orchestrates the source backfills, verification, backup, export, and destination import.
 - Rewrite architecture/deployment/API/Worker/ACP transport docs against specs + code (most domain docs are already OpenSpec stubs)
 - Rewrite `AGENTS.md`: commands/setup, wiring/ownership (server domains, tRPC, ports, live layer), verification (real Postgres/Valkey), authorization (drop legacy bridge, keep invariants), deployment/generated files (drizzle-kit)
 

@@ -1,7 +1,6 @@
 # Radium self-hosted stack, from published GHCR images (no local builds).
-# Images are published by .github/workflows/release.yml on release:
-#   ghcr.io/alkalines/radium-server, ghcr.io/alkalines/radium-web,
-#   ghcr.io/alkalines/radium-all-in-one
+# Radium images are published by .github/workflows/release.yml on release:
+#   ghcr.io/alkalines/radium-server, ghcr.io/alkalines/radium-web
 # Pin a version with RADIUM_VERSION (default: latest).
 #
 #   SECRET_STORE_KEYS="1:$(openssl rand -base64 32)" \
@@ -16,8 +15,7 @@
 # To migrate an existing Convex deployment instead of starting empty, stop the
 # server first and follow the one-off import in docs/deployment.md.
 #
-# Single-image alternative (everything in one container, one /data volume):
-#   docker compose --profile all-in-one up -d all-in-one
+# Single-image alternative: docker compose -f docker-compose-aio.yml up -d
 services:
   postgres:
     image: postgres:18-alpine
@@ -32,7 +30,7 @@ services:
     volumes:
       - postgres-data:/var/lib/postgresql
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-radium} -d ${POSTGRES_DB:-radium}"]
+      test: ["CMD-SHELL", 'pg_isready -h 127.0.0.1 -U "$$POSTGRES_USER" -d "$$POSTGRES_DB"']
       interval: 2s
       timeout: 3s
       retries: 15
@@ -110,35 +108,6 @@ services:
       - server
     restart: unless-stopped
 
-  # All-in-one: Postgres, Valkey, server, web and Caddy in a single image under
-  # supervisord, with all state under /data. Opt-in via the profile and an explicit
-  # service target so it never collides with the stack above:
-  #   docker compose --profile all-in-one up -d all-in-one
-  all-in-one:
-    profiles: ["all-in-one"]
-    image: ghcr.io/alkalines/radium-all-in-one:${RADIUM_VERSION:-latest}
-    ports:
-      - "${PORT:-3000}:80"
-    environment:
-      POSTGRES_USER: ${POSTGRES_USER:-radium}
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD}
-      POSTGRES_DB: ${POSTGRES_DB:-radium}
-      SITE_URL: ${SITE_URL:-http://localhost:${PORT:-3000}}
-      BETTER_AUTH_SECRET: ${BETTER_AUTH_SECRET:?Set BETTER_AUTH_SECRET (openssl rand -base64 32)}
-      OPAQUE_SERVER_SETUP: ${OPAQUE_SERVER_SETUP:?Set OPAQUE_SERVER_SETUP (bunx better-auth-opaque create-setup)}
-      SECRET_STORE_KEYS: ${SECRET_STORE_KEYS:?Set SECRET_STORE_KEYS to 1:<base64-32-byte-key>}
-      AUTH_PROXY_SECRET: ${AUTH_PROXY_SECRET:?Set AUTH_PROXY_SECRET (openssl rand -hex 32)}
-      LWC_SECRET: ${LWC_SECRET:-}
-      WORKER_AUTH_PRIVATE_JWK: ${WORKER_AUTH_PRIVATE_JWK:-}
-      WORKER_AUTH_JWKS: ${WORKER_AUTH_JWKS:-}
-      WEB_PUSH_VAPID_PUBLIC_KEY: ${WEB_PUSH_VAPID_PUBLIC_KEY:-}
-      WEB_PUSH_VAPID_PRIVATE_KEY: ${WEB_PUSH_VAPID_PRIVATE_KEY:-}
-      BLOBS_DRIVER: ${BLOBS_DRIVER:-fs}
-    volumes:
-      - all-in-one-data:/data
-    restart: unless-stopped
-
 volumes:
   postgres-data:
   server-data:
-  all-in-one-data:

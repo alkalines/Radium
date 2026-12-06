@@ -1,0 +1,78 @@
+# Full local build: docker compose -f docker-compose-dev-full.yml up -d --build
+name: radium-dev
+include:
+  - docker-compose-dev.yml
+
+x-auth-proxy-secret: &auth-proxy-secret ${AUTH_PROXY_SECRET:-dev-only-auth-proxy-secret}
+
+services:
+  app-server:
+    build:
+      context: .
+      dockerfile: packages/server/Dockerfile
+    environment:
+      POSTGRES_USER: radium
+      POSTGRES_PASSWORD: radium
+      POSTGRES_DB: radium
+      POSTGRES_HOST: postgres
+      VALKEY_URL: "redis://valkey:6379"
+      SITE_URL: ${SITE_URL:-http://localhost:${APP_PORT:-3000}}
+      BETTER_AUTH_SECRET: ${BETTER_AUTH_SECRET:-dev-only-better-auth-secret-change-me}
+      OPAQUE_SERVER_SETUP: ${OPAQUE_SERVER_SETUP:?Set OPAQUE_SERVER_SETUP (bunx better-auth-opaque create-setup)}
+      SECRET_STORE_KEYS: ${SECRET_STORE_KEYS:-1:AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE=}
+      AUTH_PROXY_SECRET: *auth-proxy-secret
+      BLOBS_DRIVER: ${BLOBS_DRIVER:-fs}
+      BLOBS_DIR: /data/blobs
+      S3_ENDPOINT: ${S3_ENDPOINT:-http://rustfs:9000}
+      S3_BUCKET: ${S3_BUCKET:-radium}
+      S3_REGION: ${S3_REGION:-us-east-1}
+      S3_ACCESS_KEY_ID: ${S3_ACCESS_KEY_ID:-radium-dev}
+      S3_SECRET_ACCESS_KEY: ${S3_SECRET_ACCESS_KEY:-radium-dev-secret}
+    volumes:
+      - app-data:/data
+    depends_on:
+      postgres:
+        condition: service_healthy
+      valkey:
+        condition: service_healthy
+      rustfs:
+        condition: service_healthy
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "bun",
+          "-e",
+          "if (!(await fetch('http://127.0.0.1:3001/api/health')).ok) process.exit(1)",
+        ]
+      interval: 5s
+      timeout: 3s
+      retries: 15
+
+  app-web:
+    build:
+      context: .
+      dockerfile: apps/web/Dockerfile
+    environment:
+      SERVER_URL: "http://app-server:3001"
+      AUTH_PROXY_SECRET: *auth-proxy-secret
+    depends_on:
+      app-server:
+        condition: service_healthy
+
+  app-caddy:
+    image: caddy:2-alpine
+    ports:
+      - "127.0.0.1:${APP_PORT:-3000}:80"
+    environment:
+      RADIUM_ADDRESS: ":80"
+      SERVER_UPSTREAM: "app-server:3001"
+      WEB_UPSTREAM: "app-web:3000"
+      AUTH_PROXY_SECRET: *auth-proxy-secret
+    volumes:
+      - ./docker/Caddyfile:/etc/caddy/Caddyfile:ro
+    depends_on:
+      - app-web
+
+volumes:
+  app-data:

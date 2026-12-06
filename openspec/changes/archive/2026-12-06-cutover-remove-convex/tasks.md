@@ -7,6 +7,10 @@
 ## 2. Packaging (T12.2)
 
 - [x] 2.1 Dockerfile(s) + compose for web, server, Postgres, Valkey, Caddy on one origin
+- [x] 2.3 Split the four Compose modes and package all six processes in the all-in-one image
+- [x] 2.4 Make the existing importer usable against both release modes and document source preparation and destination commands
+- [x] 2.5 Add a read-only detection and explicit apply workflow with backup, bounded source migrations, paginated verification, export, and destination import
+- [ ] 2.6 Rehearse the automated workflow with a disposable legacy Convex deployment and fresh Postgres and blob storage
 - [ ] 2.2 Verify a clean-machine `docker compose up` quickstart: sign-up, workspace, provider+key, gateway completion, chat turn
 
 ## 3. Docs (T12.3)

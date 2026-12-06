@@ -15,8 +15,17 @@ if [ -z "${DATABASE_URL:-}" ]; then
   ')"
   export DATABASE_URL
 fi
-# Apply the checked-in Drizzle migrations, then start the built server.
-# Importing an existing deployment (`import:convex`) is a separate one-off step run
-# against an empty database before first boot; see docs/deployment.md.
+if [ "${1:-}" = "import:convex" ]; then
+  shift
+  for arg in "$@"; do
+    if [ "$arg" = "--dry-run" ]; then
+      exec bun import-convex.mjs "$@"
+    fi
+  done
+  bun run db:migrate
+  exec bun import-convex.mjs "$@"
+fi
+
+# Apply the checked-in Drizzle migrations before starting the server.
 bun run db:migrate
 exec bun .output/server/index.mjs

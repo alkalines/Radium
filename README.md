@@ -170,20 +170,21 @@ curl "http://localhost:3000/api/openai/v1/chat/completions" \
 
 ## Commands
 
-| Command                             | Purpose                                                                             |
-| ----------------------------------- | ----------------------------------------------------------------------------------- |
-| `bun run dev`                       | Start the server, Vite, and the Worker watcher together                             |
-| `bun run dev:services`              | Start Postgres + Valkey (and optionally RustFS/Caddy profiles) with Docker Compose  |
-| `bun run dev:worker`                | Watch and restart an enrolled Worker; see [Worker setup](packages/worker/README.md) |
-| `docker compose up -d`              | Run the production stack from published GHCR images (Caddy, web, server, Postgres, Valkey) on one origin |
-| `docker compose --profile all-in-one up -d all-in-one` | Run everything (incl. Postgres/Valkey) from the single all-in-one image |
-| `bun run --cwd apps/web vite:dev`   | Start only the web app on port 3000                                                 |
-| `bun run --cwd apps/web vite:build` | Build the production application                                                    |
-| `bun run --cwd apps/web vite:start` | Run the built application                                                           |
-| `bun run lint`                      | Lint with Oxlint                                                                    |
-| `bun run format`                    | Format supported files with Oxfmt                                                   |
-| `bun run format:check`              | Check formatting without writing changes                                            |
-| `bun run test`                      | Run the server packages' tests against real Postgres/Valkey                         |
+| Command                                                       | Purpose                                                                                                  |
+| ------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------- |
+| `bun run dev`                                                 | Start the server, Vite, and the Worker watcher together                                                  |
+| `bun run dev:services`                                        | Start Postgres, Valkey, and RustFS on loopback                                                           |
+| `docker compose -f docker-compose-dev-full.yml up -d --build` | Build the server and web app locally and serve them through Caddy                                        |
+| `bun run dev:worker`                                          | Watch and restart an enrolled Worker; see [Worker setup](packages/worker/README.md)                      |
+| `docker compose up -d`                                        | Run the production stack from published GHCR images (Caddy, web, server, Postgres, Valkey) on one origin |
+| `docker compose -f docker-compose-aio.yml up -d`              | Run Caddy, Postgres, Valkey, RustFS, server, and web in one published image                              |
+| `bun run --cwd apps/web vite:dev`                             | Start only the web app on port 3000                                                                      |
+| `bun run --cwd apps/web vite:build`                           | Build the production application                                                                         |
+| `bun run --cwd apps/web vite:start`                           | Run the built application                                                                                |
+| `bun run lint`                                                | Lint with Oxlint                                                                                         |
+| `bun run format`                                              | Format supported files with Oxfmt                                                                        |
+| `bun run format:check`                                        | Check formatting without writing changes                                                                 |
+| `bun run test`                                                | Run the server packages' tests against real Postgres/Valkey                                              |
 
 ## Contributing
 

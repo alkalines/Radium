@@ -1,11 +1,4 @@
-# Development and test services for packages/server. Not a deployment.
-#
-#   docker compose -f docker-compose-dev.yml up -d                    # Postgres + Valkey
-#   docker compose -f docker-compose-dev.yml --profile s3 up -d       # + RustFS (S3) on http://127.0.0.1:9000
-#   docker compose -f docker-compose-dev.yml --profile proxy up -d    # + Caddy on http://localhost:8080 (in front of host processes)
-#   docker compose -f docker-compose-dev.yml --profile app up --build # + web/server/Caddy in Docker on http://localhost:3000 (instead of host processes; needs OPAQUE_SERVER_SETUP in env)
-#
-# Ports bind to 127.0.0.1 only: the credentials below are development defaults.
+# Infrastructure for host development and tests: bun run dev:services
 name: radium-dev
 
 services:
@@ -18,12 +11,10 @@ services:
     ports:
       - "127.0.0.1:${POSTGRES_PORT:-5432}:5432"
     volumes:
-      # Postgres 18 images keep data under a versioned directory inside /var/lib/postgresql.
       - postgres:/var/lib/postgresql
-      # Runs on first start only: creates the separate database the server tests use.
       - ./docker/postgres-test-database.sql:/docker-entrypoint-initdb.d/10-test-database.sql:ro
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U radium -d radium"]
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U radium -d radium"]
       interval: 2s
       timeout: 3s
       retries: 15
@@ -38,104 +29,23 @@ services:
       timeout: 3s
       retries: 15
 
-  # The production routing (docker/Caddyfile) in front of the dev processes on the host:
-  # /api/* and WebSocket upgrades straight to the server, the rest to Vite.
-  # Host networking reaches Vite and Nitro, which listen on localhost only.
-  caddy:
-    profiles: ["proxy"]
-    image: caddy:2-alpine
-    network_mode: host
-    environment:
-      RADIUM_ADDRESS: ":${PROXY_PORT:-8080}"
-      WEB_UPSTREAM: "localhost:3000"
-      SERVER_UPSTREAM: "localhost:3001"
-      # Must equal packages/server's AUTH_PROXY_SECRET, or the server counts every client under
-      # Caddy's address for rate limits. Empty: Caddy sends no usable secret.
-      AUTH_PROXY_SECRET: "${AUTH_PROXY_SECRET:-}"
-    volumes:
-      - ./docker/Caddyfile:/etc/caddy/Caddyfile:ro
-
-  # S3-compatible object store for the `s3` blob driver test (packages/server/src/files/files.test.ts,
-  # TEST_S3_* overrides) and for trying BLOBS_DRIVER=s3 locally with S3_ENDPOINT=http://127.0.0.1:9000,
-  # S3_BUCKET=radium-test, S3_ACCESS_KEY_ID=radium-dev, S3_SECRET_ACCESS_KEY=radium-dev-secret. The
-  # test creates the bucket (signed PUT /radium-test); create it yourself for local use.
   rustfs:
-    profiles: ["s3"]
     image: rustfs/rustfs:1.0.7
     environment:
       RUSTFS_ACCESS_KEY: radium-dev
       RUSTFS_SECRET_KEY: radium-dev-secret
-      RUSTFS_VOLUMES: /data
       RUSTFS_ADDRESS: ":9000"
       RUSTFS_CONSOLE_ENABLE: "false"
     ports:
       - "127.0.0.1:${S3_PORT:-9000}:9000"
     volumes:
       - rustfs:/data
-
-  # Optional: run the web app and server inside Docker against the dev database
-  # above (the same data `bun run dev` on the host uses). Profiles keep the default
-  # `up` to infrastructure only; host processes remain the usual development path.
-  # Secrets default to throwaway dev values (loopback only) except
-  # OPAQUE_SERVER_SETUP, which must be a real `bunx better-auth-opaque create-setup`
-  # value exported in your shell.
-  app-server:
-    profiles: ["app"]
-    build:
-      context: .
-      dockerfile: packages/server/Dockerfile
-    image: radium-server:dev
-    environment:
-      POSTGRES_USER: radium
-      POSTGRES_PASSWORD: radium
-      POSTGRES_DB: radium
-      POSTGRES_HOST: postgres
-      VALKEY_URL: "redis://valkey:6379"
-      SITE_URL: ${SITE_URL:-http://localhost:${APP_PORT:-3000}}
-      BETTER_AUTH_SECRET: ${BETTER_AUTH_SECRET:-dev-only-better-auth-secret-change-me}
-      OPAQUE_SERVER_SETUP: ${OPAQUE_SERVER_SETUP:?Set OPAQUE_SERVER_SETUP (bunx better-auth-opaque create-setup)}
-      # Dev-only key (the test fixture's); never use outside local development.
-      SECRET_STORE_KEYS: ${SECRET_STORE_KEYS:-1:AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE=}
-      AUTH_PROXY_SECRET: ${AUTH_PROXY_SECRET:-dev-only-auth-proxy-secret}
-      BLOBS_DRIVER: fs
-      BLOBS_DIR: /data/blobs
-    volumes:
-      - app-data:/data
-    depends_on:
-      postgres:
-        condition: service_healthy
-      valkey:
-        condition: service_healthy
-
-  app-web:
-    profiles: ["app"]
-    build:
-      context: .
-      dockerfile: apps/web/Dockerfile
-    image: radium-web:dev
-    environment:
-      SERVER_URL: "http://app-server:3001"
-      AUTH_PROXY_SECRET: ${AUTH_PROXY_SECRET:-dev-only-auth-proxy-secret}
-    depends_on:
-      - app-server
-
-  app-caddy:
-    profiles: ["app"]
-    image: caddy:2-alpine
-    ports:
-      - "127.0.0.1:${APP_PORT:-3000}:80"
-    environment:
-      RADIUM_ADDRESS: ":80"
-      SERVER_UPSTREAM: "app-server:3001"
-      WEB_UPSTREAM: "app-web:3000"
-      AUTH_PROXY_SECRET: ${AUTH_PROXY_SECRET:-dev-only-auth-proxy-secret}
-    volumes:
-      - ./docker/Caddyfile:/etc/caddy/Caddyfile:ro
-    depends_on:
-      - app-web
-      - app-server
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:9000/health/ready"]
+      interval: 2s
+      timeout: 3s
+      retries: 15
 
 volumes:
   postgres:
   rustfs:
-  app-data:
