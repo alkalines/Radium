@@ -584,6 +584,44 @@ describe("chatroom capture", () => {
       );
     expect(sealed!.value).toBe(0);
   });
+
+  test("with the Chatroom recording switch on, a chat turn stores owner-openable sealed content", async () => {
+    const setup = await keyedTeam();
+    const slug = await routeTo(setup.owner.caller, setup.workspace, { kind: "ok" });
+    await setup.owner.caller.telemetry.setSettings({
+      workspace: setup.workspace,
+      enabled: true,
+      recordInputs: true,
+      recordOutputs: true,
+      recordChatroomContent: true,
+    });
+    const chat = await createKeyedChat(setup, setup.member, "workspace");
+
+    const response = await send(setup.member, chat, slug);
+    expect(response.status).toBe(200);
+    await response.text();
+
+    const rows = await requestsOf(setup.workspace);
+    expect(rows).toHaveLength(1);
+    expect(rows[0]).toMatchObject({
+      source: "chatroom",
+      chatId: chat.id,
+      userId: setup.member.id,
+      status: "ok",
+      recordsInputs: true,
+      recordsOutputs: true,
+    });
+
+    const seed = setup.workspaceKeys.ownerSeeds.get(1)!;
+    const input = await nodeOf(rows[0]!.inputNodeId);
+    const output = await nodeOf(rows[0]!.outputNodeId);
+    expect(
+      JSON.stringify((await openBlob(setup.workspace, seed, input!.blobId)).content),
+    ).toContain("Say hello");
+    expect(
+      JSON.stringify((await openBlob(setup.workspace, seed, output!.blobId)).content),
+    ).toContain("Hi!");
+  });
 });
 
 describe("export", () => {

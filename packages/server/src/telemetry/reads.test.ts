@@ -1,4 +1,5 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { telemetrySettingsSchema } from "contracts/telemetry/settings";
 import { and, eq } from "drizzle-orm";
 import { fromBase64Url } from "radium-crypto";
 
@@ -325,6 +326,7 @@ describe("settings", () => {
       enabled: false,
       recordInputs: false,
       recordOutputs: false,
+      recordChatroomContent: false,
     });
 
     expect(
@@ -333,11 +335,18 @@ describe("settings", () => {
         enabled: true,
         recordInputs: true,
         recordOutputs: true,
+        recordChatroomContent: true,
         retentionDays: 30,
       }),
-    ).toEqual({ enabled: true, recordInputs: true, recordOutputs: true, retentionDays: 30 });
+    ).toEqual({
+      enabled: true,
+      recordInputs: true,
+      recordOutputs: true,
+      recordChatroomContent: true,
+      retentionDays: 30,
+    });
 
-    // Omitting retention keeps the stored value.
+    // Omitting retention and the Chatroom switch keeps the stored values.
     await telemetry.setSettings({
       workspace,
       enabled: true,
@@ -348,20 +357,23 @@ describe("settings", () => {
       enabled: true,
       recordInputs: true,
       recordOutputs: false,
+      recordChatroomContent: true,
       retentionDays: 30,
     });
 
-    // Disabling clears the content flags, whatever was asked.
+    // Disabling clears the content flags and the Chatroom switch, whatever was asked.
     await telemetry.setSettings({
       workspace,
       enabled: false,
       recordInputs: true,
       recordOutputs: true,
+      recordChatroomContent: true,
     });
     expect(await telemetry.settings({ workspace })).toEqual({
       enabled: false,
       recordInputs: false,
       recordOutputs: false,
+      recordChatroomContent: false,
       retentionDays: 30,
     });
 
@@ -376,6 +388,18 @@ describe("settings", () => {
       enabled: false,
       recordInputs: false,
       recordOutputs: false,
+      recordChatroomContent: false,
+    });
+  });
+
+  test("stored settings without the Chatroom switch parse as off", () => {
+    expect(
+      telemetrySettingsSchema.parse({ enabled: true, recordInputs: true, recordOutputs: true }),
+    ).toEqual({
+      enabled: true,
+      recordInputs: true,
+      recordOutputs: true,
+      recordChatroomContent: false,
     });
   });
 

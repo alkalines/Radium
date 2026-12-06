@@ -11,6 +11,8 @@ export const telemetrySettingsSchema = z.object({
   enabled: z.boolean(),
   recordInputs: z.boolean(),
   recordOutputs: z.boolean(),
+  /** Also record Chatroom turn content; absent in pre-field stored settings means off. */
+  recordChatroomContent: z.boolean().default(false),
   /** Days to keep captured requests; absent keeps them until deleted. */
   retentionDays: z.number().int().min(1).max(MAX_TELEMETRY_RETENTION_DAYS).optional(),
 });
@@ -21,4 +23,5 @@ export const DEFAULT_TELEMETRY_SETTINGS: TelemetrySettings = {
   enabled: false,
   recordInputs: false,
   recordOutputs: false,
+  recordChatroomContent: false,
 };

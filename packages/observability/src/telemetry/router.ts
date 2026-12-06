@@ -139,7 +139,8 @@ export const telemetryRouter = router({
   /**
    * Configure capture. Disabling capture also clears the content flags so re-enabling never
    * silently resumes recording prompts. `retentionDays` is 1..3650, `null` clears it (keep until
-   * deleted) and omitting it keeps the stored value.
+   * deleted) and omitting it keeps the stored value; omitting `recordChatroomContent` likewise
+   * keeps the stored switch (disabling capture still clears it).
    */
   setSettings: ownedWorkspaceProcedure
     .input(
@@ -147,6 +148,7 @@ export const telemetryRouter = router({
         enabled: z.boolean(),
         recordInputs: z.boolean(),
         recordOutputs: z.boolean(),
+        recordChatroomContent: z.boolean().optional(),
         retentionDays: z.number().int().min(1).max(MAX_TELEMETRY_RETENTION_DAYS).nullish(),
       }),
     )
@@ -160,6 +162,11 @@ export const telemetryRouter = router({
         enabled: input.enabled,
         recordInputs: input.enabled && input.recordInputs,
         recordOutputs: input.enabled && input.recordOutputs,
+        recordChatroomContent:
+          input.enabled &&
+          (input.recordChatroomContent ??
+            ctx.workspace.settings.telemetry.recordChatroomContent ??
+            false),
         ...(retentionDays !== undefined ? { retentionDays } : {}),
       };
       await writeWorkspaceSettings(ctx.db, ctx.workspace.id, { telemetry });

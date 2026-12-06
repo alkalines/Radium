@@ -124,6 +124,8 @@ export class TestWorkspaceKeys {
   rosterVersion = 0;
   readonly epochs: RosterEpoch[] = [];
   readonly memberKeys = new Map<number, string>();
+  /** Owner seeds by epoch, so tests can open content sealed to the owner key. */
+  readonly ownerSeeds = new Map<number, Uint8Array>();
 
   constructor(
     readonly workspaceId: string,
@@ -184,6 +186,7 @@ export class TestWorkspaceKeys {
     const ownerKeyId = randomKeyId();
     this.epoch = epoch;
     this.memberKeys.set(epoch, memberKeyId);
+    this.ownerSeeds.set(epoch, owner.seed);
     this.epochs.push({
       epoch,
       memberKeyId,

@@ -111,6 +111,7 @@ type SettingsUpdate = {
   enabled: boolean;
   recordInputs: boolean;
   recordOutputs: boolean;
+  recordChatroomContent: boolean;
   retentionDays?: number | null;
 };
 
@@ -175,6 +176,7 @@ export function TelemetryPanel() {
                   enabled,
                   recordInputs: enabled && settings.recordInputs,
                   recordOutputs: enabled && settings.recordOutputs,
+                  recordChatroomContent: enabled && settings.recordChatroomContent,
                 })
               }
             />
@@ -183,6 +185,15 @@ export function TelemetryPanel() {
               recordOutputs={settings.recordOutputs}
               disabled={saving || !settings.enabled}
               onChange={(recorded) => void updateSettings({ ...settings, ...recorded })}
+            />
+            <TelemetrySwitch
+              title="Record Chatroom content"
+              description="Also record Chatroom turns: their content is sealed to the workspace owner key and can be opened here."
+              checked={settings.recordChatroomContent}
+              disabled={saving || !settings.enabled}
+              onCheckedChange={(recordChatroomContent) =>
+                void updateSettings({ ...settings, recordChatroomContent })
+              }
             />
             <RetentionRow
               key={settings.retentionDays ?? "forever"}

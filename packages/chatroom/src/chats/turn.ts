@@ -388,14 +388,19 @@ export async function handleChatTurn(deps: ChatroomDeps, request: Request): Prom
       ? last.metadata.gatewayExecutions
       : [];
   const gatewayExecutions: unknown[] = [...previousExecutions];
+  const { telemetry } = workspace.settings;
   const modelContext: CompletionModelContext = {
     workspaceId: workspace.id,
     chat: { chatId: chat.id, userId },
-    // Every chat is end-to-end encrypted: telemetry keeps fingerprints, timing and usage of its
-    // model calls, never their content.
-    capture: workspace.settings.telemetry.enabled
+    // Chat content is end-to-end encrypted to the chat key, so telemetry keeps fingerprints,
+    // timing and usage only — unless the owner opted into Chatroom recording, in which case
+    // the workspace record flags apply and content is sealed to the owner key as for Gateway
+    // traffic. Read/export visibility filtering decides who can open it either way.
+    capture: telemetry.enabled
       ? {
-          settings: { ...workspace.settings.telemetry, recordInputs: false, recordOutputs: false },
+          settings: telemetry.recordChatroomContent
+            ? telemetry
+            : { ...telemetry, recordInputs: false, recordOutputs: false },
           userId,
         }
       : undefined,
