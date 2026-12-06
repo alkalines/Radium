@@ -2,7 +2,7 @@ import { defineTask } from "nitro/task";
 
 import { wakeJobRunners } from "platform/jobs/enqueue";
 import { getPorts } from "platform/ports";
-import { pruneExpired } from "../../src/telemetry/retention";
+import { pruneExpired } from "observability/telemetry/retention";
 
 /**
  * Task `telemetry:prune`. Scheduled hourly in `nitro.config.ts`; applies every workspace's

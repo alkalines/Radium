@@ -5,7 +5,7 @@ import { z } from "zod";
 
 import { newId } from "platform/db/id";
 import { apiKeys } from "gateway/db/schema/gateway";
-import { telemetryDestinations, type TelemetryDestinationRow } from "platform/db/schema/telemetry";
+import { telemetryDestinations, type TelemetryDestinationRow } from "../db/schema/telemetry";
 import type { Transaction } from "platform/jobs/enqueue";
 import { invalidate } from "platform/live/invalidations";
 import { workspaceTelemetrySecretNamespace } from "platform/secrets/namespaces";

@@ -38,8 +38,8 @@ import {
   telemetryRequests,
   telemetrySessions,
   telemetryToolsetTools,
-} from "platform/db/schema/telemetry";
-import type { TelemetryRequestRow } from "platform/db/schema/telemetry";
+} from "../db/schema/telemetry";
+import type { TelemetryRequestRow } from "../db/schema/telemetry";
 import type { Database } from "platform/ports/types";
 
 /*

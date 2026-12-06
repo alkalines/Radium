@@ -11,7 +11,7 @@ import { type SQL, sql } from "drizzle-orm";
 
 import { toBuffer } from "platform/db/bytes";
 import { newId } from "platform/db/id";
-import { telemetryRequests } from "platform/db/schema/telemetry";
+import { telemetryRequests } from "../db/schema/telemetry";
 import { enqueue, type Transaction } from "platform/jobs/enqueue";
 import type { Database } from "platform/ports/types";
 import { DELIVER_TELEMETRY_JOB } from "./export";

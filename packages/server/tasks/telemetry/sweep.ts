@@ -2,7 +2,7 @@ import { defineTask } from "nitro/task";
 
 import { wakeJobRunners } from "platform/jobs/enqueue";
 import { getPorts } from "platform/ports";
-import { enqueueGcForAllWorkspaces } from "../../src/telemetry/gc";
+import { enqueueGcForAllWorkspaces } from "observability/telemetry/gc";
 
 /**
  * Task `telemetry:sweep`. Scheduled daily in `nitro.config.ts`; queues a garbage collection for

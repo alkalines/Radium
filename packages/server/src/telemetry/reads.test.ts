@@ -3,7 +3,11 @@ import { and, eq } from "drizzle-orm";
 import { fromBase64Url } from "radium-crypto";
 
 import { jobs } from "platform/db/schema/jobs";
-import { telemetryBlobs, telemetryRequests, telemetrySessions } from "platform/db/schema/telemetry";
+import {
+  telemetryBlobs,
+  telemetryRequests,
+  telemetrySessions,
+} from "observability/db/schema/telemetry";
 import type { Database } from "platform/ports/types";
 import { createTestContext, getTestServices } from "../test/auth";
 import { type ChatTestUser, createKeyedChat, type KeyedTeam, keyedTeam } from "../test/chats";
@@ -15,7 +19,7 @@ import {
   insertToolset,
 } from "../test/telemetry";
 import { appRouter } from "../trpc/router";
-import { TELEMETRY_GC_JOB } from "./gc";
+import { TELEMETRY_GC_JOB } from "observability/telemetry/gc";
 
 type Caller = ChatTestUser["caller"];
 

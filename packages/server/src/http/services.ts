@@ -18,21 +18,20 @@ import type {
   CompletionPort,
   NotificationPort,
   NotifyWorkspaceWorkers,
+  RoutableModelList,
   RoutableModels,
   WorkerSelectionPort,
 } from "platform/trpc/context";
 import { loadWorkspaceAccess } from "platform/workspaces/access";
 import { authorizeChat } from "chatroom/chats/access";
-import { createAcpChatPort } from "../acp/chat-port";
+import { createAcpChatPort } from "agent-runtime/acp/chat-port";
 import { createOpaqueHooks } from "../e2ee/hooks";
-import { routableModelSlugs } from "gateway/routable";
-import { notifyBestEffort } from "../notifications/notify";
-import { notifySession } from "../notifications/session";
-import { TelemetryCapture } from "../telemetry/capture";
-import { buildWorkerChatTools, workerCodeModeInteractions } from "../workers/chat-tools";
-import { notifyWorkers, notifyWorkspaceWorkers } from "../workers/downlink";
-import { loadWorkerIssuer, type WorkerIssuer } from "../workers/issuer";
-import { admitRosterWorkers } from "../workers/keys";
+import { listRoutableModels, routableModelSlugs } from "gateway/routable";
+import { createObservability } from "observability";
+import { buildWorkerChatTools, workerCodeModeInteractions } from "agent-runtime/workers/chat-tools";
+import { notifyWorkers, notifyWorkspaceWorkers } from "agent-runtime/workers/downlink";
+import { loadWorkerIssuer, type WorkerIssuer } from "agent-runtime/workers/issuer";
+import { admitRosterWorkers } from "agent-runtime/workers/keys";
 import {
   attachChatWorkerGrant,
   chatWorkerSelection,
@@ -40,8 +39,8 @@ import {
   rederiveForProject,
   requireWorkerConfigurationAuthority,
   resolveChatWorkerSelection,
-} from "../workers/selection";
-import { createWorkerSockets, type WorkerSockets } from "../workers/sockets";
+} from "agent-runtime/workers/selection";
+import { createWorkerSockets, type WorkerSockets } from "agent-runtime/workers/sockets";
 
 /** Everything a request handler needs, created once per process. */
 export interface Services {
@@ -63,6 +62,8 @@ export interface Services {
   chatroom: ChatroomService;
   /** Platform extension ports to the remaining domains, copied onto every request context. */
   routableModels: RoutableModels;
+  /** Gateway routable listing for ACP agent environments, adapted to the platform read port. */
+  routableModelList: RoutableModelList;
   canReadChat: ChatReader;
   admitRosterWorkers: AdmitRosterWorkers;
   notifyWorkspaceWorkers: NotifyWorkspaceWorkers;
@@ -102,6 +103,16 @@ export async function createServices(env: ServerEnv, ports: Ports): Promise<Serv
     auth.api.validateOpaqueSetup(),
   ]);
   const secrets = new SecretStore(keyring);
+  // Composition root for the observability package: the sink adapters its capture factory and
+  // notify ports run over (the gateway/chatroom packages consume them through their ports and
+  // never import this package).
+  const observability = createObservability({
+    db: ports.db,
+    kv: ports.kv,
+    bus: ports.bus,
+    secrets,
+    authSecret: env.BETTER_AUTH_SECRET,
+  });
   // Composition root for the gateway package: its store/ports/secrets, its config values
   // (hash secrets instead of this env), and the telemetry capture + notification sinks the
   // gateway must not import.
@@ -113,18 +124,8 @@ export async function createServices(env: ServerEnv, ports: Ports): Promise<Serv
       auth,
       config: gatewayConfig(env),
       workspaceAccess: loadWorkspaceAccess,
-      capture: (start) =>
-        new TelemetryCapture(
-          {
-            db: ports.db,
-            kv: ports.kv,
-            secrets,
-            bus: ports.bus,
-            authSecret: env.BETTER_AUTH_SECRET,
-          },
-          start,
-        ),
-      notify: (db, input) => notifyBestEffort(db, input),
+      capture: observability.capture,
+      notify: (db, input) => observability.notifyBestEffort(db, input),
     }),
   );
   // Composition root for the chatroom package: the adapters its ports name — gateway internal
@@ -160,7 +161,7 @@ export async function createServices(env: ServerEnv, ports: Ports): Promise<Serv
       codeModeInteractions: workerCodeModeInteractions,
     },
     acpChat,
-    notifySession: (deps, input) => notifySession(deps, input),
+    notifySession: (deps, input) => observability.notifySession(deps, input),
   });
   return {
     env,
@@ -174,11 +175,25 @@ export async function createServices(env: ServerEnv, ports: Ports): Promise<Serv
     workerIssuer,
     workerSockets: createWorkerSockets({ bus: ports.bus, issuer: workerIssuer }),
     routableModels: routableModelSlugs,
+    // Host adapter for the agent-runtime package's routable read port: the gateway catalogue
+    // listing mapped to the summary shape ACP agent environments serve.
+    routableModelList: async (db, workspaceId) => {
+      const routable = await listRoutableModels(db, workspaceId);
+      return routable.map(({ model, providers }) => {
+        const offer = providers[0]!.offer;
+        return {
+          slug: model.slug,
+          name: model.name,
+          ...(offer.context != null ? { context: offer.context } : {}),
+          ...(offer.max_output != null ? { output: offer.max_output } : {}),
+        };
+      });
+    },
     canReadChat: async (db, chatId, userId) => (await authorizeChat(db, chatId, userId)) !== null,
     admitRosterWorkers,
     notifyWorkspaceWorkers: (db, kv, workspaceId) =>
       notifyWorkspaceWorkers(db, kv, workspaceId, "trust"),
-    notifyBestEffort: (db, input) => notifyBestEffort(db, input),
+    notifyBestEffort: (db, input) => observability.notifyBestEffort(db, input),
     completionModel,
     workerSelection,
     acpChat,

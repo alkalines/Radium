@@ -1,6 +1,6 @@
 import { lt } from "drizzle-orm";
 
-import { notifications } from "platform/db/schema/notifications";
+import { notifications } from "../db/schema/notifications";
 import type { Database } from "platform/ports/types";
 
 /** Notifications are kept seven days; the inbox only ever shows the newest few. */

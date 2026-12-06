@@ -14,7 +14,7 @@ import {
   telemetryNodes,
   telemetryRequests,
   telemetryToolsetTools,
-} from "platform/db/schema/telemetry";
+} from "observability/db/schema/telemetry";
 import { workspaces } from "platform/db/schema/workspaces";
 import { createBlobs } from "platform/ports/blobs";
 import type { Database } from "platform/ports/types";

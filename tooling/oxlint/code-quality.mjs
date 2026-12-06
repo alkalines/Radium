@@ -437,13 +437,7 @@ const SERVER_EXEMPT_DOMAINS = {
  * in the same commit that removes the last import it covers; the removal change
  * for each edge is recorded in the boundary-maps design.
  */
-const SERVER_BOUNDARY_ALLOWLIST = {
-  "acp/interactions.ts>notifications": true,
-  "acp/lifecycle.ts>notifications": true,
-  "e2ee/router.ts>workers": true,
-  "limits/limits.test.ts>notifications": true,
-  "usage/local.ts>workers": true,
-};
+const SERVER_BOUNDARY_ALLOWLIST = {};
 
 /** First path segment of a src-relative path, or "(root)" for src-level files. */
 function serverDomainOf(relativePath) {

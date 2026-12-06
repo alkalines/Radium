@@ -8,10 +8,9 @@ import {
   telemetryDestinations,
   telemetryRequests,
   telemetrySessions,
-} from "platform/db/schema/telemetry";
+} from "../db/schema/telemetry";
 import { workspaces } from "platform/db/schema/workspaces";
-import { getServices } from "../http/services";
-import { defineJob } from "platform/jobs/registry";
+import { defineJobType } from "platform/jobs/registry";
 import { invalidate } from "platform/live/invalidations";
 import type { Kv } from "platform/ports/kv";
 import type { Database } from "platform/ports/types";
@@ -51,7 +50,8 @@ export type DeliveryTarget = {
   headers: Record<string, string>;
 };
 
-type DeliveryDeps = { db: Database; kv: Kv; secrets: SecretStore };
+/** What one delivery needs from its host: the database, Valkey and the Secret Store. */
+export type DeliveryDeps = { db: Database; kv: Kv; secrets: SecretStore };
 
 export type SendResult = { ok: true } | { ok: false; error: string };
 
@@ -329,7 +329,19 @@ export async function deliverContent(
   await deliverPlan(deps, plan, false);
 }
 
-defineJob(DELIVER_TELEMETRY_JOB, z.object({ request: z.string() }), async (payload) => {
-  const { ports, secrets } = await getServices();
-  await deliverMetadata({ db: ports.db, kv: ports.kv, secrets }, payload.request);
-});
+/** Payload of {@link DELIVER_TELEMETRY_JOB}: the stored request row to export. */
+export const deliverTelemetryPayloadSchema = z.object({ request: z.string() });
+
+// Producer-side registration: ingest enqueues this type in its transaction, so the schema
+// must exist wherever the ingest module is imported; the host completes it with the handler.
+defineJobType(DELIVER_TELEMETRY_JOB, deliverTelemetryPayloadSchema);
+
+/**
+ * The `telemetry:deliver` handler, bound by the host to its process services (the registration
+ * lives in the host's `jobs/handlers.ts`, as the other extracted packages' handlers do).
+ */
+export function createDeliverTelemetryHandler(getDeps: () => Promise<DeliveryDeps>) {
+  return async (payload: z.output<typeof deliverTelemetryPayloadSchema>) => {
+    await deliverMetadata(await getDeps(), payload.request);
+  };
+}

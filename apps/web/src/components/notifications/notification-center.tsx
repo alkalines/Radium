@@ -39,7 +39,7 @@ function isViewing(notification: NotificationView, activeChatId: string | undefi
 }
 
 /**
- * The open-tab channel of notification delivery (`packages/server/src/notifications/notify.ts`). Every
+ * The open-tab channel of notification delivery (`packages/observability/src/notifications/notify.ts`). Every
  * open tab watches the user's recent notifications and, for each one that arrives while it is
  * open, shows a toast (top right, newest first) unless the user is looking at that very session.
  * Then one tab claims it: the claim winner plays the category's sound (when enabled) and, if it

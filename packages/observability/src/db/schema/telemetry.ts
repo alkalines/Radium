@@ -24,13 +24,13 @@ import {
   uniqueIndex,
 } from "drizzle-orm/pg-core";
 
-import { user } from "./auth";
-import { chats } from "./chats";
-import { apiKeys } from "./gateway-keys";
-import { workspaces } from "./workspaces";
+import { user } from "platform/db/schema/auth";
+import { chats } from "platform/db/schema/chats";
+import { apiKeys } from "platform/db/schema/gateway-keys";
+import { workspaces } from "platform/db/schema/workspaces";
 
 /*
- * Gateway telemetry (`src/telemetry/`, docs/deprecated/Radium_Gateway/Telemetry.md): content-addressed blobs,
+ * Gateway telemetry (`packages/observability/src/telemetry/`, docs/deprecated/Radium_Gateway/Telemetry.md): content-addressed blobs,
  * an immutable conversation tree, sessions and one row per captured request. Content and blob
  * metadata exist only sealed to the workspace owner key; shapes, hashes and timings are plaintext.
  *

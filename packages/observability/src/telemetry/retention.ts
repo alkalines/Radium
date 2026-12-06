@@ -2,7 +2,7 @@ import { and, eq, exists, isNull, or, sql } from "drizzle-orm";
 
 import { visibleIn } from "chatroom/chats/access";
 import { chats } from "platform/db/schema/chats";
-import { telemetryRequests, telemetrySessions } from "platform/db/schema/telemetry";
+import { telemetryRequests, telemetrySessions } from "../db/schema/telemetry";
 import { workspaceSettings } from "platform/db/schema/workspaces";
 import type { Transaction } from "platform/jobs/enqueue";
 import type { Database } from "platform/ports/types";

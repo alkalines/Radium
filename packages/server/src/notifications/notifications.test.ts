@@ -9,16 +9,21 @@ import { fromBase64Url, generateEncryptionKeyPair, openBox } from "radium-crypto
 
 import { newId } from "platform/db/id";
 import { jobs } from "platform/db/schema/jobs";
-import { notifications, pushSubscriptions } from "platform/db/schema/notifications";
+import { notifications, pushSubscriptions } from "observability/db/schema/notifications";
 import { getJobDefinition } from "platform/jobs/registry";
 import type { Database } from "platform/ports/types";
 import { createTestContext, createTestUser, getTestServices } from "../test/auth";
 import { type ChatTestUser, signedInWithKeys } from "../test/chats";
 import { appRouter } from "../trpc/router";
-import { PUSH_NOTIFICATION_JOB } from "./jobs";
-import { notify, notifyBestEffort } from "./notify";
-import { pushNotification, type PushOutcome, type PushSender, type WebPushConfig } from "./push";
-import { pruneNotifications } from "./retention";
+import { PUSH_NOTIFICATION_JOB } from "observability/notifications/jobs";
+import { notify, notifyBestEffort } from "observability/notifications/notify";
+import {
+  pushNotification,
+  type PushOutcome,
+  type PushSender,
+  type WebPushConfig,
+} from "observability/notifications/push";
+import { pruneNotifications } from "observability/notifications/retention";
 
 let db: Database;
 

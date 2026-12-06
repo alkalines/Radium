@@ -14,7 +14,7 @@ import { toBase64Url } from "radium-crypto";
 import { z } from "zod";
 
 import { newId } from "platform/db/id";
-import { notifications, pushSubscriptions } from "platform/db/schema/notifications";
+import { notifications, pushSubscriptions } from "../db/schema/notifications";
 import { userPreferences } from "platform/db/schema/preferences";
 import { invalidate } from "platform/live/invalidations";
 import { router } from "platform/trpc/init";

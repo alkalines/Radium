@@ -8,7 +8,7 @@ import {
   telemetryRequests,
   telemetrySessions,
   telemetryToolsetTools,
-} from "platform/db/schema/telemetry";
+} from "observability/db/schema/telemetry";
 import type { Database } from "platform/ports/types";
 import { createTestContext, getTestServices } from "../test/auth";
 import { createKeyedChat, type KeyedTeam, keyedTeam } from "../test/chats";
@@ -24,8 +24,8 @@ import {
   enqueueGcForAllWorkspaces,
   TELEMETRY_GC_JOB,
   telemetryGcPayloadSchema,
-} from "./gc";
-import { pruneExpired } from "./retention";
+} from "observability/telemetry/gc";
+import { pruneExpired } from "observability/telemetry/retention";
 
 const DAY = 86_400_000;
 const NOW = new Date();

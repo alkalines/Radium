@@ -37,7 +37,6 @@ import {
   type E2eeChatKeyWrapRow,
 } from "platform/db/schema/chats";
 import { projects } from "platform/db/schema/projects";
-import { telemetryRequests } from "platform/db/schema/telemetry";
 import { activeIdentity, lockWorkspace } from "platform/e2ee/policy";
 import { linkChatFiles } from "../files/chat-files";
 import { enqueue, wakeJobRunners } from "platform/jobs/enqueue";
@@ -878,12 +877,12 @@ export const chatsRouter = router({
           enqueued = true;
         }
         // The chat's telemetry requests cascade with it; their blobs and nodes are collected by
-        // the workspace's `telemetry:gc` job, queued in this transaction.
-        const [telemetry] = await tx
-          .select({ one: sql`1` })
-          .from(telemetryRequests)
-          .where(eq(telemetryRequests.chatId, ctx.chat.id))
-          .limit(1);
+        // the workspace's `telemetry:gc` job, queued in this transaction. The existence check
+        // reads the observability-owned table by name, as the agent-runtime usage reads do for
+        // Gateway tables: chatroom never imports the observability package.
+        const [telemetry] = await tx.execute<{ one: number }>(
+          sql`select 1 as one from telemetry_requests where chat_id = ${ctx.chat.id} limit 1`,
+        );
         await tx.delete(chats).where(eq(chats.id, ctx.chat.id));
         if (telemetry) {
           await enqueue(tx, {

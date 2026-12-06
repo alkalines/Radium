@@ -7,7 +7,7 @@ import {
   telemetryRequests,
   telemetrySessions,
   telemetryToolsetTools,
-} from "platform/db/schema/telemetry";
+} from "observability/db/schema/telemetry";
 import type { Database } from "platform/ports/types";
 
 /*

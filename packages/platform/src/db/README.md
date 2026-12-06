@@ -4,7 +4,7 @@ Postgres schema and persistence primitives: Drizzle table definitions per domain
 
 ## Start here
 
-- **Entry:** `schema/index.ts` (Drizzle entrypoint barrel) and the per-domain files under `schema/` (`acp`, `auth`, `chats`, `e2ee`, `files`, `gateway`, `jobs`, `logging`, `notifications`, `preferences`, `projects`, `secrets`, `telemetry`, `tools`, `usage`, `workers`, `workspaces`).
+- **Entry:** `schema/index.ts` (Drizzle entrypoint barrel) and the per-domain files under `schema/` (`auth`, `chats`, `e2ee`, `files`, `gateway-keys`, `jobs`, `logging`, `preferences`, `projects`, `secrets`, `tools`, `workers`, `workspaces`). Extracted domains keep their remaining fragments in their own package (`gateway/db/schema`, `agent-runtime/db/schema`, `observability/db/schema` — the `workers` identity table and `project_folders` above stay here because platform fragments FK into them); the host aggregation (`packages/server/src/db/schema/index.ts`) re-exports all of them for one migration history.
 - **Primitives:** `id.ts` (`newId`), `bytes.ts` (`toBuffer`).
 
 ## Allowed upstream imports

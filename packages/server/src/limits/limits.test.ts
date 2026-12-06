@@ -14,8 +14,8 @@ import {
 } from "gateway/db/schema/gateway";
 import { jobs } from "platform/db/schema/jobs";
 import { secrets } from "platform/db/schema/secrets";
-import { ANNOUNCE_NOTIFICATIONS_JOB } from "../notifications/jobs";
-import { notifyBestEffort } from "../notifications/notify";
+import { ANNOUNCE_NOTIFICATIONS_JOB } from "observability/notifications/jobs";
+import { notifyBestEffort } from "observability/notifications/notify";
 import type { Database } from "platform/ports/types";
 import { workspaceProviderSecretNamespace } from "platform/secrets/namespaces";
 import { gatewayConfig } from "gateway";

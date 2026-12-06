@@ -10,7 +10,7 @@ The Postgres transactional outbox: work enqueued from a mutation goes through `e
 
 ## Allowed upstream imports
 
-- **Allowed (tier 0, platform):** `db`, `ports`. `handlers.ts` is a composition root and is exempt from the boundary rule: it side-effect-imports handler registrars from `usage/pricing`, `notifications/jobs`, and `telemetry/{gc,export}` so a draining process has every handler.
+- **Allowed (tier 0, platform):** `db`, `ports`. `handlers.ts` is a composition root and is exempt from the boundary rule: it registers the observability packages' job-handler factories (`notifications/jobs`, `telemetry/{gc,export}`) bound to the process ports/services and side-effect-imports the agent-runtime `usage/pricing` registrar so a draining process has every handler.
 
 ## Spec
 

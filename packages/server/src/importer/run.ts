@@ -33,7 +33,7 @@ import {
   workspaceProviders,
 } from "gateway/db/schema/gateway";
 import { logEvents } from "platform/db/schema/logging";
-import { notifications, pushSubscriptions } from "platform/db/schema/notifications";
+import { notifications, pushSubscriptions } from "observability/db/schema/notifications";
 import { userPreferences } from "platform/db/schema/preferences";
 import { projects } from "platform/db/schema/projects";
 import { secrets, secretEvents } from "platform/db/schema/secrets";
@@ -44,10 +44,10 @@ import {
   telemetryRequests,
   telemetrySessions,
   telemetryToolsetTools,
-} from "platform/db/schema/telemetry";
-import { acpAgents } from "platform/db/schema/acp";
+} from "observability/db/schema/telemetry";
+import { acpAgents } from "agent-runtime/db/schema/acp";
 import { chatMcpServers, mcpServers, workspaceDefaultMcpServers } from "platform/db/schema/tools";
-import { acpModelPrices, acpUsage } from "platform/db/schema/usage";
+import { acpModelPrices, acpUsage } from "agent-runtime/db/schema/usage";
 import { workspaceMembers, workspaceSettings, workspaces } from "platform/db/schema/workspaces";
 import type { Blobs } from "platform/ports/blobs";
 import type { Database } from "platform/ports/types";

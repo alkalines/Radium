@@ -7,7 +7,7 @@ import { user } from "./auth";
 /**
  * Per-user (not per-workspace) interface preferences (`src/preferences/`), at most one row per
  * user, created on the first change: pinned/hidden models and notification categories
- * (`src/notifications/`; `null` or absent categories use the defaults).
+ * (`packages/observability/src/notifications/`; `null` or absent categories use the defaults).
  */
 export const userPreferences = pgTable("user_preferences", {
   userId: text("user_id")

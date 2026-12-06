@@ -8,7 +8,7 @@ import { eq } from "drizzle-orm";
 
 import { toBuffer } from "platform/db/bytes";
 import { newId } from "platform/db/id";
-import { notifications } from "platform/db/schema/notifications";
+import { notifications } from "../db/schema/notifications";
 import { userPreferences } from "platform/db/schema/preferences";
 import { enqueue, type Transaction } from "platform/jobs/enqueue";
 import { invalidate } from "platform/live/invalidations";

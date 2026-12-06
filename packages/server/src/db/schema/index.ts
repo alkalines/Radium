@@ -6,3 +6,5 @@
  */
 export * from "platform/db/schema";
 export * from "gateway/db/schema";
+export * from "agent-runtime/db/schema";
+export * from "observability/db/schema";

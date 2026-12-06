@@ -2,8 +2,7 @@ import { sql } from "drizzle-orm";
 import { z } from "zod";
 
 import { enqueue, type Transaction } from "platform/jobs/enqueue";
-import { defineJob } from "platform/jobs/registry";
-import { getPorts } from "platform/ports";
+import { defineJobType } from "platform/jobs/registry";
 import type { Database } from "platform/ports/types";
 
 /**
@@ -14,6 +13,10 @@ import type { Database } from "platform/ports/types";
 export const TELEMETRY_GC_JOB = "telemetry:gc";
 
 export const telemetryGcPayloadSchema = z.object({ workspaceId: z.string() });
+
+// Producer-side registration (chatroom registers the same type for its deletion enqueue);
+// the schema exists wherever an enqueuing module is imported, the host completes the handler.
+defineJobType(TELEMETRY_GC_JOB, telemetryGcPayloadSchema);
 
 /** Advisory-lock class shared by {@link collectGarbage} and {@link lockTelemetryWrites}. */
 const GC_LOCK_CLASS = 0x7e1e;
@@ -131,10 +134,15 @@ export async function collectGarbage(db: Database, workspaceId: string): Promise
   });
 }
 
-defineJob(TELEMETRY_GC_JOB, telemetryGcPayloadSchema, async ({ workspaceId }) => {
-  const { db } = await getPorts();
-  await collectGarbage(db, workspaceId);
-});
+/**
+ * The `telemetry:gc` handler, bound by the host to its process database (the registration lives
+ * in the host's `jobs/handlers.ts`, completing the producer-side type chatroom registers).
+ */
+export function createTelemetryGcHandler(getDb: () => Promise<Database>) {
+  return async ({ workspaceId }: z.output<typeof telemetryGcPayloadSchema>) => {
+    await collectGarbage(await getDb(), workspaceId);
+  };
+}
 
 /**
  * Queues a collection for every workspace that holds telemetry blobs. The daily safety net for

@@ -82,6 +82,25 @@
         "typescript": "^7.0.2",
       },
     },
+    "packages/agent-runtime": {
+      "name": "agent-runtime",
+      "dependencies": {
+        "@trpc/server": "^11.32.2",
+        "ai": "^7.0.165",
+        "chatroom": "workspace:*",
+        "contracts": "workspace:*",
+        "drizzle-orm": "1.0.0-rc.6",
+        "gateway": "workspace:*",
+        "jose": "^6.2.15",
+        "platform": "workspace:*",
+        "radium-crypto": "workspace:*",
+        "zod": "^4.6.7",
+      },
+      "devDependencies": {
+        "@types/bun": "^1.4.5",
+        "typescript": "^7.0.2",
+      },
+    },
     "packages/backend": {
       "name": "backend",
       "dependencies": {
@@ -196,6 +215,26 @@
         "typescript": "^7.0.2",
       },
     },
+    "packages/observability": {
+      "name": "observability",
+      "dependencies": {
+        "@trpc/server": "^11.32.2",
+        "agent-runtime": "workspace:*",
+        "chatroom": "workspace:*",
+        "contracts": "workspace:*",
+        "drizzle-orm": "1.0.0-rc.6",
+        "gateway": "workspace:*",
+        "platform": "workspace:*",
+        "radium-crypto": "workspace:*",
+        "web-push": "^4.0.0",
+        "zod": "^4.6.7",
+      },
+      "devDependencies": {
+        "@types/bun": "^1.4.5",
+        "@types/web-push": "^3.6.4",
+        "typescript": "^7.0.2",
+      },
+    },
     "packages/platform": {
       "name": "platform",
       "dependencies": {
@@ -238,6 +277,7 @@
         "@opencoredev/loginwithchatgpt-server": "^0.2.0",
         "@openrouter/ai-sdk-provider": "^3.1.0",
         "@trpc/server": "^11.32.2",
+        "agent-runtime": "workspace:*",
         "ai": "^7.0.165",
         "aws4fetch": "^1.0.20",
         "better-auth": "1.7.18",
@@ -251,19 +291,18 @@
         "ioredis": "^6.1.0",
         "jose": "^6.2.15",
         "nitro": "3.0.261103-rc",
+        "observability": "workspace:*",
         "platform": "workspace:*",
         "postgres": "^4.1.1",
         "radium-crypto": "workspace:*",
         "resumable-stream": "2.2.13",
         "unstorage": "2.0.0-beta.0",
         "uuid": "^14.0.3",
-        "web-push": "^4.0.0",
         "zod": "^4.6.7",
       },
       "devDependencies": {
         "@trpc/client": "^11.32.2",
         "@types/bun": "^1.4.5",
-        "@types/web-push": "^3.6.4",
         "auth": "1.7.18",
         "drizzle-kit": "1.0.0-rc.6",
         "eventsource": "^5.1.6",
@@ -1223,6 +1262,8 @@
 
     "agent-base": ["agent-base@9.0.0", "", {}, "sha512-TQf59BsZnytt8GdJKLPfUZ54g/iaUL2OWDSFCCvMOhsHduDQxO8xC4PNeyIkVcA5KwL2phPSv0douC0fgWzmnA=="],
 
+    "agent-runtime": ["agent-runtime@workspace:packages/agent-runtime"],
+
     "ai": ["ai@7.0.165", "", { "dependencies": { "@ai-sdk/gateway": "4.0.138", "@ai-sdk/provider": "4.0.37", "@ai-sdk/provider-utils": "5.0.76" }, "peerDependencies": { "zod": "^3.25.76 || ^4.1.8" } }, "sha512-cEeORsLF+9+fNzvo4nQo9hxgQoEfupjc9Xmq6OM2NGUwQQQdkHxByBdFoqnNfBE0H+qwhGQaZejvbCFFD84tBA=="],
 
     "ajv": ["ajv@8.20.0", "", { "dependencies": { "fast-deep-equal": "^3.1.3", "fast-uri": "^3.0.1", "json-schema-traverse": "^1.0.0", "require-from-string": "^2.0.2" } }, "sha512-Thbli+OlOj+iMPYFBVBfJ3OmCAnaSyNn4M1vz9T6Gka5Jt9ba/HIR56joy65tY6kx/FCF5VXNB819Y7/GUrBGA=="],
@@ -1888,6 +1929,8 @@
     "nypm": ["nypm@0.6.6", "", { "dependencies": { "citty": "^0.2.2", "pathe": "^2.0.3", "tinyexec": "^1.1.1" }, "bin": { "nypm": "dist/cli.mjs" } }, "sha512-vRyr0r4cbBapw07Xw8xrj9Teq3o7MUD35rSaTcanDbW+aK2XHDgJFiU6ZTj2GBw7Q12ysdsyFss+Vdz4hQ0Y6Q=="],
 
     "object-assign": ["object-assign@4.1.1", "", {}, "sha512-rJgTQnkUnH1sFw8yT6VSU3zD3sWmu6sZhIseY8VX+GRu3P6F7Fu+JNDoXfklElbLJSnc3FUQHVe4cU5hj+BcUg=="],
+
+    "observability": ["observability@workspace:packages/observability"],
 
     "obug": ["obug@3.0.0", "", {}, "sha512-5vvB5+W7ePv+p3uqxi+RcW1XAzLW0/hxt3/4X4Lc4qHudzOhmBiBwOY6DRob4WnanAEGvNcLjF+KNOufrUoEQw=="],
 

@@ -12,7 +12,7 @@ import {
   notifications,
   type PushSubscriptionRow,
   pushSubscriptions,
-} from "platform/db/schema/notifications";
+} from "../db/schema/notifications";
 import type { Database } from "platform/ports/types";
 
 /*

@@ -30,7 +30,7 @@ import type {
   workspaceProviders,
 } from "gateway/db/schema/gateway";
 import type { logEvents } from "platform/db/schema/logging";
-import type { notifications, pushSubscriptions } from "platform/db/schema/notifications";
+import type { notifications, pushSubscriptions } from "observability/db/schema/notifications";
 import type { userPreferences } from "platform/db/schema/preferences";
 import type { projects } from "platform/db/schema/projects";
 import type { secrets, secretEvents } from "platform/db/schema/secrets";
@@ -41,14 +41,14 @@ import type {
   telemetryRequests,
   telemetrySessions,
   telemetryToolsetTools,
-} from "platform/db/schema/telemetry";
+} from "observability/db/schema/telemetry";
 import type {
   chatMcpServers,
   mcpServers,
   workspaceDefaultMcpServers,
 } from "platform/db/schema/tools";
-import type { acpUsage, acpModelPrices } from "platform/db/schema/usage";
-import type { acpAgents } from "platform/db/schema/acp";
+import type { acpUsage, acpModelPrices } from "agent-runtime/db/schema/usage";
+import type { acpAgents } from "agent-runtime/db/schema/acp";
 import type {
   workspaces,
   workspaceMembers,

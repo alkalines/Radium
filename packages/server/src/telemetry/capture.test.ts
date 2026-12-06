@@ -18,14 +18,14 @@ import {
   telemetryNodes,
   telemetryRequests,
   telemetrySessions,
-} from "platform/db/schema/telemetry";
+} from "observability/db/schema/telemetry";
 import { workspaces } from "platform/db/schema/workspaces";
 import { createApp } from "../http/app";
 import type { Database } from "platform/ports/types";
 import { createTestContext, createTestUser, getTestServices } from "../test/auth";
 import { type ChatTestUser, createKeyedChat, keyedTeam } from "../test/chats";
 import { appRouter } from "../trpc/router";
-import { DELIVER_TELEMETRY_JOB, deliverMetadata } from "./export";
+import { DELIVER_TELEMETRY_JOB, deliverMetadata } from "observability/telemetry/export";
 
 /*
  * Capture end to end: Gateway completions (JSON and SSE) and Chatroom turns against a local

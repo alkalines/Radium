@@ -2,12 +2,12 @@ import { NOTIFICATION_KINDS, type NotificationKind } from "contracts/notificatio
 import { sql } from "drizzle-orm";
 import { bytea, check, index, integer, pgTable, text, timestamp } from "drizzle-orm/pg-core";
 
-import { user } from "./auth";
-import { chats } from "./chats";
-import { workspaces } from "./workspaces";
+import { user } from "platform/db/schema/auth";
+import { chats } from "platform/db/schema/chats";
+import { workspaces } from "platform/db/schema/workspaces";
 
 /*
- * Notifications (`src/notifications/`, docs/deprecated/Notifications.md): one row per notification for one
+ * Notifications (`packages/observability/src/notifications/`, docs/deprecated/Notifications.md): one row per notification for one
  * user, kept 7 days, and the user's Web Push subscriptions.
  */
 
@@ -65,7 +65,7 @@ export type NotificationRow = typeof notifications.$inferSelect;
 
 /**
  * Web Push subscriptions (one per browser profile), registered from Settings → Notifications.
- * Only endpoints of known push services are accepted (`src/notifications/push.ts`). An endpoint
+ * Only endpoints of known push services are accepted (`packages/observability/src/notifications/push.ts`). An endpoint
  * moves to whoever subscribed last on that browser profile.
  */
 export const pushSubscriptions = pgTable(

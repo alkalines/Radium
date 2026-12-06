@@ -1,6 +1,6 @@
 import { defineTask } from "nitro/task";
 
-import { pruneNotifications } from "../../src/notifications/retention";
+import { pruneNotifications } from "observability/notifications/retention";
 import { getPorts } from "platform/ports";
 
 /**
