@@ -17,7 +17,7 @@ import { addIssue, mapRow, noteRepair, type ImportContext } from "./plan";
  * invites, phrases and join requests. All keys and boxes copy byte-for-byte (AAD binds the ids,
  * invariant 1). Records bound to a deleted user are unreachable and dropped with a count;
  * structural problems (missing workspace, duplicate natural keys) refuse the import. Worker key
- * records are not mapped here: Workers re-enroll and re-pair on the new server.
+ * records are mapped in `map-workers.ts`.
  */
 
 export function mapIdentities(ctx: ImportContext): void {
@@ -144,6 +144,23 @@ export function mapWorkspaceKeys(ctx: ImportContext): void {
         rosterArchiveHash: optString(row, where, "rosterArchiveHash") ?? null,
       });
     });
+  }
+
+  // Epoch currency: a workspace's recorded current epoch must be its newest key epoch.
+  const newestEpoch = new Map<string, number>();
+  for (const row of ctx.plan.workspaceEpochs) {
+    newestEpoch.set(row.workspaceId, Math.max(newestEpoch.get(row.workspaceId) ?? 0, row.epoch));
+  }
+  for (const workspace of ctx.plan.workspaces) {
+    if (workspace.keyEpoch === null) continue;
+    const newest = newestEpoch.get(workspace.id);
+    if (newest !== undefined && workspace.keyEpoch !== newest) {
+      addIssue(
+        ctx,
+        `workspaces:${workspace.id}`,
+        `workspace keyEpoch ${workspace.keyEpoch} is not its newest key epoch ${newest}`,
+      );
+    }
   }
 
   const grantKeys = new Set<string>();

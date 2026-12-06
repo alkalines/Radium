@@ -37,6 +37,7 @@ import {
   type E2eeChatKeyWrapRow,
 } from "platform/db/schema/chats";
 import { projects } from "platform/db/schema/projects";
+import { e2eeLegacyCustody } from "platform/db/schema/e2ee";
 import { activeIdentity, lockWorkspace } from "platform/e2ee/policy";
 import { linkChatFiles } from "../files/chat-files";
 import { enqueue, wakeJobRunners } from "platform/jobs/enqueue";
@@ -567,6 +568,116 @@ export const chatsRouter = router({
     }),
 
   /**
+   * Sealed legacy sidecars of this chat that only a client key can open (kind != custody:
+   * custody converts server-side, see chats/custody.ts). Boxes are ciphertext; the client
+   * opens them with the chat seed and converts via `convertLegacyMessages` + `rename`.
+   */
+  legacyCustody: chatProcedure
+    .output(
+      z.array(
+        z.object({
+          id: z.string(),
+          tableName: z.string(),
+          recordId: z.string(),
+          kind: z.string(),
+          keyId: z.string(),
+          epoch: z.number(),
+          box: z.string(),
+        }),
+      ),
+    )
+    .query(async ({ ctx }) =>
+      (
+        await ctx.db
+          .select()
+          .from(e2eeLegacyCustody)
+          .where(eq(e2eeLegacyCustody.chatId, ctx.chat.id))
+          .orderBy(asc(e2eeLegacyCustody.createdAt))
+      )
+        .filter((row) => row.kind !== "custody")
+        .map((row) => ({
+          id: row.id,
+          tableName: row.tableName,
+          recordId: row.recordId,
+          kind: row.kind,
+          keyId: row.keyId,
+          epoch: row.epoch,
+          box: toBase64Url(row.box),
+        })),
+    ),
+
+  /**
+   * Appends client-converted legacy messages (sealed to the current epoch, one capsule) after
+   * the chat's native history. Message ids already present are skipped, so a retried conversion
+   * cannot duplicate. This is the write half of legacy conversion; `dropLegacyCustody` removes
+   * each converted sidecar.
+   */
+  convertLegacyMessages: chatActorProcedure
+    .input(
+      z.object({
+        capsule: chatCapsuleSchema,
+        messages: z
+          .array(
+            z.object({
+              messageId: z.string().min(1).max(128),
+              envelope: boxField(MAX_MESSAGE_ENVELOPE_BYTES),
+            }),
+          )
+          .max(MAX_FORK_MESSAGES),
+      }),
+    )
+    .mutation(async ({ ctx, input }) => {
+      if (input.capsule.chatEpoch !== ctx.chat.keyEpoch) invalidSealedContent();
+      validateChatCapsule(input.capsule);
+      for (const message of input.messages) {
+        validateMessageEnvelope(message.envelope, input.capsule.capsuleId);
+      }
+      await ctx.db.transaction(async (tx) => {
+        const existing = await tx
+          .select({ messageId: chatMessages.messageId, position: chatMessages.position })
+          .from(chatMessages)
+          .where(eq(chatMessages.chatId, ctx.chat.id));
+        const known = new Set(existing.map((row) => row.messageId));
+        const fresh = input.messages.filter((message) => !known.has(message.messageId));
+        if (fresh.length === 0) return;
+        const offset = existing.reduce((max, row) => Math.max(max, row.position + 1), 0);
+        await tx.insert(e2eeCapsules).values({
+          id: newId(),
+          chatId: ctx.chat.id,
+          capsuleId: input.capsule.capsuleId,
+          chatEpoch: input.capsule.chatEpoch,
+          capsule: toBuffer(input.capsule.capsule),
+        });
+        await tx.insert(chatMessages).values(
+          fresh.map((message, index) => ({
+            id: newId(),
+            chatId: ctx.chat.id,
+            position: offset + index,
+            messageId: message.messageId,
+            revision: 1,
+            capsuleId: input.capsule.capsuleId,
+            envelope: toBuffer(message.envelope),
+          })),
+        );
+      });
+      await announceChatChange(ctx.kv, await chatAudience(ctx.db, ctx.chat, ctx.workspace), {
+        id: ctx.chat.id,
+        workspaceId: ctx.workspace.id,
+      });
+    }),
+
+  /** Deletes one converted legacy sidecar of this chat (client confirmed the native write). */
+  dropLegacyCustody: chatActorProcedure
+    .input(z.object({ sidecarId: z.string().min(1).max(64) }))
+    .mutation(async ({ ctx, input }) => {
+      await ctx.db
+        .delete(e2eeLegacyCustody)
+        .where(
+          and(eq(e2eeLegacyCustody.id, input.sidecarId), eq(e2eeLegacyCustody.chatId, ctx.chat.id)),
+        );
+    }),
+
+  /**
    * One page of the caller's visible, unpinned chats of a workspace, newest first, keyset on
    * `(lastInteractionAt, id)`. `project: null` lists chats without a Project. Pinned chats come
    * from `listPinned`.
@@ -756,7 +867,7 @@ export const chatsRouter = router({
       const chat = await ctx.db.transaction(async (tx) => {
         const workspace = await lockWorkspace(tx, ctx.workspace.id);
         const locked = await lockChat(tx, ctx.chat.id);
-        await changeChatScope(tx, locked, workspace, ctx.identity.id, input);
+        await changeChatScope(tx, locked, workspace, ctx.identity.id, input, ctx.secrets);
         const next = { ...locked, scope: input.scope };
         if (acpSession) {
           if (!input.acpBinding) {

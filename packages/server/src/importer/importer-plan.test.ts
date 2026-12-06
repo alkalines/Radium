@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
 
+import { parseConvexExport } from "./convex-export";
 import { planImport } from "./run";
 import {
   buildConvexExport,
@@ -41,6 +42,18 @@ describe("export ZIP reader", () => {
     expect(() => new ExportZip(corrupted).read("x/documents.jsonl")).toThrow(/CRC-32/);
   });
 
+  test("skips _tables schema metadata entries a real export carries", () => {
+    const zip = new ExportZip(
+      buildExportZip([
+        { name: "_tables/documents.jsonl", data: '{"name":"workspaces"}\n' },
+        { name: "_components/betterAuth/_tables/documents.jsonl", data: '{"name":"user"}\n' },
+        { name: "workspaces/documents.jsonl", data: '{"_id":"ws1","_creationTime":1}\n' },
+      ]),
+    );
+    const data = parseConvexExport(zip);
+    expect([...data.tables.keys()]).toEqual(["workspaces"]);
+  });
+
   test("rejects a non-ZIP input", () => {
     expect(() => new ExportZip(new TextEncoder().encode("not a zip"))).toThrow(/not a ZIP/);
   });
@@ -71,34 +84,56 @@ describe("import planning", () => {
     expect(attempt.message).toBeUndefined();
     // cred2's copied snapshot plus cred1's synthesized one.
     expect(rows.credentialLimits).toHaveLength(2);
-    // The Worker API key and the unsigned ACP definition are dropped.
-    expect(rows.apiKeys.map((key) => key.id)).toEqual(["key1"]);
+    // The Worker API key imports with its Worker; the unsigned ACP definition is dropped.
+    expect(rows.apiKeys.map((key) => key.id)).toEqual(["key1", "workerkey1"]);
+    expect(rows.apiKeys[1]?.workerId).toBe("oldworker");
     expect(rows.acpAgents.map((agent) => agent.agentId)).toEqual(["codex"]);
     expect(rows.secrets).toHaveLength(secretFixtureRows().rows.length);
-    expect(planned.repairs.get("Worker API keys dropped (re-enrollment mints fresh keys)")).toBe(1);
     expect(planned.repairs.get("legacy telemetry blobs skipped")).toBe(1);
+    // Worker identity, enrollment receipt, E2EE keys/pairing and the project folder import.
+    expect(rows.workers).toHaveLength(1);
+    expect(rows.workers[0]?.keyId).toBe("workerkey-identity1");
+    expect(rows.workers[0]?.thumbprint).toBe("thumb-oldworker");
+    expect(rows.workers[0]?.tempDirectory).toBe("/tmp/worker");
+    expect(rows.workers[0]?.gatewayAccess).toBe("active");
+    expect(rows.workers[0]?.gatewayKeyId).toBe("workerkey1");
+    expect(rows.workerEnrollments.map((enrollment) => enrollment.id)).toEqual(["enroll1"]);
+    expect(rows.workerEnrollments[0]?.workerId).toBe("oldworker");
+    expect(rows.e2eeWorkerKeys.map((keys) => keys.workerId)).toEqual(["oldworker"]);
+    expect(rows.e2eeWorkerPairings.map((pairing) => pairing.pairingId)).toEqual(["pairing-1"]);
+    expect(rows.projectFolders).toEqual([
+      { projectId: "proj1", workerId: "oldworker", directory: "/tmp/proj", isDefault: true },
+    ]);
   });
 
-  test("refuses when the E2EE cutover is incomplete", () => {
+  test("refuses only when the E2EE migration is frozen mid-run", () => {
     const tables = structuredClone(validTables());
     const state = tables.e2ee_migration_state![0]!;
     state.cutoverComplete = false;
-    const planned = plan(tables);
+    expect(plan(tables).issues).toEqual([]);
+
+    const frozen = structuredClone(validTables());
+    frozen.e2ee_migration_state![0]!.frozen = true;
+    const planned = plan(frozen);
     expect(planned.issues.some((issue) => issue.where.startsWith("e2ee_migration_state"))).toBe(
       true,
     );
   });
 
-  test("refuses when an ownership step has no completed record", () => {
+  test("refuses when a migration step recorded an error (missing records alone do not refuse)", () => {
     const tables = structuredClone(validTables());
     tables["migrations:migrations"] = tables["migrations:migrations"]!.slice(1);
-    const planned = plan(tables);
-    expect(planned.issues.some((issue) => issue.message.includes("workspacesFromBalances"))).toBe(
+    expect(plan(tables).issues).toEqual([]);
+
+    const errored = structuredClone(validTables());
+    errored["migrations:migrations"]![0]!.error = "boom";
+    const planned = plan(errored);
+    expect(planned.issues.some((issue) => issue.message.includes("ended with an error"))).toBe(
       true,
     );
   });
 
-  test("refuses rows that still need legacyContent custody", () => {
+  test("carries custody boxes into sidecars verbatim", () => {
     const tables = structuredClone(validTables());
     tables.chat_messages![0]!.legacyContent = {
       kind: "custody",
@@ -107,7 +142,11 @@ describe("import planning", () => {
       box: { $bytes: "AA==" },
     };
     const planned = plan(tables);
-    expect(planned.issues.some((issue) => issue.where === "chat_messages")).toBe(true);
+    expect(planned.issues).toEqual([]);
+    expect(planned.plan.legacyCustody).toHaveLength(1);
+    expect(planned.plan.legacyCustody[0]?.tableName).toBe("chat_messages");
+    expect(planned.plan.legacyCustody[0]?.keyId).toBe("custody-key");
+    expect([...(planned.plan.legacyCustody[0]?.box ?? [])]).toEqual([0]);
   });
 
   test("legacyContent on tables the new schema drops does not block the import", () => {
@@ -124,26 +163,31 @@ describe("import planning", () => {
     expect(plan(tables).issues).toEqual([]);
   });
 
-  test("refuses a workspace sealed name in custody kind", () => {
+  test("carries a workspace name in custody kind as a sidecar", () => {
     const tables = structuredClone(validTables());
     const workspace = tables.workspaces![0]!;
     (workspace.legacyContent as Record<string, unknown>).kind = "custody";
     const planned = plan(tables);
-    expect(planned.issues.some((issue) => issue.where === "workspaces")).toBe(true);
+    expect(planned.issues).toEqual([]);
+    expect(planned.plan.workspaces[0]?.nameBox).toBeNull();
+    expect(planned.plan.legacyCustody.map((row) => row.tableName)).toEqual(["workspaces"]);
   });
 
-  test("refuses plaintext chat titles and non-default plaintext project names", () => {
+  test("custody-seals plaintext chat titles and non-default plaintext project names", () => {
     const titled = structuredClone(validTables());
     titled.aisdk_chats![0]!.title = "Hello";
-    expect(plan(titled).issues.some((issue) => issue.message.includes("plaintext title"))).toBe(
-      true,
-    );
+    const titledPlan = plan(titled);
+    expect(titledPlan.issues).toEqual([]);
+    expect(titledPlan.plan.custodyPayloads.map((row) => row.tableName)).toEqual(["aisdk_chats"]);
 
     const renamed = structuredClone(validTables());
     const project = renamed.projects![0]!;
     project.name = "Renamed";
     delete project.legacyContent;
-    expect(plan(renamed).issues.some((issue) => issue.message.includes("sealed box"))).toBe(true);
+    const renamedPlan = plan(renamed);
+    expect(renamedPlan.issues).toEqual([]);
+    expect(renamedPlan.plan.custodyPayloads.map((row) => row.tableName)).toEqual(["projects"]);
+    expect(renamedPlan.plan.projects[0]?.nameBox).toBeNull();
   });
 
   test("refuses when a Secret Store KEK version is not configured", () => {
@@ -158,13 +202,47 @@ describe("import planning", () => {
     );
   });
 
-  test("refuses a chat completion whose workspace was never backfilled", () => {
+  test("drops project folders whose Worker was not imported", () => {
+    const tables = structuredClone(validTables());
+    tables.projects![0]!.folders = [{ workerId: "ghostworker", directory: "/tmp/proj" }];
+    delete tables.projects![0]!.defaultWorkerId;
+    const planned = plan(tables);
+    expect(planned.issues).toEqual([]);
+    expect(planned.plan.projectFolders).toEqual([]);
+    expect(planned.repairs.get("project folders dropped (worker missing or foreign)")).toBe(1);
+  });
+
+  test("refuses a chat key epoch with no wrap and a stale workspace epoch", () => {
+    const tables = structuredClone(validTables());
+    tables.e2ee_chat_key_wraps = [];
+    expect(plan(tables).issues.some((issue) => issue.message.includes("has no wrap"))).toBe(true);
+
+    const stale = structuredClone(validTables());
+    stale.workspaces![0]!.keyEpoch = 9;
+    expect(
+      plan(stale).issues.some((issue) => issue.message.includes("not its newest key epoch")),
+    ).toBe(true);
+  });
+
+  test("copies legacy-namespace secrets verbatim and reports them", () => {
+    const tables = structuredClone(validTables());
+    const [secret] = tables["secretStore:secrets"]!;
+    secret!.namespace = "provider:openai";
+    const planned = plan(tables);
+    expect(planned.issues).toEqual([]);
+    expect(planned.plan.secrets[0]?.namespace).toBe("provider:openai");
+    expect(
+      planned.repairs.get("legacy-namespace secrets copied verbatim (unreachable on new server)"),
+    ).toBe(1);
+  });
+
+  test("attributes a completion via its chat when the bill has no workspace", () => {
     const tables = structuredClone(validTables());
     const bill = tables.chat_completions![0]!.bill as Record<string, unknown>;
     delete bill.workspace;
     const planned = plan(tables);
-    expect(
-      planned.issues.some((issue) => issue.message.includes("no workspace ownership mapping")),
-    ).toBe(true);
+    expect(planned.issues).toEqual([]);
+    expect(planned.plan.chatCompletions).toHaveLength(1);
+    expect(planned.plan.chatCompletions[0]?.workspaceId).toBe("ws1");
   });
 });

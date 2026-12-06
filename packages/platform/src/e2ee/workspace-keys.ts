@@ -38,6 +38,8 @@ import { workspaces } from "../db/schema/workspaces";
 import { invalidate, type InvalidationKey } from "../live/invalidations";
 import type { Kv } from "../ports/kv";
 import type { Database } from "../ports/types";
+import type { SecretStore } from "../secrets/store";
+import { releaseNameCustody } from "./custody";
 import { workspaceAudience } from "../workspaces/access";
 import { ownedWorkspaceProcedure, workspaceProcedure } from "../workspaces/procedures";
 import type { AdmitRosterWorkers, NotifyWorkspaceWorkers } from "../trpc/context";
@@ -360,6 +362,7 @@ export async function insertWorkspaceEpoch(
   workspace: LockedWorkspace,
   input: WorkspaceKeysInput,
   admitRosterWorkers?: AdmitRosterWorkers,
+  secrets?: SecretStore,
 ): Promise<void> {
   const { epoch, grants, roster } = input;
   if (
@@ -389,6 +392,14 @@ export async function insertWorkspaceEpoch(
   await storeGrants(tx, updated, grants, workspace.ownerId);
   await storeRoster(tx, updated, roster, epoch.epoch, admitRosterWorkers);
   await tx.update(workspaces).set({ keyEpoch: epoch.epoch }).where(eq(workspaces.id, workspace.id));
+  // Custody-sealed legacy names reseal to the new member key; failure keeps the sidecars.
+  if (secrets) {
+    await releaseNameCustody(secrets, tx, workspace.id, {
+      epoch: epoch.epoch,
+      memberKeyId: epoch.memberKeyId,
+      memberPublicKey: epoch.memberPublicKey,
+    });
+  }
 }
 
 /** Deletes every admission proof (invites, join requests) before the key epoch changes. */
@@ -661,7 +672,13 @@ export const workspaceKeyProcedures = {
       await ctx.db.transaction(async (tx) => {
         const workspace = await lockWorkspace(tx, ctx.workspace.id);
         if (workspace.keyEpoch !== null) invalidKeys();
-        await insertWorkspaceEpoch(tx, workspace, input, ctx.admitRosterWorkers ?? undefined);
+        await insertWorkspaceEpoch(
+          tx,
+          workspace,
+          input,
+          ctx.admitRosterWorkers ?? undefined,
+          ctx.secrets,
+        );
       });
       await announceKeyChange(
         ctx.db,
@@ -683,7 +700,13 @@ export const workspaceKeyProcedures = {
         const workspace = await lockWorkspace(tx, ctx.workspace.id);
         if (workspace.keyEpoch === null) invalidKeys();
         await clearWorkspaceJoins(tx, workspace.id);
-        await insertWorkspaceEpoch(tx, workspace, input, ctx.admitRosterWorkers ?? undefined);
+        await insertWorkspaceEpoch(
+          tx,
+          workspace,
+          input,
+          ctx.admitRosterWorkers ?? undefined,
+          ctx.secrets,
+        );
       });
       await announceKeyChange(
         ctx.db,

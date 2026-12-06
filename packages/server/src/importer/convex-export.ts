@@ -3,7 +3,8 @@ import type { ExportZip } from "./zip";
 /**
  * A parsed `convex export` archive: one JSON object per line under `<table>/documents.jsonl`
  * (applications tables) or `_components/<component>/<table>/documents.jsonl` (component tables,
- * keyed here as `<component>:<table>`), plus `_storage/documents.jsonl` metadata and one file per
+ * keyed here as `<component>:<table>`; the `_tables` schema-metadata entries real exports carry
+ * beside them are skipped), plus `_storage/documents.jsonl` metadata and one file per
  * stored blob under `_storage/<id>[.<ext>]`. Values use Convex's lossless export JSON encoding:
  * `v.bytes()` is `{"$bytes": "<base64>"}` and integers are plain numbers, so bytes are decoded to
  * `Uint8Array` during the parse. A literal `{"$bytes": …}` inside a free-form JSON document would
@@ -105,7 +106,12 @@ export function parseConvexExport(zip: ExportZip): ConvexExportData {
     if (parts[0] === "_tables") continue;
     if (parts.length === 2 && parts[1] === "documents.jsonl") {
       tables.set(parts[0]!, parseRows(zip.text(name), name));
-    } else if (parts[0] === "_components" && parts.length === 4 && parts[3] === "documents.jsonl") {
+    } else if (
+      parts[0] === "_components" &&
+      parts.length === 4 &&
+      parts[2] !== "_tables" &&
+      parts[3] === "documents.jsonl"
+    ) {
       tables.set(`${parts[1]}:${parts[2]}`, parseRows(zip.text(name), name));
     }
     // README.md, generated_schema.jsonl and anything else are not data.

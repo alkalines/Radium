@@ -18,7 +18,7 @@ import {
 } from "./convex-export";
 import { workspaceTelemetrySecretNamespace } from "platform/secrets/namespaces";
 import { storageBytesVerified } from "./map-chats";
-import { addIssue, mapRow, noteRepair, type ImportContext } from "./plan";
+import { addIssue, carryRowCustody, mapRow, noteRepair, type ImportContext } from "./plan";
 
 /**
  * Gateway telemetry: blobs, toolset membership, the conversation node tree, sessions, requests
@@ -46,6 +46,14 @@ export function mapTelemetryBlobs(ctx: ImportContext): Set<string> {
         addIssue(ctx, where, `workspace ${workspaceId} is not in the export`);
         return;
       }
+      carryRowCustody(
+        ctx,
+        where,
+        "telemetry_blobs",
+        row._id,
+        { workspaceId, chatId: null, userId: null },
+        row,
+      );
       const kind = reqString(row, where, "kind");
       if (kind === "legacy") {
         noteRepair(ctx, "legacy telemetry blobs skipped");
@@ -144,6 +152,14 @@ export function mapTelemetryNodes(ctx: ImportContext, blobIds: Set<string>): Set
         addIssue(ctx, where, `workspace ${workspaceId} is not in the export`);
         return;
       }
+      carryRowCustody(
+        ctx,
+        where,
+        "telemetry_nodes",
+        row._id,
+        { workspaceId, chatId: null, userId: null },
+        row,
+      );
       const blobId = reqString(row, where, "blob");
       if (!blobIds.has(blobId)) {
         noteRepair(ctx, "telemetry nodes skipped (legacy or missing blob)");
@@ -257,6 +273,14 @@ export function mapTelemetrySessions(ctx: ImportContext): Set<string> {
         addIssue(ctx, where, `workspace ${workspaceId} is not in the export`);
         return;
       }
+      carryRowCustody(
+        ctx,
+        where,
+        "telemetry_sessions",
+        row._id,
+        { workspaceId, chatId: optString(row, where, "chatId") ?? null, userId: null },
+        row,
+      );
       const key = reqString(row, where, "key");
       const keyKey = `${workspaceId}\0${key}`;
       if (seenKeys.has(keyKey)) {
@@ -459,6 +483,18 @@ export function mapTelemetryRequests(
         addIssue(ctx, where, `workspace ${workspaceId} is not in the export`);
         return;
       }
+      carryRowCustody(
+        ctx,
+        where,
+        "telemetry_requests",
+        row._id,
+        {
+          workspaceId,
+          chatId: optString(row, where, "chatId") ?? null,
+          userId: optString(row, where, "userId") ?? null,
+        },
+        row,
+      );
       const requestId = reqString(row, where, "requestId");
       const seenKey = `${workspaceId}\0${requestId}`;
       if (seen.has(seenKey)) {

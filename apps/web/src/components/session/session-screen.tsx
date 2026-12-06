@@ -16,7 +16,8 @@ import { AnimatePresence } from "motion/react";
 import * as m from "motion/react-m";
 import { RotateCcwIcon, Undo2Icon } from "lucide-react";
 import { toast } from "sonner";
-import { toBase64Url } from "radium-crypto";
+import { legacyAad } from "contracts/e2ee/keys";
+import { fromBase64Url, openBox, toBase64Url } from "radium-crypto";
 
 import type { AcpCommandPayload, AcpDraftConfig } from "contracts/acp/contract";
 import type { CodeModeInteractionResponse, ToolSelection } from "contracts/chatroom/tools";
@@ -98,6 +99,7 @@ import { keyManager, KeysLockedError } from "@/lib/crypto/key-manager";
 import {
   changeChatScope,
   createChatKeys,
+  openChatSeed,
   rememberChatSeed,
   writableChatKey,
   type ChatKeysSetupWire,
@@ -320,6 +322,10 @@ export const SessionScreen = memo(function SessionScreen({
       setPersisted(opened);
       setQueue(openedQueue);
       setOpenedTitle(title?.title);
+      // Opt-in local debugging (localStorage "radium-debug-decrypt" = "1"): log decrypted content.
+      if (localStorage.getItem("radium-debug-decrypt")) {
+        console.log("[decrypt]", chatId, { title: title?.title, messages: opened.messages });
+      }
     })().catch((error: unknown) => {
       if (cancelled) {
         return;
@@ -337,6 +343,116 @@ export const SessionScreen = memo(function SessionScreen({
       cancelled = true;
     };
   }, [chatId, chat, chatContent, keyStatus]);
+
+  // A legacy keyless chat (imported with custody-sealed history) has no epoch row yet: create
+  // its first bound epoch on open so the server releases the history, then refetch it. Locked
+  // or failed attempts stay silent here — the send path surfaces real failures.
+  useEffect(() => {
+    if (!chatId || !keyState || keyStatus.state !== "unlocked") return;
+    if (keyState.epochs.some((entry) => entry.epoch === keyState.keyEpoch)) return;
+    let cancelled = false;
+    void (async () => {
+      try {
+        await writableChatKey(chatId);
+        if (cancelled) return;
+        await queryClient.invalidateQueries(trpc.chats.messages.queryFilter({ chatId }));
+        await queryClient.invalidateQueries(trpc.e2ee.chatKeys.queryFilter({ chatId }));
+        await queryClient.invalidateQueries(trpc.chats.get.queryFilter({ chatId }));
+      } catch {
+        // Locked or unavailable: opening again (or sending) retries.
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [chatId, keyState, keyStatus.state, queryClient, trpc]);
+
+  // Converts legacy boxes sealed to a chat key (kind != custody, which the server releases):
+  // opens each with the chat seed, reseals title/messages natively, then drops the sidecar.
+  // Already-native message ids are skipped, so a retry after a partial failure cannot duplicate.
+  useEffect(() => {
+    if (!chatId || !keyState || keyStatus.state !== "unlocked") return;
+    let cancelled = false;
+    void (async () => {
+      try {
+        const sidecars = await client.chats.legacyCustody.query({ chatId });
+        if (cancelled || sidecars.length === 0) return;
+        const key = await writableChatKey(chatId);
+        const knownIds = new Set((persisted?.messages ?? []).map((message) => message.id));
+        const toConvert: UIMessage[] = [];
+        const converted: string[] = [];
+        for (const sidecar of sidecars) {
+          const seed = await openChatSeed(chatId, sidecar.epoch);
+          const plaintext = await openBox({
+            seed,
+            box: fromBase64Url(sidecar.box),
+            aad: legacyAad(sidecar.tableName, sidecar.recordId, key.workspaceId),
+            pad: "content",
+          });
+          let payload: Record<string, unknown>;
+          try {
+            payload = JSON.parse(new TextDecoder().decode(plaintext)) as Record<string, unknown>;
+          } finally {
+            plaintext.fill(0);
+          }
+          if (sidecar.tableName === "aisdk_chats") {
+            if (typeof payload.title === "string" && payload.title !== "" && !chat?.sealedTitle) {
+              const sealed = await sealTitle(
+                {
+                  title: payload.title,
+                  emoji: typeof payload.emoji === "string" ? payload.emoji : undefined,
+                },
+                key,
+              );
+              await client.chats.rename.mutate({
+                chatId,
+                sealedTitle: { epoch: sealed.epoch, box: sealed.box },
+              });
+            }
+            if (Array.isArray(payload.messages)) {
+              for (const [index, message] of payload.messages.entries()) {
+                const record = message as Record<string, unknown>;
+                const id =
+                  typeof record.id === "string" && record.id !== ""
+                    ? record.id
+                    : `${sidecar.recordId}:${index}`;
+                if (!knownIds.has(id)) toConvert.push({ ...record, id } as UIMessage);
+              }
+            }
+          } else if (sidecar.tableName === "chat_messages") {
+            const record = payload.message as Record<string, unknown>;
+            const id =
+              typeof record.id === "string" && record.id !== "" ? record.id : sidecar.recordId;
+            if (!knownIds.has(id)) toConvert.push({ ...record, id } as UIMessage);
+          }
+          converted.push(sidecar.id);
+        }
+        if (toConvert.length > 0) {
+          const sealed = await sealMessagesForFork(toConvert, key);
+          await client.chats.convertLegacyMessages.mutate({
+            chatId,
+            capsule: sealed.capsules[0]!,
+            messages: sealed.messages.map((message) => ({
+              messageId: message.messageId,
+              envelope: message.envelope,
+            })),
+          });
+        }
+        for (const sidecarId of converted) {
+          await client.chats.dropLegacyCustody.mutate({ chatId, sidecarId });
+        }
+        if (cancelled) return;
+        await queryClient.invalidateQueries(trpc.chats.messages.queryFilter({ chatId }));
+        await queryClient.invalidateQueries(trpc.chats.get.queryFilter({ chatId }));
+        await queryClient.invalidateQueries(trpc.chats.legacyCustody.queryFilter({ chatId }));
+      } catch {
+        // Locked or unavailable: opening again (or sending) retries the conversion.
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [chatId, chat, client, keyState, keyStatus.state, persisted, queryClient, trpc]);
 
   const [modelOverride, setModelOverride] = useState(requestedModel);
   const [providerOverride, setProviderOverride] = useState(requestedProvider);

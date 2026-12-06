@@ -5,7 +5,7 @@ One-shot Convex-export import into Postgres: parses the export ZIP/JSONL, checks
 ## Start here
 
 - **Entry:** `run.ts` (the import run) and `plan.ts` (dry-run plan); **steps:** `preconditions.ts`, `convex-export.ts`, `zip.ts`.
-- **Mappers:** `map-{auth,chats,e2ee,gateway,misc,telemetry,workspaces}.ts`, one per source area; `test-fixture.ts` builds fixture exports for tests.
+- **Mappers:** `map-{auth,chats,e2ee,gateway,misc,telemetry,workers,workspaces}.ts`, one per source area; `test-fixture.ts` builds fixture exports for tests.
 
 ## Allowed upstream imports
 

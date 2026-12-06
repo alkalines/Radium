@@ -1,0 +1,410 @@
+{
+  "type": "diff",
+  "version": "10",
+  "dialect": "postgres",
+  "id": "6dac661c-24c2-4558-be1d-33e8e446c82c",
+  "prevIds": [
+    "e8381151-c804-4526-80bb-45bc46b83950"
+  ],
+  "footprints": [
+    {
+      "statementType": "create_table",
+      "statementTarget": [
+        "table",
+        "public",
+        "e2ee_legacy_custody"
+      ],
+      "writes": [
+        "s|tbl|public.e2ee_legacy_custody",
+        "n|tbl|public.e2ee_legacy_custody",
+        "e|tbl|public.e2ee_legacy_custody",
+        "n|rel|public.e2ee_legacy_custody",
+        "n|type|public.e2ee_legacy_custody",
+        "n|rel|public.e2ee_legacy_custody_pkey"
+      ],
+      "reads": [
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "e2ee_legacy_custody",
+        "e2ee_legacy_custody_record_key"
+      ],
+      "writes": [
+        "s|idx|public.e2ee_legacy_custody_record_key",
+        "n|idx|public.e2ee_legacy_custody_record_key",
+        "e|idx|public.e2ee_legacy_custody_record_key",
+        "n|rel|public.e2ee_legacy_custody_record_key"
+      ],
+      "reads": [
+        "n|tbl|public.e2ee_legacy_custody",
+        "n|sch|public",
+        "n|col|public.e2ee_legacy_custody.table_name",
+        "n|col|public.e2ee_legacy_custody.record_id"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "e2ee_legacy_custody",
+        "e2ee_legacy_custody_chat_id_idx"
+      ],
+      "writes": [
+        "s|idx|public.e2ee_legacy_custody_chat_id_idx",
+        "n|idx|public.e2ee_legacy_custody_chat_id_idx",
+        "e|idx|public.e2ee_legacy_custody_chat_id_idx",
+        "n|rel|public.e2ee_legacy_custody_chat_id_idx"
+      ],
+      "reads": [
+        "n|tbl|public.e2ee_legacy_custody",
+        "n|sch|public",
+        "n|col|public.e2ee_legacy_custody.chat_id"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "e2ee_legacy_custody",
+        "e2ee_legacy_custody_workspace_id_idx"
+      ],
+      "writes": [
+        "s|idx|public.e2ee_legacy_custody_workspace_id_idx",
+        "n|idx|public.e2ee_legacy_custody_workspace_id_idx",
+        "e|idx|public.e2ee_legacy_custody_workspace_id_idx",
+        "n|rel|public.e2ee_legacy_custody_workspace_id_idx"
+      ],
+      "reads": [
+        "n|tbl|public.e2ee_legacy_custody",
+        "n|sch|public",
+        "n|col|public.e2ee_legacy_custody.workspace_id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "e2ee_legacy_custody"
+      ],
+      "writes": [
+        "s|fk|public.e2ee_legacy_custody.e2ee_legacy_custody_workspace_id_workspaces_id_fkey",
+        "n|fk|public.e2ee_legacy_custody.e2ee_legacy_custody_workspace_id_workspaces_id_fkey",
+        "e|fk|public.e2ee_legacy_custody.e2ee_legacy_custody_workspace_id_workspaces_id_fkey",
+        "n|con|public.e2ee_legacy_custody.e2ee_legacy_custody_workspace_id_workspaces_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.e2ee_legacy_custody",
+        "n|sch|public",
+        "n|tbl|public.workspaces",
+        "n|sch|public",
+        "n|col|public.e2ee_legacy_custody.workspace_id",
+        "n|col|public.workspaces.id",
+        "e|uniqueness|public.workspaces.id"
+      ]
+    }
+  ],
+  "deltas": [
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "name": "e2ee_legacy_custody",
+        "isRlsEnabled": false,
+        "entityType": "tables"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "e2ee_legacy_custody",
+        "name": "id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "e2ee_legacy_custody",
+        "name": "workspace_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "e2ee_legacy_custody",
+        "name": "chat_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "e2ee_legacy_custody",
+        "name": "user_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "e2ee_legacy_custody",
+        "name": "table_name",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "e2ee_legacy_custody",
+        "name": "record_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "e2ee_legacy_custody",
+        "name": "kind",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "'custody'",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "e2ee_legacy_custody",
+        "name": "key_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "e2ee_legacy_custody",
+        "name": "epoch",
+        "type": "integer",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "e2ee_legacy_custody",
+        "name": "box",
+        "type": "bytea",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "e2ee_legacy_custody",
+        "name": "created_at",
+        "type": "timestamp with time zone",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "now()",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "e2ee_legacy_custody",
+        "name": "e2ee_legacy_custody_record_key",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "table_name",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "record_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": true,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "e2ee_legacy_custody",
+        "name": "e2ee_legacy_custody_chat_id_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "chat_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "e2ee_legacy_custody",
+        "name": "e2ee_legacy_custody_workspace_id_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "workspace_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "e2ee_legacy_custody",
+        "name": "e2ee_legacy_custody_workspace_id_workspaces_id_fkey",
+        "nameExplicit": false,
+        "columns": [
+          "workspace_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "workspaces",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "CASCADE",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "e2ee_legacy_custody",
+        "name": "e2ee_legacy_custody_pkey",
+        "columns": [
+          "id"
+        ],
+        "nameExplicit": false,
+        "entityType": "pks"
+      }
+    }
+  ]
+}

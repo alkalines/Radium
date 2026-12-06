@@ -1,4 +1,4 @@
-import { count, inArray } from "drizzle-orm";
+import { count, eq, inArray } from "drizzle-orm";
 import type { PgColumn, PgTable } from "drizzle-orm/pg-core";
 
 import { account, session, user, verification } from "platform/db/schema/auth";
@@ -15,12 +15,14 @@ import {
   e2eeInvites,
   e2eeJoinRequests,
   e2eeKeyBundles,
+  e2eeLegacyCustody,
   e2eePhrases,
   e2eeWorkspaceEpochs,
   e2eeWorkspaceGrants,
   e2eeRosters,
   e2eeTrustStores,
 } from "platform/db/schema/e2ee";
+import { loadOrCreateCustodyKey, sealCustodyBox } from "platform/e2ee/custody";
 import { chatFiles, files } from "platform/db/schema/files";
 import {
   apiKeys,
@@ -46,9 +48,15 @@ import {
   telemetryToolsetTools,
 } from "observability/db/schema/telemetry";
 import { acpAgents } from "agent-runtime/db/schema/acp";
+import {
+  e2eeWorkerKeys,
+  e2eeWorkerPairings,
+  workerEnrollments,
+} from "agent-runtime/db/schema/workers";
 import { chatMcpServers, mcpServers, workspaceDefaultMcpServers } from "platform/db/schema/tools";
 import { acpModelPrices, acpUsage } from "agent-runtime/db/schema/usage";
 import { workspaceMembers, workspaceSettings, workspaces } from "platform/db/schema/workspaces";
+import { projectFolders, workers } from "platform/db/schema/workers";
 import type { Blobs } from "platform/ports/blobs";
 import type { Database } from "platform/ports/types";
 import type { SecretNamespace } from "platform/secrets/namespaces";
@@ -73,6 +81,7 @@ import {
 } from "./map-gateway";
 import { mapAcpLeftovers, mapLogEvents, mapNotifications, mapSecrets } from "./map-misc";
 import { mapPreferences, mapProjects, mapWorkspaceSettings, mapWorkspaces } from "./map-workspaces";
+import { mapWorkerGateway, mapWorkers } from "./map-workers";
 import {
   mapTelemetryBlobs,
   mapTelemetryDestinations,
@@ -130,6 +139,7 @@ export function planImport(
   mapAuthorsAndModels(ctx);
   mapWorkspaces(ctx);
   mapWorkspaceSettings(ctx);
+  mapWorkers(ctx);
   mapProjects(ctx);
   mapPreferences(ctx);
   mapIdentities(ctx);
@@ -137,6 +147,7 @@ export function planImport(
   mapProviders(ctx);
   mapCredentials(ctx);
   mapApiKeys(ctx);
+  mapWorkerGateway(ctx);
   mapMcpServers(ctx);
   mapChats(ctx);
   mapFiles(ctx);
@@ -201,11 +212,8 @@ const SKIPPED_TABLES = new Set([
   "worker_presence",
   "worker_auth_challenges",
   "e2ee_device_recovery",
-  "e2ee_worker_keys",
-  "e2ee_worker_pairings",
   "e2ee_migration_state",
   "e2ee_migration_jobs",
-  "e2ee_legacy_custody",
   "e2ee_legacy_storage",
   "e2ee_telemetry_proofs",
   "e2ee_telemetry_revisions",
@@ -265,6 +273,12 @@ export function buildReport(planned: PlannedImport): ImportReport {
     "secretStore:secrets": plan.secrets.length,
     "secretStore:secretEvents": plan.secretEvents.length,
     "logging:events": plan.logEvents.length,
+    "workerIdentity:workers": plan.workers.length,
+    "workerIdentity:keys": plan.workers.length,
+    "workerIdentity:enrollments": plan.workerEnrollments.length,
+    e2ee_worker_keys: plan.e2eeWorkerKeys.length,
+    e2ee_worker_pairings: plan.e2eeWorkerPairings.length,
+    e2ee_legacy_custody: plan.legacyCustody.length + plan.custodyPayloads.length,
   };
 
   const tables: ImportReport["tables"] = {};
@@ -493,7 +507,33 @@ function writeTables(plan: ImportPlan): WriteTable[] {
       ids: ids(plan.secretEvents),
     },
     { label: "log_events", table: logEvents, column: logEvents.id, ids: ids(plan.logEvents) },
+    { label: "workers", table: workers, column: workers.id, ids: ids(plan.workers) },
+    {
+      label: "worker_enrollments",
+      table: workerEnrollments,
+      column: workerEnrollments.id,
+      ids: ids(plan.workerEnrollments),
+    },
+    {
+      label: "e2ee_worker_keys",
+      table: e2eeWorkerKeys,
+      column: e2eeWorkerKeys.workerId,
+      ids: plan.e2eeWorkerKeys.map((row) => row.workerId),
+    },
+    {
+      label: "e2ee_worker_pairings",
+      table: e2eeWorkerPairings,
+      column: e2eeWorkerPairings.id,
+      ids: ids(plan.e2eeWorkerPairings),
+    },
+    {
+      label: "e2ee_legacy_custody",
+      table: e2eeLegacyCustody,
+      column: e2eeLegacyCustody.id,
+      ids: [...ids(plan.legacyCustody), ...plan.custodyPayloads.map((row) => row.id)],
+    },
     // Tables without a plan id list still block a strict import when non-empty.
+    { label: "project_folders", table: projectFolders, ids: [] },
     { label: "workspace_settings", table: workspaceSettings, ids: [] },
     { label: "user_preferences", table: userPreferences, ids: [] },
     { label: "e2ee_trust_stores", table: e2eeTrustStores, ids: [] },
@@ -561,7 +601,23 @@ async function insertAll(tx: Database, plan: ImportPlan): Promise<void> {
     tx.insert(workspaceCredentials).values(chunk),
   );
   await insertMany(plan.credentialLimits, (chunk) => tx.insert(credentialLimits).values(chunk));
+  // `api_keys.worker_id` and `workers.gateway_key_id` reference each other: insert workers
+  // unlinked, then keys, then link the gateway keys.
+  await insertMany(plan.workers, (chunk) =>
+    tx.insert(workers).values(chunk.map((worker) => ({ ...worker, gatewayKeyId: null }))),
+  );
   await insertMany(plan.apiKeys, (chunk) => tx.insert(apiKeys).values(chunk));
+  for (const worker of plan.workers) {
+    if (worker.gatewayKeyId === null) continue;
+    await tx
+      .update(workers)
+      .set({ gatewayKeyId: worker.gatewayKeyId })
+      .where(eq(workers.id, worker.id));
+  }
+  await insertMany(plan.workerEnrollments, (chunk) => tx.insert(workerEnrollments).values(chunk));
+  await insertMany(plan.e2eeWorkerKeys, (chunk) => tx.insert(e2eeWorkerKeys).values(chunk));
+  await insertMany(plan.e2eeWorkerPairings, (chunk) => tx.insert(e2eeWorkerPairings).values(chunk));
+  await insertMany(plan.projectFolders, (chunk) => tx.insert(projectFolders).values(chunk));
   await insertMany(plan.mcpServers, (chunk) => tx.insert(mcpServers).values(chunk));
   await insertMany(plan.workspaceDefaultMcpServers, (chunk) =>
     tx.insert(workspaceDefaultMcpServers).values(chunk),
@@ -596,6 +652,7 @@ async function insertAll(tx: Database, plan: ImportPlan): Promise<void> {
   await insertMany(plan.secrets, (chunk) => tx.insert(secrets).values(chunk));
   await insertMany(plan.secretEvents, (chunk) => tx.insert(secretEvents).values(chunk));
   await insertMany(plan.logEvents, (chunk) => tx.insert(logEvents).values(chunk));
+  await insertMany(plan.legacyCustody, (chunk) => tx.insert(e2eeLegacyCustody).values(chunk));
 }
 
 /**
@@ -662,6 +719,15 @@ export async function runImport(
   if (planned.issues.length > 0) {
     throw new ImportRefusedError(planned.issues);
   }
+  if (planned.plan.custodyPayloads.length > 0 && !options.secretStore) {
+    throw new ImportRefusedError([
+      {
+        where: "e2ee_legacy_custody",
+        message:
+          "legacy plaintext must be custody-sealed during import, which requires a Secret Store keyring (SECRET_STORE_KEYS)",
+      },
+    ]);
+  }
   const { db, blobs } = options;
   const targetIssues = await checkTarget(db, planned.plan, options.allowNonempty ?? false);
   if (targetIssues.length > 0) {
@@ -676,6 +742,34 @@ export async function runImport(
     }
     await db.transaction(async (tx) => {
       await insertAll(tx, planned.plan);
+      // Custody-seal legacy plaintext inside the same transaction (seed row included): the
+      // imported seed when the export carried one, a fresh pair otherwise.
+      if (planned.plan.custodyPayloads.length > 0) {
+        const store = options.secretStore as NonNullable<RunImportOptions["secretStore"]>;
+        const key = await loadOrCreateCustodyKey(store, tx);
+        const rows = [];
+        for (const payload of planned.plan.custodyPayloads) {
+          const sealed = await sealCustodyBox(key, {
+            table: payload.tableName,
+            record: payload.recordId,
+            workspace: payload.workspaceId ?? undefined,
+            plaintext: payload.plaintext,
+          });
+          rows.push({
+            id: payload.id,
+            workspaceId: payload.workspaceId,
+            chatId: payload.chatId,
+            userId: payload.userId,
+            tableName: payload.tableName,
+            recordId: payload.recordId,
+            kind: "custody",
+            keyId: sealed.keyId,
+            epoch: sealed.epoch,
+            box: Buffer.from(sealed.box),
+          });
+        }
+        await insertMany(rows, (chunk) => tx.insert(e2eeLegacyCustody).values(chunk));
+      }
     });
   } catch (error) {
     for (const id of written) {

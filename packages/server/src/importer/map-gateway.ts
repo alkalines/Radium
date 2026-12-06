@@ -26,8 +26,8 @@ import { addIssue, mapRow, noteRepair, type ImportContext } from "./plan";
  * server contracts are the same shapes); a configuration row the backfill left without a
  * snapshot is rebuilt from the exported global catalogue, mirroring the Convex backfill.
  * Credentials that predate limit tracking get a fresh snapshot row so polling covers them, as
- * the Convex `credentialLimits` migration did. API keys minted for Convex-era Workers are
- * dropped (the re-enrolled Worker gets its own key); usage attribution to them reads as none.
+ * the Convex `credentialLimits` migration did. Worker API keys import with their Worker
+ * (`workerId`; the SHA-512 hash form is unchanged), so a recovered Worker keeps its Gateway key.
  */
 
 function asArray(ctx: ImportContext, where: string, field: string, value: unknown): unknown[] {
@@ -291,9 +291,14 @@ export function mapApiKeys(ctx: ImportContext): void {
         addIssue(ctx, where, `workspace ${workspaceId} is not in the export`);
         return;
       }
-      if (row.worker !== undefined) {
-        noteRepair(ctx, "Worker API keys dropped (re-enrollment mints fresh keys)");
-        return;
+      let workerId: string | null = null;
+      const workerRaw = optString(row, where, "worker");
+      if (workerRaw !== undefined) {
+        if (ctx.workerWorkspaces.get(workerRaw) !== workspaceId) {
+          noteRepair(ctx, "Worker API keys dropped (worker missing or foreign)");
+          return;
+        }
+        workerId = workerRaw;
       }
       const hash = reqString(row, where, "hash");
       if (hashes.has(hash)) {
@@ -314,7 +319,7 @@ export function mapApiKeys(ctx: ImportContext): void {
         hash,
         preview: optString(row, where, "preview") ?? null,
         revokedAt: revokedAt === undefined ? null : msDate(revokedAt),
-        workerId: null,
+        workerId,
         telemetry: telemetry === "off" ? "off" : "workspace",
         createdAt: creationDate(row),
       });
@@ -389,14 +394,33 @@ export function mapCompletions(ctx: ImportContext): void {
       const bill = reqObject(row, where, "bill");
       const request = reqObject(row, where, "request");
       const response = reqObject(row, where, "response");
-      const workspaceId = typeof bill.workspace === "string" ? bill.workspace : undefined;
-      if (workspaceId === undefined || !ctx.workspaceOwners.has(workspaceId)) {
-        addIssue(ctx, where, "completion has no workspace ownership mapping");
+      let workspaceId =
+        typeof bill.workspace === "string" && ctx.workspaceOwners.has(bill.workspace)
+          ? bill.workspace
+          : undefined;
+      if (workspaceId === undefined && typeof row.chatId === "string") {
+        const meta = ctx.chatMeta.get(row.chatId);
+        if (meta && ctx.workspaceOwners.has(meta.workspaceId)) {
+          workspaceId = meta.workspaceId;
+          noteRepair(ctx, "completion workspaces derived from their chat");
+        }
+      }
+      if (workspaceId === undefined && typeof bill.balance === "string") {
+        const owner = ctx.balanceOwners.get(bill.balance);
+        const derived = owner === undefined ? undefined : ctx.workspaceByOwner.get(owner);
+        if (derived !== undefined) {
+          workspaceId = derived;
+          noteRepair(ctx, "completion workspaces derived from the balance owner");
+        }
+      }
+      if (workspaceId === undefined) {
+        noteRepair(ctx, "completions dropped (no workspace attribution)");
         return;
       }
       const modelId = typeof request.model === "string" ? request.model : undefined;
       if (modelId === undefined || !ctx.modelIds.has(modelId)) {
-        addIssue(ctx, where, "completion model is not in the export");
+        // Catalogue rows were pruned after these completions ran; history drops, counted.
+        noteRepair(ctx, "completions dropped (model missing from catalogue)");
         return;
       }
       const usage = reqObject(response, where, "usage");

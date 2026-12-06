@@ -4,6 +4,7 @@ import {
   fromBase64Url,
   SIGNATURE_BYTES,
   SUITE_1,
+  type AadParts,
 } from "radium-crypto";
 import { z } from "zod";
 
@@ -15,6 +16,15 @@ import { bytesField, encodedLength, keyIdSchema } from "./account";
  * private key is a box sealed to a public key the server cannot open: the server checks shapes,
  * signatures and authority, never content.
  */
+
+/**
+ * AAD of a historical (legacy-v1) sealed box: binds the box to its origin table, record and
+ * workspace. This dedicated domain prevents historical payloads from becoming valid live
+ * commands. Shared by the server custody release and the client's legacy conversion.
+ */
+export function legacyAad(table: string, record: string, workspace?: string): AadParts {
+  return { workspace: workspace ?? "", parent: "legacy-v1", table, record, field: "legacy" };
+}
 
 /** Largest box the server stores for invites, phrases and roster bodies. */
 export const MAX_KEY_BOX_BYTES = 65_536;

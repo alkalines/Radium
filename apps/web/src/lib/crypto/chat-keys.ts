@@ -889,7 +889,25 @@ export async function writableChatKey(chatId: string): Promise<{
   const state = await cryptoClient().e2ee.chatKeys.query({ chatId });
   if (!state.e2eeId || !state.keyEpoch) throw new CryptoError("BAD_INPUT", "Chat has no keys");
   const row = state.epochs.find((entry) => entry.epoch === state.keyEpoch);
-  if (!row) throw new CryptoError("DECRYPT_FAILED", "Chat key epoch missing");
+  if (!row) {
+    // No key row for the current epoch: a keyless legacy chat (e.g. imported from Convex with
+    // custody-sealed history). Create its first bound epoch; the server releases custody into
+    // native sealed fields under it in the same call.
+    if (keyManager.getSnapshot().state !== "unlocked") throw new KeysLockedError();
+    return rotateChatEpoch({
+      chatId,
+      workspaceId: state.workspace,
+      e2eeId: state.e2eeId,
+      epoch: state.keyEpoch + 1,
+      policy: servedPolicy(state),
+      audience: await chatAudience({
+        workspaceId: state.workspace,
+        scope: state.scope,
+        members: state.members,
+        creatorId: state.creatorId,
+      }),
+    });
+  }
   const plan = await planCurrentKey(chatId, state, row);
   if (
     plan.kind === "rotate" ||

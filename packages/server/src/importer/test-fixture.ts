@@ -2,7 +2,19 @@ import { createHash } from "node:crypto";
 import { deflateRawSync } from "node:zlib";
 
 import secretFixture from "platform/secrets/fixtures/convex-secret-store-rows.json";
-import { OWNERSHIP_STEPS } from "./preconditions";
+const OWNERSHIP_STEPS = [
+  "workspacesFromBalances",
+  "workspacesFromSettings",
+  "mcpServersToWorkspaces",
+  "workspaceConfigurations",
+  "workspaceCredentials",
+  "apiKeysFromKeys",
+  "chatroomSettingsToWorkspaces",
+  "chatsToWorkspaces",
+  "completionsToWorkspaces",
+  "tracesToWorkspaces",
+  "spansToWorkspaces",
+] as const;
 import { crc32 } from "./zip";
 
 /**
@@ -420,7 +432,17 @@ export function validTables(): Record<string, Record<string, unknown>[]> {
         keyEpoch: 1,
         sealedTitle: { epoch: 1, box: B(new Uint8Array([7, 7, 7])) },
         tools: { builtinToolSets: ["web"], mcpServers: ["mcp1"] },
-        worker: { tools: ["bash"] },
+        worker: {
+          workerId: "oldworker",
+          directory: "/tmp/proj",
+          tools: ["bash"],
+          grant: {
+            tools: ["read"],
+            issuedAt: MS,
+            signature: B(new Uint8Array(64).fill(7)),
+            signerKeyId: "owner-key-1",
+          },
+        },
         pinnedAt: MS,
         lastInteractionAt: MS,
       }),
@@ -788,6 +810,60 @@ export function validTables(): Record<string, Record<string, unknown>[]> {
         payload: "{}",
       }),
     ],
+    "workerIdentity:workers": [
+      row("oldworker", {
+        workspaceId: "ws1",
+        name: "Test Worker",
+        capabilities: ["bash"],
+        status: "active",
+        identityEpoch: 1,
+      }),
+    ],
+    "workerIdentity:keys": [
+      row("workerkey-identity1", {
+        workerId: "oldworker",
+        publicKey: {
+          algorithm: "ES256",
+          material: JSON.stringify({
+            kty: "EC",
+            crv: "P-256",
+            x: "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+            y: "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+          }),
+          thumbprint: "thumb-oldworker",
+        },
+      }),
+    ],
+    "workerIdentity:enrollments": [
+      row("enroll1", {
+        workspaceId: "ws1",
+        tokenHash: "a".repeat(64),
+        name: "Test Worker",
+        capabilities: ["bash"],
+        expiresAt: MS + 3600000,
+        state: "completed",
+        completion: { workerId: "oldworker", keyId: "workerkey-identity1", requestId: "req-1" },
+      }),
+    ],
+    worker_enrollments: [row("appenroll1", { workspace: "ws1", componentEnrollmentId: "enroll1" })],
+    worker_presence: [
+      row("presence1", {
+        workspace: "ws1",
+        workerId: "oldworker",
+        lastSeenAt: MS,
+        tempDirectory: "/tmp/worker",
+      }),
+    ],
+    worker_gateway: [
+      row("wgw1", {
+        workspace: "ws1",
+        worker: "oldworker",
+        access: "active",
+        telemetry: "workspace",
+        key: "workerkey1",
+        updatedAt: MS,
+      }),
+    ],
     e2ee_worker_keys: [
       row("workerkey-e2ee1", {
         workspace: "ws1",
@@ -800,6 +876,16 @@ export function validTables(): Record<string, Record<string, unknown>[]> {
         pairingMac: B(keyBytes(22)),
         pairingId: "pairing-1",
         createdAt: MS,
+      }),
+    ],
+    e2ee_worker_pairings: [
+      row("pairingrow1", {
+        workspace: "ws1",
+        pairingId: "pairing-1",
+        ownerUserId: "userowner",
+        workerId: "oldworker",
+        sealedSecret: B(keyBytes(23)),
+        expiresAt: MS + 86400000,
       }),
     ],
     acp_sessions: [

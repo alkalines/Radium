@@ -37,6 +37,9 @@ import {
 } from "platform/db/schema/chats";
 import { e2eeIdentities, e2eeWorkspaceEpochs, e2eeWorkspaceGrants } from "platform/db/schema/e2ee";
 import { workspaceMembers } from "platform/db/schema/workspaces";
+import type { SecretStore } from "platform/secrets/store";
+
+import { releaseChatCustody } from "./custody";
 import {
   activeIdentities,
   activeIdentity,
@@ -636,6 +639,7 @@ export async function changeChatScope(
     members?: string[];
     keys?: { rotate?: ChatKeyInput; wraps: WrapInput[] };
   },
+  secrets?: SecretStore,
 ): Promise<void> {
   if (chat.userId !== userId) {
     throw new TRPCError({
@@ -738,6 +742,14 @@ export async function changeChatScope(
         ...(rotate ? { keyEpoch: rotate.epoch, rekey: false } : {}),
       })
       .where(eq(chats.id, chat.id));
+    if (rotate && secrets) {
+      await releaseChatCustody(secrets, tx, {
+        id: chat.id,
+        workspaceId: workspace.id,
+        e2eeId: chat.e2eeId,
+        keyEpoch: rotate.epoch,
+      });
+    }
     return;
   }
   await tx.update(chats).set({ scope: input.scope }).where(eq(chats.id, chat.id));
@@ -782,6 +794,14 @@ export const chatKeyProcedures = {
     .output(chatKeysResultSchema)
     .query(async ({ ctx, input }) => {
       const { chat, workspace } = ctx;
+      // Lazy custody release: converting an imported chat's sealed history on read is
+      // idempotent and savepoint-wrapped (see chats/custody.ts); native chats return fast.
+      await releaseChatCustody(ctx.secrets, ctx.db, {
+        id: chat.id,
+        workspaceId: workspace.id,
+        e2eeId: chat.e2eeId,
+        keyEpoch: chat.keyEpoch,
+      });
       const epochs =
         input.epoch === undefined
           ? (
@@ -863,6 +883,12 @@ export const chatKeyProcedures = {
           .update(chats)
           .set({ keyEpoch: input.epoch.epoch, rekey: false })
           .where(eq(chats.id, chat.id));
+        await releaseChatCustody(ctx.secrets, tx, {
+          id: chat.id,
+          workspaceId: workspace.id,
+          e2eeId: chat.e2eeId,
+          keyEpoch: input.epoch.epoch,
+        });
       });
     }),
 

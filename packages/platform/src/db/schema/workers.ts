@@ -17,9 +17,9 @@ import { projects } from "./projects";
 import { workspaces } from "./workspaces";
 
 /*
- * Worker identity and Project-folder tables. Workers are not imported from Convex: they re-enroll
- * against the new server, so ids are UUIDv7. Challenges, presence heartbeats and task wake-ups
- * live in Valkey.
+ * Worker identity and Project-folder tables. Workers imported from Convex keep their component
+ * ids, key material and thumbprints (see the server importer); Workers enrolled fresh on this
+ * server get UUIDv7 ids. Challenges, presence heartbeats and task wake-ups live in Valkey.
  *
  * Split from the agent-runtime package's fragment (`agent-runtime/db/schema/workers`, which owns
  * enrollments, Worker key sets/pairings and task/call receipts): this piece stays in the platform

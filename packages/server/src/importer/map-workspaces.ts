@@ -21,15 +21,23 @@ import {
   rowWhere,
   tableRows,
 } from "./convex-export";
-import { addIssue, mapRow, noteRepair, type ImportContext } from "./plan";
+import {
+  addCustodyPayload,
+  addIssue,
+  carryCustodyBox,
+  mapRow,
+  noteRepair,
+  type ImportContext,
+} from "./plan";
 
 /**
  * Workspaces, members, settings, projects and preferences. Names: the plaintext `name`/`icon`
- * columns are dropped by the new schema, so a row must be either the post-cutover default
- * (placeholder name, no icon, no box) or carry a `legacyContent` box sealed to the workspace
- * member key, which transplants verbatim into the sealed-name columns. Anything else is refused
- * (T11.2). Project Worker folders reference Convex-era Workers that are not imported; they are
- * dropped and counted for re-creation after re-enrollment.
+ * columns are dropped by the new schema, so a row is either the post-cutover default
+ * (placeholder name, no icon, no box), carries a `legacyContent` box sealed to the workspace
+ * member key (transplanted verbatim into the sealed-name columns), carries a custody box, or
+ * has a plaintext name — the last two custody-seal/carry at import and release on unlock
+ * (T11.2). Project Worker folders become `project_folders` rows against the imported Workers
+ * (see `map-workers.ts`); folders naming a Worker that was not imported are dropped and counted.
  */
 
 type SealedName = { nameBox: Buffer; nameKeyId: string; nameEpoch: number };
@@ -40,6 +48,7 @@ function sealedName(
   table: "workspaces" | "projects",
   row: Record<string, unknown>,
   where: string,
+  linkage: { workspaceId: string; userId: string | null },
 ): SealedName | NoName | undefined {
   const placeholder = table === "workspaces" ? "Workspace" : "Project";
   const name = reqString(row, where, "name");
@@ -47,16 +56,31 @@ function sealedName(
   const legacy = row.legacyContent;
   if (legacy === undefined) {
     if (name !== placeholder || icon !== undefined) {
-      addIssue(
+      // Legacy plaintext name: custody-seal it; release reseals it to a name box on unlock.
+      addCustodyPayload(
         ctx,
         where,
-        `plaintext ${table === "workspaces" ? "workspace" : "project"} name without a sealed box cannot be imported`,
+        { ...linkage, chatId: null, tableName: table, recordId: String(row._id) },
+        icon === undefined ? { name } : { name, icon },
       );
-      return undefined;
+      noteRepair(ctx, "plaintext names custody-sealed at import");
     }
     return { nameBox: null, nameKeyId: null, nameEpoch: null };
   }
   const box = asRecord(where, "legacyContent", legacy);
+  if (box.kind === "custody") {
+    if (name !== placeholder || icon !== undefined) {
+      addIssue(ctx, where, "plaintext name beside a custody box");
+      return undefined;
+    }
+    carryCustodyBox(
+      ctx,
+      where,
+      { ...linkage, chatId: null, tableName: table, recordId: String(row._id) },
+      box,
+    );
+    return { nameBox: null, nameKeyId: null, nameEpoch: null };
+  }
   if (box.kind !== "workspace_member") {
     addIssue(ctx, where, `sealed name has kind ${String(box.kind)}, expected workspace_member`);
     return undefined;
@@ -93,7 +117,10 @@ export function mapWorkspaces(ctx: ImportContext): void {
         addIssue(ctx, where, `owner ${ownerId} is not in the export`);
         return;
       }
-      const name = sealedName(ctx, "workspaces", row, where);
+      const name = sealedName(ctx, "workspaces", row, where, {
+        workspaceId: row._id,
+        userId: ownerId,
+      });
       if (!name) return;
       const keyEpoch = optNumber(row, where, "keyEpoch");
       ctx.plan.workspaces.push({
@@ -196,21 +223,59 @@ export function mapProjects(ctx: ImportContext): void {
         addIssue(ctx, where, `workspace ${workspaceId} is not in the export`);
         return;
       }
-      const name = sealedName(ctx, "projects", row, where);
-      if (!name) return;
       const creator = reqString(row, where, "userId");
+      const name = sealedName(ctx, "projects", row, where, {
+        workspaceId,
+        userId: ctx.userIds.has(creator) ? creator : null,
+      });
+      if (!name) return;
       if (!ctx.userIds.has(creator)) {
         noteRepair(ctx, "project creators nulled (user missing)");
       }
+      const defaultWorkerId = optString(row, where, "defaultWorkerId");
+      const folderWorkers = new Set<string>();
       if (row.folders !== undefined) {
         const folders = row.folders;
-        if (Array.isArray(folders)) {
-          for (let i = 0; i < folders.length; i++)
-            noteRepair(ctx, "project folders dropped (Worker re-enrollment)");
+        if (!Array.isArray(folders)) {
+          addIssue(ctx, where, "folders must be an array");
+          return;
+        }
+        for (const folder of folders) {
+          if (typeof folder !== "object" || folder === null || Array.isArray(folder)) {
+            addIssue(ctx, where, "folder must be an object");
+            return;
+          }
+          const record = folder as Record<string, unknown>;
+          const folderWorker = record.workerId;
+          const directory = record.directory;
+          if (typeof folderWorker !== "string" || typeof directory !== "string") {
+            addIssue(ctx, where, "folder must carry workerId and directory strings");
+            return;
+          }
+          if (!directory.startsWith("/")) {
+            addIssue(ctx, where, `folder directory ${directory} is not absolute`);
+            return;
+          }
+          if (folderWorkers.has(folderWorker)) {
+            addIssue(ctx, where, `duplicate folder for Worker ${folderWorker}`);
+            return;
+          }
+          folderWorkers.add(folderWorker);
+          if (ctx.workerWorkspaces.get(folderWorker) !== workspaceId) {
+            noteRepair(ctx, "project folders dropped (worker missing or foreign)");
+            continue;
+          }
+          ctx.plan.projectFolders.push({
+            projectId: row._id,
+            workerId: folderWorker,
+            directory,
+            isDefault: defaultWorkerId === folderWorker,
+          });
         }
       }
-      if (row.defaultWorkerId !== undefined) {
-        noteRepair(ctx, "project default Workers dropped (Worker re-enrollment)");
+      if (defaultWorkerId !== undefined && !folderWorkers.has(defaultWorkerId)) {
+        addIssue(ctx, where, `default Worker ${defaultWorkerId} is not one of the project folders`);
+        return;
       }
       ctx.plan.projects.push({
         id: row._id,

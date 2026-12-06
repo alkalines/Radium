@@ -17,7 +17,12 @@ import type {
   e2eeInvites,
   e2eePhrases,
   e2eeJoinRequests,
+  e2eeLegacyCustody,
 } from "platform/db/schema/e2ee";
+import { utf8 } from "radium-crypto";
+
+import { toBuffer } from "platform/db/bytes";
+import { newId } from "platform/db/id";
 import type { chatFiles, files } from "platform/db/schema/files";
 import type {
   apiKeys,
@@ -47,6 +52,12 @@ import type {
   mcpServers,
   workspaceDefaultMcpServers,
 } from "platform/db/schema/tools";
+import type { projectFolders, workers } from "platform/db/schema/workers";
+import type {
+  e2eeWorkerKeys,
+  e2eeWorkerPairings,
+  workerEnrollments,
+} from "agent-runtime/db/schema/workers";
 import type { acpUsage, acpModelPrices } from "agent-runtime/db/schema/usage";
 import type { acpAgents } from "agent-runtime/db/schema/acp";
 import type {
@@ -55,7 +66,9 @@ import type {
   workspaceSettings,
 } from "platform/db/schema/workspaces";
 
-import { tableRows, type ConvexExportData, type ExportRow } from "./convex-export";
+import { createHash } from "node:crypto";
+
+import { decodeBase64, tableRows, type ConvexExportData, type ExportRow } from "./convex-export";
 
 /**
  * The import plan: every row the importer will insert, already mapped and validated, plus the
@@ -76,6 +89,11 @@ export type ImportPlan = {
   workspaceMembers: Insert<typeof workspaceMembers>[];
   workspaceSettings: Insert<typeof workspaceSettings>[];
   projects: Insert<typeof projects>[];
+  projectFolders: Insert<typeof projectFolders>[];
+  workers: Insert<typeof workers>[];
+  workerEnrollments: Insert<typeof workerEnrollments>[];
+  e2eeWorkerKeys: Insert<typeof e2eeWorkerKeys>[];
+  e2eeWorkerPairings: Insert<typeof e2eeWorkerPairings>[];
   identities: Insert<typeof e2eeIdentities>[];
   keyBundles: Insert<typeof e2eeKeyBundles>[];
   trustStores: Insert<typeof e2eeTrustStores>[];
@@ -119,6 +137,21 @@ export type ImportPlan = {
   logEvents: Insert<typeof logEvents>[];
   /** Blob bytes to write under their file id before the transaction (chat attachments). */
   blobsToWrite: { id: string; bytes: Uint8Array }[];
+  /** Carried custody boxes, ready to insert as sidecars verbatim. */
+  legacyCustody: Insert<typeof e2eeLegacyCustody>[];
+  /** Legacy plaintext payloads to custody-seal inside the import transaction. */
+  custodyPayloads: CustodyPayload[];
+};
+
+/** One legacy plaintext payload: the JSON field subset sealed to custody at import. */
+export type CustodyPayload = {
+  id: string;
+  workspaceId: string | null;
+  chatId: string | null;
+  userId: string | null;
+  tableName: string;
+  recordId: string;
+  plaintext: Uint8Array;
 };
 
 export function emptyPlan(): ImportPlan {
@@ -133,6 +166,11 @@ export function emptyPlan(): ImportPlan {
     workspaceMembers: [],
     workspaceSettings: [],
     projects: [],
+    projectFolders: [],
+    workers: [],
+    workerEnrollments: [],
+    e2eeWorkerKeys: [],
+    e2eeWorkerPairings: [],
     identities: [],
     keyBundles: [],
     trustStores: [],
@@ -175,6 +213,8 @@ export function emptyPlan(): ImportPlan {
     secretEvents: [],
     logEvents: [],
     blobsToWrite: [],
+    legacyCustody: [],
+    custodyPayloads: [],
   };
 }
 
@@ -203,13 +243,169 @@ export type ImportContext = {
   mcpWorkspaces: Map<string, string>;
   credentialIds: Set<string>;
   modelIds: Set<string>;
-  /** Ids of API keys the plan imports (Worker keys are dropped, so their ids are absent). */
+  /** Ids of API keys the plan imports. */
   importedApiKeyIds: Set<string>;
+  /** Workspace id → imported Worker ids in it (folder and key edge checks). */
+  workerWorkspaces: Map<string, string>;
+  /** `table\0record` keys already carrying a custody sidecar (duplicate guard). */
+  custodyKeys: Set<string>;
+  /** Balance id → owner user id, for attributing legacy billings (completions). */
+  balanceOwners: Map<string, string>;
+  /** Owner user id → their workspace, for the same attribution. */
+  workspaceByOwner: Map<string, string>;
+  /** Chats whose E2EE binding was synthesized at import (no key row can exist yet). */
+  synthesizedKeyChats: Set<string>;
 };
 
 /** Records one fatal mapping problem; planning continues so the operator sees every blocker. */
 export function addIssue(ctx: ImportContext, where: string, message: string): void {
   ctx.issues.push({ where, message });
+}
+
+type CustodyLinkage = {
+  workspaceId: string | null;
+  chatId: string | null;
+  userId: string | null;
+};
+
+/** Registers a custody sidecar slot; `false` (with an issue) when the record already has one. */
+function claimCustodySlot(
+  ctx: ImportContext,
+  where: string,
+  tableName: string,
+  recordId: string,
+): boolean {
+  const key = `${tableName}\0${recordId}`;
+  if (ctx.custodyKeys.has(key)) {
+    addIssue(ctx, where, `duplicate custody sidecar for ${tableName}:${recordId}`);
+    return false;
+  }
+  ctx.custodyKeys.add(key);
+  return true;
+}
+
+/**
+ * Carries one Convex custody `legacyContent` box into a sidecar verbatim. Storage-backed
+ * envelopes (empty inline box + `storageId`) are inlined from the export's stored files,
+ * verified against their metadata like chat attachments.
+ */
+export function carryCustodyBox(
+  ctx: ImportContext,
+  where: string,
+  linkage: CustodyLinkage & { tableName: string; recordId: string },
+  boxRecord: Record<string, unknown>,
+): void {
+  const kind = boxRecord.kind;
+  if (
+    kind !== "custody" &&
+    kind !== "chat" &&
+    kind !== "identity" &&
+    kind !== "workspace_member" &&
+    kind !== "workspace_owner"
+  ) {
+    addIssue(ctx, where, `unknown legacyContent kind ${String(kind)}`);
+    return;
+  }
+  const keyId = boxRecord.keyId;
+  const epoch = boxRecord.epoch;
+  if (typeof keyId !== "string" || typeof epoch !== "number" || !Number.isInteger(epoch)) {
+    addIssue(ctx, where, "custody box has no keyId/epoch");
+    return;
+  }
+  let box = boxRecord.box instanceof Uint8Array ? boxRecord.box : undefined;
+  const storageId = boxRecord.storageId;
+  if (typeof storageId === "string" && storageId !== "") {
+    const bytes = ctx.data.storage.get(storageId);
+    if (bytes === undefined) {
+      addIssue(
+        ctx,
+        where,
+        "stored file is missing from the export; re-export with --include-file-storage",
+      );
+      return;
+    }
+    const meta = ctx.data.storageMeta.get(storageId);
+    if (meta?.size !== undefined && meta.size !== bytes.byteLength) {
+      addIssue(ctx, where, "stored file size does not match the export metadata");
+      return;
+    }
+    if (meta?.sha256 !== undefined) {
+      const expected = Buffer.from(decodeBase64(meta.sha256)).toString("hex");
+      const actual = createHash("sha256").update(bytes).digest("hex");
+      if (expected !== actual) {
+        addIssue(ctx, where, "stored file checksum does not match the export metadata");
+        return;
+      }
+    }
+    box = bytes;
+  }
+  if (!box) {
+    addIssue(ctx, where, "custody box has no bytes");
+    return;
+  }
+  if (!claimCustodySlot(ctx, where, linkage.tableName, linkage.recordId)) return;
+  ctx.plan.legacyCustody.push({
+    id: newId(),
+    workspaceId: linkage.workspaceId,
+    chatId: linkage.chatId,
+    userId: linkage.userId,
+    tableName: linkage.tableName,
+    recordId: linkage.recordId,
+    kind,
+    keyId,
+    epoch,
+    box: toBuffer(box),
+  });
+}
+
+/** Carries a row's `legacyContent` custody box when present; a no-op otherwise. */
+export function carryRowCustody(
+  ctx: ImportContext,
+  where: string,
+  tableName: string,
+  recordId: string,
+  linkage: CustodyLinkage,
+  row: Record<string, unknown>,
+): void {
+  if (row.legacyContent === undefined) return;
+  const value = row.legacyContent;
+  if (
+    typeof value !== "object" ||
+    value === null ||
+    Array.isArray(value) ||
+    value instanceof Uint8Array
+  ) {
+    addIssue(ctx, where, "legacyContent must be an object");
+    return;
+  }
+  carryCustodyBox(
+    ctx,
+    where,
+    { ...linkage, tableName, recordId },
+    value as Record<string, unknown>,
+  );
+}
+
+/**
+ * Queues one legacy plaintext payload (the JSON field subset for the row) to be custody-sealed
+ * inside the import transaction. Shapes mirror Convex's Phase 9 adapters.
+ */
+export function addCustodyPayload(
+  ctx: ImportContext,
+  where: string,
+  linkage: CustodyLinkage & { tableName: string; recordId: string },
+  value: Record<string, unknown>,
+): void {
+  if (!claimCustodySlot(ctx, where, linkage.tableName, linkage.recordId)) return;
+  ctx.plan.custodyPayloads.push({
+    id: newId(),
+    workspaceId: linkage.workspaceId,
+    chatId: linkage.chatId,
+    userId: linkage.userId,
+    tableName: linkage.tableName,
+    recordId: linkage.recordId,
+    plaintext: utf8(JSON.stringify(value)),
+  });
 }
 
 /** Counts one non-fatal repair or drop for the report. */
@@ -275,6 +471,11 @@ export function createImportContext(
     if (workspace !== undefined) mcpWorkspaces.set(row._id, workspace);
   }
 
+  const workspaceByOwner = new Map<string, string>();
+  for (const [workspaceId, ownerId] of workspaceOwners) {
+    if (!workspaceByOwner.has(ownerId)) workspaceByOwner.set(ownerId, workspaceId);
+  }
+
   return {
     data,
     plan: emptyPlan(),
@@ -290,5 +491,14 @@ export function createImportContext(
     credentialIds: new Set(tableRows(data, "workspace_credentials").map((row) => row._id)),
     modelIds: new Set(tableRows(data, "models").map((row) => row._id)),
     importedApiKeyIds: new Set(),
+    workerWorkspaces: new Map(),
+    custodyKeys: new Set(),
+    balanceOwners: new Map(
+      tableRows(data, "balances").flatMap((row) =>
+        typeof row.userId === "string" ? [[row._id, row.userId] as const] : [],
+      ),
+    ),
+    workspaceByOwner,
+    synthesizedKeyChats: new Set(),
   };
 }

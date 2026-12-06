@@ -82,6 +82,8 @@ export async function sealChatMessages(
     heads: Map<number, { messageId: string; revision: number }>;
     revisions?: Record<string, number>;
     responseMessageId?: string;
+    /** First position written (custody release appends after existing native rows). */
+    positionOffset?: number;
   },
 ): Promise<{ capsule: ChatCapsuleInput; rows: SealedMessageRow[] }> {
   const { capsule, capsuleKey } = await createCapsule({
@@ -97,7 +99,8 @@ export async function sealChatMessages(
   const capsuleId = toBase64Url(capsule.capsuleId);
   const rows: SealedMessageRow[] = [];
   try {
-    for (const [position, message] of input.messages.entries()) {
+    for (const [index, message] of input.messages.entries()) {
+      const position = index + (input.positionOffset ?? 0);
       const head = input.heads.get(position);
       if (
         head &&

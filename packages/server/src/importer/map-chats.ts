@@ -1,9 +1,12 @@
 import { createHash } from "node:crypto";
 
 import { MEDIA_TYPE_PATTERN, MAX_ENCRYPTED_FILE_BYTES } from "contracts/files";
+import type { ChatWorkerGrant, ChatWorkerTool } from "contracts/worker/chat-tools";
 
 import { toBuffer } from "platform/db/bytes";
+import { newId } from "platform/db/id";
 import {
+  asRecord,
   decodeBase64,
   creationDate,
   msDate,
@@ -21,13 +24,22 @@ import {
   tableRows,
 } from "./convex-export";
 import { stringRecord } from "./map-gateway";
-import { addIssue, mapRow, noteRepair, type ImportContext } from "./plan";
+import {
+  addCustodyPayload,
+  addIssue,
+  carryCustodyBox,
+  mapRow,
+  noteRepair,
+  type ImportContext,
+} from "./plan";
 
 /**
  * MCP servers, chats with their members, capsules, sealed messages and chat keys, and chat
- * attachments. Only native sealed content imports: plaintext titles, embedded histories, queues
- * and keyless chats refuse (post-cutover exports have none), as do plaintext file rows. Worker
- * selections and ACP bindings are dropped and counted (Workers re-enroll). Attachments keep
+ * attachments. Native sealed content imports as-is; legacy plaintext (titles, queues, embedded
+ * or row messages) is custody-sealed at import and custody boxes carry into sidecars, both
+ * released when the chat's first key epoch appears. Plaintext file rows still refuse. Worker
+ * selections transplant against the imported Workers; ACP bindings are dropped and counted.
+ * Attachments keep
  * their Convex storage id as the file id, so the legacy `/api/storage/<id>#rf1…` URLs sealed
  * inside old messages resolve to the imported blob; the server and web parsers recognize that
  * path shape for imported files.
@@ -99,27 +111,25 @@ function sealedBox(
   return { epoch, bytes: toBuffer(bytes) };
 }
 
-/** Refuses plaintext remnants that the new schema cannot carry; `true` when the row is skipped. */
-function chatHasPlaintext(
+/**
+ * Collects the chat row's legacy plaintext (title/emoji/embedded history/queued prompt) into a
+ * custody payload. Payload shape mirrors Convex's Phase 9 chat adapter field subset.
+ */
+function chatCustodyPayload(
   ctx: ImportContext,
   where: string,
+  workspaceId: string,
+  userId: string,
+  chatId: string,
   row: Record<string, unknown>,
-): boolean {
-  if (typeof row.title === "string" && row.title !== "") {
-    addIssue(ctx, where, "plaintext title present (finish the E2EE cutover on Convex first)");
-    return true;
-  }
-  if (typeof row.emoji === "string" && row.emoji !== "") {
-    addIssue(ctx, where, "plaintext emoji present (finish the E2EE cutover on Convex first)");
-    return true;
-  }
-  if (Array.isArray(row.messages) && row.messages.length > 0) {
-    addIssue(ctx, where, "embedded plaintext history present");
-    return true;
-  }
+  interruptionMessage?: string | null,
+): void {
+  const value: Record<string, unknown> = {};
+  if (typeof row.title === "string" && row.title !== "") value.title = row.title;
+  if (typeof row.emoji === "string" && row.emoji !== "") value.emoji = row.emoji;
+  if (Array.isArray(row.messages) && row.messages.length > 0) value.messages = row.messages;
   if (row.messages_queue !== undefined && row.messages_queue !== null) {
-    addIssue(ctx, where, "plaintext queued prompt present");
-    return true;
+    value.messages_queue = row.messages_queue;
   }
   if (Array.isArray(row.chat_completions) && row.chat_completions.length > 0) {
     noteRepair(ctx, "chats' deprecated completion lists dropped");
@@ -127,7 +137,20 @@ function chatHasPlaintext(
   if (row.balance !== undefined) {
     noteRepair(ctx, "chats' legacy balance pointers dropped");
   }
-  return false;
+  if (interruptionMessage) value.interruptionMessage = interruptionMessage;
+  if (Object.keys(value).length === 0) return;
+  addCustodyPayload(
+    ctx,
+    where,
+    {
+      workspaceId,
+      chatId,
+      userId,
+      tableName: "aisdk_chats",
+      recordId: chatId,
+    },
+    value,
+  );
 }
 
 /** Reads one sealed box field: `null` when absent, `undefined` when refused. */
@@ -142,24 +165,21 @@ function sealedField(
   return sealedBox(ctx, where, field, raw);
 }
 
-/** Reads the interruption kind; a non-empty message is legacy plaintext and refuses the row. */
+/** Reads the interruption kind; a non-empty message is legacy plaintext for the custody payload. */
 function chatInterruptionOf(
   ctx: ImportContext,
   where: string,
   row: Record<string, unknown>,
-): string | null | undefined {
+): { kind: string | null; message: string | null } | undefined {
   const raw = optObject(row, where, "interruption");
-  if (!raw) return null;
+  if (!raw) return { kind: null, message: null };
   const kind = raw.kind;
   if (typeof kind !== "string" || !(INTERRUPTION_KINDS as readonly string[]).includes(kind)) {
     addIssue(ctx, where, `unknown interruption kind ${String(kind)}`);
     return undefined;
   }
-  if (typeof raw.message === "string" && raw.message !== "") {
-    addIssue(ctx, where, "plaintext interruption message present");
-    return undefined;
-  }
-  return kind;
+  const message = typeof raw.message === "string" && raw.message !== "" ? raw.message : null;
+  return { kind, message };
 }
 
 /** Reads the per-chat tool override and records its MCP server references. */
@@ -195,9 +215,6 @@ function chatProjectOf(
   if (row.activeStream === true) {
     noteRepair(ctx, "chats generating at export time (streams cleared)");
   }
-  if (row.worker !== undefined) {
-    noteRepair(ctx, "chat Worker selections dropped (re-enrollment)");
-  }
   if (row.agent !== undefined) {
     noteRepair(ctx, "ACP chats imported without Worker bindings");
   }
@@ -211,7 +228,12 @@ function chatProjectOf(
   return null;
 }
 
-/** Reads scope (absent means personal), the E2EE parent and the key epoch of a chat row. */
+/**
+ * Reads scope (absent means personal), the E2EE parent and the key epoch of a chat row.
+ * Pre-E2EE chats have neither: a fresh parent id and epoch 1 are synthesized — release seals
+ * custody content under whatever binding the imported row carries, and the first real key
+ * epoch the client creates is epoch 1.
+ */
 function chatBinding(
   ctx: ImportContext,
   where: string,
@@ -222,15 +244,100 @@ function chatBinding(
     addIssue(ctx, where, `unknown chat scope ${scope}`);
     return undefined;
   }
-  const keyEpoch = reqNumber(row, where, "keyEpoch");
-  if (!Number.isInteger(keyEpoch) || keyEpoch < 1) {
+  const keyEpochRaw = optNumber(row, where, "keyEpoch");
+  if (keyEpochRaw !== undefined && (!Number.isInteger(keyEpochRaw) || keyEpochRaw < 1)) {
     addIssue(ctx, where, "keyEpoch must be a positive integer");
     return undefined;
   }
+  const e2eeIdRaw = optString(row, where, "e2eeId");
+  if (keyEpochRaw === undefined || e2eeIdRaw === undefined) {
+    ctx.synthesizedKeyChats.add(String(row._id));
+  }
   return {
     scope: scope as (typeof CHAT_SCOPES)[number],
-    e2eeId: reqString(row, where, "e2eeId"),
-    keyEpoch,
+    e2eeId: e2eeIdRaw ?? newId(),
+    keyEpoch: keyEpochRaw ?? 1,
+  };
+}
+
+const CHAT_WORKER_TOOLS = ["read", "edit", "create", "bash"] as const;
+
+type ChatWorkerSelection = {
+  workerId: string | null;
+  workerDirectory: string | null;
+  workerTools: ChatWorkerTool[] | null;
+  workerGrant: ChatWorkerGrant | null;
+};
+
+const NO_WORKER_SELECTION: ChatWorkerSelection = {
+  workerId: null,
+  workerDirectory: null,
+  workerTools: null,
+  workerGrant: null,
+};
+
+/** Reads a chat's Worker selection; a selection naming an unimported Worker drops whole. */
+function chatWorkerSelectionOf(
+  ctx: ImportContext,
+  where: string,
+  workspaceId: string,
+  row: Record<string, unknown>,
+): ChatWorkerSelection | undefined {
+  const selection = optObject(row, where, "worker");
+  if (!selection) return NO_WORKER_SELECTION;
+  const toolsRaw = selection.tools;
+  if (!Array.isArray(toolsRaw) || toolsRaw.length > 4) {
+    addIssue(ctx, where, "chat Worker tools must be an array of at most 4");
+    return undefined;
+  }
+  const tools: ChatWorkerTool[] = [];
+  for (const tool of toolsRaw) {
+    if (typeof tool !== "string" || !(CHAT_WORKER_TOOLS as readonly string[]).includes(tool)) {
+      addIssue(ctx, where, `unknown chat Worker tool ${String(tool)}`);
+      return undefined;
+    }
+    tools.push(tool as ChatWorkerTool);
+  }
+  const workerRaw = optString(selection, where, "workerId");
+  if (workerRaw !== undefined && ctx.workerWorkspaces.get(workerRaw) !== workspaceId) {
+    noteRepair(ctx, "chat Worker selections dropped (worker missing or foreign)");
+    return NO_WORKER_SELECTION;
+  }
+  let grant: ChatWorkerGrant | null = null;
+  const grantRaw = optObject(selection, where, "grant");
+  if (grantRaw) {
+    const signature = grantRaw.signature;
+    const issuedAt = grantRaw.issuedAt;
+    const signerKeyId = grantRaw.signerKeyId;
+    const grantTools = grantRaw.tools;
+    if (
+      !(signature instanceof Uint8Array) ||
+      typeof issuedAt !== "number" ||
+      !Number.isInteger(issuedAt) ||
+      issuedAt < 1 ||
+      typeof signerKeyId !== "string" ||
+      !Array.isArray(grantTools) ||
+      grantTools.length > 4 ||
+      !grantTools.every(
+        (tool) =>
+          typeof tool === "string" && (CHAT_WORKER_TOOLS as readonly string[]).includes(tool),
+      )
+    ) {
+      addIssue(ctx, where, "chat Worker grant is malformed");
+      return undefined;
+    }
+    grant = {
+      tools: grantTools as ChatWorkerTool[],
+      issuedAt,
+      signature: Buffer.from(signature).toString("base64url"),
+      signerKeyId,
+    };
+  }
+  return {
+    workerId: workerRaw ?? null,
+    workerDirectory: optString(selection, where, "directory") ?? null,
+    workerTools: tools,
+    workerGrant: grant,
   };
 }
 
@@ -253,14 +360,29 @@ function mapChatRows(ctx: ImportContext): Set<string> {
       if (!binding) return;
       const { scope, e2eeId, keyEpoch } = binding;
 
-      if (chatHasPlaintext(ctx, where, row)) return;
-
       const sealedTitle = sealedField(ctx, where, row, "sealedTitle");
       if (sealedTitle === undefined) return;
       const sealedQueue = sealedField(ctx, where, row, "sealedQueue");
       if (sealedQueue === undefined) return;
       const interruption = chatInterruptionOf(ctx, where, row);
       if (interruption === undefined) return;
+      chatCustodyPayload(ctx, where, workspaceId, userId, row._id, row, interruption.message);
+      if (row.legacyContent !== undefined) {
+        carryCustodyBox(
+          ctx,
+          where,
+          {
+            workspaceId,
+            chatId: row._id,
+            userId,
+            tableName: "aisdk_chats",
+            recordId: row._id,
+          },
+          asRecord(where, "legacyContent", row.legacyContent),
+        );
+      }
+      const selection = chatWorkerSelectionOf(ctx, where, workspaceId, row);
+      if (!selection) return;
       const projectId = chatProjectOf(ctx, where, workspaceId, row);
 
       const { builtinToolSets, disabledBuiltinToolSets } = chatToolsOf(
@@ -291,13 +413,13 @@ function mapChatRows(ctx: ImportContext): Set<string> {
         lastInteractionAt:
           lastInteractionAt === undefined ? creationDate(row) : msDate(lastInteractionAt),
         activeStreamId: null,
-        interruption: interruption as "interrupted" | "failed" | "step_limit" | null,
+        interruption: interruption.kind as "interrupted" | "failed" | "step_limit" | null,
         builtinToolSets,
         disabledBuiltinToolSets,
-        workerId: null,
-        workerDirectory: null,
-        workerTools: null,
-        workerGrant: null,
+        workerId: selection.workerId,
+        workerDirectory: selection.workerDirectory,
+        workerTools: selection.workerTools,
+        workerGrant: selection.workerGrant,
         createdAt: creationDate(row),
       });
     });
@@ -374,6 +496,39 @@ function mapCapsules(ctx: ImportContext, imported: ReadonlySet<string>): Set<str
   return capsules;
 }
 
+type MessageCustodyMeta = { workspaceId: string; userId: string } | undefined;
+
+/** Carries a message row's custody box and plaintext payload; `true` when no native row follows. */
+function carryMessageCustody(
+  ctx: ImportContext,
+  where: string,
+  row: Record<string, unknown>,
+  chatId: string,
+  meta: MessageCustodyMeta,
+): boolean {
+  const linkage = {
+    workspaceId: meta?.workspaceId ?? null,
+    chatId,
+    userId: meta?.userId ?? null,
+    tableName: "chat_messages",
+    recordId: String(row._id),
+  };
+  if (row.legacyContent !== undefined) {
+    carryCustodyBox(ctx, where, linkage, asRecord(where, "legacyContent", row.legacyContent));
+    // A native sealed form beside the box imports too; release drops the redundant sidecar.
+    if (row.message === undefined && row.sealed !== undefined) return false;
+  }
+  if (row.message === undefined) return row.legacyContent !== undefined;
+  const position = reqNumber(row, where, "position");
+  const revision = reqNumber(row, where, "revision");
+  if (!Number.isInteger(position) || position < 0) {
+    addIssue(ctx, where, "position must be a non-negative integer");
+    return true;
+  }
+  addCustodyPayload(ctx, where, linkage, { message: row.message, position, revision });
+  return true;
+}
+
 function mapChatMessages(
   ctx: ImportContext,
   imported: ReadonlySet<string>,
@@ -388,10 +543,7 @@ function mapChatMessages(
         addIssue(ctx, where, `chat ${chatId} is not imported`);
         return;
       }
-      if (row.message !== undefined) {
-        addIssue(ctx, where, "plaintext message present (finish the E2EE cutover on Convex first)");
-        return;
-      }
+      if (carryMessageCustody(ctx, where, row, chatId, ctx.chatMeta.get(chatId))) return;
       const sealed = optObject(row, where, "sealed");
       if (!sealed) {
         addIssue(ctx, where, "message has no sealed envelope");
@@ -502,8 +654,9 @@ function mapChatWraps(
   ctx: ImportContext,
   imported: ReadonlySet<string>,
   keyEpochs: ReadonlySet<string>,
-): void {
+): Set<string> {
   const wrapKeys = new Set<string>();
+  const covered = new Set<string>();
   for (const row of tableRows(ctx.data, "e2ee_chat_key_wraps")) {
     const where = rowWhere("e2ee_chat_key_wraps", row);
     mapRow(ctx, where, () => {
@@ -551,6 +704,7 @@ function mapChatWraps(
         workspaceEpoch = reqNumber(row, where, "workspaceEpoch");
       }
       wrapKeys.add(key);
+      covered.add(`${chatId}\0${chatEpoch}`);
       ctx.plan.e2eeChatKeyWraps.push({
         id: row._id,
         chatId,
@@ -564,6 +718,7 @@ function mapChatWraps(
       });
     });
   }
+  return covered;
 }
 
 /** Chats, their members, capsules, sealed messages and chat keys/wraps, in FK order. */
@@ -573,7 +728,30 @@ export function mapChats(ctx: ImportContext): void {
   const capsules = mapCapsules(ctx, imported);
   mapChatMessages(ctx, imported, capsules);
   const keyEpochs = mapChatKeys(ctx, imported);
-  mapChatWraps(ctx, imported, keyEpochs);
+  const covered = mapChatWraps(ctx, imported, keyEpochs);
+  // Epoch currency and wrap coverage: every chat's current epoch must have a key row, and
+  // every key epoch must have at least one wrap or nobody can decrypt that epoch. Chats whose
+  // content still sits in custody legitimately have no key row yet — release creates the epoch.
+  const custodyChats = new Set<string>([
+    ...ctx.plan.legacyCustody
+      .filter((row) => row.tableName === "aisdk_chats")
+      .map((row) => row.recordId),
+    ...ctx.plan.custodyPayloads
+      .filter((row) => row.tableName === "aisdk_chats")
+      .map((row) => row.recordId),
+  ]);
+  for (const chat of ctx.plan.chats) {
+    if (custodyChats.has(chat.id) || ctx.synthesizedKeyChats.has(chat.id)) continue;
+    if (!keyEpochs.has(`${chat.id}\0${chat.keyEpoch}`)) {
+      addIssue(ctx, `aisdk_chats:${chat.id}`, `chat keyEpoch ${chat.keyEpoch} has no key row`);
+    }
+  }
+  for (const keyEpoch of keyEpochs) {
+    if (!covered.has(keyEpoch)) {
+      const [chatId, epoch] = keyEpoch.split("\0");
+      addIssue(ctx, `e2ee_chat_keys:${chatId}`, `chat key epoch ${epoch} has no wrap`);
+    }
+  }
 }
 
 /**
@@ -664,6 +842,21 @@ export function mapFiles(ctx: ImportContext): void {
       const storageId = optString(row, where, "storageId");
       if (storageId === undefined) {
         addIssue(ctx, where, "file has no storage id (export with --include-file-storage)");
+        return;
+      }
+      if (row.legacyContent !== undefined) {
+        carryCustodyBox(
+          ctx,
+          where,
+          {
+            workspaceId,
+            chatId: optString(row, where, "chat") ?? null,
+            userId,
+            tableName: "chat_files",
+            recordId: row._id,
+          },
+          asRecord(where, "legacyContent", row.legacyContent),
+        );
         return;
       }
       const fileId = optString(row, where, "fileId");

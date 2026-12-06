@@ -288,6 +288,40 @@ export const e2eeJoinRequests = pgTable(
   ],
 );
 
+/**
+ * One historical row's sealed plaintext, held under the deployment custody key until a native
+ * recipient key exists to release it into the row's native sealed fields (import-convex-export
+ * custody flow). `tableName`/`recordId` name the Convex-shaped origin row (AAD-bound the same
+ * way); `chatId` denormalizes chat rows for release lookups and carries no FK because the
+ * sidecar spans tables. The box is always inline (storage-backed Convex envelopes are inlined
+ * at import), so no separate storage index exists. Deleted on release; a failed release leaves
+ * the row untouched.
+ */
+export const e2eeLegacyCustody = pgTable(
+  "e2ee_legacy_custody",
+  {
+    id: text("id").primaryKey(),
+    workspaceId: text("workspace_id").references(() => workspaces.id, { onDelete: "cascade" }),
+    chatId: text("chat_id"),
+    userId: text("user_id"),
+    tableName: text("table_name").notNull(),
+    recordId: text("record_id").notNull(),
+    kind: text("kind").notNull().default("custody"),
+    keyId: text("key_id").notNull(),
+    epoch: integer("epoch").notNull(),
+    box: bytea("box").notNull(),
+    createdAt: timestamp("created_at", { withTimezone: true, mode: "date" })
+      .notNull()
+      .defaultNow(),
+  },
+  (table) => [
+    uniqueIndex("e2ee_legacy_custody_record_key").on(table.tableName, table.recordId),
+    index("e2ee_legacy_custody_chat_id_idx").on(table.chatId),
+    index("e2ee_legacy_custody_workspace_id_idx").on(table.workspaceId),
+  ],
+);
+
+export type E2eeLegacyCustodyRow = typeof e2eeLegacyCustody.$inferSelect;
 export type E2eeWorkspaceEpochRow = typeof e2eeWorkspaceEpochs.$inferSelect;
 export type E2eeWorkspaceGrantRow = typeof e2eeWorkspaceGrants.$inferSelect;
 export type E2eeRosterRow = typeof e2eeRosters.$inferSelect;

@@ -19,7 +19,7 @@ import {
   rowWhere,
   tableRows,
 } from "./convex-export";
-import { addIssue, mapRow, noteRepair, type ImportContext } from "./plan";
+import { addIssue, carryRowCustody, mapRow, noteRepair, type ImportContext } from "./plan";
 
 /**
  * Notifications, push subscriptions, ACP agent definitions/catalogue prices and historical turn
@@ -28,7 +28,9 @@ import { addIssue, mapRow, noteRepair, type ImportContext } from "./plan";
  * owner's authorization cannot be inserted (`authorization_*` is NOT NULL) and are dropped with
  * a count; session-bound ACP rows are not mapped here at all (see the report's skipped tables).
  * Secret Store rows copy verbatim — same envelope strings, namespaces and KEK versions — after
- * checking every version is configured on the target.
+ * checking every version is configured on the target. Rows still under the legacy pre-workspace
+ * namespaces (`provider:`, `balance:…:tools`, `mcp:`) copy verbatim too — unreachable on the new
+ * server, kept for audit/rotation — and are counted in the report, never renamed or re-encrypted.
  */
 
 type NotificationDelivery = {
@@ -72,6 +74,18 @@ export function mapNotifications(ctx: ImportContext): void {
         noteRepair(ctx, "notifications dropped (user missing)");
         return;
       }
+      carryRowCustody(
+        ctx,
+        where,
+        "notifications",
+        row._id,
+        {
+          workspaceId: optString(row, where, "workspace") ?? null,
+          chatId: optString(row, where, "chat") ?? null,
+          userId,
+        },
+        row,
+      );
       const kind = reqString(row, where, "kind");
       if (!(NOTIFICATION_KINDS as readonly string[]).includes(kind)) {
         addIssue(ctx, where, `unknown notification kind ${kind}`);
@@ -339,6 +353,15 @@ export function mapAcpLeftovers(ctx: ImportContext): void {
   }
 }
 
+/** Whether a namespace is one of the dropped legacy pre-workspace forms. */
+function isLegacyNamespace(namespace: string): boolean {
+  return (
+    namespace.startsWith("provider:") ||
+    namespace.startsWith("balance:") ||
+    namespace.startsWith("mcp:")
+  );
+}
+
 export function mapSecrets(ctx: ImportContext): void {
   const seen = new Set<string>();
   const missingVersions = new Set<number>();
@@ -369,6 +392,9 @@ export function mapSecrets(ctx: ImportContext): void {
       if (!ctx.keyAvailable(keyVersion)) {
         missingVersions.add(keyVersion);
         return;
+      }
+      if (isLegacyNamespace(namespace)) {
+        noteRepair(ctx, "legacy-namespace secrets copied verbatim (unreachable on new server)");
       }
       ctx.plan.secrets.push({
         id: row._id,

@@ -1,8 +1,16 @@
 import { beforeAll, describe, expect, test } from "bun:test";
 import { eq } from "drizzle-orm";
-import { randomBytes, toBase64Url } from "radium-crypto";
+import {
+  createCapsule,
+  encodeCapsule,
+  randomBytes,
+  sealWithCapsule,
+  toBase64Url,
+  utf8,
+} from "radium-crypto";
 
-import { chatMembers, chats } from "platform/db/schema/chats";
+import { chatMembers, chats, chatMessages } from "platform/db/schema/chats";
+import { e2eeLegacyCustody } from "platform/db/schema/e2ee";
 import { drainJobs } from "platform/jobs/drain";
 import { defineJob } from "platform/jobs/registry";
 import type { Ports } from "platform/ports/types";
@@ -440,5 +448,75 @@ describe("generations", () => {
     });
     expect((await member.caller.chats.get({ chatId: live.id })).activeStream).toBe(true);
     await generation!.release();
+  });
+});
+
+describe("legacy conversion", () => {
+  test("sidecars list, convert appends once, drop removes", async () => {
+    const setup = await team();
+    const { member, stranger, workspace } = setup;
+    const { id, keys } = await createChat(setup, member, "personal");
+    const sidecarId = toBase64Url(randomBytes(16));
+    await ports.db.insert(e2eeLegacyCustody).values({
+      id: sidecarId,
+      workspaceId: workspace,
+      chatId: id,
+      userId: member.id,
+      tableName: "chat_messages",
+      recordId: "legacy-row-1",
+      kind: "chat",
+      keyId: "legacy-key-1",
+      epoch: 1,
+      box: Buffer.from([1, 2, 3]),
+    });
+
+    const listed = await member.caller.chats.legacyCustody({ chatId: id });
+    expect(listed).toHaveLength(1);
+    expect(listed[0]).toMatchObject({ id: sidecarId, kind: "chat", recordId: "legacy-row-1" });
+    await expect(stranger.caller.chats.legacyCustody({ chatId: id })).rejects.toMatchObject({
+      code: "NOT_FOUND",
+    });
+
+    const publicKey = keys.publicKeys.get(2) as Uint8Array;
+    const { capsule, capsuleKey } = await createCapsule({
+      recipientPublicKey: publicKey,
+      aad: {
+        workspace,
+        table: "e2ee_capsules",
+        parent: keys.e2eeId,
+        record: "2",
+        field: "capsule",
+      },
+    });
+    const capsuleId = toBase64Url(capsule.capsuleId);
+    const message = { id: "legacy-msg-1", role: "user", parts: [{ type: "text", text: "old" }] };
+    const envelope = await sealWithCapsule({
+      capsuleKey,
+      capsuleId: capsule.capsuleId,
+      plaintext: utf8(JSON.stringify(message)),
+      aad: {
+        workspace,
+        table: "chat_messages",
+        parent: keys.e2eeId,
+        record: "legacy-msg-1",
+        field: "message",
+      },
+      pad: "content",
+    });
+    capsuleKey.fill(0);
+    const input = {
+      chatId: id,
+      capsule: { capsuleId, chatEpoch: 2, capsule: toBase64Url(encodeCapsule(capsule)) },
+      messages: [{ messageId: "legacy-msg-1", envelope: toBase64Url(envelope) }],
+    };
+    await member.caller.chats.convertLegacyMessages(input);
+    // A retry cannot duplicate the message id.
+    await member.caller.chats.convertLegacyMessages(input);
+    const rows = await ports.db.select().from(chatMessages).where(eq(chatMessages.chatId, id));
+    expect(rows).toHaveLength(1);
+    expect(rows[0]).toMatchObject({ messageId: "legacy-msg-1", position: 0, revision: 1 });
+
+    await member.caller.chats.dropLegacyCustody({ chatId: id, sidecarId });
+    expect(await member.caller.chats.legacyCustody({ chatId: id })).toEqual([]);
   });
 });

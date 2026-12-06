@@ -158,6 +158,7 @@ export const memberProcedures = {
             workspace,
             input.rotation,
             ctx.admitRosterWorkers ?? undefined,
+            ctx.secrets,
           );
         }
       });
