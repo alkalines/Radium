@@ -1,23 +1,35 @@
-import { EncryptionCutoverGate } from "@/components/auth/encryption-cutover-gate";
-import { type ReactNode, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import {
+  type ReactNode,
+  memo,
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from "react";
+import { useQuery } from "@tanstack/react-query";
 import { useNavigate, useParams, useRouterState, useSearch } from "@tanstack/react-router";
 import { AnimatePresence, Reorder } from "motion/react";
-import { HouseIcon, PlusIcon, SquarePenIcon, XIcon } from "lucide-react";
+import { HouseIcon, PlusIcon, ServerIcon, SquarePenIcon, XIcon } from "lucide-react";
 
-import type { Id } from "backend/convex/_generated/dataModel";
 import { AgentStatus, type RunState } from "@/components/agentic/agent-status";
-import { UserButton } from "@/components/auth/user/user-button";
+import { UserButton, type UserButtonLink } from "@/components/auth/user/user-button";
 import { StripTab, TabEars, stripTabClassName } from "@/components/harness/strip-tab";
 import { NotificationCenter } from "@/components/notifications/notification-center";
 import { SessionProjectTile } from "@/components/session/run-target-picker";
+import { AcpSessionScreen } from "@/components/session/acp/acp-session-screen";
 import { SessionScreen, type SessionTabHint } from "@/components/session/session-screen";
 import { pruneTabStates, removeTabState } from "@/components/session/tab-state";
+import { AdminLayout } from "@/components/admin/admin-layout";
 import { SettingsLayout } from "@/components/settings/settings-layout";
 import { Button } from "@/components/ui/button";
+import { Spinner } from "@/components/ui/spinner";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { WorkspaceSwitcher } from "@/components/workspaces/workspace-switcher";
 import { EncryptionNotice } from "@/components/auth/encryption-notice";
 import { spring, transitions } from "@/lib/motion";
+import { useSignedIn } from "@/lib/use-signed-in";
+import { useTRPC } from "@/lib/use-trpc";
 import { cn } from "@/lib/utils";
 import { keyManager } from "@/lib/crypto/key-manager";
 import {
@@ -40,6 +52,43 @@ const isWorkingRunState: Record<RunState, boolean> = {
   failed: false,
   cancelled: false,
 };
+
+/** The User menu's Admin Dashboard entry, present only for instance admins. */
+function adminUserButtonLinks(isInstanceAdmin: boolean): UserButtonLink[] {
+  if (!isInstanceAdmin) return [];
+  return [
+    {
+      label: "Admin Dashboard",
+      href: "/admin",
+      icon: <ServerIcon className="text-muted-foreground" />,
+    },
+  ];
+}
+
+/** Panel content for the sidebar screens: Settings and Admin wrap their routes in a layout. */
+function ScreenPanel({
+  screen,
+  wide,
+  backHref,
+  children,
+}: {
+  screen: "home" | "session" | "settings" | "admin" | undefined;
+  wide: boolean;
+  backHref: string;
+  children: ReactNode;
+}) {
+  if (screen === "settings") {
+    return (
+      <SettingsLayout wide={wide} backHref={backHref}>
+        {children}
+      </SettingsLayout>
+    );
+  }
+  if (screen === "admin") {
+    return <AdminLayout backHref={backHref}>{children}</AdminLayout>;
+  }
+  return <>{children}</>;
+}
 
 /**
  * The harness Window (`docs/Interface_Design.md` §4): the 44px Tab strip and the one Panel.
@@ -77,6 +126,15 @@ export function HarnessWindow({ children }: { children: ReactNode }) {
   const search: { draft?: string; project?: string; model?: string; provider?: string } = useSearch(
     { strict: false },
   );
+
+  // The User menu's Admin Dashboard entry, shown only to instance admins (the read answers
+  // `false` for everyone else; the server enforces the grant on every `admin.*` procedure).
+  const trpc = useTRPC();
+  const { isAuthenticated } = useSignedIn();
+  const { data: adminMe } = useQuery(
+    trpc.admin.me.queryOptions(undefined, { enabled: isAuthenticated }),
+  );
+  const userButtonLinks = adminUserButtonLinks(adminMe?.isInstanceAdmin === true);
 
   const [tabs, setTabs] = useState<SessionTab[]>([]);
   const [isRestored, setIsRestored] = useState(false);
@@ -234,7 +292,7 @@ export function HarnessWindow({ children }: { children: ReactNode }) {
   }, []);
 
   const handleCreated = useCallback(
-    (tabId: string, chatId: Id<"aisdk_chats">) => {
+    (tabId: string, chatId: string) => {
       // Keep the Tab id so the same SessionScreen stays mounted while the URL moves to the chat.
       setTabs((current) => {
         if (!current.some((tab) => tab.id === tabId)) return [...current, { id: tabId, chatId }];
@@ -381,7 +439,12 @@ export function HarnessWindow({ children }: { children: ReactNode }) {
 
         <div className="flex h-9 shrink-0 items-center pl-1">
           {/* Better Auth UI account menu: profile, Settings, theme, account switching, sign out. */}
-          <UserButton size="icon" align="end" avatarClassName="size-6 text-[11px]" />
+          <UserButton
+            links={userButtonLinks}
+            size="icon"
+            align="end"
+            avatarClassName="size-6 text-[11px]"
+          />
         </div>
       </header>
 
@@ -393,23 +456,18 @@ export function HarnessWindow({ children }: { children: ReactNode }) {
           screen === "home" && "rounded-tl-none",
         )}
       >
-        <EncryptionCutoverGate>
-        {screen === "settings" ? (
-          <SettingsLayout wide={isWideSettings} backHref={lastAppHref}>
-            {children}
-          </SettingsLayout>
-        ) : (
-          children
-        )}
+        <ScreenPanel screen={screen} wide={isWideSettings} backHref={lastAppHref}>
+          {children}
+        </ScreenPanel>
 
         {panelTabs.map((tab) => {
           const isActive = tab.id === activeTabId;
 
           return (
             <div key={tab.id} role="tabpanel" hidden={!isActive} className="h-full">
-              <SessionScreen
+              <SessionTabScreen
                 tabId={tab.id}
-                chatId={tab.chatId as Id<"aisdk_chats"> | undefined}
+                chatId={tab.chatId}
                 isActive={isActive}
                 requestedModel={isActive ? requestedSearch.model : undefined}
                 requestedProvider={isActive ? requestedSearch.provider : undefined}
@@ -421,13 +479,67 @@ export function HarnessWindow({ children }: { children: ReactNode }) {
             </div>
           );
         })}
-        </EncryptionCutoverGate>
       </main>
 
       <NotificationCenter activeChatId={activeTabId ? activeTab?.chatId : undefined} />
     </div>
   );
 }
+
+/**
+ * One Tab's screen. A chat bound to an ACP agent session (`chats.get` `agent`) renders
+ * `AcpSessionScreen`; everything else, including every draft, renders `SessionScreen`. A draft
+ * that starts an agent Session hands its first prompt over (`onAcpCreated`) so the new screen
+ * shows it until the agent's content arrives. Both screens share the `chats.get` cache entry.
+ */
+const SessionTabScreen = memo(function SessionTabScreen(props: {
+  tabId: string;
+  chatId: string | undefined;
+  isActive: boolean;
+  requestedModel?: string;
+  requestedProvider?: string;
+  requestedProject?: string;
+  onTabHint: (tabId: string, hint: SessionTabHint) => void;
+  onCreated: (tabId: string, chatId: string) => void;
+  onUnavailable: (tabId: string) => void;
+}) {
+  const { tabId, chatId, onCreated } = props;
+  const trpc = useTRPC();
+  const { data: chat, isPending } = useQuery(
+    trpc.chats.get.queryOptions({ chatId: chatId ?? "" }, { enabled: chatId !== undefined }),
+  );
+  const [handoff, setHandoff] = useState<{ chatId: string; prompt?: string }>();
+  const startedAsDraft = useRef(chatId === undefined);
+  const handleAcpCreated = useCallback(
+    (createdChatId: string, prompt?: string) => {
+      setHandoff({ chatId: createdChatId, prompt });
+      onCreated(tabId, createdChatId);
+    },
+    [onCreated, tabId],
+  );
+
+  if (chatId && (chat?.agent || handoff?.chatId === chatId)) {
+    return (
+      <AcpSessionScreen
+        tabId={tabId}
+        chatId={chatId}
+        isActive={props.isActive}
+        pendingPrompt={handoff?.chatId === chatId ? handoff.prompt : undefined}
+        onTabHint={props.onTabHint}
+        onUnavailable={props.onUnavailable}
+      />
+    );
+  }
+  // A failed read falls through: the built-in screen reports the unavailable chat to the Window.
+  if (chatId && isPending && !startedAsDraft.current) {
+    return (
+      <div className="flex h-full items-center justify-center">
+        <Spinner className="text-muted-foreground" />
+      </div>
+    );
+  }
+  return <SessionScreen {...props} onAcpCreated={handleAcpCreated} />;
+});
 
 function tabTitle(tab: SessionTab) {
   if (tab.title) return tab.title;

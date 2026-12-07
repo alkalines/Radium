@@ -1,78 +1,71 @@
-import { watch, type FSWatcher } from "node:fs";
 import { recoverPendingIdentity } from "../auth/enrollment.js";
 import { readWorkerState } from "../auth/state.js";
-import { createGatewayKeyStore } from "../auth/gateway.js";
 import {
   connectWorkerControl,
   type WorkerControlConnection,
   type WorkerControlDisconnectReason,
   type WorkerControlStatus,
 } from "../control.js";
-import { WorkerProtocolError } from "../protocol.js";
-import { consumeEditTasks, type EditExecutor } from "../tasks.js";
+import { WorkerProtocolError, warnIfInsecureOrigin } from "../protocol.js";
+import {
+  consumeEditTasks,
+  serverTaskTransport,
+  type EditExecutor,
+  type TaskConsumer,
+} from "../tasks.js";
 import { WorkerDirectoryEdits } from "../edit/directories.js";
 import { createBashExecutor } from "../bash/service.js";
 import { prepareTempDirectory, startPresenceReporter, type PresenceReporter } from "../presence.js";
-import type { CliOptions } from "./options.js";
-import { storageDescription } from "./prompt.js";
-import { convexAcpTransport } from "../acp/convex-transport.js";
+import { createGatewayKeyStore } from "../auth/gateway.js";
+import { serverAcpTransport } from "../acp/transport.js";
 import { AcpHost } from "../acp/host.js";
 import {
-  convexLocalUsageTransport,
+  serverLocalUsageTransport,
   startLocalUsageSync,
   type LocalUsageSync,
 } from "../usage/local-usage.js";
-import { convexTrustTransport, WorkerTrust } from "../e2ee/trust.js";
+import type { CliOptions } from "./options.js";
+import { storageDescription } from "./prompt.js";
+import { serverTrustTransport, WorkerTrust } from "../e2ee/trust.js";
 
 const DISCONNECT_GUIDANCE: Record<WorkerControlDisconnectReason, string> = {
-  connecting: "Opening the Convex connection.",
+  connecting: "Opening the server connection.",
   token_http_failed:
-    "Could not obtain a machine token from the configured backend. Check backend availability and run `refresh` to test token issuance.",
+    "Could not obtain an access token from the configured server. Check server availability and run `refresh` to test token issuance.",
   verifier_auth_rejected:
-    "Convex rejected the issued machine token. Check that the backend issuer, Convex JWT verifier issuer/audience, and signing keys agree; `refresh` tests issuance only.",
+    "The server rejected an access token it issued. Check that the server's Worker issuer keys did not change and the clocks agree; `refresh` tests issuance only.",
   identity_unavailable:
-    "Convex did not return an active Worker matching this local identity. Check the Worker status in Chatroom → Workers; `status` and `refresh` inspect local state and token issuance.",
+    "The server does not admit this local Worker identity (revoked, or enrolled elsewhere). Check the Worker status in Chatroom → Workers; `status` and `refresh` inspect local state and token issuance.",
   transport:
-    "The Convex WebSocket is disconnected. Check the configured Convex URL and network, proxy, or firewall connectivity.",
+    "The server connection is down. Check the configured server URL and network, proxy, or firewall connectivity.",
   shutdown: "The Worker control connection has stopped.",
 };
 
 const UNPAIRED_GUIDANCE =
-  "This Worker is not paired, so the backend could run any command on it. Create a pairing code in Chatroom → Workers and run `radium-worker pair`, then start again. Only for a workspace without keys, run `radium-worker start --allow-plaintext` to accept unencrypted, unsigned commands.";
+  "This Worker is not paired, so it cannot verify who sends its commands. Create a pairing code in Chatroom → Workers and run `radium-worker pair`, then start again.";
 
-/** Recover local enrollment before opening the authenticated outbound control client. */
+/** Recover local enrollment, then serve sealed tasks over the authenticated outbound connection. */
 export async function startWorker(options: CliOptions): Promise<void> {
   let state = await readWorkerState(options.stateDirectory);
   if (!state) throw new WorkerProtocolError("Worker is not configured; run setup first");
 
   state = await recoverPendingIdentity(options.stateDirectory, state);
-  // A v2 enrollment must never fall back to the legacy plaintext consumer after an interrupted
-  // pairing; the pairing secret is intentionally not persisted for automatic recovery.
-  if (state.setup.version === 2 && !state.e2ee) {
-    throw new WorkerProtocolError(
-      "Encrypted Worker setup is incomplete; create a pairing code and run `radium-worker pair`",
-    );
-  }
-  // Unpaired, the backend fully controls what this machine runs; that takes an explicit opt-in.
-  if (!state.e2ee && !options.allowPlaintext) throw new WorkerProtocolError(UNPAIRED_GUIDANCE);
+  // Every command must carry the owner's signature, which only a paired Worker can verify.
+  if (!state.e2ee) throw new WorkerProtocolError(UNPAIRED_GUIDANCE);
+  warnIfInsecureOrigin(state.setup.serverUrl);
   console.info(storageDescription(state.credentialStoreMode));
-  if (state.e2ee && options.allowPlaintext) {
-    console.info("--allow-plaintext ignored: this Worker is paired and runs signed commands only.");
-  }
 
   let control: WorkerControlConnection | undefined;
   let editor: EditExecutor | undefined;
-  let tasks: ReturnType<typeof consumeEditTasks> | undefined;
+  let tasks: TaskConsumer | undefined;
   let bash: ReturnType<typeof createBashExecutor> | undefined;
   let diagnosticsTimer: ReturnType<typeof setInterval> | undefined;
   let presence: PresenceReporter | undefined;
   let acp: AcpHost | undefined;
   let localUsage: LocalUsageSync | undefined;
-  let trust: WorkerTrust | null = null;
   const close = async () => {
     clearInterval(diagnosticsTimer);
     presence?.close();
-    trust?.close();
     localUsage?.close();
     try {
       await acp?.close();
@@ -101,24 +94,19 @@ export async function startWorker(options: CliOptions): Promise<void> {
       previousStatusKey = statusKey;
       console.info(formatControlStatus(status));
     });
-    presence = startPresenceReporter(control.client, tempDirectory);
-    // Paired Workers verify every command against the pinned owner; unpaired ones run plaintext
-    // only because the operator allowed it above.
     const client = control.client;
-    trust = await WorkerTrust.open({
+    presence = startPresenceReporter(() => client.worker.reportPresence.mutate({ tempDirectory }));
+    // The Worker verifies every command against the pinned owner and the roster it signed.
+    const trustTransport = serverTrustTransport(client);
+    const trust = await WorkerTrust.open({
       stateDirectory: options.stateDirectory,
       state,
-      transport: () => convexTrustTransport(client),
+      transport: trustTransport,
     });
-    if (!trust && !options.allowPlaintext) throw new WorkerProtocolError(UNPAIRED_GUIDANCE);
-    const mode = trust ?? "plaintext";
-    console.info(
-      trust
-        ? "End-to-end encryption: paired; commands must be signed by workspace members."
-        : "End-to-end encryption: not paired (--allow-plaintext); this Worker only serves workspaces without keys, and the backend sees and controls everything it runs.",
-    );
+    if (!trust) throw new WorkerProtocolError(UNPAIRED_GUIDANCE);
+    console.info("End-to-end encryption: paired; commands must be signed by the workspace owner.");
     // Report an owner-key change, rollback or missing certification at startup (fixed messages).
-    void trust?.roster().catch(() => undefined);
+    void trust.roster().catch(() => undefined);
     presence.setAvailable(previousStatusKey === "connected");
     diagnosticsTimer = setInterval(() => {
       if (!control || previousStatusKey === "connected") return;
@@ -127,31 +115,29 @@ export async function startWorker(options: CliOptions): Promise<void> {
         `Worker connection pending: socket=${diagnostics.socketConnected ? "open" : "closed"}, auth=${diagnostics.authenticated ? "accepted" : "pending"}, identity=${diagnostics.identityAvailable ? "available" : "pending"}, tokenExchange=${diagnostics.tokenExchangePending ? "pending" : "idle"}, socketRetries=${diagnostics.connectionRetries}.`,
       );
     }, 15_000);
-    if (editor) {
-      tasks = consumeEditTasks(control.client, editor, bash, mode);
-      tasks.setAvailable(previousStatusKey === "connected");
-      console.info("Worker edit and Bash task consumer enabled.");
-    }
+    tasks = consumeEditTasks(serverTaskTransport(client), editor, bash, trust);
+    const consumer = tasks;
+    control.onNotice((notice) => {
+      if (notice === "sync" || notice === "trust") trustTransport.refresh();
+      if (notice === "sync" || notice === "tasks") consumer.refresh();
+    });
+    tasks.setAvailable(previousStatusKey === "connected");
+    console.info("Worker edit and Bash task consumer enabled.");
     acp = new AcpHost(
-      convexAcpTransport(control.client),
+      serverAcpTransport(client, control),
       {
         gateway: {
-          url: `${state.setup.backendUrl}/api/openai/v1`,
+          url: `${state.setup.serverUrl}/api/openai/v1`,
           keys: createGatewayKeyStore(options.stateDirectory),
         },
       },
-      mode,
+      trust,
     );
     acp.setAvailable(previousStatusKey === "connected");
-    localUsage = startLocalUsageSync(convexLocalUsageTransport(control.client));
+    localUsage = startLocalUsageSync(serverLocalUsageTransport(client));
     localUsage.setAvailable(previousStatusKey === "connected");
-    // An unpaired Worker cannot serve a workspace that has keys, and `pair` runs as a separate
-    // command. Reopen in signed mode once pairing lands, so the stale plaintext host stops.
-    const reason = await waitForShutdown(close, trust ? undefined : pairingCompleted(options));
-    if (reason === "paired") {
-      console.info("Worker paired; restarting with end-to-end encryption.");
-      await startWorker(options);
-    }
+    console.info("Worker ACP host and local usage sync enabled.");
+    await waitForShutdown(close);
   } catch (error) {
     await close().catch(() => undefined);
     throw error;
@@ -164,66 +150,15 @@ function formatControlStatus(status: WorkerControlStatus): string {
   return `Worker control disconnected (${status.reason}). ${DISCONNECT_GUIDANCE[status.reason]}`;
 }
 
-/**
- * Resolves once the state file on disk gains E2EE keys (`radium-worker pair` finished). `cancel`
- * stops watching.
- */
-function pairingCompleted(options: CliOptions): { done: Promise<void>; cancel: () => void } {
-  const { promise, resolve } = Promise.withResolvers<void>();
-  let checking = false;
-  let dirty = false;
-  const check = () => {
-    if (checking) {
-      dirty = true;
-      return;
-    }
-    checking = true;
-    dirty = false;
-    readWorkerState(options.stateDirectory, { skipE2eeKeys: true })
-      .then((next) => {
-        if (next?.e2ee) resolve();
-      })
-      // A partially written state file is re-read on its next change event.
-      .catch(() => undefined)
-      .finally(() => {
-        checking = false;
-        if (dirty) check();
-      });
+/** Close the connection once on SIGINT/SIGTERM, detaching both handlers before awaiting it. */
+function waitForShutdown(close: () => Promise<void>): Promise<void> {
+  const { promise, resolve, reject } = Promise.withResolvers<void>();
+  const stop = () => {
+    process.off("SIGINT", stop);
+    process.off("SIGTERM", stop);
+    void close().then(resolve, reject);
   };
-  let watcher: FSWatcher;
-  try {
-    watcher = watch(options.stateDirectory, check);
-  } catch {
-    // No state directory to watch means no pairing can land in it either.
-    return { done: promise, cancel: () => undefined };
-  }
-  // Losing the watch only loses the automatic restart; `pair` still tells the user to restart.
-  watcher.on("error", () => watcher.close());
-  void promise.finally(() => watcher.close());
-  return { done: promise, cancel: () => watcher.close() };
-}
-
-/**
- * Close the same connection once and detach both signal handlers before awaiting it. Resolves
- * with what stopped the Worker: a signal, or completed pairing when `paired` is given.
- */
-function waitForShutdown(
-  close: () => Promise<void>,
-  paired?: { done: Promise<void>; cancel: () => void },
-): Promise<"signal" | "paired"> {
-  const { promise, resolve, reject } = Promise.withResolvers<"signal" | "paired">();
-  let stopping = false;
-  const stop = (reason: "signal" | "paired") => {
-    if (stopping) return;
-    stopping = true;
-    process.off("SIGINT", onSignal);
-    process.off("SIGTERM", onSignal);
-    paired?.cancel();
-    void close().then(() => resolve(reason), reject);
-  };
-  const onSignal = () => stop("signal");
-  process.once("SIGINT", onSignal);
-  process.once("SIGTERM", onSignal);
-  void paired?.done.then(() => stop("paired"));
+  process.once("SIGINT", stop);
+  process.once("SIGTERM", stop);
   return promise;
 }

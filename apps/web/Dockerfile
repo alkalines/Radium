@@ -1,53 +1,20 @@
 # syntax=docker/dockerfile:1.7
+# Build from the repository root: docker build -f apps/web/Dockerfile .
 
-FROM oven/bun:1 AS deps
+FROM oven/bun:1 AS builder
 WORKDIR /app
-COPY package.json bun.lock ./
-RUN bun install --frozen-lockfile
-
-FROM deps AS builder
-ARG VITE_CONVEX_URL=http://localhost:3210
-ARG VITE_CONVEX_SITE_URL=http://localhost:3211
-ARG CONVEX_DEPLOYMENT=anonymous-agent
-ENV VITE_CONVEX_URL=$VITE_CONVEX_URL
-ENV VITE_CONVEX_SITE_URL=$VITE_CONVEX_SITE_URL
-ENV CONVEX_DEPLOYMENT=$CONVEX_DEPLOYMENT
 COPY . .
-RUN bunx convex codegen --system-udfs --typecheck disable
-RUN bun run vite:build
-
-FROM ghcr.io/get-convex/convex-backend:latest AS convex-backend
+RUN bun install --frozen-lockfile && bun run --cwd apps/web vite:build
 
 FROM oven/bun:1 AS runner
 WORKDIR /app
-ARG VITE_CONVEX_URL=http://localhost:3210
-ARG VITE_CONVEX_SITE_URL=http://localhost:3211
-ENV DEBIAN_FRONTEND=noninteractive
-RUN apt-get update \
-  && apt-get install -y --no-install-recommends ca-certificates openssl \
-  && rm -rf /var/lib/apt/lists/*
 ENV NODE_ENV=production
 ENV PORT=3000
-ENV CONVEX_SELF_HOSTED_URL=http://127.0.0.1:3210
-ENV CONVEX_CLOUD_ORIGIN=$VITE_CONVEX_URL
-ENV CONVEX_SITE_ORIGIN=$VITE_CONVEX_SITE_URL
-ENV CONVEX_URL=$VITE_CONVEX_URL
-ENV CONVEX_SITE_URL=$VITE_CONVEX_SITE_URL
-ENV VITE_CONVEX_URL=$VITE_CONVEX_URL
-ENV VITE_CONVEX_SITE_URL=$VITE_CONVEX_SITE_URL
-ENV DO_NOT_REQUIRE_SSL=1
-
-COPY --from=convex-backend /convex /convex
-COPY --from=deps /app/node_modules ./node_modules
-COPY --from=builder /app/.output ./.output
-COPY --from=builder /app/convex ./convex
-COPY --from=builder /app/src/utils ./src/utils
-COPY --from=builder /app/package.json ./package.json
-COPY --from=builder /app/tsconfig.json ./tsconfig.json
-COPY docker/full-entrypoint.sh /usr/local/bin/radium-full-entrypoint
-
-RUN chmod +x /usr/local/bin/radium-full-entrypoint /convex/*.sh /convex/convex-local-backend /convex/generate_key
-
-VOLUME ["/convex/data"]
-EXPOSE 3000 3210 3211
-ENTRYPOINT ["radium-full-entrypoint"]
+# The Nitro output is self-contained except for traced node_modules (resolved from
+# the parent /app/node_modules at runtime).
+COPY --from=builder /app/node_modules ./node_modules
+COPY --from=builder /app/apps/web/.output ./apps/web/.output
+COPY --from=builder /app/apps/web/package.json ./apps/web/package.json
+WORKDIR /app/apps/web
+EXPOSE 3000
+CMD ["bun", ".output/server/index.mjs"]

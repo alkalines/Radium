@@ -1,9 +1,5 @@
-import type { ConvexClient } from "convex/browser";
-import { ConvexError } from "convex/values";
 import { createHash } from "node:crypto";
 import { isAbsolute } from "node:path";
-import type { FunctionReturnType } from "convex/server";
-import { api } from "backend/convex/_generated/api";
 import {
   buildAad,
   ENCRYPTION_PUBLIC_KEY_BYTES,
@@ -11,38 +7,70 @@ import {
   openRequestRecipient,
   sealBox,
   sealSym,
+  toBase64Url,
   toolApprovalStatement,
   toolGrantStatement,
   unpad,
   utf8,
   type ChatScopeName,
 } from "radium-crypto";
-import {
-  WORKER_EDIT_OUTPUT_BYTES,
-  type WorkerEditRequest,
-  type WorkerEditResult,
-} from "backend/src/worker/edit-contract";
-import { WORKER_BASH_OUTPUT_BYTES, type WorkerBashRequest } from "backend/src/worker/bash-contract";
-import { chatWorkerSessionId } from "backend/src/worker/chat-config";
-import { toArrayBuffer } from "backend/src/e2ee/contract";
+import { chatWorkerSessionId } from "contracts/worker/chat-tools";
 import {
   parseWorkerToolInput,
   WORKER_APPROVAL_CLOCK_SKEW_MS,
-  WORKER_GRANT_TTL_MS,
   WORKER_APPROVAL_WINDOW_MS,
+  WORKER_BASH_OUTPUT_BYTES,
+  WORKER_EDIT_OUTPUT_BYTES,
+  WORKER_GRANT_TTL_MS,
   WORKER_SEALED_RESULT_PLAINTEXT_BYTES,
   workerChatStageMatchesTool,
   workerChatTaskRequestId,
   workerReceiptAad,
   workerSealedTaskRequestSchema,
   workerTaskAad,
+  type WorkerBashRequest,
+  type WorkerEditRequest,
+  type WorkerEditResult,
   type WorkerSealedTaskRequest,
   type WorkerToolOperation,
-} from "backend/src/worker/task-contract";
+} from "contracts/worker/tasks";
+import { trpcErrorCode, type ServerClient } from "./client.js";
 import { chatAudienceIncludes, verifyChatKey } from "./e2ee/chat-key.js";
 import type { WorkerTrust } from "./e2ee/trust.js";
+import type { WorkerApiOutputs } from "./protocol.js";
 
-type Task = FunctionReturnType<typeof api.worker_tasks.assigned>[number];
+/** An assigned sealed task as `worker.tasks.assigned` serves it (bytes base64url). */
+export type AssignedTask = WorkerApiOutputs["tasks"]["assigned"][number];
+
+/** One completion of a claimed task (`worker.tasks.complete`); `result`/`receipt` base64url. */
+export interface TaskCompletion {
+  taskId: string;
+  claimId: string;
+  /** The revision the claim returned; a newer one makes the server answer `CONFLICT`. */
+  expectedRevision: number;
+  ok: boolean;
+  result?: string;
+  receipt?: string;
+}
+
+/** The task procedures the consumer calls; a seam for tests. */
+export interface TaskTransport {
+  /** Up to four oldest tasks of this Worker still waiting to be claimed (`sent`). */
+  assigned(): Promise<AssignedTask[]>;
+  /** Claim a task for this process; `null` when it is no longer claimable. */
+  claim(input: { taskId: string; claimId: string }): Promise<{ revision: number } | null>;
+  /** Rejects with tRPC `CONFLICT` for a stale revision and `FORBIDDEN` for a refused completion. */
+  complete(input: TaskCompletion): Promise<{ status: "completed" | "acknowledged" | "discarded" }>;
+}
+
+/** {@link TaskTransport} over the control client (`worker.tasks.*`). */
+export function serverTaskTransport(client: ServerClient): TaskTransport {
+  return {
+    assigned: () => client.worker.tasks.assigned.query({ status: "sent" }),
+    claim: (input) => client.worker.tasks.claim.mutate(input),
+    complete: (input) => client.worker.tasks.complete.mutate(input),
+  };
+}
 
 /** Executes Worker filesystem edit requests on the local machine. */
 export interface EditExecutor {
@@ -75,108 +103,85 @@ export type TaskTrust = Pick<
   | "claimOnce"
 >;
 
-/** A completion waiting for delivery; the sealed bytes are produced once and retried as they are. */
-type Receipt =
-  | { kind: "plain"; task: Task; result: WorkerEditResult }
-  | {
-      kind: "sealed";
-      task: Task;
-      ok: boolean;
-      result?: ArrayBuffer;
-      receipt?: ArrayBuffer;
-    };
+/** Lifecycle of the task consumer, driven by the control connection and downlink notices. */
+export interface TaskConsumer {
+  /** Re-read the assigned tasks (a `tasks` notice or a downlink `sync`). */
+  refresh(): void;
+
+  /** Claim and run tasks only while the control connection is authorized. */
+  setAvailable(value: boolean): void;
+
+  /** Stop claiming, finish local work, flush receipts (bounded) and close the executors. */
+  close(): Promise<void>;
+}
+
+/**
+ * A completion waiting for delivery; the sealed bytes are produced once and retried as they are.
+ * `revision` is the claim's, so a completion can never overwrite a newer revision.
+ */
+type Receipt = {
+  task: AssignedTask;
+  revision: number;
+  ok: boolean;
+  result?: string;
+  receipt?: string;
+};
 
 /** A preview this process staged for one signed Edit/Create call; only it can be applied. */
 type StagedPreview = { previewId: string; sessionId: string; directory: string; input: string };
 
+/** Receipt deliveries are retried this often while any is pending. */
+const RECEIPT_RETRY_MS = 5_000;
+/** Assigned tasks are re-read this often besides notices, which are best effort. */
+const ASSIGNED_POLL_MS = 30_000;
+
 /**
- * Consume assigned edit tasks and, when supplied, Bash tasks on this Worker.
+ * Consume this Worker's sealed edit and Bash tasks. Assigned tasks are re-read on `refresh()`
+ * (downlink notices), on every {@link ASSIGNED_POLL_MS} and after a page was worked through.
  *
- * The consumer claims each task before local execution. If receipt delivery fails,
- * it retains and retries the result without executing the task again. Shutdown
- * closes the Bash executor first, waits for local work, attempts a bounded receipt
- * flush, and then closes the edit executor. A process crash can leave an operation's
- * outcome unknown; receipts are in memory and are not replayed after restart.
- *
- * `mode` is a paired Worker's trust anchor, or `"plaintext"` only for an unpaired Worker whose
- * operator explicitly allowed it (`start --allow-plaintext`). A paired Worker runs only sealed
- * tasks and refuses plaintext ones; it executes a sealed task only under the workspace owner's
- * signature (see {@link runSealedTask}). A plaintext Worker runs plaintext tasks only.
+ * The consumer claims each task before local execution and runs it only under the workspace
+ * owner's signature (see {@link runSealedTask}). If receipt delivery fails, it retains and retries
+ * the result without executing the task again. Shutdown closes the Bash executor first, waits for
+ * local work, attempts a bounded receipt flush, and then closes the edit executor. A process crash
+ * can leave an operation's outcome unknown; receipts are in memory and are not replayed after
+ * restart.
  */
 export function consumeEditTasks(
-  client: ConvexClient,
+  transport: TaskTransport,
   executor: EditExecutor,
   bashExecutor: BashExecutor | undefined,
-  mode: TaskTrust | "plaintext",
-) {
-  const trust = mode === "plaintext" ? null : mode;
+  trust: TaskTrust,
+): TaskConsumer {
   const claimId = crypto.randomUUID();
   let available = false;
   let stopped = false;
-  let assignments: Task[] = [];
-  let editAssignments: Task[] = [];
-  let bashAssignments: Task[] = [];
-  const healthyOperations = new Set<string>();
   let running: Promise<void> | undefined;
   let changed = false;
-  let cancel!: () => void;
-  const cancelled = new Promise<undefined>((resolve) => {
-    cancel = () => resolve(undefined);
-  });
+  const { promise: cancelled, resolve: cancel } = Promise.withResolvers<undefined>();
   const receipts = new Map<string, Receipt>();
   const previews = new Map<string, StagedPreview>();
   const network = <T>(promise: Promise<T>) => Promise.race([promise, cancelled]);
 
-  async function completeReceipt(receipt: Receipt) {
+  /** Deliver one receipt; true when nothing is left to deliver for its task. */
+  async function completeReceipt(receipt: Receipt): Promise<boolean> {
     try {
-      if (receipt.kind === "sealed") {
-        return await client.mutation(api.worker_tasks.completeSealedTask, {
-          taskId: receipt.task._id,
-          claimId,
-          expectedRevision: receipt.task.revision,
-          ok: receipt.ok,
-          result: receipt.result,
-          receipt: receipt.receipt,
-        });
-      }
-      return await client.mutation(api.worker_tasks.completeEdit, {
-        taskId: receipt.task._id,
+      // Completed, acknowledged (an identical repeat) and discarded (pruned) all end the task here.
+      await transport.complete({
+        taskId: receipt.task.id,
         claimId,
-        expectedRevision: receipt.task.revision,
+        expectedRevision: receipt.revision,
+        ok: receipt.ok,
         result: receipt.result,
+        receipt: receipt.receipt,
       });
+      return true;
     } catch (error) {
-      if (isPermanentCompletionRejection(error)) return { receiptDiscarded: true as const };
+      // Another revision won (CONFLICT) or the server refuses this completion for good (FORBIDDEN):
+      // retrying the same bytes cannot change that.
+      const code = trpcErrorCode(error);
+      if (code === "CONFLICT" || code === "FORBIDDEN") return true;
       throw error;
     }
-  }
-
-  async function runPlaintext(task: Task): Promise<Receipt> {
-    // Local native snapshots cannot cross a workspace, caller, or chat boundary.
-    const sessionId = createHash("sha256")
-      .update(
-        JSON.stringify([
-          task.workspace,
-          task.editOwnerId,
-          task.chatId ?? null,
-          (task.bashRequest ?? task.editRequest)!.sessionId,
-        ]),
-      )
-      .digest("hex");
-    let result: WorkerEditResult;
-    try {
-      const output =
-        task.operation === "bash" && task.bashRequest && bashExecutor
-          ? await bashExecutor.execute({ ...task.bashRequest, sessionId })
-          : await executor.execute({ ...task.editRequest!, sessionId });
-      result = executionResult(output, task.operation);
-    } catch {
-      result = {
-        ok: false,
-        code: task.operation === "bash" ? "BASH_EXECUTION_FAILED" : "EDIT_EXECUTION_FAILED",
-      };
-    }
-    return { kind: "plain", task, result };
   }
 
   async function pump() {
@@ -187,7 +192,7 @@ export function consumeEditTasks(
         if (stopped || !available) return;
         try {
           const delivered = await network(completeReceipt(receipt));
-          if (delivered) receipts.delete(receipt.task._id);
+          if (delivered) receipts.delete(receipt.task.id);
         } catch {
           // Retain the receipt for reconnection; never call execute again.
           return;
@@ -195,46 +200,45 @@ export function consumeEditTasks(
       }
       // Do not accumulate execution results during an output transport outage.
       if (receipts.size) return;
-      for (const assignment of assignments) {
+
+      let page: AssignedTask[] | undefined;
+      try {
+        page = await network(transport.assigned());
+      } catch {
+        return;
+      }
+      let claimedAny = false;
+      for (const task of page ?? []) {
         if (stopped || !available) return;
-        if (!healthyOperations.has(assignment.operation)) continue;
-        if (!assignment.editOwnerId) continue;
-        if (assignment.operation !== "edit" && assignment.operation !== "bash") continue;
-        if (assignment.operation === "bash" && !bashExecutor) continue;
-        // A paired Worker never runs plaintext tasks; an unpaired one cannot open sealed ones.
-        if (trust ? !assignment.sealed : !(assignment.editRequest ?? assignment.bashRequest)) {
-          continue;
-        }
-        let task: Task | null | undefined;
+        let claim: { revision: number } | null | undefined;
         try {
-          task = await network(
-            client.mutation(api.worker_tasks.claimEdit, { taskId: assignment._id, claimId }),
-          );
+          claim = await network(transport.claim({ taskId: task.id, claimId }));
         } catch {
           return;
         }
-        if (!task) continue;
-        // The relay may return a different record from the subscription after the claim.
-        // Never let a paired Worker fall through to the legacy plaintext executor.
-        if (trust ? !task.sealed : !(task.editRequest ?? task.bashRequest)) continue;
+        if (!claim) continue;
+        claimedAny = true;
         if (stopped || !available) {
-          receipts.set(task._id, notExecuted(task));
+          receipts.set(task.id, notExecuted(task, claim.revision));
           return;
         }
-        const receipt =
-          trust && task.sealed
-            ? await runSealedTask(task, trust, { executor, bashExecutor, previews })
-            : await runPlaintext(task);
-        receipts.set(task._id, receipt);
+        const receipt = await runSealedTask(task, claim.revision, trust, {
+          executor,
+          bashExecutor,
+          previews,
+        });
+        receipts.set(task.id, receipt);
         if (stopped || !available) return;
         try {
           const delivered = await network(completeReceipt(receipt));
-          if (delivered) receipts.delete(task._id);
+          if (delivered) receipts.delete(task.id);
           else return;
         } catch {
           return;
         }
       }
+      // A page holds only the oldest few tasks; read again once this one was worked through.
+      if (claimedAny) changed = true;
     })().finally(() => {
       running = undefined;
       if (changed) {
@@ -245,38 +249,17 @@ export function consumeEditTasks(
     await running;
   }
 
-  function subscribe(operation: "edit" | "bash") {
-    return client.onUpdate(
-      api.worker_tasks.assigned,
-      { status: "sent", operation },
-      (tasks) => {
-        healthyOperations.add(operation);
-        if (operation === "edit") editAssignments = tasks;
-        else bashAssignments = tasks;
-        assignments = [...editAssignments, ...bashAssignments];
-        changed = true;
-        void pump();
-      },
-      () => {
-        healthyOperations.delete(operation);
-        // Query health is independent of control authority and the other stream.
-        // Drop stale assignments for this operation until its subscription recovers.
-        if (operation === "edit") editAssignments = [];
-        else bashAssignments = [];
-        assignments = [...editAssignments, ...bashAssignments];
-        changed = true;
-        void pump();
-      },
-    );
-  }
-  // Keep both reads indexed: metadata-only legacy assignments must not starve execution.
-  const unsubscribe = subscribe("edit");
-  const unsubscribeBash = bashExecutor ? subscribe("bash") : undefined;
-  const retry = setInterval(() => {
+  const refresh = () => {
+    changed = true;
     void pump();
-  }, 5_000);
+  };
+  const retry = setInterval(() => {
+    if (receipts.size) void pump();
+  }, RECEIPT_RETRY_MS);
+  const poll = setInterval(refresh, ASSIGNED_POLL_MS);
 
   return {
+    refresh,
     setAvailable(value: boolean) {
       available = value;
       changed = true;
@@ -285,10 +268,9 @@ export function consumeEditTasks(
     async close() {
       if (stopped) return;
       stopped = true;
-      cancel();
+      cancel(undefined);
       clearInterval(retry);
-      unsubscribe();
-      unsubscribeBash?.();
+      clearInterval(poll);
       await bashExecutor?.close();
       await running;
       // Finish an already-running local edit before closing the transport. This is
@@ -296,11 +278,10 @@ export function consumeEditTasks(
       for (const receipt of receipts.values()) {
         let timer: Timer | undefined;
         try {
-          const timeout = new Promise<undefined>((resolve) => {
-            timer = setTimeout(() => resolve(undefined), 2_000);
-          });
-          const delivered = await Promise.race([completeReceipt(receipt), timeout]);
-          if (delivered) receipts.delete(receipt.task._id);
+          const timeout = Promise.withResolvers<undefined>();
+          timer = setTimeout(() => timeout.resolve(undefined), 2_000);
+          const delivered = await Promise.race([completeReceipt(receipt), timeout.promise]);
+          if (delivered) receipts.delete(receipt.task.id);
         } catch {
           // No replay on a later process; the processing task must be inspected.
         } finally {
@@ -313,11 +294,12 @@ export function consumeEditTasks(
   };
 }
 
-/** A claimed task that was not run (transport lost or shutdown between claim and execution). */
-function notExecuted(task: Task): Receipt {
-  // A sealed task's result must be sealed under its request key; without opening it, report none.
-  if (task.sealed) return { kind: "sealed", task, ok: false };
-  return { kind: "plain", task, result: { ok: false, code: "NOT_EXECUTED" } };
+/**
+ * A claimed task that was not run (transport lost or shutdown between claim and execution). Its
+ * result would have to be sealed under the request key; without opening the request there is none.
+ */
+function notExecuted(task: AssignedTask, revision: number): Receipt {
+  return { task, revision, ok: false };
 }
 
 /** Fixed refusal codes; none carries request content. */
@@ -485,7 +467,8 @@ async function authorize(
  * opened gets no result. Every refusal is a fixed code; nothing about the request is logged.
  */
 async function runSealedTask(
-  task: Task,
+  task: AssignedTask,
+  revision: number,
   trust: TaskTrust,
   local: {
     executor: EditExecutor;
@@ -493,28 +476,22 @@ async function runSealedTask(
     previews: Map<string, StagedPreview>;
   },
 ): Promise<Receipt> {
-  const sealed = task.sealed!;
-  const failed: Receipt = { kind: "sealed", task, ok: false };
-  if (
-    !task.chatId ||
-    !task.toolCallId ||
-    task.workspace !== trust.workspaceId ||
-    task.workerId !== trust.workerId
-  ) {
-    return failed;
-  }
+  const failed: Receipt = { task, revision, ok: false };
+  if (task.workspaceId !== trust.workspaceId) return failed;
 
   // The AAD binds the request to this workspace, chat and request ID, so a relocated request fails.
-  const aad = { workspaceId: task.workspace, chatId: task.chatId, requestId: task.requestId };
+  const aad = { workspaceId: task.workspaceId, chatId: task.chatId, requestId: task.requestId };
   const seed = trust.encryptionSeed();
+  let encapsulated: Uint8Array;
   let responseKey: Uint8Array | undefined;
   let plaintext: Uint8Array;
   try {
-    const recipient = await openRequestRecipient(seed, new Uint8Array(sealed.encapsulated));
+    encapsulated = fromBase64Url(task.encapsulated);
+    const recipient = await openRequestRecipient(seed, encapsulated);
     responseKey = recipient.responseKey;
     plaintext = unpad(
       await recipient.open(
-        new Uint8Array(sealed.request),
+        fromBase64Url(task.request),
         buildAad(workerTaskAad({ ...aad, field: "request" })),
       ),
     );
@@ -546,7 +523,7 @@ async function runSealedTask(
       request.chatId !== task.chatId ||
       request.toolCallId !== task.toolCallId ||
       !workerChatStageMatchesTool(request.tool, request.stage) ||
-      task.operation !== (request.tool === "bash" ? "bash" : "edit") ||
+      // `requestId` names the call stage; the server's dispatch derived it the same way.
       task.requestId !==
         (await workerChatTaskRequestId(request.chatId, request.toolCallId, request.stage)) ||
       !isAbsolute(request.directory) ||
@@ -575,10 +552,7 @@ async function runSealedTask(
       result = { ok: false, code: "OUTPUT_TOO_LARGE" };
       resultJson = utf8(JSON.stringify(result));
     }
-    const keyRef = createHash("sha256")
-      .update(new Uint8Array(sealed.encapsulated))
-      .digest()
-      .subarray(0, 16);
+    const keyRef = createHash("sha256").update(encapsulated).digest().subarray(0, 16);
     const sealedResult = await sealSym({
       key: responseKey,
       keyRef: new Uint8Array(keyRef),
@@ -601,11 +575,11 @@ async function runSealedTask(
       });
     }
     return {
-      kind: "sealed",
       task,
+      revision,
       ok: result.ok,
-      result: toArrayBuffer(sealedResult),
-      receipt: receipt && toArrayBuffer(receipt),
+      result: toBase64Url(sealedResult),
+      receipt: receipt && toBase64Url(receipt),
     };
   } catch {
     return failed;
@@ -815,18 +789,6 @@ async function verifyReceipt(
     members: receipt.members,
     epoch: receipt.epoch,
   };
-}
-
-/** Identify completion rejections that cannot be fixed by retrying the receipt. */
-function isPermanentCompletionRejection(error: unknown): boolean {
-  if (!(error instanceof ConvexError)) return false;
-  const data = error.data;
-  return (
-    typeof data === "object" &&
-    data !== null &&
-    "code" in data &&
-    (data.code === "WORKER_TASK_DENIED" || data.code === "WORKER_TASK_STALE_REVISION")
-  );
 }
 
 function executionResult(output: string, operation: string): WorkerEditResult {

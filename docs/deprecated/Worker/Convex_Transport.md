@@ -1,0 +1,3 @@
+# Worker Transport Through Convex (superseded)
+
+This decision record selected Convex as the Worker transport and is superseded: the Worker now connects outbound to `packages/server` over tRPC and the `/api/ws` WebSocket, with commands, approvals and results coordinated by `packages/agent-runtime` and streamed over the platform live layer. See the [worker-backend spec](../../../openspec/specs/worker-backend/spec.md), the [live-layer spec](../../../openspec/specs/live-layer/spec.md), and [`packages/worker/README.md`](../../../packages/worker/README.md). The original text is preserved in git history before the `cutover-remove-convex` change.

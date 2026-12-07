@@ -1,0 +1,50 @@
+# syntax=docker/dockerfile:1.7
+# All-in-one image: Postgres, Valkey, RustFS, server, web and Caddy in a single container
+# under supervisord, all state under /data. Build from the repository root:
+#   docker build -f docker/Dockerfile.all-in-one .
+
+FROM oven/bun:1 AS builder
+WORKDIR /app
+COPY . .
+RUN bun install --frozen-lockfile \
+ && bun run --cwd packages/server build \
+ && bun run --cwd apps/web vite:build \
+ && bun build packages/server/scripts/import-convex.ts --target=bun --outfile=/app/import-convex.mjs
+
+FROM caddy:2-alpine AS caddy
+FROM rustfs/rustfs:1.0.7 AS rustfs
+
+FROM oven/bun:1 AS runner
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends curl musl postgresql supervisor valkey-server \
+ && rm -rf /var/lib/apt/lists/*
+COPY --from=caddy /usr/bin/caddy /usr/local/bin/caddy
+COPY --from=rustfs /usr/bin/rustfs /usr/bin/rc /usr/local/bin/
+
+WORKDIR /app
+ENV NODE_ENV=production
+ENV PGDATA=/data/postgres
+ENV VALKEY_URL=redis://127.0.0.1:6379
+ENV XDG_DATA_HOME=/data/caddy
+COPY --from=builder /app/node_modules ./node_modules
+# The workspace's own node_modules holds drizzle-kit (the server entrypoint's migrations).
+COPY --from=builder /app/packages/server/node_modules ./packages/server/node_modules
+COPY --from=builder /app/packages/server/.output ./packages/server/.output
+COPY --from=builder /app/packages/server/drizzle ./packages/server/drizzle
+COPY --from=builder /app/packages/server/src ./packages/server/src
+COPY --from=builder /app/packages/server/drizzle.config.ts ./packages/server/drizzle.config.ts
+COPY --from=builder /app/packages/server/package.json ./packages/server/package.json
+COPY --from=builder /app/import-convex.mjs ./packages/server/import-convex.mjs
+COPY --from=builder /app/packages/server/docker-entrypoint.sh ./packages/server/docker-entrypoint.sh
+COPY --from=builder /app/apps/web/.output ./apps/web/.output
+COPY --from=builder /app/apps/web/package.json ./apps/web/package.json
+COPY docker/Caddyfile docker/supervisord.conf docker/all-in-one-entrypoint.sh docker/run-postgres.sh docker/run-server.sh ./docker/
+RUN chmod +x packages/server/docker-entrypoint.sh docker/*.sh \
+ && useradd --system --no-create-home rustfs \
+ && useradd --system --no-create-home radium-valkey \
+ && rustfs --version \
+ && rc --version
+
+VOLUME ["/data"]
+EXPOSE 80
+ENTRYPOINT ["/bin/sh", "/app/docker/all-in-one-entrypoint.sh"]

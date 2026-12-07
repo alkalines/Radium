@@ -15,7 +15,7 @@ import { useWorkspace } from "@/components/workspaces/workspace-provider";
 /**
  * Shared states for workspace Settings routes: Skeleton rows while the workspace loads, an
  * `Empty` notice without a current workspace, and the owner-only notice for members on pages the
- * backend serves only to owners (`docs/Radium_Gateway/Ownership.md`). Renders `children` once the
+ * backend serves only to owners (`docs/deprecated/Radium_Gateway/Ownership.md`). Renders `children` once the
  * page may show its content.
  *
  * @param title - Page title for the member notice header.

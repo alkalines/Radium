@@ -1,0 +1,43 @@
+# Single-image release: docker compose -f docker-compose-aio.yml up -d
+services:
+  all-in-one:
+    image: ghcr.io/alkalines/radium-all-in-one:${RADIUM_VERSION:-latest}
+    ports:
+      - "${PORT:-3000}:80"
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-radium}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD}
+      POSTGRES_DB: ${POSTGRES_DB:-radium}
+      SITE_URL: ${SITE_URL:-http://localhost:${PORT:-3000}}
+      RADIUM_ADDRESS: ${RADIUM_ADDRESS:-:80}
+      BETTER_AUTH_SECRET: ${BETTER_AUTH_SECRET:?Set BETTER_AUTH_SECRET (openssl rand -base64 32)}
+      OPAQUE_SERVER_SETUP: ${OPAQUE_SERVER_SETUP:?Set OPAQUE_SERVER_SETUP (bunx better-auth-opaque create-setup)}
+      SECRET_STORE_KEYS: ${SECRET_STORE_KEYS:?Set SECRET_STORE_KEYS to 1:<base64-32-byte-key>}
+      AUTH_PROXY_SECRET: ${AUTH_PROXY_SECRET:?Set AUTH_PROXY_SECRET (openssl rand -hex 32)}
+      LWC_SECRET: ${LWC_SECRET:-}
+      WORKER_AUTH_PRIVATE_JWK: ${WORKER_AUTH_PRIVATE_JWK:-}
+      WORKER_AUTH_JWKS: ${WORKER_AUTH_JWKS:-}
+      WEB_PUSH_VAPID_PUBLIC_KEY: ${WEB_PUSH_VAPID_PUBLIC_KEY:-}
+      WEB_PUSH_VAPID_PRIVATE_KEY: ${WEB_PUSH_VAPID_PRIVATE_KEY:-}
+      WEB_PUSH_SUBJECT: ${WEB_PUSH_SUBJECT:-mailto:admin@example.com}
+      BLOBS_DRIVER: ${BLOBS_DRIVER:-fs}
+      S3_ENDPOINT: ${S3_ENDPOINT:-http://127.0.0.1:9000}
+      S3_BUCKET: ${S3_BUCKET:-}
+      S3_REGION: ${S3_REGION:-us-east-1}
+      S3_ACCESS_KEY_ID: ${S3_ACCESS_KEY_ID:-}
+      S3_SECRET_ACCESS_KEY: ${S3_SECRET_ACCESS_KEY:-}
+    volumes:
+      - all-in-one-data:/data
+    healthcheck:
+      test:
+        [
+          "CMD-SHELL",
+          "curl -fsS http://127.0.0.1/api/health && curl -fsS http://127.0.0.1/ && curl -fsS http://127.0.0.1:9000/health/ready",
+        ]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+    restart: unless-stopped
+
+volumes:
+  all-in-one-data:

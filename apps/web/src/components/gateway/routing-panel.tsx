@@ -1,9 +1,6 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
-import { convexQuery } from "@convex-dev/react-query";
-import { useQuery } from "@tanstack/react-query";
+import { useMutation, useQuery } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
-import { useMutation } from "convex/react";
-import type { FunctionReturnType } from "convex/server";
 import { RouteIcon } from "lucide-react";
 import { toast } from "sonner";
 
@@ -35,22 +32,23 @@ import {
 import { Skeleton } from "@/components/ui/skeleton";
 import { Switch } from "@/components/ui/switch";
 import { useWorkspace } from "@/components/workspaces/workspace-provider";
-import { api } from "backend/convex/_generated/api";
-import type { Id } from "backend/convex/_generated/dataModel";
+import type { RouterOutputs } from "@/lib/trpc";
+import { useTRPC } from "@/lib/use-trpc";
 import {
   ROUTING_LIMITS,
   type CooldownReason,
   type RoutingSettings,
   type RoutingStrategy,
-} from "backend/src/routing/settings";
+} from "contracts/routing/settings";
 import { ProviderLogo } from "./provider-logo";
 import {
   ProviderRoutingDialog,
   parseInteger,
   type RoutingProvider,
 } from "./provider-routing-dialog";
+import { useGatewayRefresh } from "./use-gateway-refresh";
 
-type Cooldown = FunctionReturnType<typeof api.routing.getConfiguration>["cooldowns"][number];
+type Cooldown = RouterOutputs["gateway"]["routing"]["configuration"]["cooldowns"][number];
 
 type Option<T extends string> = { value: T; label: string; description: string };
 
@@ -100,14 +98,20 @@ const reasonLabels: Record<CooldownReason, string> = {
  * workspace strategy, session affinity, retry, and cooling settings, each provider's routing
  * overrides, and the credentials currently cooling down. The strategy picks a provider, then
  * requests rotate across that provider's enabled credentials. Semantics follow CLIProxyAPI
- * (`packages/backend/src/routing/settings.ts`).
+ * (`packages/contracts/src/routing/settings.ts`).
  */
 export function RoutingPanel() {
   const { workspaceId } = useWorkspace();
+  const trpc = useTRPC();
   const { data: configuration, error } = useQuery(
-    convexQuery(api.routing.getConfiguration, workspaceId ? { workspace: workspaceId } : "skip"),
+    trpc.gateway.routing.configuration.queryOptions(
+      { workspace: workspaceId ?? "" },
+      { enabled: workspaceId !== undefined },
+    ),
   );
-  const resetCooldown = useMutation(api.routing.resetCooldown);
+  const resetCooldown = useMutation(
+    trpc.gateway.routing.resetCooldown.mutationOptions(useGatewayRefresh()),
+  );
   const now = useCooldownClock(configuration?.cooldowns);
   const [editingSlug, setEditingSlug] = useState<string | null>(null);
   const [resetting, setResetting] = useState<string | null>(null);
@@ -117,11 +121,11 @@ export function RoutingPanel() {
     configuration?.providers.find((provider) => provider.slug === editingSlug) ?? null;
 
   /** Clears one cooldown row, or every cooldown of the provider when `cooldown` is omitted. */
-  async function reset(provider: string, cooldown?: Id<"routing_cooldowns">) {
+  async function reset(provider: string, cooldown?: string) {
     if (!workspaceId) return;
     setResetting(cooldown ?? provider);
     try {
-      await resetCooldown({ workspace: workspaceId, provider, cooldown });
+      await resetCooldown.mutateAsync({ workspace: workspaceId, provider, cooldown });
     } catch (resetError) {
       toast.error(resetError instanceof Error ? resetError.message : "Failed to reset cooldown.");
     } finally {
@@ -171,7 +175,7 @@ export function RoutingPanel() {
               cooldowns={configuration.cooldowns}
               now={now}
               resetting={resetting}
-              onReset={(cooldown) => void reset(cooldown.provider, cooldown._id)}
+              onReset={(cooldown) => void reset(cooldown.provider, cooldown.id)}
             />
           ) : null}
         </>
@@ -196,10 +200,13 @@ function RoutingSettingsForm({
   workspaceId,
   settings,
 }: {
-  workspaceId: Id<"workspaces">;
+  workspaceId: string;
   settings: RoutingSettings;
 }) {
-  const saveSettings = useMutation(api.routing.setSettings);
+  const trpc = useTRPC();
+  const saveSettings = useMutation(
+    trpc.gateway.routing.setSettings.mutationOptions(useGatewayRefresh()),
+  );
   // Saves replace the whole object, so an edit made while an earlier save is in flight builds on
   // that save instead of on the query result it has not updated yet.
   const [pending, setPending] = useState<RoutingSettings | null>(null);
@@ -216,7 +223,7 @@ function RoutingSettingsForm({
     setPending(next);
     savesInFlight.current += 1;
     try {
-      await saveSettings({ workspace: workspaceId, settings: next });
+      await saveSettings.mutateAsync({ workspace: workspaceId, settings: next });
     } catch (error) {
       toast.error(error instanceof Error ? error.message : "Failed to update routing settings.");
       pendingRef.current = null;
@@ -494,7 +501,7 @@ function CooldownList({
 
           return (
             <Row
-              key={cooldown._id}
+              key={cooldown.id}
               leading={<ProviderLogo slug={cooldown.provider} className="size-8" />}
               title={
                 <span title={subject}>
@@ -728,18 +735,16 @@ function providerDetails(
 
   // `model === ""` blocks every model of one credential; other rows block one model of one.
   const credentialWide = active.filter((cooldown) => cooldown.model === "");
-  const blockedCredentials = new Set(
-    credentialWide.map((cooldown) => cooldown.credential ?? "legacy"),
-  );
+  const blockedCredentials = new Set(credentialWide.map((cooldown) => cooldown.credential));
   const blockedModels = new Set(
     active.filter((cooldown) => cooldown.model !== "").map((cooldown) => cooldown.model),
   );
 
-  // Without listed credentials (a legacy one), any credential-wide cooldown blocks the provider.
+  // Without enabled credentials, any credential-wide cooldown blocks the provider.
   const allBlocked =
     blockedCredentials.size > 0 &&
     (enabledCredentials.length === 0 ||
-      enabledCredentials.every((credential) => blockedCredentials.has(credential._id)));
+      enabledCredentials.every((credential) => blockedCredentials.has(credential.id)));
   if (allBlocked) {
     // Every enabled credential rests, so the provider serves again when the first one returns.
     const nextRetryAt = Math.min(...credentialWide.map((cooldown) => cooldown.nextRetryAt));

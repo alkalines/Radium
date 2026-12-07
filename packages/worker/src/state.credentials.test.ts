@@ -189,28 +189,32 @@ describe("Worker credential persistence", () => {
     expect(restored?.privateKey.d).toBeDefined();
   });
 
-  it("migrates a legacy private-key state without changing its recovery identity", async () => {
+  it("refuses state files of the previous backend with re-enrollment guidance; forget removes them", async () => {
     const directory = await newStateDirectory();
-    const legacy = await makeLegacyState();
     const statePath = join(directory, "worker-state.json");
     await mkdir(directory, { recursive: true, mode: 0o700 });
-    await writeFile(statePath, `${JSON.stringify(legacy)}\n`, { mode: 0o600 });
-    const store = memoryCredentialStore("keyring");
-
-    const migrated = await readWorkerState(directory, { credentialStore: store });
-    const storedText = await readFile(statePath, "utf8");
-
-    expect(migrated).toMatchObject({
+    const legacy = await makeLegacyState();
+    const convexEnrolled = {
+      version: 3,
+      credentialStoreMode: "file",
+      setup: { ...legacy.setup, version: 2 },
       requestId: legacy.requestId,
-      setup: legacy.setup,
       publicKey: legacy.publicKey,
       identity: legacy.identity,
-      privateKey: legacy.privateKey,
-      credentialStoreMode: "keyring",
-    });
-    expect(store.values.get(legacy.requestId)).toBe(JSON.stringify(legacy.privateKey));
-    expect(JSON.parse(storedText)).toMatchObject({ version: 3, credentialStoreMode: "keyring" });
-    expect(JSON.parse(storedText)).not.toHaveProperty("privateKey");
+    };
+
+    for (const state of [legacy, convexEnrolled]) {
+      await writeFile(statePath, `${JSON.stringify(state)}\n`, { mode: 0o600 });
+      await expect(readWorkerState(directory)).rejects.toThrow(
+        "set up for the previous Radium backend and must enroll again",
+      );
+      // The file is left as it was: nothing is migrated.
+      expect(JSON.parse(await readFile(statePath, "utf8"))).toEqual(state);
+    }
+
+    await forgetWorkerState(directory);
+    await expect(readFile(statePath)).rejects.toMatchObject({ code: "ENOENT" });
+    await expect(readWorkerState(directory)).resolves.toBeNull();
   });
 
   it("allows auto fallback visibly while an explicitly selected missing keyring fails closed", async () => {
@@ -225,25 +229,6 @@ describe("Worker credential persistence", () => {
 
     expect(fallbackState.credentialStoreMode).toBe("file");
     expect(await credentialStorage(fallbackDirectory)).toBe("file");
-
-    const legacyDirectory = await newStateDirectory();
-    const legacy = await makeLegacyState();
-    await mkdir(legacyDirectory, { recursive: true, mode: 0o700 });
-    await writeFile(join(legacyDirectory, "worker-state.json"), JSON.stringify(legacy), {
-      mode: 0o600,
-    });
-    const migrated = await readWorkerState(legacyDirectory, {
-      credentialStoreMode: "auto",
-      keyringEntryFactory,
-    });
-    expect(migrated?.requestId).toBe(legacy.requestId);
-    expect(migrated?.credentialStoreMode).toBe("file");
-    expect(
-      JSON.parse(await readFile(join(legacyDirectory, "worker-state.json"), "utf8")),
-    ).toMatchObject({
-      version: 3,
-      credentialStoreMode: "file",
-    });
 
     const strictDirectory = await newStateDirectory();
     await expect(
@@ -303,7 +288,9 @@ describe("Worker credential persistence", () => {
 
     await forgetWorkerState(directory, { credentialStore: store });
     expect(store.values.size).toBe(0);
-    await expect(readFile(join(directory, "e2ee-marks.json"))).rejects.toMatchObject({ code: "ENOENT" });
+    await expect(readFile(join(directory, "e2ee-marks.json"))).rejects.toMatchObject({
+      code: "ENOENT",
+    });
   });
 
   it("preserves unknown state versions without deleting an injected credential", async () => {
@@ -361,14 +348,8 @@ function memoryCredentialStore(mode: "keyring" | "file"): WorkerCredentialStore 
   };
 }
 
-async function makeLegacyState(): Promise<{
-  version: 1;
-  setup: WorkerState["setup"];
-  requestId: string;
-  privateKey: PrivateP256Jwk;
-  publicKey: PublicP256Jwk;
-  identity: NonNullable<WorkerState["identity"]>;
-}> {
+/** A version 1 state file the Convex-era Worker wrote, private key included. */
+async function makeLegacyState() {
   const pair = await generateKeyPair("ES256", { extractable: true });
   return {
     version: 1,
@@ -393,12 +374,21 @@ async function makeLegacyState(): Promise<{
 
 function makeSetup(): WorkerSetup {
   return {
-    version: 1,
-    backendUrl: "https://radium.example.convex.site",
-    convexUrl: "https://radium.example.convex.cloud",
+    kind: "enroll",
+    serverUrl: "https://radium.example",
     enrollmentId: "opaque-enrollment-selector",
     token: Buffer.alloc(32, 7).toString("base64url"),
     expiresAt: 2_000_000_600_000,
+    pairing: {
+      pairingId: Buffer.alloc(16, 1).toString("base64url"),
+      secret: new Uint8Array(32),
+      owner: {
+        userId: "owner",
+        keyId: Buffer.alloc(16, 3).toString("base64url"),
+        fingerprint: "0123 4567 89ab cdef 0123 4567 89ab cdef",
+        signingPublicKey: Buffer.alloc(32, 4).toString("base64url"),
+      },
+    },
   };
 }
 

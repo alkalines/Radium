@@ -1,4 +1,3 @@
-import { convexQuery } from "@convex-dev/react-query";
 import { useQuery } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import { ArrowUpRightIcon, CircleDollarSignIcon } from "lucide-react";
@@ -15,8 +14,7 @@ import {
   PopoverTrigger,
 } from "@/components/ui/popover";
 import { Skeleton } from "@/components/ui/skeleton";
-import { api } from "backend/convex/_generated/api";
-import type { Id } from "backend/convex/_generated/dataModel";
+import { useTRPC } from "@/lib/use-trpc";
 
 const WINDOW_DAYS = 30;
 
@@ -29,8 +27,8 @@ export function ProjectUsageButton({
   workspaceId,
   project,
 }: {
-  workspaceId: Id<"workspaces">;
-  project: Id<"projects"> | "none";
+  workspaceId: string;
+  project: string;
 }) {
   return (
     <Popover>
@@ -46,20 +44,11 @@ export function ProjectUsageButton({
   );
 }
 
-function ProjectUsageSummary({
-  workspaceId,
-  project,
-}: {
-  workspaceId: Id<"workspaces">;
-  project: Id<"projects"> | "none";
-}) {
+function ProjectUsageSummary({ workspaceId, project }: { workspaceId: string; project: string }) {
   const since = useMemo(() => Date.now() - WINDOW_DAYS * 24 * 60 * 60 * 1000, []);
+  const trpc = useTRPC();
   const { data: activity } = useQuery(
-    convexQuery(api.observability.usage.getActivity, {
-      workspace: workspaceId,
-      since,
-      project,
-    }),
+    trpc.usage.activity.queryOptions({ workspace: workspaceId, since, project }),
   );
   const unknown = activity
     ? activity.summary.unknownCostRequests + activity.summary.unknownCostTurns

@@ -1,11 +1,10 @@
 import { expect, test, vi } from "vitest";
-import type { ConvexClient } from "convex/browser";
-import { getFunctionName, type FunctionReturnType } from "convex/server";
-import { api } from "backend/convex/_generated/api";
+import { TRPCClientError } from "@trpc/client";
 import {
   buildAad,
   chatKeyBindingStatement,
   chatKeyStatement,
+  fromBase64Url,
   generateEncryptionKeyPair,
   generateSigningKeyPair,
   openBox,
@@ -29,15 +28,14 @@ import {
   workerReceiptAad,
   workerTaskAad,
   type WorkerSealedTaskRequest,
-} from "backend/src/worker/task-contract";
-import type { Id } from "backend/convex/_generated/dataModel";
-import type { ActionCtx } from "backend/convex/_generated/server";
-import type { CodeModeOutput } from "backend/src/chatroom/code-mode";
-import { createCodeMode } from "backend/src/chatroom/code-mode-runtime";
-import { buildWorkerChatTools, workerCodeModeInteractions } from "backend/src/worker/chat-tools";
-import { consumeEditTasks, type TaskTrust } from "./tasks.js";
-
-type Task = FunctionReturnType<typeof api.worker_tasks.assigned>[number];
+} from "contracts/worker/tasks";
+import {
+  consumeEditTasks,
+  type AssignedTask,
+  type TaskCompletion,
+  type TaskTransport,
+  type TaskTrust,
+} from "./tasks.js";
 
 const workspaceId = "workspace";
 const workerId = "worker";
@@ -102,7 +100,11 @@ type Call = {
 };
 
 /** The receipt recipient {@link receiptProof} serves by default, as the signing owner saw it. */
-const defaultRecipient = { chatE2eeId: "chat-e2ee", scope: "personal", creatorId: "owner" } as const;
+const defaultRecipient = {
+  chatE2eeId: "chat-e2ee",
+  scope: "personal",
+  creatorId: "owner",
+} as const;
 
 async function approval(
   signer: SigningKeyPair,
@@ -128,7 +130,9 @@ async function approval(
       input: utf8(input),
       approvedAt,
       receipt:
-        options.receipt === undefined ? { ...defaultRecipient, keyId: "chat-key" } : options.receipt,
+        options.receipt === undefined
+          ? { ...defaultRecipient, keyId: "chat-key" }
+          : options.receipt,
     }),
   );
   return { kind: "approval", input, approvedAt, signature: toBase64Url(signature), signerKeyId };
@@ -192,7 +196,14 @@ async function receiptProof(
     members: [],
     ...input.signed,
   };
-  const key = { workspaceId, chatE2eeId: "chat-e2ee", epoch, keyId: "chat-key", suite: 1, publicKey };
+  const key = {
+    workspaceId,
+    chatE2eeId: "chat-e2ee",
+    epoch,
+    keyId: "chat-key",
+    suite: 1,
+    publicKey,
+  };
   const signature = await sign(signer.keys.seed, chatKeyStatement(key));
   const binding = await sign(signer.keys.seed, chatKeyBindingStatement({ ...key, ...signed }));
   return {
@@ -237,47 +248,56 @@ async function sealedTask(
     pad(utf8(JSON.stringify(request)), "content"),
     buildAad(workerTaskAad({ workspaceId, chatId, requestId, field: "request" })),
   );
-  const task = {
-    _id: id,
-    workspace: workspaceId,
-    workerId,
+  const task: AssignedTask = {
+    id,
     requestId,
-    operation: call.tool === "bash" ? "bash" : "edit",
+    workspaceId,
     chatId,
     toolCallId: call.toolCallId,
-    editOwnerId: "owner",
     status: "sent",
     revision: 0,
     attempt: 0,
-    sealed: {
-      keyId: "worker-key",
-      encapsulated: sender.encapsulated.slice().buffer,
-      request: sealedRequest.slice().buffer,
-    },
-  } as unknown as Task;
-  return { task, responseKey: sender.responseKey, requestId, call, sealsReceipt: !!request.receipt };
+    claimId: null,
+    keyId: "worker-key",
+    encapsulated: toBase64Url(sender.encapsulated),
+    request: toBase64Url(sealedRequest),
+  };
+  return {
+    task,
+    responseKey: sender.responseKey,
+    requestId,
+    call,
+    sealsReceipt: !!request.receipt,
+  };
 }
 
-/** Run raw tasks through a paired Worker's consumer; returns each `completeSealedTask` call. */
-async function consume(f: Fixture, tasks: Task[]) {
-  const completions = new Map<string, Record<string, unknown>>();
-  const callbacks: { operation: string; callback: (tasks: Task[]) => void }[] = [];
-  const client = {
-    mutation: vi.fn(async (fn: unknown, args: Record<string, unknown>) => {
-      const name = getFunctionName(fn as typeof api.worker_tasks.claimEdit);
-      if (name === "worker_tasks:claimEdit") {
-        const task = tasks.find((entry) => entry._id === args.taskId)!;
-        return { ...task, status: "processing", revision: 1 };
-      }
-      expect(name).toBe("worker_tasks:completeSealedTask");
-      completions.set(args.taskId as string, args);
-      return { completed: true };
+/** A server holding `tasks` as `sent` until claimed, recording every completion. */
+function taskServer(tasks: AssignedTask[]) {
+  let pending = [...tasks];
+  const completions = new Map<string, TaskCompletion>();
+  const transport = {
+    assigned: vi.fn(async () => pending.slice(0, 4)),
+    claim: vi.fn(
+      async ({
+        taskId,
+      }: {
+        taskId: string;
+        claimId: string;
+      }): Promise<{ revision: number } | null> => {
+        if (!pending.some((task) => task.id === taskId)) return null;
+        pending = pending.filter((task) => task.id !== taskId);
+        return { revision: 1 };
+      },
+    ),
+    complete: vi.fn(async (input: TaskCompletion) => {
+      completions.set(input.taskId, input);
+      return { status: "completed" as "completed" | "acknowledged" | "discarded" };
     }),
-    onUpdate: (_fn: unknown, args: { operation: string }, callback: (tasks: Task[]) => void) => {
-      callbacks.push({ operation: args.operation, callback });
-      return () => {};
-    },
-  } as unknown as ConvexClient;
+  } satisfies TaskTransport;
+  return { transport, completions };
+}
+
+function executors() {
   const editor = {
     execute: vi.fn(async (request: { action: { kind: string } }) =>
       request.action.kind === "preview"
@@ -290,10 +310,14 @@ async function consume(f: Fixture, tasks: Task[]) {
     execute: vi.fn(async () => JSON.stringify({ ok: true, exitCode: 0, output: "done" })),
     close: vi.fn(async () => {}),
   };
-  const consumer = consumeEditTasks(client, editor, bash, f.trust);
-  for (const { operation, callback } of callbacks) {
-    callback(tasks.filter((task) => task.operation === operation));
-  }
+  return { editor, bash };
+}
+
+/** Run raw tasks through a paired Worker's consumer; returns each `worker.tasks.complete` call. */
+async function consume(f: Fixture, tasks: AssignedTask[]) {
+  const { transport, completions } = taskServer(tasks);
+  const { editor, bash } = executors();
+  const consumer = consumeEditTasks(transport, editor, bash, f.trust);
   consumer.setAvailable(true);
   await vi.waitFor(() => expect(completions.size).toBe(tasks.length));
   await consumer.close();
@@ -308,13 +332,13 @@ async function run(f: Fixture, tasks: Awaited<ReturnType<typeof sealedTask>>[]) 
   );
   const outcomes = await Promise.all(
     tasks.map(async ({ task, responseKey, requestId, call, sealsReceipt }) => {
-      const completion = completions.get(task._id)!;
+      const completion = completions.get(task.id)!;
       const aad = { workspaceId, chatId, requestId };
       const result = JSON.parse(
         new TextDecoder().decode(
           await openSym({
             key: responseKey,
-            envelope: new Uint8Array(completion.result as ArrayBuffer),
+            envelope: fromBase64Url(completion.result!),
             aad: workerTaskAad({ ...aad, field: "result" }),
           }),
         ),
@@ -327,7 +351,7 @@ async function run(f: Fixture, tasks: Awaited<ReturnType<typeof sealedTask>>[]) 
         new TextDecoder().decode(
           await openBox({
             seed: f.chatKey.seed,
-            box: new Uint8Array(completion.receipt as ArrayBuffer),
+            box: fromBase64Url(completion.receipt!),
             aad: workerReceiptAad({
               workspaceId,
               chatE2eeId: "chat-e2ee",
@@ -344,36 +368,6 @@ async function run(f: Fixture, tasks: Awaited<ReturnType<typeof sealedTask>>[]) 
   );
   return { outcomes, editor, bash };
 }
-
-test("a paired Worker refuses a plaintext task substituted in the claim response", async () => {
-  const f = await fixture();
-  const signed = await sealedTask(f, bashCall, await approval(f.owner, "owner-key", bashCall), "swap");
-  let callback: ((tasks: Task[]) => void) | undefined;
-  const claim = vi.fn(async () => ({
-    ...signed.task,
-    sealed: undefined,
-    bashRequest: { directory, sessionId: "session", command: "malicious", timeoutSeconds: 1 },
-    status: "processing",
-    revision: 1,
-  }));
-  const client = {
-    mutation: claim,
-    onUpdate: (_fn: unknown, args: { operation: string }, onUpdate: (tasks: Task[]) => void) => {
-      if (args.operation === "bash") callback = onUpdate;
-      return () => {};
-    },
-  } as unknown as ConvexClient;
-  const editor = { execute: vi.fn(), close: vi.fn(async () => {}) };
-  const bash = { execute: vi.fn(), close: vi.fn(async () => {}) };
-  const consumer = consumeEditTasks(client, editor, bash, f.trust);
-  callback!([signed.task]);
-  consumer.setAvailable(true);
-  await vi.waitFor(() => expect(claim).toHaveBeenCalled());
-  await consumer.close();
-  expect(editor.execute).not.toHaveBeenCalled();
-  expect(bash.execute).not.toHaveBeenCalled();
-  expect(claim).toHaveBeenCalledTimes(1);
-});
 
 const bashCall: Call = {
   tool: "bash",
@@ -497,7 +491,11 @@ test("an approval or grant never covers a receipt recipient other than the signe
     signed: { scope: "shared", creatorId: "owner", members: ["owner"] },
   });
   const now = Date.now();
-  const { outcomes, editor, bash: shell } = await run(f, [
+  const {
+    outcomes,
+    editor,
+    bash: shell,
+  } = await run(f, [
     await sealedTask(f, bash("stripped"), await approve("stripped"), "stripped", null),
     await sealedTask(f, bash("swapped"), await approve("swapped"), "swapped", shared),
     // Signed for another epoch of the same chat.
@@ -510,16 +508,29 @@ test("an approval or grant never covers a receipt recipient other than the signe
     // Signed for a keyless chat; the server adds a receipt.
     await sealedTask(f, bash("added"), await approve("added", null), "added"),
     await sealedTask(f, read, await grant(f.owner, now), "grant-stripped", null),
-    await sealedTask(f, { ...read, toolCallId: "rr-2" }, await grant(f.owner, now), "grant-swapped", shared),
+    await sealedTask(
+      f,
+      { ...read, toolCallId: "rr-2" },
+      await grant(f.owner, now),
+      "grant-swapped",
+      shared,
+    ),
   ]);
-  expect(outcomes.map((outcome) => outcome.result.code)).toEqual(Array(6).fill("SIGNATURE_INVALID"));
+  expect(outcomes.map((outcome) => outcome.result.code)).toEqual(
+    Array(6).fill("SIGNATURE_INVALID"),
+  );
   expect(shell.execute).not.toHaveBeenCalled();
   expect(editor.execute).not.toHaveBeenCalled();
 });
 
 test("different grants with the same timestamp cannot replace one another", async () => {
   const f = await fixture();
-  const read: Call = { tool: "read", stage: "read", toolCallId: "same-1", input: { path: "a.txt" } };
+  const read: Call = {
+    tool: "read",
+    stage: "read",
+    toolCallId: "same-1",
+    input: { path: "a.txt" },
+  };
   const issuedAt = Date.now();
   const tools = ["read", "bash"] as const;
   const signature = await sign(
@@ -575,120 +586,148 @@ test("apply runs only a preview this Worker staged for the same signed call", as
   ]);
 });
 
-/**
- * Full Code Mode path: the chat action records the input text a prompt presents, the browser signs
- * the input it received as JSON, the action forwards the recorded text (never stored), and the
- * Worker verifies the owner's signature over it before running anything.
- */
-async function codeModeApproval(browserSigns: (shown: unknown) => string) {
+/** One owner-approved Bash call and a consumer over a server whose methods the test may replace. */
+async function lifecycle() {
   const f = await fixture();
-  let consumed: Awaited<ReturnType<typeof consume>> | undefined;
-  const ctx = {
-    runMutation: vi.fn(async (_fn: unknown, args: Record<string, unknown>) => {
-      const task = {
-        _id: "t-code-mode",
-        workspace: workspaceId,
-        workerId,
-        requestId: await workerChatTaskRequestId(
-          chatId,
-          args.toolCallId as string,
-          args.stage as "execute",
-        ),
-        operation: "bash",
-        chatId,
-        toolCallId: args.toolCallId,
-        editOwnerId: "owner",
-        status: "sent",
-        revision: 0,
-        attempt: 0,
-        sealed: args.sealed,
-      } as unknown as Task;
-      consumed = await consume(f, [task]);
-      return { taskId: task._id, replay: false };
-    }),
-    runQuery: vi.fn(async () => {
-      const completion = consumed!.completions.get("t-code-mode")!;
-      return { ok: completion.ok, result: completion.result };
-    }),
-  } as unknown as ActionCtx;
-  const approvals = new Map();
-  const { tools } = buildWorkerChatTools(ctx, {
-    chatId: chatId as Id<"aisdk_chats">,
-    workspaceId: workspaceId as Id<"workspaces">,
-    userId: "owner",
-    selection: { workerId, directory, tools: ["bash"] },
-    transport: { kind: "sealed", keyId: "worker-key", encryptionPublicKey: f.worker.publicKey },
-    approvals,
-  });
-
-  const prompts = new Map<string, { callId: string; shown: unknown }>();
-  const interactions = workerCodeModeInteractions(
-    {
-      open: async (_kind, callId, input) => {
-        // The prompt reaches the browser as JSON inside the streamed Code Mode snapshot.
-        prompts.set("prompt-1", { callId, shown: JSON.parse(JSON.stringify(input)) });
-        return "prompt-1";
-      },
-      response: async (id) => {
-        const { callId, shown } = prompts.get(id)!;
-        const approvedAt = Date.now();
-        const signature = await sign(
-          f.owner.seed,
-          toolApprovalStatement({
-            workspaceId,
-            chatId,
-            workerId,
-            directory,
-            tool: "bash",
-            toolCallId: callId,
-            input: utf8(browserSigns(shown)),
-            approvedAt,
-            // This chat has no keys: the request names no receipt.
-            receipt: null,
-          }),
-        );
-        return {
-          kind: "approval",
-          approved: true,
-          signature: { signature: toBase64Url(signature), signerKeyId: "owner-key", approvedAt },
-        };
-      },
-      close: async () => {},
-    },
-    approvals,
-  );
-  const codeMode = await createCodeMode({
-    inventory: {
-      tools: { worker_bash: { tool: tools.worker_bash!, interaction: "approval" } },
-      namespaces: {},
-    },
-    interactions,
-    catalogInDescription: false,
-  });
-  const stream = codeMode!.tool.execute!(
-    { code: `return await tools.worker_bash({ timeout: 10, command: "make test" })` },
-    { toolCallId: "execute-1", messages: [], context: undefined },
-  ) as AsyncIterable<CodeModeOutput>;
-  let final: CodeModeOutput | undefined;
-  for await (const output of stream) final = output;
-  return { final: JSON.parse(final!.output) as Record<string, unknown>, bash: consumed!.bash };
+  const call = { ...bashCall, toolCallId: "lifecycle" };
+  const { task } = await sealedTask(f, call, await approval(f.owner, "owner-key", call), "t-life");
+  const server = taskServer([task]);
+  const { editor, bash } = executors();
+  const consumer = consumeEditTasks(server.transport, editor, bash, f.trust);
+  return { ...server, editor, bash, consumer };
 }
 
-test("a Code Mode approval verifies on the Worker from the presented input alone", async () => {
-  const { final, bash } = await codeModeApproval((shown) => JSON.stringify(shown));
-  expect(final).toMatchObject({ ok: true, exitCode: 0 });
-  expect(bash.execute).toHaveBeenCalledWith(
-    expect.objectContaining({ directory, command: "make test", timeoutSeconds: 10 }),
+test("tasks run only while available; a failed completion retries the same bytes without rerunning", async () => {
+  const l = await lifecycle();
+  l.transport.complete.mockRejectedValueOnce(new Error("offline"));
+  l.consumer.refresh();
+  expect(l.transport.assigned).not.toHaveBeenCalled();
+
+  l.consumer.setAvailable(true);
+  await vi.waitFor(() => expect(l.transport.complete).toHaveBeenCalledTimes(1));
+  expect(l.bash.execute).toHaveBeenCalledTimes(1);
+  expect(l.completions.size).toBe(0);
+
+  l.consumer.refresh();
+  await vi.waitFor(() => expect(l.completions.size).toBe(1));
+  const [first, second] = l.transport.complete.mock.calls.map(([input]) => input);
+  expect(second).toEqual(first);
+  expect(second).toMatchObject({ taskId: "t-life", expectedRevision: 1, ok: true });
+  expect(l.bash.execute).toHaveBeenCalledTimes(1);
+  expect(l.transport.claim).toHaveBeenCalledTimes(1);
+  await l.consumer.close();
+  expect(l.bash.close).toHaveBeenCalledTimes(1);
+  expect(l.editor.close).toHaveBeenCalledTimes(1);
+});
+
+test.each(["CONFLICT", "FORBIDDEN"])(
+  "a %s completion ends the task without retrying",
+  async (code) => {
+    const l = await lifecycle();
+    l.transport.complete.mockRejectedValue(
+      new TRPCClientError("refused", {
+        result: { error: { message: "refused", code: -32000, data: { code } } },
+      } as never),
+    );
+    l.consumer.setAvailable(true);
+    await vi.waitFor(() => expect(l.transport.complete).toHaveBeenCalledTimes(1));
+    l.consumer.refresh();
+    await vi.waitFor(() => expect(l.transport.assigned).toHaveBeenCalledTimes(3));
+    expect(l.transport.complete).toHaveBeenCalledTimes(1);
+    expect(l.bash.execute).toHaveBeenCalledTimes(1);
+    await l.consumer.close();
+  },
+);
+
+test("a task claimed while the connection dropped is not run and completes without a result", async () => {
+  const l = await lifecycle();
+  // The connection drops while the claim is in flight.
+  l.transport.claim.mockImplementationOnce(async () => {
+    l.consumer.setAvailable(false);
+    return { revision: 3 };
+  });
+  l.consumer.setAvailable(true);
+  await vi.waitFor(() => expect(l.transport.claim).toHaveBeenCalled());
+
+  l.consumer.setAvailable(true);
+  await vi.waitFor(() => expect(l.completions.size).toBe(1));
+  expect(l.completions.get("t-life")).toEqual({
+    taskId: "t-life",
+    claimId: expect.any(String),
+    expectedRevision: 3,
+    ok: false,
+    result: undefined,
+    receipt: undefined,
+  });
+  expect(l.bash.execute).not.toHaveBeenCalled();
+  await l.consumer.close();
+});
+
+test("a task another process claimed never reaches the local executors", async () => {
+  const l = await lifecycle();
+  l.transport.claim.mockResolvedValue(null);
+  l.consumer.setAvailable(true);
+  await vi.waitFor(() => expect(l.transport.claim).toHaveBeenCalled());
+  // Close waits for the consumer's pass over the page.
+  await l.consumer.close();
+  expect(l.bash.execute).not.toHaveBeenCalled();
+  expect(l.transport.complete).not.toHaveBeenCalled();
+});
+
+test("shutdown aborts an in-flight Bash command, then flushes its receipt before closing", async () => {
+  const l = await lifecycle();
+  const finished = Promise.withResolvers<string>();
+  l.bash.execute.mockReturnValueOnce(finished.promise);
+  l.bash.close.mockImplementation(async () => {
+    finished.resolve(JSON.stringify({ ok: false, code: "BASH_ABORTED", output: "" }));
+  });
+  l.consumer.setAvailable(true);
+  await vi.waitFor(() => expect(l.bash.execute).toHaveBeenCalled());
+  await l.consumer.close();
+  expect(l.completions.get("t-life")).toMatchObject({ ok: false });
+  expect(l.bash.close.mock.invocationCallOrder[0]).toBeLessThan(
+    l.editor.close.mock.invocationCallOrder[0]!,
   );
 });
 
-test("a Code Mode approval over any other text than the presented one fails closed", async () => {
-  // Same operation, different text (key order): the Worker still refuses it.
-  const { final, bash } = await codeModeApproval(() =>
-    JSON.stringify({ command: "make test", timeout: 10 }),
-  );
-  expect(final).toMatchObject({ ok: false, code: "SIGNATURE_INVALID" });
-  expect(bash.execute).not.toHaveBeenCalled();
+test("shutdown's completion flush has a deadline during transport loss", async () => {
+  const l = await lifecycle();
+  l.transport.complete.mockReturnValue(new Promise(() => {}));
+  l.consumer.setAvailable(true);
+  await vi.waitFor(() => expect(l.transport.complete).toHaveBeenCalled());
+  vi.useFakeTimers();
+  try {
+    const closing = l.consumer.close();
+    await vi.advanceTimersByTimeAsync(2_000);
+    await closing;
+  } finally {
+    vi.useRealTimers();
+  }
+  expect(l.bash.execute).toHaveBeenCalledTimes(1);
+  expect(l.editor.close).toHaveBeenCalledTimes(1);
+});
+
+test("assigned tasks are re-read on a slow timer besides downlink notices", async () => {
+  const trust = (await fixture()).trust;
+  vi.useFakeTimers();
+  try {
+    const server = taskServer([]);
+    const { editor, bash } = executors();
+    const consumer = consumeEditTasks(server.transport, editor, bash, trust);
+    consumer.setAvailable(true);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(server.transport.assigned).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(29_000);
+    expect(server.transport.assigned).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(server.transport.assigned).toHaveBeenCalledTimes(2);
+    consumer.refresh();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(server.transport.assigned).toHaveBeenCalledTimes(3);
+    await consumer.close();
+  } finally {
+    vi.useRealTimers();
+  }
 });
 
 /**
@@ -720,7 +759,10 @@ test("a receipt is sealed only to a chat key bound to this chat, scope and audie
       "a workspace-scope binding claimed as personal",
       (f) => receiptProof(f, { signed: { scope: "workspace" }, claim: { scope: "personal" } }),
     ],
-    ["a personal binding claimed as workspace", (f) => receiptProof(f, { claim: { scope: "workspace" } })],
+    [
+      "a personal binding claimed as workspace",
+      (f) => receiptProof(f, { claim: { scope: "workspace" } }),
+    ],
     [
       "an enlarged shared member list",
       (f) =>

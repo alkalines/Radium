@@ -14,7 +14,6 @@ node_modules/
 # production
 /build
 /out/
-/packages/worker-component/dist/
 /apps/web/public/notifications-sw.js
 
 # misc
@@ -34,11 +33,14 @@ yarn-error.log*
 # typescript
 *.tsbuildinfo
 
-# convex
+# generated bindings (none checked in)
 _generated/
-!/packages/worker-component/src/component/_generated/
 
 # tanstack
 .tanstack/
 .output/
+.vercel/
+.wrangler/
+# packages/server BLOBS_DRIVER=fs default directory (BLOBS_DIR)
+.data/
 routeTree.gen.ts

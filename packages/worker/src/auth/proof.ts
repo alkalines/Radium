@@ -1,8 +1,13 @@
 import { importJWK, SignJWT } from "jose";
-import { type WorkerFetch, WorkerProtocolError, postJson } from "../protocol.js";
+import {
+  WORKER_PROOF_TYPE,
+  workerChallengeSchema,
+  type WorkerChallengeInput,
+} from "contracts/worker/auth";
+import { createHttpClient, trpcErrorCode, type WorkerFetch } from "../client.js";
+import { WorkerAuthError, WorkerProtocolError } from "../protocol.js";
 import type { WorkerState } from "./state.js";
 
-const PROOF_TYPE = "radium-worker-proof+jwt";
 const PROOF_LIFETIME_SECONDS = 60;
 
 /** Optional network and clock seams shared by Worker authentication operations. */
@@ -12,7 +17,7 @@ export interface AuthOptions {
   timeoutMs?: number;
 }
 
-/** Backend-issued, short-lived selector that the Worker proves key possession for. */
+/** Server-issued, short-lived selector that the Worker proves key possession for. */
 export interface WorkerAuthChallenge {
   challengeId: string;
   expiresAt: number;
@@ -20,47 +25,51 @@ export interface WorkerAuthChallenge {
 }
 
 /**
- * Request a backend challenge and validate that it is bound to the configured origin.
- * HTTP failures are left to the enrollment or token lifecycle to interpret.
+ * Request a challenge (`worker.auth.challenge`) and check that it is bound to the configured
+ * origin. Refusals surface as {@link WorkerAuthError} for the enrollment or token lifecycle to
+ * interpret.
  */
 export async function requestChallenge(
   state: WorkerState,
-  body: Record<string, unknown>,
+  input: WorkerChallengeInput,
   options: AuthOptions,
 ): Promise<WorkerAuthChallenge> {
-  const result = await postJson<unknown>(
-    `${state.setup.backendUrl}/api/worker/auth/challenge`,
-    body,
-    options,
+  const client = createHttpClient(state.setup.serverUrl, options);
+  const parsed = workerChallengeSchema.safeParse(
+    await authCall(() => client.worker.auth.challenge.mutate(input)),
   );
-
   if (
-    !isRecord(result) ||
-    typeof result.challengeId !== "string" ||
-    result.challengeId.length < 1 ||
-    result.challengeId.length > 1024 ||
-    typeof result.expiresAt !== "number" ||
-    !Number.isSafeInteger(result.expiresAt) ||
-    typeof result.audience !== "string" ||
-    result.audience !== state.setup.backendUrl
+    !parsed.success ||
+    parsed.data.challengeId.length < 1 ||
+    parsed.data.challengeId.length > 1024 ||
+    !Number.isSafeInteger(parsed.data.expiresAt) ||
+    parsed.data.audience !== state.setup.serverUrl
   ) {
     throw new WorkerProtocolError("Worker authentication challenge is invalid");
   }
-
-  if (result.expiresAt <= nowOf(options)) {
+  if (parsed.data.expiresAt <= nowOf(options)) {
     throw new WorkerProtocolError("Worker authentication challenge has expired");
   }
-  return {
-    challengeId: result.challengeId,
-    expiresAt: result.expiresAt,
-    audience: result.audience,
-  };
+  return parsed.data;
 }
 
 /**
- * Sign the backend's immutable challenge selector with this Worker's key.
- * The proof audience is the backend origin and its lifetime is at most sixty seconds;
- * it contains neither the setup credential nor a Convex access token.
+ * Answer a challenge with its proof (`worker.auth.complete`); `token` is the setup token, sent
+ * only for `enroll`. The caller validates the result (identity or access token).
+ */
+export function completeChallenge(
+  state: WorkerState,
+  input: { challengeId: string; proof: string; token?: string },
+  options: AuthOptions,
+): Promise<unknown> {
+  const client = createHttpClient(state.setup.serverUrl, options);
+  return authCall(() => client.worker.auth.complete.mutate(input));
+}
+
+/**
+ * Sign the server's immutable challenge selector with this Worker's key.
+ * The proof audience is the server origin and its lifetime is at most sixty seconds;
+ * it contains neither the setup credential nor an access token.
  */
 export async function signChallenge(
   state: WorkerState,
@@ -78,7 +87,7 @@ export async function signChallenge(
 
   const key = await importJWK(state.privateKey, "ES256");
   return new SignJWT({ challengeId: challenge.challengeId, aud: challenge.audience })
-    .setProtectedHeader({ alg: "ES256", typ: PROOF_TYPE })
+    .setProtectedHeader({ alg: "ES256", typ: WORKER_PROOF_TYPE })
     .setIssuedAt(issuedAt)
     .setExpirationTime(expiresAt)
     .sign(key);
@@ -89,6 +98,16 @@ export function nowOf(options: AuthOptions): number {
   return options.now?.() ?? Date.now();
 }
 
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
+/**
+ * Run one authentication call, keeping only the tRPC code of a refusal: server messages and
+ * transport details never reach the operator's terminal.
+ */
+async function authCall<T>(call: () => Promise<T>): Promise<T> {
+  try {
+    return await call();
+  } catch (error) {
+    const code = trpcErrorCode(error);
+    if (code) throw new WorkerAuthError(code);
+    throw new WorkerProtocolError("Worker authentication request failed");
+  }
 }

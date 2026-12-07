@@ -1,5 +1,3 @@
-import { ConvexHttpClient } from "convex/browser";
-import { api } from "backend/convex/_generated/api";
 import {
   generateEncryptionKeyPair,
   generateSigningKeyPair,
@@ -10,6 +8,7 @@ import {
   workerKeysStatement,
   workerPairingMac,
 } from "radium-crypto";
+import { createHttpClient } from "../client.js";
 import type { AuthOptions } from "../auth/proof.js";
 import { saveWorkerE2ee, type WorkerState, type WorkerStateOptions } from "../auth/state.js";
 import { requestMachineToken } from "../auth/token.js";
@@ -18,7 +17,7 @@ import { type WorkerPairing, WorkerProtocolError } from "../protocol.js";
 /**
  * Pairs an enrolled Worker (Keys.md "Workers"): generates a new X-Wing encryption key and Ed25519
  * signing key under a random key ID, publishes the public keys with the Worker's self-signature
- * and the pairing-secret MAC through `workers.publishKeys`, and only then saves the seeds and the
+ * and the pairing-secret MAC through `worker.publishKeys`, and only then saves the seeds and the
  * owner pin from the code locally. The owner's browser checks the MAC and certifies the Worker in
  * the roster; until then the Worker refuses commands.
  *
@@ -55,24 +54,23 @@ export async function pairWorker(
   const selfSignature = await sign(signing.seed, statement);
 
   const { token } = await requestMachineToken(state, options);
-  const client = new ConvexHttpClient(state.setup.convexUrl);
-  client.setAuth(token);
+  const client = createHttpClient(state.setup.serverUrl, { ...options, token });
   try {
-    await client.mutation(api.workers.publishKeys, {
+    await client.worker.publishKeys.mutate({
       pairingId: pairing.pairingId,
       keyId,
       suite: SUITE_1,
-      encryptionPublicKey: buffer(encryption.publicKey),
-      signingPublicKey: buffer(signing.publicKey),
-      selfSignature: buffer(selfSignature),
-      pairingMac: buffer(pairingMac),
+      encryptionPublicKey: toBase64Url(encryption.publicKey),
+      signingPublicKey: toBase64Url(signing.publicKey),
+      selfSignature: toBase64Url(selfSignature),
+      pairingMac: toBase64Url(pairingMac),
     });
   } catch {
     encryption.seed.fill(0);
     signing.seed.fill(0);
-    // Convex errors could echo arguments; report a fixed reason only.
+    // Server errors could echo arguments; report a fixed reason only.
     throw new WorkerProtocolError(
-      "The backend refused this Worker's keys (expired or already used pairing code?). Create a new pairing code and run `pair`.",
+      "The server refused this Worker's keys (expired or already used pairing code?). Create a new pairing code and run `pair`.",
     );
   }
 
@@ -97,8 +95,4 @@ export async function pairWorker(
       `${reason}The new keys were published but could not be saved locally. Create a new pairing code and run \`pair\` again.`,
     );
   }
-}
-
-function buffer(bytes: Uint8Array): ArrayBuffer {
-  return bytes.slice().buffer as ArrayBuffer;
 }

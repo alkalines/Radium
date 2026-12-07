@@ -1,7 +1,7 @@
 import { access, stat } from "node:fs/promises";
 import { constants } from "node:fs";
 import { resolve } from "node:path";
-import { forbiddenAgentEnv, type AcpAgentDefinition } from "backend/src/acp/contract";
+import { forbiddenAgentEnv, type AcpAgentDefinition } from "contracts/acp/contract";
 
 /** Resolve on the Worker's PATH, or require an executable file for explicit paths. */
 export async function resolveAgentCommand(command: string): Promise<string | null> {
@@ -21,7 +21,7 @@ export function agentEnvironment(
   extra: { name: string; value: string }[] = [],
 ): NodeJS.ProcessEnv {
   const env = Object.fromEntries(
-    Object.entries(process.env).filter(([key]) => !/^(RADIUM_|CONVEX_)/i.test(key)),
+    Object.entries(process.env).filter(([key]) => !/^RADIUM_/i.test(key)),
   );
   for (const rows of [definition.env, extra])
     for (const { name, value } of rows) {

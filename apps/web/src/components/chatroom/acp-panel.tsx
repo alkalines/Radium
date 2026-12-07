@@ -1,8 +1,5 @@
 import { useEffect, useState, type FormEvent } from "react";
-import { convexQuery } from "@convex-dev/react-query";
-import { useQuery } from "@tanstack/react-query";
-import { useAction, useMutation } from "convex/react";
-import type { FunctionReturnType } from "convex/server";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   ExternalLinkIcon,
   MoreHorizontalIcon,
@@ -13,11 +10,14 @@ import {
 } from "lucide-react";
 import { toast } from "sonner";
 
-import { api } from "backend/convex/_generated/api";
-import type { Id } from "backend/convex/_generated/dataModel";
-import { acpAgentDefinitionError, type AcpAgentDefinition } from "backend/src/acp/contract";
-import { ACP_GATEWAY_PLACEHOLDERS, ACP_GATEWAY_TEMPLATES } from "backend/src/acp/gateway";
-import { isWorkerOnline } from "backend/src/worker/presence";
+import {
+  ACP_GATEWAY_PLACEHOLDERS,
+  acpAgentDefinitionError,
+  type AcpAgentAuthorization,
+  type AcpAgentDefinition,
+} from "contracts/acp/contract";
+import { ACP_GATEWAY_TEMPLATES } from "contracts/acp/gateway";
+import { isWorkerOnline } from "contracts/worker/presence";
 import { AgentStatus, type RunState } from "@/components/agentic/agent-status";
 import { GroupList, Row, RowBlock, Tag } from "@/components/harness/group-list";
 import { AcpMark } from "@/components/icons/acp-mark";
@@ -73,15 +73,15 @@ import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip
 import { useWorkerPresenceClock } from "@/components/workspaces/worker-presence";
 import { useWorkspace } from "@/components/workspaces/workspace-provider";
 import { formatAgentCommandLine, parseAgentCommandLine } from "./agent-command-line";
-import { acpAgentDefinitionStatement } from "radium-crypto";
-import { buffer, cryptoClient } from "@/lib/crypto/runtime";
+import { acpAgentDefinitionStatement, toBase64Url } from "radium-crypto";
 import { signAsUser } from "@/lib/crypto/workers";
-import { keyedWorkspaceClaim } from "@/lib/crypto/workspace-keys";
+import type { RouterOutputs } from "@/lib/trpc";
+import { useTRPC } from "@/lib/use-trpc";
 
-type AgentDefinition = FunctionReturnType<typeof api.acp.ListAgentDefinitions>[number];
-type RegistryAgent = FunctionReturnType<typeof api.acp.RegistryAgents>[number];
-type Worker = FunctionReturnType<typeof api.workers.list>[number];
-type AgentReport = FunctionReturnType<typeof api.acp.ListAgents>[number];
+type AgentDefinition = RouterOutputs["acp"]["definitions"][number];
+type RegistryAgent = RouterOutputs["acp"]["registry"][number];
+type Worker = RouterOutputs["workers"]["list"][number];
+type AgentReport = RouterOutputs["acp"]["agents"][number];
 
 function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : "Could not save the agent.";
@@ -92,20 +92,34 @@ function definitionFields(agent: AcpAgentDefinition): AcpAgentDefinition {
   return { agentId, name, command, args, env, gateway, enabled, source, icon, version };
 }
 
-/** Only explicit form submission (or disabling a launch) authorizes executable settings. */
+/**
+ * Only explicit form submission (or disabling a launch) authorizes executable settings: the
+ * owner's identity signs the definition, issued later than the authorization it replaces.
+ */
 async function authorizeDefinition(
-  workspaceId: Id<"workspaces">,
+  workspaceId: string,
   definition: AcpAgentDefinition,
   previousIssuedAt = 0,
-): Promise<AcpAgentDefinition> {
-  const state = await cryptoClient().query(api.e2ee.workspaceKeyState, { workspace: workspaceId });
-  if (!keyedWorkspaceClaim(workspaceId, state.keyEpoch !== null)) return definition;
+): Promise<AcpAgentAuthorization> {
   const issuedAt = Math.max(Date.now(), previousIssuedAt + 1);
-  const signed = await signAsUser(acpAgentDefinitionStatement({ workspaceId, issuedAt, definition }));
-  return {
-    ...definition,
-    authorization: { issuedAt, signerKeyId: signed.signerKeyId, signature: buffer(signed.signature) },
-  };
+  const signed = await signAsUser(
+    acpAgentDefinitionStatement({ workspaceId, issuedAt, definition }),
+  );
+  return { issuedAt, signerKeyId: signed.signerKeyId, signature: toBase64Url(signed.signature) };
+}
+
+/** Saving a definition refreshes the owner's list without waiting for the invalidation feed. */
+function useSaveDefinition(workspaceId: string | undefined) {
+  const trpc = useTRPC();
+  const queryClient = useQueryClient();
+  return useMutation(
+    trpc.acp.saveDefinition.mutationOptions({
+      onSuccess: () =>
+        queryClient.invalidateQueries(
+          trpc.acp.definitions.queryFilter({ workspace: workspaceId ?? "" }),
+        ),
+    }),
+  );
 }
 
 type AgentEnv = AcpAgentDefinition["env"];
@@ -120,23 +134,27 @@ function gatewayTemplate(agentId: string): AcpAgentDefinition["gateway"] {
 export function AcpPanel() {
   const { workspaceId, workspace } = useWorkspace();
   const canManage = workspace?.role === "owner" && Boolean(workspaceId);
-  const queryArgs = canManage && workspaceId ? { workspace: workspaceId } : "skip";
+  const trpc = useTRPC();
+  const queryClient = useQueryClient();
+  const ownerInput = { workspace: workspaceId ?? "" };
   const { data: definitions, error } = useQuery(
-    convexQuery(api.acp.ListAgentDefinitions, queryArgs),
+    trpc.acp.definitions.queryOptions(ownerInput, { enabled: canManage }),
   );
-  const { data: workers, error: workerError } = useQuery(convexQuery(api.workers.list, queryArgs));
+  const { data: workers, error: workerError } = useQuery(
+    trpc.workers.list.queryOptions(ownerInput, { enabled: canManage }),
+  );
   const { data: reports, error: reportError } = useQuery(
-    convexQuery(api.acp.ListAgents, queryArgs),
+    trpc.acp.agents.queryOptions(ownerInput, { enabled: canManage }),
   );
-  const registryAgents = useAction(api.acp.RegistryAgents);
-  const registry = useQuery({
-    queryKey: ["acp-registry", workspaceId],
-    queryFn: () => registryAgents({ workspace: workspaceId! }),
-    enabled: canManage,
-    staleTime: 5 * 60_000,
-  });
-  const saveAgent = useMutation(api.acp.SaveAgentDefinition);
-  const deleteAgent = useMutation(api.acp.DeleteAgentDefinition);
+  const registry = useQuery(
+    trpc.acp.registry.queryOptions(ownerInput, { enabled: canManage, staleTime: 5 * 60_000 }),
+  );
+  const saveAgent = useSaveDefinition(workspaceId);
+  const deleteAgent = useMutation(
+    trpc.acp.deleteDefinition.mutationOptions({
+      onSuccess: () => queryClient.invalidateQueries(trpc.acp.definitions.queryFilter(ownerInput)),
+    }),
+  );
   const now = useWorkerPresenceClock();
   const [dialogOpen, setDialogOpen] = useState(false);
   const [target, setTarget] = useState<AgentDefinition | null>(null);
@@ -171,15 +189,17 @@ export function AcpPanel() {
       openForm({ ...agent, enabled: true });
       return;
     }
-    setPending(agent._id);
+    setPending(agent.id);
     try {
-      await saveAgent({
+      const definition = { ...definitionFields(agent), enabled };
+      await saveAgent.mutateAsync({
         workspace: workspaceId,
-        id: agent._id,
-        definition: await authorizeDefinition(
+        id: agent.id,
+        definition,
+        authorization: await authorizeDefinition(
           workspaceId,
-          { ...definitionFields(agent), enabled },
-          agent.authorization?.issuedAt,
+          definition,
+          agent.authorization.issuedAt,
         ),
       });
     } catch (saveError) {
@@ -196,10 +216,10 @@ export function AcpPanel() {
 
   async function remove() {
     if (!workspaceId || !deleting || pending) return;
-    setPending(deleting._id);
+    setPending(deleting.id);
     setDeleteError(null);
     try {
-      await deleteAgent({ workspace: workspaceId, id: deleting._id });
+      await deleteAgent.mutateAsync({ workspace: workspaceId, id: deleting.id });
       setDeleting(null);
     } catch (removeError) {
       setDeleteError(errorMessage(removeError));
@@ -262,7 +282,7 @@ export function AcpPanel() {
             const command = formatAgentCommandLine([agent.command, ...agent.args]);
             return (
               <Row
-                key={agent._id}
+                key={agent.id}
                 leading={<AcpAgentIcon name={agent.name} icon={agent.icon} className="size-6" />}
                 tag={
                   agent.gateway?.enabled ? (
@@ -293,24 +313,6 @@ export function AcpPanel() {
                         <span className="break-all font-mono text-[13px]">{command}</span>
                       </TooltipContent>
                     </Tooltip>
-                    {!agent.authorization ? (
-                      <span className="text-xs">
-                        Paired Workers skip this agent until its launch command is reviewed and
-                        saved.{" "}
-                        {canManage ? (
-                          <Button
-                            type="button"
-                            variant="link"
-                            size="sm"
-                            className="h-auto p-0 text-xs"
-                            disabled={pending !== null}
-                            onClick={() => openForm(agent)}
-                          >
-                            Review
-                          </Button>
-                        ) : null}
-                      </span>
-                    ) : null}
                     <span className="flex flex-wrap gap-1 whitespace-normal">
                       {workerError || reportError ? (
                         <span className="text-xs text-destructive">
@@ -328,11 +330,10 @@ export function AcpPanel() {
                             key={worker.workerId}
                             worker={worker}
                             enabled={agent.enabled}
-                            authorized={Boolean(agent.authorization)}
                             now={now}
                             report={reports.find(
                               (report) =>
-                                report.worker === worker.workerId &&
+                                report.workerId === worker.workerId &&
                                 report.agentId === agent.agentId,
                             )}
                           />
@@ -370,7 +371,7 @@ export function AcpPanel() {
                         activeWorkers?.map((worker) => {
                           const report = reports?.find(
                             (entry) =>
-                              entry.worker === worker.workerId && entry.agentId === agent.agentId,
+                              entry.workerId === worker.workerId && entry.agentId === agent.agentId,
                           );
                           if (
                             now <= 0 ||
@@ -561,7 +562,6 @@ export function AcpPanel() {
 function workerAvailability(
   worker: Worker,
   enabled: boolean,
-  authorized: boolean,
   now: number,
   report?: AgentReport,
 ): { label: string; state: RunState; detail: string } {
@@ -577,16 +577,9 @@ function workerAvailability(
       state: "queued",
       detail: "Enable this agent to check its availability on the Worker.",
     };
-  // A paired Worker never launches an unauthorized definition, so it never reports it either; a
-  // Worker without encryption still runs and reports it.
-  if (!report && !authorized)
-    return {
-      label: "Needs review",
-      state: "awaiting",
-      detail: "Paired Workers run this agent only after an owner reviews and saves it.",
-    };
   if (now <= 0 || !report)
     return { label: "Waiting", state: "queued", detail: "Worker has not reported this agent yet." };
+  // Reports carry no free-text reasons (they could hold local paths); details stay on the Worker.
   switch (report.status) {
     case "ready":
       return {
@@ -598,19 +591,19 @@ function workerAvailability(
       return {
         label: "Needs sign in",
         state: "awaiting",
-        detail: report.error ?? "Sign in from this agent's menu, or use its CLI on the Worker.",
+        detail: "Sign in from this agent's menu, or use its CLI on the Worker.",
       };
     case "unavailable":
       return {
         label: "Not on PATH",
         state: "failed",
-        detail: report.error ?? "The command was not found on this Worker's PATH.",
+        detail: "The command was not found on this Worker's PATH.",
       };
     case "failed":
       return {
         label: "Failed",
         state: "failed",
-        detail: report.error ?? "The Worker could not start this agent.",
+        detail: "The Worker could not start this agent. Check the Worker's log.",
       };
   }
 }
@@ -618,17 +611,15 @@ function workerAvailability(
 function AgentWorkerPill({
   worker,
   enabled,
-  authorized,
   now,
   report,
 }: {
   worker: Worker;
   enabled: boolean;
-  authorized: boolean;
   now: number;
   report?: AgentReport;
 }) {
-  const availability = workerAvailability(worker, enabled, authorized, now, report);
+  const availability = workerAvailability(worker, enabled, now, report);
   return (
     <Tooltip>
       <TooltipTrigger asChild>
@@ -671,10 +662,10 @@ function AgentDefinitionDialog({
   open: boolean;
   target: AgentDefinition | null;
   setup: RegistryAgent | null;
-  workspaceId?: Id<"workspaces">;
+  workspaceId?: string;
   onOpenChange: (open: boolean) => void;
 }) {
-  const saveAgent = useMutation(api.acp.SaveAgentDefinition);
+  const saveAgent = useSaveDefinition(workspaceId);
   const [name, setName] = useState("");
   const [agentId, setAgentId] = useState("");
   const [idEdited, setIdEdited] = useState(false);
@@ -737,10 +728,15 @@ function AgentDefinitionDialog({
     setSubmitting(true);
     setSaveError(null);
     try {
-      await saveAgent({
+      await saveAgent.mutateAsync({
         workspace: workspaceId,
-        id: target?._id,
-        definition: await authorizeDefinition(workspaceId, definition, target?.authorization?.issuedAt),
+        id: target?.id,
+        definition,
+        authorization: await authorizeDefinition(
+          workspaceId,
+          definition,
+          target?.authorization.issuedAt,
+        ),
       });
       onOpenChange(false);
     } catch (error) {
@@ -822,8 +818,8 @@ function AgentDefinitionDialog({
             <FieldSet>
               <FieldLegend>Environment variables</FieldLegend>
               <FieldDescription>
-                Stored in Convex and visible to the workspace owner. Not for secrets: agents keep
-                their own login on each machine.
+                Stored on the server in clear and visible to the workspace owner. Not for secrets:
+                agents keep their own login on each machine.
               </FieldDescription>
               <AgentEnvEditor
                 idPrefix="agent-env"

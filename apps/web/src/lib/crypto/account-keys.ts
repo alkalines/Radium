@@ -1,5 +1,5 @@
 /**
- * Account key bundles exchanged with the OPAQUE plugin (`docs/E2EE/Keys.md` "Account").
+ * Account key bundles exchanged with the OPAQUE plugin (`docs/deprecated/E2EE/Keys.md` "Account").
  *
  * Everything here runs only in the browser. Builders turn the export key (base64url, from the
  * plugin's payload callback or sign-in result) into ciphertext-only bundles; openers validate a

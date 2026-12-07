@@ -42,7 +42,7 @@ export function WorkspacePageHeader({
 
 /**
  * Description for workspace pages a member can open but not change: members use what owners
- * configure (`docs/Radium_Gateway/Ownership.md`), so the page says who can edit it.
+ * configure (`docs/deprecated/Radium_Gateway/Ownership.md`), so the page says who can edit it.
  */
 export const ownerOnlyNotice =
   "Only workspace owners can change this. You can use what they configure.";

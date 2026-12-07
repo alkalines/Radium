@@ -1,450 +1,206 @@
-# Deployment And Configuration
+# Deployment
 
-Radium can use Convex Cloud during local/hosted development. Intended full
-self-hosted and frontend-only container paths are documented below, but both
-container and release paths are currently blocked and unverified pending the
-[workspace-layout audit](tasks/09_Workspace_Operations.md).
+Operational runbook for running Radium: the Compose quickstart, local development, environment, and the one-off import of an existing Convex deployment. Behavior contracts live in [`openspec/specs/`](../openspec/specs/); this page only says how to operate the system.
 
-## Environment Variables
+---
 
-### Application And Convex
+## Quickstart (Docker Compose)
 
-| Variable                     | Required          | Scope                      | Purpose                                                                                                                  |
-| ---------------------------- | ----------------- | -------------------------- | ------------------------------------------------------------------------------------------------------------------------ |
-| `CONVEX_DEPLOYMENT`          | Cloud development | Local CLI                  | Convex deployment selected by `convex dev`                                                                               |
-| `VITE_CONVEX_URL`            | Yes               | Build/public               | Convex client URL, normally `https://<deployment>.convex.cloud`                                                          |
-| `VITE_CONVEX_SITE_URL`       | Yes               | Build/public               | Convex HTTP action origin, normally `https://<deployment>.convex.site`                                                   |
-| `SITE_URL`                   | Yes               | Convex                     | Public web origin used by Better Auth, such as `http://localhost:3000`                                                   |
-| `SECRET_STORE_KEYS`          | Yes               | Deploy/Convex              | Versioned key material used by Convex Secret Store                                                                       |
-| `OPAQUE_SERVER_SETUP`        | Yes               | Convex secret              | OPAQUE server key pair and OPRF seed for password sign-in ([below](#opaque-server-setup))                                |
-| `AUTH_PROXY_SECRET`          | Recommended       | Convex + web server secret | Same value on both sides; lets Convex rate-limit auth per client IP behind the web proxy ([below](#opaque-server-setup)) |
-| `TELEMETRY_HASH_SECRET`       | Telemetry/routing | Convex secret              | Base64url-encoded 32-byte secret for workspace-keyed content, chain and message-derived routing hashes; back up with deployment configuration |
-| `AUTH_TRUST_X_FORWARDED_FOR` | No                | Web server                 | `true` only when the web server sits behind a reverse proxy that overwrites `X-Forwarded-For`                            |
-| `AISDK_MaxRetries`           | No                | Convex                     | AI SDK retry count; defaults to `0`                                                                                      |
-| `LWC_SECRET`                 | Feature-specific  | Convex                     | Signs ChatGPT Subscription sessions                                                                                      |
-| `WORKER_AUTH_PRIVATE_JWK`    | Worker auth       | Convex secret              | Private ES256 machine-token issuer JWK with `kid`                                                                        |
-| `WORKER_AUTH_JWKS`           | Worker auth       | Convex/auth config         | Matching public JWKS for the optional custom JWT verifier                                                                |
-| `WEB_PUSH_VAPID_PUBLIC_KEY`  | Web Push          | Convex                     | VAPID public key browsers subscribe with ([Notifications](Notifications.md#configuration))                               |
-| `WEB_PUSH_VAPID_PRIVATE_KEY` | Web Push          | Convex secret              | Matching VAPID private key that signs push requests                                                                      |
-| `WEB_PUSH_SUBJECT`           | No                | Convex                     | VAPID contact (`mailto:` or `https:`); defaults to `SITE_URL`                                                            |
+Choose the Compose file for what you want to run:
 
-`VITE_*` values are public and embedded at build time. Never put provider API
-keys or other secrets in a `VITE_*` variable.
+| Mode                  | Command                                                       | Services                                                                            |
+| --------------------- | ------------------------------------------------------------- | ----------------------------------------------------------------------------------- |
+| Dev infrastructure    | `bun run dev:services`                                        | Postgres, Valkey, RustFS on loopback                                                |
+| Full dev build        | `docker compose -f docker-compose-dev-full.yml up -d --build` | Dev infrastructure, Caddy, and server/web images built from the checkout            |
+| Multi-service release | `docker compose up -d`                                        | Caddy, Postgres, Valkey and the published GHCR server/web images                    |
+| All-in-one release    | `docker compose -f docker-compose-aio.yml up -d`              | One published GHCR image containing Caddy, Postgres, Valkey, RustFS, server and web |
 
-`packages/backend/convex/convex.config.ts` declares the custom backend runtime
-environment contract with Convex validators. `SITE_URL`, `SECRET_STORE_KEYS` and
-`OPAQUE_SERVER_SETUP` are required; `TELEMETRY_HASH_SECRET` is required for telemetry capture and message-derived routing sessions. The retry, subscription, Worker issuer, and
-Web Push settings are optional. `CONVEX_CLOUD_URL` and `CONVEX_SITE_URL` are
-Convex-provided system variables, not custom app settings. Declarations do not
-set values: configure deployment values through the dashboard or `convex env`.
-The app passes `SECRET_STORE_KEYS` to the Secret Store component by typed env
-reference. The Worker identity component has no env inputs; its issuer keys stay
-in app-owned signing and auth-verifier code.
+The two release modes use published images only. Pin Radium's images with `RADIUM_VERSION`. The Worker runs on each machine whose files and commands Radium may use; see [`packages/worker/README.md`](../packages/worker/README.md).
 
-Convex 1.46.0 exposes declared values through the generated `env` export in
-`_generated/server`; the installed declarations mark app/component env support as
-beta and unstable, so review it after Convex upgrades. Those generated bindings
-have not been refreshed in this change, so backend runtime code still reads these
-values through `process.env`.
+Generate the required secrets once and keep them: losing `SECRET_STORE_KEYS` loses every stored credential, and `OPAQUE_SERVER_SETUP` never rotates.
 
-Worker setup uses the backend's built-in `CONVEX_SITE_URL` and `CONVEX_CLOUD_URL`
-for reachable HTTP/client origins. See [Worker machine authentication](Worker/Machine_Authentication.md)
-for issuer-key generation, configuration application, setup codes and verification limits.
-Chatroom uses the existing private issuer configuration to derive scoped write
-approval signatures; no additional approval secret is required. Issuer-secret
-rotation invalidates pending Worker tool approvals. See [Worker tools in Chatroom](Worker/Chatroom.md).
-
-The frontend server also reads `VITE_CONVEX_SITE_URL` for its generic
-`/api/backend/*` proxy, forwarding to the Convex site's `/api/*` routes. See the
-[subscription provider guide](Radium_Gateway/Subscriptions.md) for the Hono
-subscription routes and device-auth flow.
-
-Generate local secrets with:
-
-```bash
-openssl rand -base64 32
-openssl rand -hex 32
+```sh
+$ export SECRET_STORE_KEYS="1:$(openssl rand -base64 32)"
+$ export BETTER_AUTH_SECRET="$(openssl rand -base64 32)"
+$ export OPAQUE_SERVER_SETUP="$(bunx better-auth-opaque create-setup)"
+$ export AUTH_PROXY_SECRET="$(openssl rand -hex 32)"
+$ export POSTGRES_PASSWORD="$(openssl rand -base64 32)"
+$ docker compose up -d
 ```
 
-`SECRET_STORE_KEYS` uses a versioned value such as `1:<base64-key>`.
+Open <http://localhost:3000> (or `$PORT`), create an account, then configure a provider and its credential under **Gateway** and issue an API key. The server applies the checked-in Drizzle migrations on boot (`packages/server/docker-entrypoint.sh`); state lives in the `postgres-data` and `server-data` volumes, while Valkey holds only rebuildable ephemeral state.
 
-For Convex Cloud, set runtime values with the dashboard or run the CLI from
-`packages/backend`:
+Set `SITE_URL` when the deployment has a public origin other than `http://localhost:<port>` (for example behind HTTPS in Caddy with a real hostname), and set `RADIUM_ADDRESS` in the Caddy service environment (on the `all-in-one` service in the all-in-one release) to that hostname for automatic certificates. The full variable list with defaults is the `environment:` block in [`docker-compose.yml`](../docker-compose.yml) and [`packages/server/.env.example`](../packages/server/.env.example) — copy values from there, not from this page.
 
-```bash
-bunx convex env set SITE_URL http://localhost:3000
-bunx convex env set SECRET_STORE_KEYS '1:<base64-key>'
-bunx convex env set AISDK_MaxRetries 0
+> **Warning: fresh volumes only.** The checked-in migration chain is written for a fresh database: it deletes pre-E2EE rows from `files`, adds the E2EE file columns as `NOT NULL` with no default, and drops the plaintext `workspaces.name`/`icon` columns. Never boot this chain against a database populated by an intermediate build (for example a long-lived development volume carried across branch builds) — start from an empty Postgres volume, and bring existing Convex data in through the [importer](#import-into-the-release) below, which targets a fresh database.
+
+**Back up:** the Postgres volume and the `server-data` volume (blob files when `BLOBS_DRIVER=fs`). Nothing in Valkey needs backup.
+
+### All-in-one image
+
+The [all-in-one configuration](../docker-compose-aio.yml) uses the same secrets as the multi-service release. It runs Supervisor and keeps state in one `/data` volume (`all-in-one-data`).
+
+```sh
+$ docker compose -f docker-compose-aio.yml up -d
 ```
 
-Upstream provider credentials are normally added by the workspace owner in
-**Gateway > Credentials**. They are stored through Convex Secret Store and are
-not public application environment variables. `SECRET_STORE_KEYS` protects the credential store; it is not a content decryption key.
+Only Caddy exposes a host port. The server defaults to filesystem blobs. To use the embedded RustFS on a fresh deployment, set `BLOBS_DRIVER=s3`, `S3_BUCKET`, `S3_ACCESS_KEY_ID`, and `S3_SECRET_ACCESS_KEY`; leave `S3_ENDPOINT` at its default. The image creates the bucket before starting the server or importing. For external S3 in either release, set `S3_ENDPOINT` to your storage and provision the bucket there first. Switching drivers does not move existing attachments.
 
-### Telemetry Encryption
+If you previously used the `all-in-one` profile, stop that container before starting the standalone file. Use the same Compose project name and project directory to reuse its volume.
 
-Provision `TELEMETRY_HASH_SECRET` once per deployment: generate 32 random bytes and encode as unpadded base64url (43 characters). See `packages/backend/.env.example`. Missing or invalid values suppress capture and message-derived routing fallback; explicit routing session IDs still work. Back it up with configuration. Rotation changes fingerprints, so old and new requests no longer deduplicate or share hash-derived lineage.
+### Images without Compose
 
-New telemetry content, blob metadata and upstream error text are sealed to the workspace owner key. Workspaces without an owner key keep metadata only; no plaintext fallback is written. Historical plaintext is retained for phase 9, not silently migrated. Owners unlock in the browser to read content and compute diffs.
+Build either image from the repository root and run it with the environment from `packages/server/.env.example`:
 
-New export destinations default to metadata only. Disabling privacy mode explicitly sends captured plaintext to that destination from the active request's memory after completion; it is best-effort and cannot be replayed from stored ciphertext. Scheduled exports never send content. Deploy matching browser/backend versions together.
-
-### OPAQUE Server Setup
-
-Password sign-in uses OPAQUE ([E2EE authentication](E2EE/Authentication.md)); the server never sees passwords. `OPAQUE_SERVER_SETUP` holds the server's long-term private key and OPRF seed. Generate it **once per deployment** with the exact plugin version Radium pins, from `packages/backend` after `bun install`:
-
-```bash
-bunx better-auth-opaque create-setup
-bunx convex env set OPAQUE_SERVER_SETUP '<printed value>'
+```sh
+$ docker build -f packages/server/Dockerfile .
+$ docker build -f apps/web/Dockerfile .
 ```
 
-- **Back it up with the database** (secret manager plus an offline copy). Losing it invalidates every OPAQUE record: no user can sign in, every account needs a reset link, and personal data of users without a recovery key or another unlocked device becomes unreadable.
-- Never regenerate it for an existing deployment and never commit it. A leaked setup together with leaked `account` rows allows offline password guessing at Argon2id cost per guess.
-- Moving a deployment (for example cloud to local, below) must carry the same value, or imported accounts cannot sign in.
+The release workflow ([`.github/workflows/release.yml`](../.github/workflows/release.yml)) publishes `radium-server`, `radium-web`, and `radium-all-in-one`. The release Compose files need a published tag that includes this packaging.
 
-Reset links: there is no email transport yet, so the operator issues one-hour, single-use links from the CLI and passes them to the user by any channel:
+---
 
-```bash
-bunx convex run auth:issuePasswordResetLink '{"email": "user@example.com"}'
+## Edge presets (Cloudflare / Vercel)
+
+The same server package also builds for edge runtimes that cannot hold a long-lived process or TCP connections. Bun/Node remain the reference deployment (and the only one that serves Worker machine sockets); an edge build is for deployments that accept the limits below.
+
+```sh
+$ bun run --cwd packages/server build:cloudflare   # cloudflare_module preset; writes .output/server/wrangler.json
+$ bun run --cwd packages/server build:vercel       # vercel preset; writes .vercel/output
+$ VITE_SUBSCRIPTION_TRANSPORT=sse bun run --cwd apps/web vite:build
 ```
 
-The link carries the token in the URL fragment (`/auth/reset-password#token=…`); treat it like a password until it expires. Issuing a new link invalidates the user's earlier ones. For accounts created before encryption the link sets up encryption with new keys and removes the classic password.
+Deploy the Cloudflare build with Wrangler against the generated config (`.wrangler/deploy/config.json` → `.output/server/wrangler.json`), or the Vercel build as a prebuilt deployment. Give the server the same secrets as a Bun/Node deployment (`packages/server/.env.example` is the full list), plus the edge-only values from that file:
 
-Auth rate limiting (OPAQUE sign-in and reset: 5 requests per minute per client) needs the real client address. Browsers reach Better Auth through the web server's `/api/auth/*` proxy, so set the same random `AUTH_PROXY_SECRET` on the Convex deployment (`bunx convex env set AUTH_PROXY_SECRET '<openssl rand -hex 32>'`) and in the web server's environment; the proxy then forwards the client address and Convex trusts it only with the secret. Set `AUTH_TRUST_X_FORWARDED_FOR=true` on the web server only behind a reverse proxy that overwrites `X-Forwarded-For`.
+- **Ports adapter:** set `RADIUM_PORTS=edge`. The adapter runs Postgres through postgres-js against a pooled endpoint, Valkey over its HTTP REST API, and blobs over S3 — the interfaces the domains already use, with no per-preset forks in domain code.
+- **Database:** on Cloudflare, declare a Hyperdrive binding named `HYPERDRIVE` and the adapter reads its `connectionString` (Hyperdrive pools in transaction mode, which the interactive `db.transaction` calls throughout the server rely on; Neon-class HTTP drivers, which cannot run interactive transactions, are not used). On Vercel, set `DATABASE_URL` to a pooled Postgres endpoint. Apply the checked-in Drizzle migrations to that database before first traffic, exactly as for a self-hosted deployment.
+- **Redis:** set `REDIS_REST_URL` and `REDIS_REST_TOKEN` to an Upstash-compatible REST endpoint; `VALKEY_URL` is then not needed. Commands (including the Lua scripts the live log runs) go over REST, and pub/sub over the REST subscribe endpoint's SSE stream. Keep all server processes of one deployment on the same adapter family: the bus tags payloads for single-line SSE transport in every adapter, and a rolling mix of adapter generations is not a supported topology.
+- **Blobs:** `BLOBS_DRIVER=s3` is required (edge isolates have no filesystem). Point the S3 settings at R2 (endpoint `https://<account>.r2.cloudflarestorage.com`, region `auto`, bucket provisioned in advance) or any S3-compatible bucket; switching drivers does not move existing attachments.
 
-### Telemetry Export
+The limits that come with the presets, stated plainly so none of them surprise anyone:
 
-Telemetry export has no deployment variables. Workspace owners add OTLP/HTTP or
-webhook destinations under Gateway → Telemetry; endpoints and header secrets are
-stored per workspace (headers in Secret Store). Remote endpoints must use HTTPS;
-plain HTTP is accepted only for loopback addresses. The former `OTEL_EXPORTER_*`
-and `OTEL_SERVICE_NAME` variables are no longer read and can be unset. See
-[Gateway telemetry](Radium_Gateway/Telemetry.md#export).
+- **Jobs have no in-process runner.** The lifecycle plugin starts the polling worker only on Bun/Node presets. On edge, Nitro turns the `scheduledTasks` in `packages/server/nitro.config.ts` into Cloudflare Cron Triggers / Vercel Cron, and the `jobs:drain` task drains the same outbox every minute (batches of 10, up to 20 rounds per tick; the next tick continues). Expect job pickup latency of up to about a minute plus handler time, and check the job's `last_error` for failures exactly as on Bun/Node.
+- **Subscriptions use SSE.** Build the web app with `VITE_SUBSCRIPTION_TRANSPORT=sse`; the routers are unchanged and resume from `lastEventId` works over SSE as it does over WebSocket, with server pings keeping idle streams alive. SSE needs HTTP/2 end-to-end (Cloudflare and Vercel front doors provide it): behind a self-run HTTP/1.1 proxy, browsers cap concurrent SSE streams per origin and tabs will queue. One stream is also bounded by the platform's per-request duration limit (on Vercel, the function's `maxDuration`); when the platform ends a stream, the client reconnects and resumes from its last event ID rather than losing data, so treat the limit as a reconnect cadence, not a correctness boundary.
+- **Worker machine sockets are not served.** Worker enrollment is HTTP, but task dispatch rides a WebSocket per machine, and these presets have no WebSocket server without Durable Objects (rejected for this project). Run Workers against a Bun/Node server deployment; an edge-only deployment has no local file/command execution.
+- **OPAQUE on Workers is unmeasured.** The auth caveat in the edge-presets design stands: loading the OPAQUE WASM under a Workers isolate has not been measured in this change, and a preset that cannot load it will fail password sign-in while the rest of the server works. Verify sign-in on a deployed preview before relying on it; the fallback named in the design is classic email/password, and switching an existing account between flows is an auth decision, not a deployment toggle.
 
-## Convex Cloud Development
+Verified for this change: both Nitro builds above, the ports adapter test suite (including the edge adapter against a local REST-redis shim over real Valkey, and a Node-runtime smoke), resumable-stream resume across adapters, and SSE resume locally. Not verified: a deployed preview passing the live-layer resume tests and a Gateway smoke test — that needs hosted Postgres, HTTP Redis, and bucket credentials, and is tracked as the remaining tasks of the `edge-presets` change.
 
-The backend CLI selector, Convex deployment runtime values, and public frontend
-build values are configured independently:
+---
 
-1. Run `bun run --cwd packages/backend dev` and select or create a Convex Cloud
-   development deployment. The CLI stores its deployment selector in the
-   ignored `packages/backend/.env.local` file.
-2. In another terminal, set runtime values on the selected deployment:
+## Local development
 
-   ```bash
-   cd packages/backend
-   bunx convex env set SITE_URL http://localhost:3000
-   bunx convex env set SECRET_STORE_KEYS '1:<base64-key>'
-   ```
-
-   Generate a unique Secret Store key as shown above. Optional values belong on
-   the deployment only when their feature is enabled; see
-   [`packages/backend/.env.example`](../packages/backend/.env.example). If the
-   initial `convex dev` process exited because required values were missing,
-   rerun it now.
-
-3. Copy `apps/web/.env.example` to `apps/web/.env.local`, then copy the selected
-   deployment's `CONVEX_CLOUD_URL` and `CONVEX_SITE_URL` into `VITE_CONVEX_URL`
-   and `VITE_CONVEX_SITE_URL`. These public values are copied independently;
-   Convex CLI does not write them into the frontend file.
-4. Keep the backend `convex dev` process running and start the frontend in a
-   separate terminal with `bun run --cwd apps/web vite:dev`.
-
-The `CONVEX_DEPLOYMENT` selector and any local CLI credentials select a target;
-they do not set `SITE_URL`, `SECRET_STORE_KEYS`, or other Convex runtime values.
-The backend example file documents those runtime values, while the frontend
-example contains only the public `VITE_*` values.
-
-### Local Convex Deployment
-
-A local deployment runs the Convex backend binary on this machine (client
-`http://127.0.0.1:3210`, HTTP actions `http://127.0.0.1:3211`) and does not
-consume Convex Cloud usage. Its data and environment values live in the ignored
-`packages/backend/.convex/local/default/`; the backend runs only while `convex dev` runs.
-
-To move an existing cloud dev deployment to a local one, from `packages/backend`:
-
-```bash
-bunx convex export --include-file-storage --path ~/cloud-dev-snapshot.zip
-bunx convex env list --include-values   # record the values
-bunx convex deployment create local --select
-bunx convex dev                         # keep running; first push fails until env is set
-bunx convex env set <NAME> -- '<value>' # repeat for each recorded value
-bunx convex import --replace-all -y ~/cloud-dev-snapshot.zip
+```sh
+$ bun install
+$ bun run dev:services                            # Postgres, Valkey, RustFS on loopback
+$ cp packages/server/.env.example packages/server/.env   # then fill in the secrets
+$ bun run dev                                  # server (3001), Vite (3000), Worker watcher
 ```
 
-Then set `VITE_CONVEX_URL=http://127.0.0.1:3210` and
-`VITE_CONVEX_SITE_URL=http://127.0.0.1:3211` in `apps/web/.env.local`. Keeping
-`BETTER_AUTH_SECRET`, `OPAQUE_SERVER_SETUP` and the Worker issuer keys identical preserves imported
-sign-in sessions, OPAQUE password records and Worker identities. An enrolled Worker stores its origins in
-`setup.backendUrl`/`setup.convexUrl` of `~/.radium-worker/worker-state.json`;
-change them to `http://127.0.0.1:3211`/`http://127.0.0.1:3210`, then confirm with
-`bun run --cwd packages/worker cli refresh`. No re-enrollment is needed because
-the backend checks proofs against its own `CONVEX_SITE_URL`.
-`bunx convex deployment select dev` switches back to the cloud deployment.
+To run the web app and server in Docker, stop the host app processes, export a real `OPAQUE_SERVER_SETUP`, and run `docker compose -f docker-compose-dev-full.yml up -d --build`. Caddy serves <http://localhost:3000> by default. The full build shares the infrastructure-only project's database and uses development-only defaults. If you opt into S3 for the app, create the configured bucket in the dev RustFS first. Enroll the Worker first (`bun run --cwd packages/worker setup`); without enrollment its startup fails while the other processes continue.
 
-### Worker Encryption Cutover
+Web-only work is `bun run --cwd apps/web vite:dev`. The web app forwards `/api/*` (including Better Auth at `/api/auth/*`) to the server at `SERVER_URL` (default `http://localhost:3001`) and relays `/api/ws` through its Nitro route; in Compose, Caddy routes `/api/*` directly and the forward is only a fallback.
 
-Deploy matching browser, backend and Worker versions together for phase 7. Existing enrollment identities survive: pair each Worker from Workers → Pair using `radium-worker pair`, then let the unlocked owner certify its key in roster v2. An unpaired Worker refuses to start unless its operator passes `radium-worker start --allow-plaintext` (keyless workspaces only, not persisted). Restart a running Worker after `pair` to use the new keys; one started with `--allow-plaintext` also restarts itself in signed mode once `pair` writes its keys. In ACP settings, explicitly review and save existing launch definitions; paired Workers never probe unsigned definitions. Code/config changes are not evidence that stored legacy content has been encrypted.
+**Schema changes:** edit the owning package's Drizzle schema fragment, then `bun run --cwd packages/server db:generate`. Never hand-edit the generated `packages/platform/src/db/schema/auth.ts`; regenerate it with `bun run --cwd packages/server auth:schema` after any Better Auth change.
 
-Legacy ACP session IDs without an authenticated proof are not silently adopted after pairing. The owner who created the chat confirms it with "Authorize Session" on the chat (or opens it from the agent index); others start a new Session. No migration or production deployment is implied by the phase-7 code. Standing Read grants and executable authorizations cannot provide instantaneous revocation across a partitioned or withholding relay; stop the local Worker when immediate revocation is required.
+---
 
-### Initial Workspace Provisioning
+## Import an existing Convex deployment
 
-After the first user signs up, the application provisions a personal workspace
-through `workspaces.ensurePersonalWorkspace`. Import a provider in **Gateway** to
-create its workspace-local endpoint and model mapping, then configure credentials;
-no balance record or initial credit value is required for new BYOK operation.
+This is the one place Convex still appears, and it is one-off operator tooling, not a running service: the importer parses a `convex export` ZIP offline and writes Postgres and the blob store. Nothing Convex runs in `bun run dev`, the Docker images, or Compose. If you are starting fresh, skip this section.
 
-The owner can create additional personal workspaces and add any existing Better
-Auth user directly by email as a member. Membership does not use Better Auth
-organizations and has no invitation-acceptance step. Members can use the
-workspace's configured models and shared chats, plus their own private chats;
-workspace configuration, credentials, API keys, MCP servers, defaults, and
-telemetry remain owner-managed.
+The importer loads a Convex export ZIP into a fresh Postgres database and the destination's blob store. It preserves existing record IDs and Secret Store envelopes and seals legacy plaintext. For the details, see the [platform spec](../openspec/specs/platform/spec.md).
 
-Existing balance-owned records are mapped to personal workspaces by the
-resumable migration in `convex/migrations.ts`. The migration runner has not been
-executed automatically by this application setup and must be run only after
-authorization, counts, and Secret Store recovery are verified in a controlled
-environment.
+### Automated cutover
 
-The migration is forward-only after new workspace-only writes exist: the parent
-schema cannot be redeployed because those writes omit legacy required fields.
-Legacy tables, fields, keys, and Secret Store namespaces are retained during the
-staged cutover rather than literally deleted. See the [ownership guide](Radium_Gateway/Ownership.md)
-for the ordered run and verification procedure.
+Install the pinned legacy CLI in a detached worktree. Keep the source deployment and its code available until you verify the import.
 
-No remote migration has been run. Narrowing or removing legacy fields is not
-ready until every paginated verification query is exhausted with zero issues and
-the deployment readiness evidence is recorded. A successful component status or
-local test run is not migration-readiness evidence.
-
-### Standard Binding Codegen
-
-Run from the repository root to generate Worker component bindings, build the
-package, then generate backend bindings with the standard Convex CLI:
-
-```bash
-bun run codegen
+```sh
+$ git worktree add --detach ../radium-pre-cutover 8a5271f3f625182d071e4f4c041f7837d2f2ee05
+$ (cd ../radium-pre-cutover && bun install --frozen-lockfile)
+$ export RADIUM_CONVEX_BACKEND_DIR="$(cd ../radium-pre-cutover/packages/backend && pwd)"
+$ export RADIUM_CONVEX_SOURCE_URL=https://your-deployment.convex.cloud
+$ bun run --cwd packages/server cutover:convex --check
 ```
 
-The command first builds from checked-in bindings so the app's package import is
-resolvable during component codegen. Both codegen steps run in `packages/backend`
-using its configured deployment. The Worker step passes
-`--component-dir ../worker-component/src/component`, then rebuilds the package;
-the backend step runs `convex codegen`. Each step requires the previous one to
-succeed. Standard codegen requires deployment access for component analysis and
-does not deploy the generated functions. Review the generated diff before committing.
+Supply `RADIUM_CONVEX_SOURCE_ADMIN_KEY` through your shell's secret manager before running the check. Use an admin key for that exact deployment. The URL is the Convex backend origin, not the old web app or the `.convex.site` action origin. Check mode makes authenticated read-only calls. With no source configured it reports that and exits. If the check detects an incompatible source, confirm the URL and key and check that the legacy migration functions are deployed. The command never deploys source code.
 
-For a fresh checkout without deployment access, `bun run build:components` builds
-the local workspace package from checked-in bindings. `bun run dev` builds it
-first and runs a TypeScript build watcher alongside Vite, Convex, and the Worker
-source watcher; the Worker waits until Convex's first successful push marks it ready
-via `scripts/convex-ready.ts`, then runs
-`bun --watch src/cli.ts start` in `packages/worker`. Enroll the
-local Worker before starting it; see the [Worker setup guide](../packages/worker/README.md).
-Without enrollment the Worker reports a startup error while the other processes
-continue. Imported Worker file changes restart its process and discard in-memory
-edit sessions and previews; claimed tasks are not automatically rerun. Source API
-or schema changes still require the explicit codegen sequence above. Tests use
-the built package too; `bun run test` builds before running backend tests. See the
-[Worker component guide](Worker/Component.md) for package exports and scope.
+For apply, quiesce writes to the source, including Workers and any scheduled jobs that modify data being moved. Stop the destination application and configure a fresh database and blob store with the [source secrets](#import-into-the-release). Run one cutover per destination. Use `--apply release` for multi-service Compose, `--apply aio` for all-in-one, or `--apply host` for a host-run server. For example:
 
-### Offline API Binding Codegen
-
-The checked-in root API declaration can be refreshed without a deployment or
-function upload. Run this from the repository root:
-
-```bash
-node \
-  --require ./apps/web/scripts/convex-offline-network-guard.cjs \
-  --experimental-loader ./apps/web/scripts/convex-offline-bindings-loader.mjs \
-  ./apps/web/scripts/generate-convex-api-bindings.mjs \
-  --write
+```sh
+$ bun run --cwd packages/server cutover:convex --apply release
 ```
 
-This narrow generator writes only `packages/backend/convex/_generated/api.d.ts`.
-It uses the installed Convex `componentApiDTS` template and local static analysis
-of the root component mounts, then formats the result with the installed Convex
-formatter. The network guard is an additional check; it must remain enabled.
+The command prints a private backup directory, saves `source-backup.zip` with file storage, runs the applicable backfills, and checks every ownership verification page. Then it downloads `final-export.zip`, dry-runs the importer, and loads the destination. The default backup location is your home directory; set `RADIUM_CUTOVER_DIR` to an existing private directory with enough space for both exports. Keep both ZIPs private: they contain application data and may contain legacy plaintext.
 
-The driver is checked against the installed Convex `1.49.0` template and
-uses an internal CLI export, not a stable public API. Review the generated diff
-after Convex or component dependency updates. It supports the current static
-`convex.config.ts` form and fails closed for dynamic imports, unsupported
-statements, mount options, or component config syntax. It does not generate
-schema, data model, server, or component files, perform remote component
-analysis, or verify a deployment. Do not hand-edit `convex/_generated/` or use
-normal `convex codegen` solely for this offline refresh.
+If E2EE cutover already completed on the source, the command verifies ownership without trying to rerun the old plaintext-write migrations. A frozen source, a failed check, or nonempty unmapped tables (including unreconciled legacy telemetry tables) stop the automated cutover. The importer's normal privacy rules still apply: it reports legacy plaintext telemetry payloads that are kept only in the source backup, not loaded into Postgres. Review the report before switching traffic.
 
-The offline parser supports typed app environment declarations and literal
-`app.env` references passed through component mounts. It validates the supported
-string, literal, union, and optional validator forms without evaluating config
-expressions or reading deployment values. Unsupported app options, env
-expressions, and validator syntax still fail closed. Root imports are validated
-throughout the config, not only in a leading import block; component import names
-must be unique and use supported config specifiers wherever they appear. Parser
-regressions are covered by `node --test apps/web/scripts/convex-config-parser.test.mjs`.
+Keep the ZIPs and resolve the reported issue before retrying. If only the destination import failed, you can reuse the verified `final-export.zip` with the manual importer and `--reject-unmapped-data`, after checking the [recovery guidance](#if-the-import-fails).
 
-## Full Self-Hosted Image (Blocked Pending Audit)
+The cutover leaves the destination application stopped. Start it, sign in, and verify old chats and their attachments before moving traffic.
 
-The full-image path is currently blocked and unverified. The existing workspace
-layout audit found container build-context and dependency-path drift; this
-session documents the intended path but does not repair broad container
-infrastructure. Do not present the commands below as a working quickstart.
+### Prepare an export manually
 
-The intended `Dockerfile` path packages the TanStack Start server, Convex backend,
-deployment code, and startup orchestration in one image. The intended ports are
-Convex `3210`, HTTP actions `3211`, and the web app `3000`.
+Finish `migrations:runAll` and every paginated `verify*` check on the existing Convex deployment. The [ownership verification runbook](./deprecated/Radium_Gateway/Ownership.md#verification) lists the checks. Ensure the [E2EE migration](./deprecated/deployment.md#e2ee-phase-9-rollout-approval-required) is not frozen mid-run; completing a full E2EE cutover is unnecessary for this import.
 
-```bash
-SECRET_STORE_KEYS="1:$(openssl rand -base64 32)" \
-docker compose up --build
+Run the CLI from `packages/backend` in the detached worktree above. Configure it for your existing source deployment and confirm the selected project and deployment before running any backfill. Quiesce writes to the old application before taking the final export. For the selected Convex project's production deployment, export to a private directory outside either worktree:
+
+```sh
+$ bunx convex export --prod --include-file-storage --path "$HOME/radium-export.zip"
 ```
 
-The `convex-data` volume persists backend state and generated instance
-credentials. Keep this volume across restarts.
+If the source is a different deployment, use the [CLI deployment selector](https://docs.convex.dev/cli/reference/export) for that source instead of `--prod`. Keep the ZIP private; it contains application data and may contain legacy plaintext.
 
-The intended startup orchestration:
+### Import into the release
 
-1. Starts the local Convex backend.
-2. Generates an admin key when one was not supplied.
-3. Applies supported environment values to Convex.
-4. Deploys the bundled `convex/` functions.
-5. Starts the TanStack server.
+Set the destination's `BETTER_AUTH_SECRET` and `OPAQUE_SERVER_SETUP` to the values from Convex. Include every source key version in `SECRET_STORE_KEYS`. Use a fresh database and blob store, and configure the final blob driver before importing. Run from the **new checkout** with the release environment loaded. Read the dry-run report before the real import, including skipped or unknown tables and any repairs. The dry run examines the export without touching the target; the import command initializes the schema and checks the target before loading data.
 
-For externally reachable deployments, set the public origins consistently:
+For the multi-service release:
 
-```bash
-CONVEX_CLOUD_ORIGIN=https://convex.example.com \
-CONVEX_SITE_ORIGIN=https://api.example.com \
-CONVEX_URL=https://convex.example.com \
-CONVEX_SITE_URL=https://api.example.com \
-VITE_CONVEX_URL=https://convex.example.com \
-VITE_CONVEX_SITE_URL=https://api.example.com \
-SITE_URL=https://radium.example.com \
-SECRET_STORE_KEYS='1:<base64-key>' \
-docker compose up --build
+```sh
+$ docker compose stop server web caddy
+$ docker compose up -d --wait postgres valkey
+$ docker compose run --rm -v "$HOME/radium-export.zip:/import.zip:ro" server import:convex /import.zip --dry-run
+$ docker compose run --rm -v "$HOME/radium-export.zip:/import.zip:ro" server import:convex /import.zip
+$ docker compose up -d
 ```
 
-Because the `VITE_*` origins are build arguments, changing them requires an
-image rebuild.
+For the all-in-one release, the import container uses the same `/data` volume and starts only the storage processes. Keep the normal container stopped until the import exits:
 
-## Frontend-Only Image (Blocked Pending Audit)
-
-The frontend-only container path is subject to the same unresolved workspace
-layout audit. Treat the example as intended configuration, not verified release
-behavior.
-
-The intended `Dockerfile.frontend` path runs the built TanStack application and
-expects Convex to be deployed separately.
-
-```bash
-VITE_CONVEX_URL=https://your-deployment.convex.cloud \
-VITE_CONVEX_SITE_URL=https://your-deployment.convex.site \
-docker compose -f docker-compose.frontend.yml up --build
+```sh
+$ docker compose -f docker-compose-aio.yml stop all-in-one
+$ docker compose -f docker-compose-aio.yml run --rm -v "$HOME/radium-export.zip:/import.zip:ro" all-in-one import:convex /import.zip --dry-run
+$ docker compose -f docker-compose-aio.yml run --rm -v "$HOME/radium-export.zip:/import.zip:ro" all-in-one import:convex /import.zip
+$ docker compose -f docker-compose-aio.yml up -d
 ```
 
-Configure `SITE_URL`, Secret Store, and provider credentials on the external
-Convex deployment rather than in this frontend container.
+For a host-run destination, run `bun run --cwd packages/server db:migrate`, then `bun run --cwd packages/server import:convex "$HOME/radium-export.zip"` with the same database and blob configuration you'll use to start the server.
 
-## Production Build Without Containers
+After the import, sign in, unlock your keys, and verify an old chat and its attachments. Check the report for unexpected repairs or drops. Workers enrolled through the old Convex backend need a fresh setup code; see the [Worker setup instructions](../packages/worker/README.md#setup-and-run).
 
-Build-time Convex URLs must be present before building:
+### If the import fails
 
-```bash
-bun install --frozen-lockfile
-bun run --cwd apps/web vite:build
-bun run --cwd apps/web vite:start
-```
+- **Refusals load no rows or blobs.** Storage and the target schema may already be initialized. Fix the issue in the report (for example a frozen migration, unavailable KEK version, or missing stored file), then retry.
+- **A failed run can be re-run as-is.** Blobs written before the row transaction are removed again when it fails, and rows insert in one transaction, so re-running against the same target is safe.
+- **Post-commit verification failure is the exception:** if the importer reports that verification failed after rows were committed, wipe the target database and re-run the import from scratch. `--allow-nonempty` is for tests and deliberate recovery, not for resuming a partial import.
 
-The production server reads `.output/server/index.mjs` and defaults to port
-`3000` unless `PORT` is set.
+## Instance admins
 
-## Releases (Blocked Pending Audit)
+Instance admins administer the whole deployment (Settings → Instance: users, workspaces, jobs, storage, health, audit log). The grant is separate from workspace ownership — being an admin opens no workspace, chat, credential, or telemetry content — and every grant, revoke, and forced sign-out is audit-recorded.
 
-The release workflow is not currently a verified path. Existing workflow and
-Docker path references require the workspace-layout audit before publishing is
-safe. No release or container repair is included in this documentation change.
-
-`package.json` is the version source of truth. The release workflow accepts a
-matching `v<version>` tag, a `releases/<version>` or `releases/v<version>`
-branch, or a manual workflow version.
-
-It publishes:
-
-- `ghcr.io/alkalines/radium:<version>` and `latest` from `Dockerfile`
-- `ghcr.io/alkalines/radium-frontend:<version>` and `latest` from
-  `Dockerfile.frontend`
-
-It also creates a GitHub release with generated notes. A release fails when
-the requested version does not match `package.json`.
-
-## E2EE Phase 9 Rollout (Approval Required)
-
-**Executed on the local deployment (2026-11-18) after an independent go/no-go review; custody retained.** Any other target needs its own explicit approval for the exact operation and target, a restorable backup, and a rehearsal on a restored copy whose counts the real run must match. Offline tests do not substitute for deployment-backed checks; never use production data for a smoke.
-
-### Preconditions
-
-- Confirm the exact Convex target and take a restorable backup. Preserve `SECRET_STORE_KEYS`, `OPAQUE_SERVER_SETUP` and `TELEMETRY_HASH_SECRET` with it. The custody seed is inside Secret Store and must survive restore while custody exists.
-- Deploy matching widened backend, browser **and Worker** builds only after approval. Upgrade connected Workers before resuming encrypted work: old Workers do not enforce the new chat-ID/audience recipient binding. Old unbound epochs remain historical/read-only; migration keeps their plaintext history in custody until an unlocked updated client creates a fresh authenticated bound epoch. **Do not narrow schema or remove indexes yet.**
-- Establish legacy ownership attribution before sealing. For embedded Chatroom history, prefer the existing `migrations:runChatMessages` before cutover; this avoids downloading a whole chat sidecar just to decrypt its title. Do not run old plaintext telemetry conversions after content has been sealed.
-- Drain Gateway/Chatroom requests, captures, exports, ACP turns, commands, interactions and Worker tasks before the freeze. Old in-flight deployment code must not keep writing during cutover. Active legacy work is reported by `e2ee_legacy_relay:relayAbandonScans` and paginated `staleRelayBlockers`; a Worker that is still active must drain or be explicitly revoked **before** freeze. Age/offline presence alone never authorizes abandoning work.
-- Require a valid `TELEMETRY_HASH_SECRET`. Exact stored content/chain/session evidence determines provenance. For otherwise ambiguous content-less rows only, `TELEMETRY_HASH_PROVENANCE` can attest at most 32 non-overlapping `{from,until,scheme:"keyed"|"unkeyed"}` epochs (milliseconds, `until` exclusive), including rollback periods. Gaps/conflicts block migration; the retired single `TELEMETRY_KEYED_HASH_SINCE` is ignored. Never guess an epoch from creation time alone.
-
-### Controlled Sequence
-
-Run commands from `packages/backend` against the approved target. Every entrypoint below is internal; browser callers cannot start jobs or obtain custody keys.
+The first admin cannot be created from the web UI (by design, so nobody can self-promote). Create it from the server host, where the server `.env` is available:
 
 ```bash
-# Read-only preflight: records job progress and reads source files; does not change keys/content/storage.
-bunx convex run e2ee_migration:startJobs '{"kind":"seal"}'
-bunx convex run e2ee_migration:status '{}'
-
-# Only after reviewing every blocker and authorizing the freeze:
-bunx convex run e2ee_migration_node:createCustody '{}'
-bunx convex run e2ee_migration:setFrozen '{"frozen":true}'
-bunx convex run e2ee_migration:startJobs '{"kind":"seal","tables":["acp_sessions"],"dryRun":false,"batchSize":10}'
-bunx convex run e2ee_migration:status '{}'
-# Wait for the acp_sessions job to finish without blockers before starting the remaining tables:
-bunx convex run e2ee_migration:startJobs '{"kind":"seal","dryRun":false,"batchSize":10}'
-bunx convex run e2ee_migration:status '{}'
+$ bun run admin:grant you@example.com
+Granted instance admin to you@example.com (<user id>).
 ```
 
-Jobs schedule bounded pages. Cryptographic/file actions run in the Node module (512 MiB), not 64 MiB default actions. Source bytes, encoding and memory bounds are checked; legitimate 20 MiB legacy attachments are supported. Conflicts keep the cursor and retry up to three times; blockers hold the page. Use `pauseJob` / `resumeJob` with `{"job":"<job-id>"}`; never skip a blocked cursor.
-
-For confirmed revoked/absent Workers, freeze first, then preview `e2ee_legacy_relay:abandonRelayRows` with `{"rows":[{"table":"worker_tasks","record":"<id>"}]}`. A real run needs `dryRun:false` and explicit selected rows; it changes only terminal status/codes, preserving payloads and frames for sealing. It never replays work or claims whether host-side effects occurred. Active Workers are refused. If one still needs revocation, abort/unfreeze, revoke, re-freeze, then abandon; owner mutations cannot revoke while frozen.
-
-Abort (`setFrozen {"frozen":false}` before completion) invalidates old proofs but does not decrypt sealed history. Row-local guards keep plaintext from being written beside existing sidecars during abort/retry. Revoking after a freeze requires that abort sequence; it is not a reason to weaken the freeze.
-
-While frozen, ACP browser writes are refused and Watch/retention sweeps preserve history. Already queued cold-chat/stream cleanup parks in a metadata-only journal; unfreeze or cutover resumes it without a polling retry loop. Explicit user deletion still deletes the requested chat.
-
-Enrolment/key creation while aborted intentionally cannot release custody. After re-freezing, start an **unscoped** real release (`e2ee_migration:startJobs '{"kind":"release","dryRun":false}'`) so keys created during the abort are not missed, then perform a fresh exhaustive verify. Refresh over-budget telemetry proofs first when their generation/revision changed; keep mixed/unknown rows in custody.
-
-Once sealing jobs finish, compute attribution proofs for large custodial telemetry graphs, release whatever now has a safe recipient, then verify **every** registered source table:
+Replace the email with a user id if you have one; both forms work. Afterwards, manage grants in the web UI or from the CLI:
 
 ```bash
-bunx convex run e2ee_telemetry:advanceProofs '{"table":"telemetry_blobs"}'
-bunx convex run e2ee_migration:startJobs '{"kind":"release","dryRun":false}'
-bunx convex run e2ee_migration:startJobs '{"kind":"verify"}'
-bunx convex run e2ee_migration:status '{}'
+$ bun run admin:list
+$ bun run admin:revoke you@example.com
 ```
 
-Wait for each job chain before proceeding to its dependent step; `advanceProofs` chains through blobs and nodes. A finished proof alone is not an encryption job. `e2ee_telemetry:listUnreleasable` takes `{"table":"telemetry_blobs"}` (or nodes); follow its opaque `cursor` until null. **Approved policy:** mixed/private/unknown-audience diagnostics stay encrypted in custody and flagged for review. Never hand them to a workspace owner merely to get the custody count to zero.
-
-`finishCutover {}` requires a current frozen-generation proof with zero plaintext and zero blockers across all tables. It resumes encrypted writes, permanently closes plaintext paths, blocks classic accounts on encryption setup, resumes pending notification sealing without pushing them again, and refreshes telemetry proofs at the new generation followed by release. It does **not** require zero custody. Relevant native references or chat-visibility changes invalidate a dedicated per-workspace proof revision; unrelated custody-free captures do not write the workspace document or trigger wholesale reproof. A stale wide proof is never a release authorization. Failed proof steps retain custody, clear the pending scheduler flag, and appear as failed in `listUnreleasable`; correct the failure and rerun `advanceProofs`.
-
-### Continued Release And Custody End
-
-Identity activation (including enrolment/reset), workspace keys and chat keys request scoped release when custody exists. Operators can preview/run release with `startJobs`, `kind:"release"`, optional `scope:{"userId":"…"}`, `{"workspace":"…"}` or `{"chat":"…"}`. Release defaults to dry run. The backend opens **only custody**; it never opens existing client ciphertext.
-
-All keyless chat scopes wait for native chat keys: workspace member keys are not used as a fallback that could survive narrowing a chat to personal. Any unlocked current authorized reader can create the initial key for the complete current audience, excluding departed workspace users; existing epochs cannot be replaced this way. Stale/revoked chat epochs also hold custody until a fresh epoch exists. Trace-derived span/payload custody entries carry chat hints, and large blob/node proofs add hints once their audience is proven.
-
-Legacy `msg:`+16hex session fingerprints (including affinity `::model` keys) are rekeyed once; native keyed/explicit IDs remain unchanged. Parent session keys use the same mapping. Unattributed old affinity fingerprints stay custodial until normal expiry/rebind cleanup removes their encrypted sidecars. Historical request grouping uses session IDs and survives; sampling decisions keyed by an old session string can change for future exports.
-
-Page `e2ee_migration:custodialRows` with `{"paginationOpts":{"numItems":50,"cursor":null}}` and optional scope; follow `continueCursor` until `isDone`. `pageCount` is the current page, not the account/global total.
-
-Before `endCustody {}`, run a fresh exhaustive `verify` and inspect `status`. Key deletion refuses nonzero custodial rows, plaintext, blockers, stale proofs or a nonempty custody registry. Custody-write counters serialize the proof against concurrent sealing. Uncertain records can deliberately keep custody active indefinitely; do not delete their key manually.
-
-Only after successful **deployment-backed** verification should a separate approved deploy remove compatibility fields/indexes. Historical ACP/Worker payloads remain read-only history, never forged live commands. Project/Worker/ACP execution directories remain the explicitly approved plaintext routing exception. Expire pre-cutover snapshots/backups under the operator's retention policy: encrypting current rows does not rewrite old backups.
+Revoking the last remaining admin is refused everywhere except the explicit break-glass form `admin:revoke --revoke-last-admin <userId|email>`, for recovering a locked-out instance from the host.

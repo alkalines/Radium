@@ -1,8 +1,8 @@
 import type { DynamicToolUIPart } from "ai";
-import type { AcpItem } from "backend/src/acp/contract";
+import type { AcpItem } from "contracts/acp/contract";
 
 /**
- * How ACP timeline items enter the shared Session renderers (`docs/ACP/Interactions.md#view-model`).
+ * How ACP timeline items enter the shared Session renderers (`docs/deprecated/ACP/Interactions.md#view-model`).
  * `user`/`agent`/`thought` items become text and reasoning parts; `tool` items become AI SDK
  * `dynamic-tool` parts carrying the normalized item, so Trace, Steps and `tool-parts.ts` keep one
  * rendering path; `notice` items become `data-acp-notice` parts. Components read ACP fields only

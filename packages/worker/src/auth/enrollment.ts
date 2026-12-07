@@ -1,28 +1,29 @@
+import { workerIdentitySchema, type WorkerIdentity } from "contracts/worker/auth";
 import {
-  type WorkerIdentity,
   type WorkerSetup,
-  WorkerHttpError,
+  WorkerAuthError,
   WorkerProtocolError,
   parseSetupCode,
-  postJson,
+  warnIfInsecureOrigin,
 } from "../protocol.js";
 import {
   assertSetupMatches,
   createPendingState,
+  forgetWorkerState,
   readWorkerState,
   saveWorkerIdentity,
   type WorkerState,
 } from "./state.js";
 import {
   type AuthOptions,
-  type WorkerAuthChallenge,
+  completeChallenge,
   nowOf,
   requestChallenge,
   signChallenge,
 } from "./proof.js";
 import { pairWorker } from "../e2ee/pairing.js";
 
-/** The backend has no enrollment receipt for a locally pending identity. */
+/** The server has no enrollment receipt for a locally pending identity. */
 export class EnrollmentNotFoundError extends Error {
   constructor() {
     super("The pending Worker enrollment was not found");
@@ -31,8 +32,17 @@ export class EnrollmentNotFoundError extends Error {
 }
 
 /**
- * Enroll from a protected setup code, attempting key-bound recovery before creation. A v2 code
- * (keyed workspace) then pairs the new identity: E2EE keys are generated, saved and published.
+ * Enroll from a protected setup code, attempting key-bound recovery before creation, then pair the
+ * new identity: E2EE keys are generated, published and saved. A failed pairing leaves an enrolled,
+ * unpaired Worker that `pair` completes with a pairing code.
+ *
+ * A re-enrollment (v4) code instead discards stale local state first — previous-backend,
+ * identity-bearing, credential-missing, or for another server — through the same removal `forget`
+ * uses, then enrolls a fresh key. The exception is a pending state for this server whose credential
+ * hydrates intact: its key may be the only one that can recover a rotation the server committed
+ * but whose response was lost, so recovery with that state runs before any discard, and only a
+ * not-found recovery discards it. The completed identity must name the Worker the code pins. A v3
+ * code keeps refusing to touch existing state exactly as before.
  */
 export async function setupWorker(
   stateDirectory: string,
@@ -40,21 +50,70 @@ export async function setupWorker(
   options: AuthOptions = {},
 ): Promise<WorkerIdentity> {
   const setup = parseSetupCode(setupCode, nowOf(options));
-  const state = await getOrCreatePendingState(stateDirectory, setup);
-  if (state.identity) {
-    throw new WorkerProtocolError("This Worker already has an identity; refusing to overwrite it");
+  warnIfInsecureOrigin(setup.serverUrl);
+  const recovered =
+    setup.kind === "reenroll" ? await recoverExistingPending(stateDirectory, setup, options) : null;
+  if (setup.kind === "reenroll" && !recovered) {
+    await forgetWorkerState(stateDirectory);
   }
 
+  let state: WorkerState;
   let identity: WorkerIdentity;
-  try {
-    identity = await recoverIdentity(state, options);
-  } catch (error) {
-    if (!(error instanceof EnrollmentNotFoundError)) throw error;
-    identity = await enrollIdentity(state, setup, options);
+  if (recovered) {
+    state = recovered.state;
+    identity = recovered.identity;
+  } else {
+    state = await getOrCreatePendingState(stateDirectory, setup);
+    if (state.identity) {
+      throw new WorkerProtocolError(
+        "This Worker already has an identity; refusing to overwrite it",
+      );
+    }
+    try {
+      identity = await recoverIdentity(state, options);
+    } catch (error) {
+      if (!(error instanceof EnrollmentNotFoundError)) throw error;
+      identity = await enrollIdentity(state, setup, options);
+    }
+  }
+  if (setup.kind === "reenroll" && identity.workerId !== setup.workerId) {
+    throw new WorkerProtocolError(
+      "The server enrolled a different Worker than this re-enrollment code names; refusing to save it",
+    );
   }
   const enrolled = await saveWorkerIdentity(stateDirectory, state, identity);
-  if (setup.pairing) await pairWorker(stateDirectory, enrolled, setup.pairing, options);
+  await pairWorker(stateDirectory, enrolled, setup.pairing, options);
   return identity;
+}
+
+/**
+ * Recover an existing same-server pending state for a re-enrollment code, without discarding it.
+ * Returns null when there is no recoverable pending state — no state, an identity-bearing state, a
+ * state for another server, an unreadable state (previous-backend or credential-missing, which the
+ * caller's `forget` removes, surfacing corruption it cannot), or a server with no receipt for the
+ * pending key. Any other recovery failure propagates so the pending key is kept for a retry. Unlike
+ * {@link recoverPendingIdentity}, a not-found result stays distinguishable for that discard decision.
+ */
+async function recoverExistingPending(
+  stateDirectory: string,
+  setup: WorkerSetup,
+  options: AuthOptions,
+): Promise<{ state: WorkerState; identity: WorkerIdentity } | null> {
+  let existing: WorkerState | null;
+  try {
+    existing = await readWorkerState(stateDirectory);
+  } catch {
+    return null;
+  }
+  if (!existing || existing.identity || existing.setup.serverUrl !== setup.serverUrl) {
+    return null;
+  }
+  try {
+    return { state: existing, identity: await recoverIdentity(existing, options) };
+  } catch (error) {
+    if (error instanceof EnrollmentNotFoundError) return null;
+    throw error;
+  }
 }
 
 /** Recover a pending enrollment after restart without retaining the one-time setup token. */
@@ -115,18 +174,18 @@ async function enrollIdentity(
     options,
   );
   const proof = await signChallenge(state, challenge, options);
-  const result = await postJson<unknown>(
-    `${setup.backendUrl}/api/worker/auth/complete`,
-    { challengeId: challenge.challengeId, proof, token: setup.token },
-    options,
+  return validateIdentity(
+    await completeChallenge(
+      state,
+      { challengeId: challenge.challengeId, proof, token: setup.token },
+      options,
+    ),
   );
-  return validateIdentity(result);
 }
 
 async function recoverIdentity(state: WorkerState, options: AuthOptions): Promise<WorkerIdentity> {
-  let challenge: WorkerAuthChallenge;
   try {
-    challenge = await requestChallenge(
+    const challenge = await requestChallenge(
       state,
       {
         kind: "recover",
@@ -136,57 +195,29 @@ async function recoverIdentity(state: WorkerState, options: AuthOptions): Promis
       },
       options,
     );
-  } catch (error) {
-    if (error instanceof WorkerHttpError && isRecoverMiss(error.status)) {
-      throw new EnrollmentNotFoundError();
-    }
-    throw error;
-  }
-  const proof = await signChallenge(state, challenge, options);
-  let result: unknown;
-  try {
-    result = await postJson<unknown>(
-      `${state.setup.backendUrl}/api/worker/auth/complete`,
-      { challengeId: challenge.challengeId, proof },
-      options,
+    const proof = await signChallenge(state, challenge, options);
+    return validateIdentity(
+      await completeChallenge(state, { challengeId: challenge.challengeId, proof }, options),
     );
   } catch (error) {
-    if (error instanceof WorkerHttpError && isRecoverMiss(error.status)) {
+    // The server collapses every recovery refusal, an unknown enrollment included, to UNAUTHORIZED.
+    if (error instanceof WorkerAuthError && error.code === "UNAUTHORIZED") {
       throw new EnrollmentNotFoundError();
     }
     throw error;
   }
-  return validateIdentity(result);
 }
 
 function validateIdentity(value: unknown): WorkerIdentity {
+  const parsed = workerIdentitySchema.safeParse(value);
   if (
-    !isRecord(value) ||
-    typeof value.workerId !== "string" ||
-    !value.workerId ||
-    typeof value.keyId !== "string" ||
-    !value.keyId ||
-    typeof value.workspaceId !== "string" ||
-    !value.workspaceId ||
-    typeof value.identityEpoch !== "number" ||
-    !Number.isSafeInteger(value.identityEpoch) ||
-    value.identityEpoch < 1
+    !parsed.success ||
+    !parsed.data.workerId ||
+    !parsed.data.keyId ||
+    !parsed.data.workspaceId ||
+    !Number.isSafeInteger(parsed.data.identityEpoch)
   ) {
     throw new WorkerProtocolError("Worker authentication endpoint returned an invalid identity");
   }
-  return {
-    workerId: value.workerId,
-    keyId: value.keyId,
-    workspaceId: value.workspaceId,
-    identityEpoch: value.identityEpoch,
-  };
-}
-
-function isRecoverMiss(status: number): boolean {
-  // The app deliberately collapses recovery authorization failures to 401.
-  return status === 401 || status === 404;
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
+  return parsed.data;
 }

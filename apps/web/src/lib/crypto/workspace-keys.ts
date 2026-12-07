@@ -1,7 +1,6 @@
+import type { ServerClient } from "@/lib/trpc";
 import { setEncryptedName } from "./names";
-import { api } from "backend/convex/_generated/api";
-import type { Doc, Id } from "backend/convex/_generated/dataModel";
-import type { FunctionReturnType } from "convex/server";
+import type { RouterInputs, RouterOutputs } from "@/lib/trpc";
 import {
   CryptoError,
   EMPTY_ROSTER_ARCHIVE,
@@ -36,7 +35,7 @@ import {
 } from "./public-keys";
 import {
   advanceHighWater,
-  buffer,
+  wire,
   bytes,
   cryptoClient,
   currentUserId,
@@ -55,7 +54,7 @@ import {
   type InvitePayload,
 } from "./workspace-proofs";
 
-type KeyState = FunctionReturnType<typeof api.e2ee.workspaceKeyState>;
+type KeyState = RouterOutputs["e2ee"]["workspaceKeyState"];
 type EpochRow = KeyState["epochs"][number];
 type GrantRow = KeyState["myGrants"][number];
 type VerifiedState = KeyState & {
@@ -142,18 +141,16 @@ export function keyedWorkspaceClaim(workspaceId: string, serverKeyed: boolean): 
   return serverKeyed;
 }
 /** Loads the current roster, requiring an explicitly pinned owner and checking every epoch hash. */
-export function verifyWorkspaceState(workspaceId: Id<"workspaces">): Promise<VerifiedState> {
+export function verifyWorkspaceState(workspaceId: string): Promise<VerifiedState> {
   const pending = stateLoads.get(workspaceId);
   if (pending) return pending;
   const load = (async () => {
-    const state = await cryptoClient().query(api.e2ee.workspaceKeyState, {
+    const state = await cryptoClient().e2ee.workspaceKeyState.query({
       workspace: workspaceId,
     });
     // Include ciphertext and public byte fields: equal version numbers alone cannot authenticate
     // a substituted roster/epoch. Repeated callers share verification, never bypass freshness.
-    const key = JSON.stringify(state, (_, value) =>
-      value instanceof ArrayBuffer ? toBase64Url(bytes(value)) : value,
-    );
+    const key = JSON.stringify(state);
     const cached = verifiedStates.get(workspaceId);
     if (cached?.key === key) return cached.promise;
     const promise = verifyState(workspaceId, state);
@@ -169,7 +166,7 @@ export function verifyWorkspaceState(workspaceId: Id<"workspaces">): Promise<Ver
   return load;
 }
 
-async function verifyState(workspaceId: Id<"workspaces">, state: KeyState): Promise<VerifiedState> {
+async function verifyState(workspaceId: string, state: KeyState): Promise<VerifiedState> {
   const generation = secretGeneration();
   const identities = await fetchIdentities([
     state.ownerId,
@@ -205,7 +202,7 @@ async function verifyState(workspaceId: Id<"workspaces">, state: KeyState): Prom
       version: previous.version + 1,
       owner: memberBinding(owner),
     });
-    await cryptoClient().mutation(api.e2ee.publishRoster, {
+    await cryptoClient().e2ee.publishRoster.mutate({
       workspace: workspaceId,
       roster: resigned,
     });
@@ -271,7 +268,7 @@ function sameRosterEpoch(a: RosterEpoch, b: RosterEpoch): boolean {
  * epoch itself. Results are cached per workspace and roster, and extended to older epochs on demand.
  */
 async function archivedEpochs(
-  workspaceId: Id<"workspaces">,
+  workspaceId: string,
   state: VerifiedState,
   from: number,
 ): Promise<ArchivedEpochs> {
@@ -286,7 +283,7 @@ async function archivedEpochs(
   const end = known ? known.from - 1 : windowStart - 1;
 
   const fetchPage = (start: number) =>
-    cryptoClient().query(api.e2ee.workspaceArchivedEpochs, {
+    cryptoClient().e2ee.workspaceArchivedEpochs.query({
       workspace: workspaceId,
       fromEpoch: start,
       toEpoch: Math.min(start + ARCHIVED_EPOCH_PAGE - 1, end),
@@ -340,7 +337,7 @@ async function archivedEpochs(
 }
 /** The verified public row, roster commitment and this account's grants of one epoch. */
 async function epochRecord(
-  workspaceId: Id<"workspaces">,
+  workspaceId: string,
   state: VerifiedState,
   epoch: number,
 ): Promise<{ row: EpochRow; rosterEpoch: RosterEpoch; grants: GrantRow[] }> {
@@ -357,7 +354,7 @@ async function epochRecord(
 }
 /** Checks an identity pin, plus owner endorsement when the identity is not the chat creator. */
 export async function trustedIdentity(
-  workspaceId: Id<"workspaces">,
+  workspaceId: string,
   userId: string,
   allowPinnedCreator = false,
 ): Promise<PublicIdentity> {
@@ -391,7 +388,7 @@ export async function trustedIdentity(
   return identity;
 }
 async function getWorkspaceKey(
-  workspaceId: Id<"workspaces">,
+  workspaceId: string,
   epoch: number,
   purpose: "member" | "owner",
 ): Promise<WorkspaceKey> {
@@ -479,17 +476,14 @@ async function getWorkspaceKey(
   });
 }
 /** Opens a member grant with signature, signed-roster and derived-public-key checks. Memory only. */
-export function getMemberKey(workspaceId: Id<"workspaces">, epoch: number): Promise<WorkspaceKey> {
+export function getMemberKey(workspaceId: string, epoch: number): Promise<WorkspaceKey> {
   return getWorkspaceKey(workspaceId, epoch, "member");
 }
 /**
  * Opens the workspace owner key of `epoch` (current epoch by default). Owner-only: members hold no
  * owner grant. Same checks and memory-only cache as `getMemberKey`.
  */
-export async function getOwnerKey(
-  workspaceId: Id<"workspaces">,
-  epoch?: number,
-): Promise<WorkspaceKey> {
+export async function getOwnerKey(workspaceId: string, epoch?: number): Promise<WorkspaceKey> {
   const state = await verifyWorkspaceState(workspaceId);
   if (state.role !== "owner" || !state.keyEpoch) {
     throw new CryptoError("DECRYPT_FAILED", "Workspace owner key not granted");
@@ -502,7 +496,7 @@ export async function getOwnerKey(
  * verified roster already lists exactly these Workers.
  */
 export async function publishRosterWorkers(
-  workspaceId: Id<"workspaces">,
+  workspaceId: string,
   workers: RosterWorker[],
 ): Promise<void> {
   const state = await verifyWorkspaceState(workspaceId);
@@ -514,7 +508,7 @@ export async function publishRosterWorkers(
         .sort((a, b) => a[0]!.localeCompare(b[0]!)),
     );
   if (key(state.verifiedRoster.workers) === key(workers)) return;
-  await cryptoClient().mutation(api.e2ee.publishRoster, {
+  await cryptoClient().e2ee.publishRoster.mutate({
     workspace: workspaceId,
     roster: await wireRoster({
       ...state.verifiedRoster,
@@ -525,10 +519,10 @@ export async function publishRosterWorkers(
 }
 /** Returns the verified current member public key; locked mode reads only the verified device cache. */
 export async function getCurrentMemberPublicKey(
-  workspaceId: Id<"workspaces">,
+  workspaceId: string,
 ): Promise<{ epoch: number; keyId: string; publicKey: Uint8Array } | null> {
   if (keyManager.getSnapshot().state !== "unlocked") return cachedWorkspacePublicKey(workspaceId);
-  const raw = await cryptoClient().query(api.e2ee.workspaceKeyState, { workspace: workspaceId });
+  const raw = await cryptoClient().e2ee.workspaceKeyState.query({ workspace: workspaceId });
   if (!raw.keyEpoch) return null;
   const state = await verifyWorkspaceState(workspaceId);
   const row = state.epochs.find((epoch) => epoch.epoch === state.keyEpoch)!;
@@ -541,7 +535,7 @@ async function ownIdentity(): Promise<PublicIdentity> {
   return own;
 }
 async function makeGrant(
-  workspaceId: Id<"workspaces">,
+  workspaceId: string,
   epoch: number,
   purpose: "member" | "owner",
   seed: Uint8Array,
@@ -566,8 +560,8 @@ async function makeGrant(
       userId: recipient.userId,
       recipientKeyId: recipient.keyId,
       granterKeyId: toBase64Url(identity.keyId),
-      sealed: buffer(sealed),
-      signature: buffer(
+      sealed: wire(sealed),
+      signature: wire(
         await sign(
           identity.signing.seed,
           grantStatement({
@@ -589,38 +583,31 @@ function memberBinding(identity: PublicIdentity): RosterMember {
 async function wireRoster(roster: Omit<WorkspaceRoster, "v">) {
   let workers = roster.workers;
   if (workers.length) {
-    // Never re-list a Worker whose key set is gone (revoked) or replaced; the backend refuses it.
-    // Server rows can only shrink this list, never add to it.
-    const rows = await cryptoClient().query(api.e2ee.workerKeys, {
-      workspace: roster.workspace as Id<"workspaces">,
-    });
+    // Never re-list a Worker whose key set is gone (revoked) or replaced; the server refuses it.
+    // Served rows can only shrink this list, never add to it.
+    const rows = await cryptoClient().e2ee.workerKeys.query({ workspace: roster.workspace });
     workers = workers.filter((worker) =>
       rows.some((row) => row.workerId === worker.workerId && row.keyId === worker.keyId),
     );
   }
   return keyManager.useAmk(async (_, identity) => {
     const signed = await signRoster({ ...roster, workers }, identity.signing.seed);
-    return { ...signed, body: buffer(signed.body), signature: buffer(signed.signature) };
+    return { ...signed, body: wire(signed.body), signature: wire(signed.signature) };
   });
 }
-async function createEpoch(
-  workspaceId: Id<"workspaces">,
-  epoch: number,
-  previous?: VerifiedState,
-  excludedUserId?: string,
-) {
+async function createEpoch(workspaceId: string, epoch: number, previous?: VerifiedState) {
   const generation = secretGeneration();
   const own = await ownIdentity();
   const member = await generateEncryptionKeyPair();
   const owner = await generateEncryptionKeyPair();
   try {
-    const wire = {
+    const epochWire: RouterInputs["e2ee"]["bootstrapWorkspaceKeys"]["epoch"] = {
       epoch,
-      suite: member.suite,
+      suite: 1,
       memberKeyId: newKeyId(),
-      memberPublicKey: buffer(member.publicKey),
+      memberPublicKey: wire(member.publicKey),
       ownerKeyId: newKeyId(),
-      ownerPublicKey: buffer(owner.publicKey),
+      ownerPublicKey: wire(owner.publicKey),
     };
     const grants = [
       await makeGrant(workspaceId, epoch, "member", member.seed, own),
@@ -629,7 +616,7 @@ async function createEpoch(
     const members: RosterMember[] = [];
     if (previous)
       for (const entry of previous.members) {
-        if (entry.userId === own.userId || entry.userId === excludedUserId) continue;
+        if (entry.userId === own.userId) continue;
         const identity = previous.identities.get(entry.userId);
         if (!identity) continue;
         const pin = await trust.check(identity.userId, identity);
@@ -655,9 +642,9 @@ async function createEpoch(
         ...(previous?.verifiedRoster.epochs ?? []),
         {
           epoch,
-          memberKeyId: wire.memberKeyId,
+          memberKeyId: epochWire.memberKeyId,
           memberKeyHash: toBase64Url(await sha256(member.publicKey)),
-          ownerKeyId: wire.ownerKeyId,
+          ownerKeyId: epochWire.ownerKeyId,
           ownerKeyHash: toBase64Url(await sha256(owner.publicKey)),
         },
       ],
@@ -666,61 +653,50 @@ async function createEpoch(
     if (secretGeneration() !== generation) {
       throw new KeysLockedError();
     }
-    return { epoch: wire, grants, roster };
+    return { epoch: epochWire, grants, roster };
   } finally {
     member.seed.fill(0);
     owner.seed.fill(0);
   }
 }
 /** Atomically bootstraps a keyless owned workspace; a closed browser is repaired on next unlock. */
-export async function bootstrapWorkspace(workspaceId: Id<"workspaces">): Promise<void> {
-  const state = await cryptoClient().query(api.e2ee.workspaceKeyState, { workspace: workspaceId });
+export async function bootstrapWorkspace(workspaceId: string): Promise<void> {
+  const state = await cryptoClient().e2ee.workspaceKeyState.query({ workspace: workspaceId });
   if (state.keyEpoch || state.role !== "owner") return;
   const keys = await createEpoch(workspaceId, 1);
-  await cryptoClient().mutation(api.e2ee.bootstrapWorkspaceKeys, {
+  await cryptoClient().e2ee.bootstrapWorkspaceKeys.mutate({
     workspace: workspaceId,
     ...keys,
   });
 }
-/** Creates a workspace then bootstraps keys as soon as its Convex ID is available. */
-export async function createKeyedWorkspace(name: string): Promise<Id<"workspaces">> {
+/**
+ * Creates a workspace on the server, then bootstraps its keys and seals its name. The workspace
+ * exists with the default name even when the key steps fail.
+ */
+export async function createKeyedWorkspace(client: ServerClient, name: string): Promise<string> {
   if (keyManager.getSnapshot().state !== "unlocked") throw new KeysLockedError();
-  const workspace = await cryptoClient().mutation(api.workspaces.create, { name: "Workspace" });
-  await bootstrapWorkspace(workspace);
-  await setEncryptedName({ target: workspace, workspace, table: "workspaces", name });
-  return workspace;
-}
-/** Removes a member and rotates both workspace keys, grants and roster in one backend mutation. */
-export async function removeMemberWithRotation(
-  workspaceId: Id<"workspaces">,
-  email: string,
-  userId: string,
-): Promise<void> {
-  const raw = await cryptoClient().query(api.e2ee.workspaceKeyState, { workspace: workspaceId });
-  const rotation = raw.keyEpoch
-    ? await createEpoch(
-        workspaceId,
-        raw.keyEpoch + 1,
-        await verifyWorkspaceState(workspaceId),
-        userId,
-      )
-    : undefined;
-  await cryptoClient().mutation(api.workspaces.removeMember, {
-    workspace: workspaceId,
-    email,
-    rotation,
+  const { id } = await client.workspaces.create.mutate();
+  await bootstrapWorkspace(id);
+  await setEncryptedName({
+    client,
+    target: id,
+    workspace: id,
+    table: "workspaces",
+    current: null,
+    name,
   });
+  return id;
 }
 /** Starts a new workspace epoch after loss of the sole owner's historical owner key. */
-export async function rotateWorkspace(workspaceId: Id<"workspaces">): Promise<void> {
+export async function rotateWorkspace(workspaceId: string): Promise<void> {
   const state = await verifyWorkspaceState(workspaceId);
-  await cryptoClient().mutation(api.e2ee.rotateWorkspaceEpoch, {
+  await cryptoClient().e2ee.rotateWorkspaceEpoch.mutate({
     workspace: workspaceId,
     ...(await createEpoch(workspaceId, state.keyEpoch! + 1, state)),
   });
 }
 async function accessPayload(
-  workspaceId: Id<"workspaces">,
+  workspaceId: string,
 ): Promise<{ payload: InvitePayload; owner: WorkspaceKey }> {
   const state = await verifyWorkspaceState(workspaceId);
   const member = await getMemberKey(workspaceId, state.keyEpoch!);
@@ -737,7 +713,7 @@ async function accessPayload(
 }
 /** Creates a one-use seven-day access link. The returned secret URL must stay outside React state. */
 export async function createAccessLink(
-  workspaceId: Id<"workspaces">,
+  workspaceId: string,
   invitedUserId: string,
 ): Promise<string> {
   const { payload, owner } = await accessPayload(workspaceId);
@@ -757,13 +733,13 @@ export async function createAccessLink(
       },
       pad: "none",
     });
-    await cryptoClient().mutation(api.e2ee.createInvite, {
+    await cryptoClient().e2ee.createInvite.mutate({
       workspace: workspaceId,
       inviteId,
       invitedUserId,
       epoch: payload.epoch,
-      sealed: buffer(sealed),
-      ownerSecret: buffer(ownerSecret),
+      sealed: wire(sealed),
+      ownerSecret: wire(ownerSecret),
     });
     return `${window.location.origin}/join/${inviteId}#${toBase64Url(secret)}`;
   } finally {
@@ -771,7 +747,7 @@ export async function createAccessLink(
   }
 }
 /** Enables a generated 12-word phrase. Caller displays the words once, outside React state. */
-export async function enableWorkspacePhrase(workspaceId: Id<"workspaces">): Promise<string[]> {
+export async function enableWorkspacePhrase(workspaceId: string): Promise<string[]> {
   const { payload, owner } = await accessPayload(workspaceId);
   const phraseId = newKeyId();
   const phrase = generateShortSecret();
@@ -795,12 +771,12 @@ export async function enableWorkspacePhrase(workspaceId: Id<"workspaces">): Prom
       },
       pad: "none",
     });
-    await cryptoClient().mutation(api.e2ee.setPhrase, {
+    await cryptoClient().e2ee.setPhrase.mutate({
       workspace: workspaceId,
       epoch: payload.epoch,
       phraseId,
-      wrapper: buffer(wrapper),
-      ownerSecret: buffer(ownerSecret),
+      wrapper: wire(wrapper),
+      ownerSecret: wire(ownerSecret),
     });
     return phrase.words;
   } finally {
@@ -808,7 +784,7 @@ export async function enableWorkspacePhrase(workspaceId: Id<"workspaces">): Prom
   }
 }
 async function acceptPayload(
-  workspaceId: Id<"workspaces">,
+  workspaceId: string,
   payload: InvitePayload,
   secret: Uint8Array,
   phrase: boolean,
@@ -841,16 +817,16 @@ async function acceptPayload(
       throw new CryptoError("DECRYPT_FAILED", "Access seed differs from roster");
     const own = await ownIdentity();
     const selfGrant = await makeGrant(workspaceId, payload.epoch, "member", seed, own);
-    const mac = buffer(await joinMac({ secret, workspaceId, identity: own, phrase }));
+    const mac = wire(await joinMac({ secret, workspaceId, identity: own, phrase }));
     if (phrase)
-      await cryptoClient().mutation(api.e2ee.acceptPhrase, {
+      await cryptoClient().e2ee.acceptPhrase.mutate({
         workspace: workspaceId,
         keyId: own.keyId,
         mac,
         selfGrant,
       });
     else
-      await cryptoClient().mutation(api.e2ee.acceptInvite, {
+      await cryptoClient().e2ee.acceptInvite.mutate({
         inviteId: inviteId!,
         keyId: own.keyId,
         mac,
@@ -864,7 +840,7 @@ async function acceptPayload(
 export async function acceptAccessLink(inviteId: string, secret: Uint8Array): Promise<void> {
   if (secret.length !== 32 || fromBase64Url(inviteId).length !== 16)
     throw new CryptoError("BAD_INPUT", "Invalid access link");
-  const row = await cryptoClient().query(api.e2ee.getInvite, { inviteId });
+  const row = await cryptoClient().e2ee.getInvite.query({ inviteId });
   if (!row) throw new CryptoError("BAD_INPUT", "Access link expired or unavailable");
   const payload = await openInvitePayload({
     secret,
@@ -877,13 +853,10 @@ export async function acceptAccessLink(inviteId: string, secret: Uint8Array): Pr
   await acceptPayload(row.workspace, payload, secret, false, inviteId);
 }
 /** Opens a phrase locally and self-grants the authenticated current member seed. */
-export async function acceptWorkspacePhrase(
-  workspaceId: Id<"workspaces">,
-  words: string,
-): Promise<void> {
+export async function acceptWorkspacePhrase(workspaceId: string, words: string): Promise<void> {
   const secret = phraseToEntropy(words, 12);
   try {
-    const state = await cryptoClient().query(api.e2ee.workspaceKeyState, {
+    const state = await cryptoClient().e2ee.workspaceKeyState.query({
       workspace: workspaceId,
     });
     if (!state.phrase) throw new CryptoError("BAD_INPUT", "No current workspace phrase");
@@ -902,12 +875,9 @@ export async function acceptWorkspacePhrase(
   }
 }
 /** Approves a request after the UI records an explicit trust pin; grants all held member epochs. */
-export async function approveKeyRequest(
-  workspaceId: Id<"workspaces">,
-  requestId: Id<"e2ee_join_requests">,
-): Promise<void> {
+export async function approveKeyRequest(workspaceId: string, requestId: string): Promise<void> {
   const state = await verifyWorkspaceState(workspaceId);
-  const request = state.joinRequests.find((row) => row._id === requestId);
+  const request = state.joinRequests.find((row) => row.id === requestId);
   if (!request) return;
   const recipient = state.identities.get(request.userId);
   if (!recipient || recipient.keyId !== request.keyId)
@@ -939,7 +909,7 @@ export async function approveKeyRequest(
       (entry) => entry.userId !== recipient.userId,
     );
     members.push(memberBinding(recipient));
-    await cryptoClient().mutation(api.e2ee.publishRoster, {
+    await cryptoClient().e2ee.publishRoster.mutate({
       workspace: workspaceId,
       roster: await wireRoster({
         ...state.verifiedRoster,
@@ -951,15 +921,15 @@ export async function approveKeyRequest(
     throw new CryptoError("DECRYPT_FAILED", "Recipient absent from roster");
   // Bounded batches: every stored grant re-checks workspace membership (`storeGrant`).
   for (let start = 0; start < grants.length; start += ROSTER_EPOCH_WINDOW) {
-    await cryptoClient().mutation(api.e2ee.addGrants, {
+    await cryptoClient().e2ee.addGrants.mutate({
       workspace: workspaceId,
       grants: grants.slice(start, start + ROSTER_EPOCH_WINDOW),
     });
   }
 }
 /** Processes MAC-proven joins, requests missing keys and rewraps stale historical workspace wraps. */
-export async function syncWorkspaceKeys(workspaceId: Id<"workspaces">): Promise<void> {
-  const raw = await cryptoClient().query(api.e2ee.workspaceKeyState, { workspace: workspaceId });
+export async function syncWorkspaceKeys(workspaceId: string): Promise<void> {
+  const raw = await cryptoClient().e2ee.workspaceKeyState.query({ workspace: workspaceId });
   if (!raw.keyEpoch) {
     if (raw.role === "owner") await bootstrapWorkspace(workspaceId);
     return;
@@ -985,7 +955,7 @@ export async function syncWorkspaceKeys(workspaceId: Id<"workspaces">): Promise<
         (grant) => grant.epoch === state.keyEpoch && grant.recipientKeyId === own.keyId,
       )
     )
-      await cryptoClient().mutation(api.e2ee.requestKeys, {
+      await cryptoClient().e2ee.requestKeys.mutate({
         workspace: workspaceId,
         keyId: own.keyId,
       });
@@ -999,7 +969,7 @@ export async function syncWorkspaceKeys(workspaceId: Id<"workspaces">): Promise<
         request.keyId === identity.keyId &&
         ["tofu", "verified"].includes(await trust.check(identity.userId, identity))
       )
-        await approveKeyRequest(workspaceId, request._id);
+        await approveKeyRequest(workspaceId, request.id);
       continue;
     }
     if (
@@ -1036,30 +1006,29 @@ export async function syncWorkspaceKeys(workspaceId: Id<"workspaces">): Promise<
         throw new CryptoError("DECRYPT_FAILED", "Join proof failed");
       // A proven external secret may explicitly replace a changed pin, but never bypass rollback.
       await trust.pin(identity.userId, identity, "verified");
-      await approveKeyRequest(workspaceId, request._id);
+      await approveKeyRequest(workspaceId, request.id);
     } finally {
       secret.fill(0);
     }
   }
   if (state.role === "owner") await rewrapWorkspaceChats(workspaceId);
 }
-async function rewrapWorkspaceChats(workspaceId: Id<"workspaces">) {
+async function rewrapWorkspaceChats(workspaceId: string) {
   const current = await getCurrentMemberPublicKey(workspaceId);
   if (!current) return;
   let cursor: string | null = null;
   let done = false;
   while (!done) {
-    const page: { page: Doc<"e2ee_chat_key_wraps">[]; isDone: boolean; continueCursor: string } =
-      await cryptoClient().query(api.e2ee.staleWorkspaceWraps, {
-        workspace: workspaceId,
-        paginationOpts: { cursor, numItems: 50 },
-      });
+    const page = await cryptoClient().e2ee.staleWorkspaceWraps.query({
+      workspace: workspaceId,
+      cursor,
+    });
     const replacements = [];
     for (const wrap of page.page) {
-      if (wrap.recipient !== "workspace" || wrap.workspaceEpoch === undefined)
+      if (wrap.recipient !== "workspace" || wrap.workspaceEpoch === null)
         throw new CryptoError("BAD_ENVELOPE", "Invalid workspace wrap");
-      const chat = await cryptoClient().query(api.e2ee.chatKeys, {
-        chatId: wrap.chat,
+      const chat = await cryptoClient().e2ee.chatKeys.query({
+        chatId: wrap.chatId,
         epoch: wrap.chatEpoch,
       });
       if (!chat.e2eeId) throw new CryptoError("BAD_ENVELOPE", "Missing chat identity");
@@ -1083,13 +1052,13 @@ async function rewrapWorkspaceChats(workspaceId: Id<"workspaces">) {
           pad: "none",
         });
         replacements.push({
-          oldWrap: wrap._id,
+          oldWrap: wrap.id,
           wrap: {
             chatEpoch: wrap.chatEpoch,
             recipient: "workspace" as const,
             workspaceEpoch: current.epoch,
             recipientKeyId: current.keyId,
-            sealed: buffer(sealed),
+            sealed: wire(sealed),
           },
         });
       } finally {
@@ -1097,7 +1066,7 @@ async function rewrapWorkspaceChats(workspaceId: Id<"workspaces">) {
       }
     }
     if (replacements.length)
-      await cryptoClient().mutation(api.e2ee.replaceWorkspaceWraps, {
+      await cryptoClient().e2ee.replaceWorkspaceWraps.mutate({
         workspace: workspaceId,
         replacements,
       });

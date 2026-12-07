@@ -1,0 +1,3 @@
+# ACP Agents (moved)
+
+This pre-cutover guide described ACP sessions relayed through Convex and is no longer maintained. ACP agents are still hosted by the Worker and driven from Chatroom, but frames, resume and permission elicitation now run over the server's live layer (`packages/agent-runtime/src/acp`, platform `live/`); behavior is specified in the [ACP spec](../../openspec/specs/acp/spec.md) and the [live-layer spec](../../openspec/specs/live-layer/spec.md), and the domain map is [`packages/agent-runtime/src/acp/README.md`](../../packages/agent-runtime/src/acp/README.md). The focused guides in this directory are preserved history. The original text is in git history before the `cutover-remove-convex` change.

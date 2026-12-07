@@ -1,0 +1,3 @@
+# Worker (moved)
+
+This pre-cutover guide described Worker coordination through Convex and is no longer maintained. The Worker now connects outbound to `packages/server` (tRPC plus the `/api/ws` WebSocket) and owns file/command execution on its own machine; setup and operation are in [`packages/worker/README.md`](../../packages/worker/README.md), behavior in the [worker-backend spec](../../openspec/specs/worker-backend/spec.md), and the transport that replaced the Convex relay in the [live-layer spec](../../openspec/specs/live-layer/spec.md). The focused Worker guides in this directory are preserved history. The original text is in git history before the `cutover-remove-convex` change.

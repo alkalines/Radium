@@ -1,0 +1,39 @@
+# Design
+
+## Context
+
+Enrollment today (`packages/agent-runtime/src/workers/identity.ts` + `router.ts`) mints rows in `workerEnrollments` with no Worker attached; completion inserts a new `workers` row (or, for a completed enrollment retried with the same request ID and key, recovers that row's identity). There is no path that rotates an existing Worker's machine key: recovery requires proof with the original key, and the CLI rejects previous-backend (v1–v3) state files outright. The Convex importer transplants Worker identities verbatim (`packages/server/src/importer/map-workers.ts`), so imported Workers exist in the new database with their chat selections and project folders — but a machine whose local state is old-format or whose credential-store entry is gone can never authenticate as that Worker again. A manual database key rotation was verified to work end-to-end (same Worker ID authenticates again after rotation); this change makes it a product flow instead of an operator script.
+
+Constraints that shape the design: the enrollment row lock already serializes completions; `workerEnrollments` carries a check constraint `(workerId IS NULL) = (requestId IS NULL)` that a pre-bound enrollment violates as written; challenges copy key material server-side, so rotation and proof verification must agree on which key is current at completion time; the browser already builds setup codes (server bundle + pairing fields) and stores pairing secrets targeted at either an enrollment or a Worker.
+
+## Goals / Non-Goals
+
+**Goals:**
+
+- An owner can re-enroll an existing active Worker with a fresh keypair through the Workers page and `worker setup`, keeping the same Worker ID and everything bound to it.
+- The authorization is exactly as strong as an enrollment code: owner-minted, single-use, short-lived, rate-limited, revocable, and shown once.
+- Rotation is atomic and immediate: old-key proofs and tokens stop working in the completion transaction (identity epoch bump, existing per-call re-verification does the rest).
+
+**Non-Goals:**
+
+- Recovering a Worker without a newly minted code (no server-side key reset, no support backdoor).
+- Re-enrolling revoked Workers, converting old state files in place, or changing pairing/roster/task protocols.
+- Any CLI change beyond setup-code parsing and stale-state replacement (no new commands).
+
+## Decisions
+
+- **Discriminator on the enrollment row, not a new table.** `workerEnrollments` gains a `kind` (`enroll` default, `reenroll`); re-enroll rows are created with `workerId` pre-bound. The completion check constraint becomes kind-aware: enroll rows keep `(workerId IS NULL) = (requestId IS NULL)`, reenroll rows require `workerId IS NOT NULL` (request ID arrives at completion). A separate table was rejected: it would duplicate expiry, revocation, digest lookup, and pruning for one extra branch. Pre-binding `workerId` without a discriminator was rejected: it is indistinguishable from a completed enrollment, colliding with the recovery branch.
+- **Completion branches by kind under the existing row lock.** `completeEnrollment` keeps today's recovery branch first (completed enrollment + same request ID + same thumbprint → recovered identity, which also makes a re-enrollment retry after rotation idempotent). A `reenroll` row that has not completed rotates instead of inserting: update the Worker row's `publicKey`/`thumbprint`, mint a fresh key selector, bump `identityEpoch` by SQL increment, clear and revoke its Gateway key (mirroring `revoke`), stamp the enrollment's `requestId`, and return the same Worker ID. Expiry is checked only on the not-yet-completed path, matching enroll semantics. A second, different key against a completed re-enrollment hits the existing recovery mismatch and is refused.
+- **Minting reuses the enrollment gates.** `workers.createReenrollment` is an `ownedWorkspaceProcedure` beside `createEnrollment`: same issuer-unconfigured and key-epoch preconditions, same `workerSetup` rate-limit bucket, same 10-minute TTL and bundle output shape; it additionally requires the target Worker to exist, be active, and belong to the workspace, and stores the Worker's current name on the row. `revokeEnrollment` needs no change (it selects by enrollment ID; workerId/requestId state is only read).
+- **Pruning covers unused re-enrollments.** The unused-enrollment prune predicate (`workerId IS NULL`) would never expire re-enroll rows (Worker pre-bound); it becomes kind-aware: unused means enroll-without-Worker or reenroll-without-request.
+- **v4 code format, v3 untouched.** Re-enrollment codes use a new prefix `radium-worker-v4.` with `{ version: 4, kind: "reenroll", workerId, ...bundle, ...pairingFields }`. A versioned format (rather than optional v3 fields) lets the CLI decide to discard local state *before* trusting anything else, and keeps the v3 parser exact-keys strict. The `workerId` in the code is a pin for display/assertion (setup verifies the returned identity matches it); the enrollment row is the authority. The server bundle schema is unchanged.
+- **Setup replaces stale state only for v4 codes.** In `worker setup`, a re-enroll code first discards existing local state via the same `forgetWorkerState` used by `forget` (tolerates v1–v4 files and missing files; removes credential-store entries for the old request ID), then proceeds as a fresh pending enrollment. Discarding is keyed on code kind, never on validity guesses about the old state: corrupt-state errors from the forget path still surface. V3 setup behavior is byte-for-byte today's (previous-backend state refuses; existing identity refuses overwrite).
+- **Pairing is reused unchanged.** The browser builds the v4 code with `newPairing` targeted at the existing Worker (the same target kind pairing codes already use), so `pairWorker` at the end of setup publishes the new E2EE key set over the imported one, and the existing roster re-certification flow in the Workers page takes it from there. Until that publish lands (seconds, same setup run), dispatches sealed to the old E2EE keys fail closed because the new state has no old seeds — acceptable and self-healing.
+- **Web surface is one action + one builder.** `createWorkerReenrollmentCode` beside `createWorkerSetupCode` (calls `createReenrollment`, then `newPairing` with the Worker target), and a Re-enroll button on active Worker rows opening the existing code dialog (copy/revoke/expiry behavior identical). Revoked rows show no Re-enroll action.
+
+## Risks / Trade-offs
+
+- **Code theft equals Worker takeover for ≤10 minutes.** A re-enrollment code is stronger than an enrollment code (it inherits the victim Worker's selections and folders), so the minting procedure stays owner-only, short-lived, rate-limited, and revocable from the same dialog; this matches the existing enrollment code's threat model and does not weaken it.
+- **Completion-branch ordering is the security-critical seam.** Recovery, rotation, and refusal must not be confusable: ordering is recovery-match first, then kind-based rotate-or-enroll, under the enrollment row lock, with the Worker row updated in the same transaction. The workers test matrix (rotation, same-key retry, different-key refusal, revoked/expired/wrong-workspace codes, epoch bump killing old tokens) is the gate.
+- **Gateway key revocation on rotation is a behavior choice:** the old Gateway key stops working and the Worker mints a fresh one through the existing machine procedures after setup; silently carrying the old key over was rejected because possession of the old machine key is exactly what's in doubt.
+- **Schema migration** touches `worker_enrollments` (new column + check constraint replacement) via `db:generate`; imported and existing rows take the `enroll` default, so host aggregation and migration history stay additive.

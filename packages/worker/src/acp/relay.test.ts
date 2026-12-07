@@ -3,37 +3,50 @@ import {
   ACP_FRAME_BYTES,
   ACP_FRAMES_PER_APPEND,
   utf8Bytes,
-  type AcpFrameInput,
   type AcpOp,
-} from "backend/src/acp/contract";
-import { AcpRelay, type AcpRelayOptions } from "./relay";
+} from "contracts/acp/contract";
+import { TRPCClientError } from "@trpc/client";
+import { AcpRelay, type AcpFrameSealer, type AcpRelayOptions } from "./relay";
 import { AcpTimeline } from "./timeline";
-import type { AcpTransport } from "./transport";
+import type { AcpFrameInput, AcpTransport } from "./transport";
 
-type AppendArgs = { chat: string; epoch: number; frames: AcpFrameInput[] };
+type AppendArgs = { chatId: string; epoch: number; frames: AcpFrameInput[] };
+type AppendResult = { status: "ok" | "cold" | "restart" };
 const relays: AcpRelay[] = [];
+
+/** The epoch's capsule is opaque to the relay; "sealing" keeps the JSON so tests can read the ops. */
+const plainSealer: AcpFrameSealer = {
+  openEpoch: async (epoch) => ({
+    capsule: { chatEpoch: epoch, capsule: "capsule", signature: "signature" },
+    seal: async (frame) => frame.payload,
+  }),
+};
+
+/** A tRPC refusal as the client throws it. */
+function refusal(code: string): TRPCClientError<never> {
+  return new TRPCClientError(code, {
+    result: { error: { message: code, code: -32000, data: { code, httpStatus: 409 } } },
+  } as never);
+}
 
 function fixture(options: AcpRelayOptions = {}) {
   const timeline = new AcpTimeline();
   const calls: AppendArgs[] = [];
   const epochs: number[] = [];
-  const byteCounts = new Map<number, number>();
   const transport = {
-    startEpoch: vi.fn(async ({ epoch }: { chat: string; epoch: number }) => {
+    startEpoch: vi.fn(async ({ epoch }: { chatId: string; epoch: number }) => {
       epochs.push(epoch);
-      byteCounts.set(epoch, 0);
       return { accepted: true };
     }),
-    appendFrames: vi.fn(async (args: AppendArgs) => {
+    appendFrames: vi.fn(async (args: AppendArgs): Promise<AppendResult> => {
       calls.push(structuredClone(args));
-      const bytes =
-        (byteCounts.get(args.epoch) ?? 0) +
-        args.frames.reduce((sum, frame) => sum + utf8Bytes(frame.payload as string), 0);
-      byteCounts.set(args.epoch, bytes);
-      return { accepted: true, bytes };
+      return { status: "ok" };
     }),
   } satisfies Pick<AcpTransport, "startEpoch" | "appendFrames">;
-  const relay = new AcpRelay(transport, "chat", timeline, { random: () => 0.5, ...options });
+  const relay = new AcpRelay(transport, "chat", timeline, plainSealer, {
+    random: () => 0.5,
+    ...options,
+  });
   relays.push(relay);
   return { timeline, relay, transport, calls, epochs };
 }
@@ -183,20 +196,26 @@ describe("AcpRelay", () => {
     let seals = 0;
     const transport = {
       startEpoch: async () => ({ accepted: true }),
-      appendFrames: async (args: AppendArgs) => {
+      appendFrames: async (args: AppendArgs): Promise<AppendResult> => {
         if (fail) {
           attempts.push(structuredClone(args));
           if (attempts.length === 1) throw new Error("Disconnected after commit");
         }
-        return { accepted: true, bytes: 1 };
+        return { status: "ok" };
       },
     };
-    const relay = new AcpRelay(transport, "chat", new AcpTimeline(), { random: () => 0.5 }, {
-      openEpoch: async () => ({
-        capsule: { chatEpoch: 1, capsule: new ArrayBuffer(1), signature: new ArrayBuffer(1) },
-        seal: async () => new Uint8Array([++seals]).buffer,
-      }),
-    });
+    const relay = new AcpRelay(
+      transport,
+      "chat",
+      new AcpTimeline(),
+      {
+        openEpoch: async () => ({
+          capsule: { chatEpoch: 1, capsule: "capsule", signature: "signature" },
+          seal: async () => String(++seals),
+        }),
+      },
+      { random: () => 0.5 },
+    );
     relays.push(relay);
     await relay.start(0);
     fail = true;
@@ -209,32 +228,29 @@ describe("AcpRelay", () => {
     expect(seals).toBe(2); // Initial snapshot and the retried frame.
   });
 
-  it.each(["ACP_FRAME_CONFLICT", "ACP_FRAME_GAP", "ACP_STALE_EPOCH"])(
-    "repairs %s with a higher epoch and fresh snapshot",
-    async (code) => {
-      const { relay, timeline, transport, calls, epochs } = fixture();
-      await relay.start(3);
-      transport.appendFrames.mockRejectedValueOnce({ data: { code } });
-      relay.push(
-        timeline.update({
-          sessionUpdate: "agent_message_chunk",
-          content: { type: "text", text: "Retained" },
-        }),
-      );
-      await relay.flush();
-      expect(epochs).toEqual([4, 5]);
-      const repaired = calls.filter((call) => call.epoch === 5);
-      expect(repaired[0]?.frames[0]).toMatchObject({ seqFrom: 0, kind: "snapshot" });
-      expect(operations(repaired)).toContainEqual({
-        op: "item.upsert",
-        item: expect.objectContaining({ text: "Retained" }),
-      });
-    },
-  );
+  it("repairs a restart answer with a higher epoch and a fresh snapshot", async () => {
+    const { relay, timeline, transport, calls, epochs } = fixture();
+    await relay.start(3);
+    transport.appendFrames.mockResolvedValueOnce({ status: "restart" });
+    relay.push(
+      timeline.update({
+        sessionUpdate: "agent_message_chunk",
+        content: { type: "text", text: "Retained" },
+      }),
+    );
+    await relay.flush();
+    expect(epochs).toEqual([4, 5]);
+    const repaired = calls.filter((call) => call.epoch === 5);
+    expect(repaired[0]?.frames[0]).toMatchObject({ seqFrom: 0, kind: "snapshot" });
+    expect(operations(repaired)).toContainEqual({
+      op: "item.upsert",
+      item: expect.objectContaining({ text: "Retained" }),
+    });
+  });
 
-  it("restarts an epoch rejected as stale during warm-up", async () => {
+  it("opens a higher epoch when the server refuses the epoch as stale during warm-up", async () => {
     const { relay, transport, epochs } = fixture();
-    transport.startEpoch.mockRejectedValueOnce({ data: { code: "ACP_STALE_EPOCH" } });
+    transport.startEpoch.mockRejectedValueOnce(refusal("CONFLICT"));
     await relay.start(5);
     expect(relay.epoch).toBe(7);
     expect(epochs).toEqual([7]);
@@ -245,7 +261,7 @@ describe("AcpRelay", () => {
     async (where) => {
       const { relay, transport, calls } = fixture();
       if (where === "start") transport.startEpoch.mockResolvedValueOnce({ accepted: false });
-      else transport.appendFrames.mockResolvedValueOnce({ accepted: false, bytes: 0 });
+      else transport.appendFrames.mockResolvedValueOnce({ status: "cold" });
       await relay.start(0);
       expect(relay.active).toBe(false);
       relay.push([{ op: "turn.start", turnId: "ignored" }]);
@@ -260,12 +276,12 @@ describe("AcpRelay", () => {
   it("cancels a queued warm-up when stopped while the old append is still pending", async () => {
     const { relay, transport, epochs } = fixture();
     await relay.start(0);
-    const gate = Promise.withResolvers<{ accepted: boolean; bytes: number }>();
+    const gate = Promise.withResolvers<AppendResult>();
     transport.appendFrames.mockImplementationOnce(() => gate.promise);
     relay.push([{ op: "turn.start", turnId: "old" }]);
     const warming = relay.start(1);
     relay.stop();
-    gate.resolve({ accepted: true, bytes: 100 });
+    gate.resolve({ status: "ok" });
     await warming;
     expect(epochs).toEqual([1]);
     expect(relay.active).toBe(false);
@@ -286,13 +302,13 @@ describe("AcpRelay", () => {
   it("keeps only one append in flight while later live updates queue", async () => {
     const { relay, transport, calls } = fixture();
     await relay.start(0);
-    const gate = Promise.withResolvers<{ accepted: boolean; bytes: number }>();
+    const gate = Promise.withResolvers<AppendResult>();
     transport.appendFrames.mockImplementationOnce(() => gate.promise);
     relay.push([{ op: "turn.start", turnId: "one" }]);
     const first = transport.appendFrames.mock.calls.length;
     relay.push([{ op: "turn.start", turnId: "two" }]);
     expect(transport.appendFrames.mock.calls).toHaveLength(first);
-    gate.resolve({ accepted: true, bytes: 100 });
+    gate.resolve({ status: "ok" });
     await relay.flush();
     expect(operations(calls).at(-1)).toEqual({ op: "turn.start", turnId: "two" });
   });
@@ -339,7 +355,9 @@ describe("AcpRelay", () => {
     relay.push(page, "history");
     await relay.flush();
     expect(epochs).toEqual([1]);
-    const history = calls.flatMap((call) => call.frames).filter((frame) => frame.kind === "history");
+    const history = calls
+      .flatMap((call) => call.frames)
+      .filter((frame) => frame.kind === "history");
     expect(history.length).toBeGreaterThan(1);
     const ops = history.flatMap((frame) => JSON.parse(frame.payload as string) as AcpOp[]);
     const fragments = ops.filter((op) => op.op === "fragment");

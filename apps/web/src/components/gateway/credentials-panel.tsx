@@ -1,5 +1,4 @@
 import { useMemo, useState, type ReactNode } from "react";
-import { convexQuery } from "@convex-dev/react-query";
 import { useQuery } from "@tanstack/react-query";
 import { KeyRoundIcon } from "lucide-react";
 
@@ -16,7 +15,6 @@ import {
   EmptyTitle,
 } from "@/components/ui/empty";
 import { Skeleton } from "@/components/ui/skeleton";
-import { api } from "backend/convex/_generated/api";
 import {
   CredentialsDialog,
   type CredentialsTarget,
@@ -24,6 +22,7 @@ import {
 } from "./credentials-dialog";
 import { ProviderLogo } from "./provider-logo";
 import { useWorkspace } from "@/components/workspaces/workspace-provider";
+import { useTRPC } from "@/lib/use-trpc";
 
 /** One-line description of what a provider needs to connect. Environment variable names are Machine text. */
 function credentialSummary(provider: { credential_type?: string; env: string[] }): ReactNode {
@@ -66,11 +65,12 @@ function PoolStatus({ oauth, credentials }: { oauth: boolean; credentials: Provi
 
 export function CredentialsPanel() {
   const { workspaceId } = useWorkspace();
-  const { data: providers } = useQuery(
-    convexQuery(api.providers.list, workspaceId ? { workspace: workspaceId } : "skip"),
-  );
+  const trpc = useTRPC();
+  const input = { workspace: workspaceId ?? "" };
+  const options = { enabled: workspaceId !== undefined };
+  const { data: providers } = useQuery(trpc.gateway.providers.list.queryOptions(input, options));
   const { data: credentials } = useQuery(
-    convexQuery(api.providers.listCredentials, workspaceId ? { workspace: workspaceId } : "skip"),
+    trpc.gateway.credentials.list.queryOptions(input, options),
   );
 
   const credentialsBySlug = useMemo(() => {
@@ -126,7 +126,7 @@ export function CredentialsPanel() {
             const oauth = provider.credential_type === "oauth";
             return (
               <Row
-                key={provider._id}
+                key={provider.id}
                 leading={<ProviderLogo slug={provider.slug} className="size-8" />}
                 title={provider.name}
                 description={credentialSummary(provider)}

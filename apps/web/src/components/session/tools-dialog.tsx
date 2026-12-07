@@ -1,15 +1,11 @@
 import { useState } from "react";
 import { Link } from "@tanstack/react-router";
-import { convexQuery } from "@convex-dev/react-query";
-import { useQuery } from "@tanstack/react-query";
-import { useMutation } from "convex/react";
+import { useMutation, useQuery } from "@tanstack/react-query";
 import { ServerIcon, SettingsIcon, WrenchIcon } from "lucide-react";
 import { toast } from "sonner";
 
-import { api } from "backend/convex/_generated/api";
-import type { Id } from "backend/convex/_generated/dataModel";
-import { BUILTIN_TOOL_SETS, type ToolSelection } from "backend/src/chatroom/tools";
-import type { ChatWorkerSelection } from "backend/src/worker/chat-config";
+import { BUILTIN_TOOL_SETS, type ToolSelection } from "contracts/chatroom/tools";
+import type { ChatWorkerSelection, ChatWorkerSelectionInput } from "contracts/worker/chat-tools";
 import {
   ToolRow,
   builtinToolIcon,
@@ -34,6 +30,7 @@ import { InputGroupButton } from "@/components/ui/input-group";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Switch } from "@/components/ui/switch";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
+import { useTRPC } from "@/lib/use-trpc";
 
 /**
  * The Composer's Tools control: a toolbar wrench button that opens a Dialog. Built-in and Worker
@@ -41,28 +38,31 @@ import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip
  * follow as their own group.
  *
  * - Saved chat (`chatId`): built-in/MCP toggles write the chat's own override through
- *   `api.chatroom.setChatTools` (reading `getChatTools`, which falls back to the workspace
- *   defaults until the first change).
+ *   `tools.setChatTools` (reading `tools.chatTools`, which falls back to the workspace defaults
+ *   until the first change).
  * - Draft: toggles only call `onDraftToolsChange`; `draftTools` is `null` until the user changes
  *   something and the Dialog then shows the workspace defaults. Drafts never write defaults.
  *
- * Worker tools always go through `onWorkerSelectionChange` with the updated selection, so the
- * caller decides between draft state and `SetChatWorker`. They stay toggleable without a Worker:
- * the selection then has no `workerId` (and is `null` once no tool is left), and each Worker tool
- * shows an `Unavailable` Tag because nothing runs it until a Worker is picked. Callers only render
- * this for owners who may manage the chat.
+ * Callers render this for anyone who may manage the chat; Worker tools show only with `worker`,
+ * which callers pass for the workspace owner (Worker configuration is owner-only). They always go
+ * through `worker.onChange` with the updated selection, so the caller decides between draft state
+ * and `chats.setWorker`. They stay toggleable without a Worker: the selection then has no
+ * `workerId` (and is `null` once no tool is left), and each Worker tool shows an `Unavailable` Tag
+ * because nothing runs it until a Worker is picked.
  */
 type ToolsDialogProps = {
-  workspace: Id<"workspaces"> | undefined;
-  chatId?: Id<"aisdk_chats">;
+  workspace: string | undefined;
+  chatId?: string;
   draftTools: ToolSelection | null;
   onDraftToolsChange: (selection: ToolSelection) => void;
-  workerSelection: ChatWorkerSelection | null;
-  isWorkerLocked: boolean;
-  onWorkerSelectionChange: (selection: ChatWorkerSelection | null) => void;
+  worker?: {
+    selection: ChatWorkerSelection | null;
+    isLocked: boolean;
+    onChange: (selection: ChatWorkerSelectionInput | null) => void;
+  };
 };
 
-/** A disabled trigger does not mount the owner-only tool subscriptions or configuration dialog. */
+/** A disabled trigger does not mount the tool queries or configuration dialog. */
 export function ToolsDialog(props: ToolsDialogProps | { disabledReason: string }) {
   if ("disabledReason" in props) {
     return (
@@ -91,21 +91,26 @@ function EnabledToolsDialog({
   chatId,
   draftTools,
   onDraftToolsChange,
-  workerSelection,
-  isWorkerLocked,
-  onWorkerSelectionChange,
+  worker,
 }: ToolsDialogProps) {
+  const trpc = useTRPC();
   const [isOpen, setIsOpen] = useState(false);
   const { data: servers } = useQuery(
-    convexQuery(api.aisdk_tools.listMcpServers, workspace ? { workspace } : "skip"),
+    trpc.tools.mcpServers.queryOptions(
+      { workspace: workspace ?? "" },
+      { enabled: workspace !== undefined },
+    ),
   );
   const { data: chatTools } = useQuery(
-    convexQuery(api.chatroom.getChatTools, chatId ? { chatId } : "skip"),
+    trpc.tools.chatTools.queryOptions({ chatId: chatId ?? "" }, { enabled: chatId !== undefined }),
   );
   const { data: defaults } = useQuery(
-    convexQuery(api.chatroom.getToolDefaults, !chatId && workspace ? { workspace } : "skip"),
+    trpc.tools.defaults.queryOptions(
+      { workspace: workspace ?? "" },
+      { enabled: chatId === undefined && workspace !== undefined },
+    ),
   );
-  const setChatTools = useMutation(api.chatroom.setChatTools);
+  const setChatTools = useMutation(trpc.tools.setChatTools.mutationOptions());
 
   let selection: ToolSelection | undefined = defaults;
   if (chatId) {
@@ -114,9 +119,6 @@ function EnabledToolsDialog({
     selection = draftTools;
   }
 
-  const hasWorker = Boolean(workerSelection?.workerId);
-  const workerTools = workerSelection?.tools ?? [];
-
   async function changeTools(next: ToolSelection) {
     if (!chatId) {
       onDraftToolsChange(next);
@@ -124,14 +126,7 @@ function EnabledToolsDialog({
     }
 
     try {
-      await setChatTools({
-        chatId,
-        // MCP server ids round-trip as strings and are narrowed back to ids by Convex.
-        selection: {
-          builtinToolSets: next.builtinToolSets,
-          mcpServers: next.mcpServers as Id<"mcp_servers">[],
-        },
-      });
+      await setChatTools.mutateAsync({ chatId, selection: next });
     } catch (error) {
       toast.error(error instanceof Error ? error.message : "Failed to update tools.");
     }
@@ -148,14 +143,16 @@ function EnabledToolsDialog({
   }
 
   function toggleWorkerTool(option: WorkerToolOption, enabled: boolean) {
-    const tools = withWorkerToolOption(workerTools, option, enabled);
+    if (!worker) return;
+    const workerId = worker.selection?.workerId;
+    const tools = withWorkerToolOption(worker.selection?.tools ?? [], option, enabled);
 
     // Without a Worker the selection only carries tools; none left means no selection at all.
-    if (!workerSelection?.workerId && tools.length === 0) {
-      onWorkerSelectionChange(null);
+    if (workerId === undefined) {
+      worker.onChange(tools.length > 0 ? { tools } : null);
       return;
     }
-    onWorkerSelectionChange({ ...workerSelection, tools });
+    worker.onChange({ workerId, tools });
   }
 
   return (
@@ -198,36 +195,38 @@ function EnabledToolsDialog({
                 />
               </ToolRow>
             ))}
-            {workerToolOptions.map((tool) => (
-              <ToolRow
-                key={tool.id}
-                icon={tool.icon}
-                toolId={tool.id}
-                description={tool.description}
-                tags={
-                  <>
-                    {tool.requiresApproval ? <Tag>Approval</Tag> : null}
-                    {hasWorker ? null : (
-                      <Tooltip>
-                        <TooltipTrigger asChild>
-                          <Tag tabIndex={0} title="Select a Worker to run this tool">
-                            Unavailable
-                          </Tag>
-                        </TooltipTrigger>
-                        <TooltipContent>Select a Worker to run this tool</TooltipContent>
-                      </Tooltip>
-                    )}
-                  </>
-                }
-              >
-                <Switch
-                  checked={isWorkerToolOptionEnabled(tool, workerTools)}
-                  disabled={isWorkerLocked}
-                  aria-label={`Use ${tool.label}`}
-                  onCheckedChange={(checked) => toggleWorkerTool(tool, checked)}
-                />
-              </ToolRow>
-            ))}
+            {worker
+              ? workerToolOptions.map((tool) => (
+                  <ToolRow
+                    key={tool.id}
+                    icon={tool.icon}
+                    toolId={tool.id}
+                    description={tool.description}
+                    tags={
+                      <>
+                        {tool.requiresApproval ? <Tag>Approval</Tag> : null}
+                        {worker.selection?.workerId ? null : (
+                          <Tooltip>
+                            <TooltipTrigger asChild>
+                              <Tag tabIndex={0} title="Select a Worker to run this tool">
+                                Unavailable
+                              </Tag>
+                            </TooltipTrigger>
+                            <TooltipContent>Select a Worker to run this tool</TooltipContent>
+                          </Tooltip>
+                        )}
+                      </>
+                    }
+                  >
+                    <Switch
+                      checked={isWorkerToolOptionEnabled(tool, worker.selection?.tools ?? [])}
+                      disabled={worker.isLocked}
+                      aria-label={`Use ${tool.label}`}
+                      onCheckedChange={(checked) => toggleWorkerTool(tool, checked)}
+                    />
+                  </ToolRow>
+                ))
+              : null}
           </GroupList>
 
           <GroupList title="MCP servers">
@@ -243,18 +242,20 @@ function EnabledToolsDialog({
             ) : null}
             {servers?.map((server) => (
               <Row
-                key={server._id}
+                key={server.id}
                 icon={ServerIcon}
                 title={server.name}
-                description={<span className="font-mono text-[13px]">{server.url}</span>}
+                description={
+                  server.url ? <span className="font-mono text-[13px]">{server.url}</span> : null
+                }
               >
                 <Tag>{server.codeMode ? "Code Mode" : "Direct"}</Tag>
                 <Switch
-                  checked={selection?.mcpServers.includes(server._id) ?? false}
+                  checked={selection?.mcpServers.includes(server.id) ?? false}
                   disabled={!selection}
                   aria-label={`Use ${server.name}`}
                   onCheckedChange={(checked) => {
-                    if (selection) toggleServer(selection, server._id, checked);
+                    if (selection) toggleServer(selection, server.id, checked);
                   }}
                 />
               </Row>
