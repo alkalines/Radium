@@ -24,6 +24,7 @@ import { workerAuthProcedures } from "./identity";
 import { randomToken, tokenDigest, workerAuthUnavailable } from "./issuer";
 import { deleteWorkerKeys, workerKeyQueries, workerTrustProcedures } from "./keys";
 import { localAiMachineProcedures, localAiOwnerProcedures } from "./local-ai";
+import { machineMetricsMachineProcedures, machineMetricsOwnerProcedures } from "./metrics";
 import { clearPresence, lastSeen, reportPresence } from "./presence";
 import { workerProcedure } from "./procedures";
 import { WORKER_REVOKED_CHANNEL } from "./sockets";
@@ -247,6 +248,7 @@ export const workersRouter = router({
     }),
 
   localAi: router(localAiOwnerProcedures),
+  machineMetrics: router(machineMetricsOwnerProcedures),
 
   ...workerGatewayProcedures,
 });
@@ -293,6 +295,7 @@ export const workerRouter = router({
   tasks: router(workerTaskProcedures),
   acp: workerAcpRouter,
   localAi: router(localAiMachineProcedures),
+  machineMetrics: router(machineMetricsMachineProcedures),
   localUsage: router(localUsageMachineProcedures),
   ...workerTrustProcedures,
   ...workerGatewayMachineProcedures,

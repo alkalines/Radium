@@ -11,6 +11,7 @@ import { WorkerDirectoryEdits } from "./edit/directories.js";
 import { startPresenceReporter } from "./presence.js";
 import { AcpHost } from "./acp/host.js";
 import { startLocalUsageSync } from "./usage/local-usage.js";
+import { startMachineMetrics } from "./metrics/sampler.js";
 
 vi.mock("./auth/state.js", () => ({
   defaultStateDirectory: () => "/test/worker",
@@ -48,10 +49,21 @@ vi.mock("./usage/local-usage.js", () => ({
   serverLocalUsageTransport: vi.fn(() => ({})),
   startLocalUsageSync: vi.fn(() => ({ setAvailable: vi.fn(), close: vi.fn() })),
 }));
+vi.mock("./metrics/sampler.js", () => ({
+  startMachineMetrics: vi.fn(() => ({ setAvailable: vi.fn(), close: vi.fn() })),
+}));
+vi.mock("./metrics/transport.js", () => ({
+  serverMachineMetricsTransport: vi.fn(() => ({})),
+}));
 vi.mock("./auth/gateway.js", () => ({ createGatewayKeyStore: vi.fn(() => ({})) }));
 vi.mock("./e2ee/trust.js", () => ({
   serverTrustTransport: vi.fn(() => ({ refresh: vi.fn() })),
-  WorkerTrust: { open: vi.fn(async () => ({ roster: vi.fn().mockResolvedValue(undefined) })) },
+  WorkerTrust: {
+    open: vi.fn(async () => ({
+      workerId: "worker-id",
+      roster: vi.fn().mockResolvedValue(undefined),
+    })),
+  },
 }));
 vi.mock("@clack/prompts", () => ({
   password: vi.fn(),
@@ -297,6 +309,12 @@ describe("Worker CLI credential lifecycle", () => {
     });
     const localUsage = vi.mocked(startLocalUsageSync).mock.results.at(-1)!.value;
     expect(localUsage.setAvailable).toHaveBeenLastCalledWith(true);
+    const machineMetrics = vi.mocked(startMachineMetrics).mock.results.at(-1)!.value;
+    expect(vi.mocked(startMachineMetrics).mock.calls.at(-1)?.[1].workerId).toBe("worker-id");
+    expect(vi.mocked(startMachineMetrics).mock.calls.at(-1)?.[1].intervalMs).toBeGreaterThanOrEqual(
+      10_000,
+    );
+    expect(machineMetrics.setAvailable).toHaveBeenLastCalledWith(true);
     await vi.mocked(startPresenceReporter).mock.calls.at(-1)![0]();
     expect(connection.client.worker.reportPresence.mutate).toHaveBeenCalledWith({
       tempDirectory: "/tmp/radium",
@@ -314,6 +332,10 @@ describe("Worker CLI credential lifecycle", () => {
     expect(tasks.close).toHaveBeenCalledTimes(1);
     expect(presence.close).toHaveBeenCalledTimes(1);
     expect(localUsage.close).toHaveBeenCalledTimes(1);
+    expect(machineMetrics.close).toHaveBeenCalledTimes(1);
+    expect(machineMetrics.close.mock.invocationCallOrder[0]).toBeLessThan(
+      connection.close.mock.invocationCallOrder[0]!,
+    );
     expect(acp.close).toHaveBeenCalledTimes(1);
     expect(acp.close.mock.invocationCallOrder[0]).toBeLessThan(
       connection.close.mock.invocationCallOrder[0]!,

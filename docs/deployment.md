@@ -118,6 +118,14 @@ Hugging Face tokens for gated models are read only from the Worker machine's own
 
 ---
 
+## Machine metrics
+
+Each connected Worker also samples its own machine — CPU utilization (aggregate and per-core), RAM, disk throughput and per-mount space, and per-GPU utilization/VRAM (plus temperature/power where the host exposes them) — and emits a bounded snapshot to the server on a local cadence (default 20 seconds; set `RADIUM_WORKER_METRICS_INTERVAL_MS` on the Worker host to change it, with a 10-second floor the server also enforces as a report rate limit). Monitoring is emit-only: the server never queries, configures, or pauses sampling, there is no remote knob, and a failed or refused report is dropped without affecting tasks, ACP, or presence — the Worker only ever sends this information out. Snapshots are machine aggregates only (no process lists or command lines), a section whose source is missing on the host reads as unavailable rather than zero, and only the workspace owner can read them, under **Settings → Workers**.
+
+The server keeps the latest snapshot per Worker in Valkey (3-minute TTL, with the newest stored sample as fallback so an offline Worker's last figures still show as last-reported) and a bounded history in Postgres: samples are pruned to the newest 10,000 per Worker and dropped after 7 days, whichever comes first, by the existing `workers:prune` scheduled task. At the default cadence the server stores roughly 4,300 samples per day per Worker until pruning, so watch `worker_metric_samples` growth on a many-Worker deployment; raising `RADIUM_WORKER_METRICS_INTERVAL_MS` is the knob that reduces it. GPU collection probes only tooling already on the host (`nvidia-smi` for NVIDIA, amdgpu sysfs for AMD; nothing is installed): automated verification used recorded tool-output fixtures only, so per-device figures on real GPU hardware remain an owner-hardware check.
+
+---
+
 ## Import an existing Convex deployment
 
 This is the one place Convex still appears, and it is one-off operator tooling, not a running service: the importer parses a `convex export` ZIP offline and writes Postgres and the blob store. Nothing Convex runs in `bun run dev`, the Docker images, or Compose. If you are starting fresh, skip this section.

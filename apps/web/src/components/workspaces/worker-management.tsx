@@ -62,6 +62,7 @@ import {
 } from "@/lib/crypto/workers";
 import type { RouterOutputs } from "@/lib/trpc";
 import { useTRPC } from "@/lib/use-trpc";
+import { WorkerMachineMetricsPanel } from "./worker-metrics-panel";
 import { useWorkspace } from "./workspace-provider";
 
 type WorkerList = RouterOutputs["workers"]["list"];
@@ -399,6 +400,9 @@ export function WorkerManagement() {
           }
         />
       </GroupList>
+      {isOwnerWorkspace && workspaceId ? (
+        <WorkerMachineMetricsPanel workspaceId={workspaceId} workers={workers} />
+      ) : null}
       {isOwner ? (
         <p className="px-4 text-sm text-muted-foreground">
           Configure ACP agents and check their availability on each machine in the{" "}

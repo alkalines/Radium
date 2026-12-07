@@ -28,6 +28,9 @@ import { LocalAiManager } from "local-ai";
 import { LocalAiConfig } from "../local-ai/config.js";
 import { LocalAiHost } from "../local-ai/host.js";
 import { serverLocalAiTransport } from "../local-ai/transport.js";
+import { resolveMachineMetricsIntervalMs } from "../metrics/config.js";
+import { startMachineMetrics, type MachineMetricsSampler } from "../metrics/sampler.js";
+import { serverMachineMetricsTransport } from "../metrics/transport.js";
 import type { CliOptions } from "./options.js";
 import { storageDescription } from "./prompt.js";
 import { serverTrustTransport, WorkerTrust } from "../e2ee/trust.js";
@@ -68,10 +71,12 @@ export async function startWorker(options: CliOptions): Promise<void> {
   let acp: AcpHost | undefined;
   let localAi: LocalAiHost | undefined;
   let localUsage: LocalUsageSync | undefined;
+  let machineMetrics: MachineMetricsSampler | undefined;
   const close = async () => {
     clearInterval(diagnosticsTimer);
     presence?.close();
     localUsage?.close();
+    machineMetrics?.close();
     try {
       await acp?.close();
       await localAi?.close();
@@ -95,6 +100,7 @@ export async function startWorker(options: CliOptions): Promise<void> {
       acp?.setAvailable(status.status === "connected");
       localAi?.setAvailable(status.status === "connected");
       localUsage?.setAvailable(status.status === "connected");
+      machineMetrics?.setAvailable(status.status === "connected");
       const statusKey =
         status.status === "connected" ? "connected" : `disconnected:${status.reason}`;
       if (previousStatusKey === statusKey) return;
@@ -145,6 +151,21 @@ export async function startWorker(options: CliOptions): Promise<void> {
     localUsage = startLocalUsageSync(serverLocalUsageTransport(client));
     localUsage.setAvailable(previousStatusKey === "connected");
     console.info("Worker ACP host and local usage sync enabled.");
+    // Machine-metrics sampling is advisory and emit-only: a sampler that cannot start (or a bad
+    // cadence value, which the resolver never throws on) must never take tasks or ACP down.
+    try {
+      machineMetrics = startMachineMetrics(serverMachineMetricsTransport(client), {
+        workerId: trust.workerId,
+        intervalMs: resolveMachineMetricsIntervalMs(process.env),
+      });
+      machineMetrics.setAvailable(previousStatusKey === "connected");
+      console.info("Worker machine metrics sampling enabled.");
+    } catch (error) {
+      console.warn(
+        `Worker machine metrics unavailable (${error instanceof Error ? error.message : "failed to start"}); tasks and ACP continue.`,
+      );
+      machineMetrics = undefined;
+    }
     // Local-AI detection and reporting are advisory: a host that cannot start (bad machine-local
     // configuration, a manager that fails to construct) must never take tasks or ACP down with it.
     try {
