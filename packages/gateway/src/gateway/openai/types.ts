@@ -123,6 +123,7 @@ export const ChatCompletions_RequestBody = z
         z.literal("high"),
         z.literal("xhigh"),
         z.literal("max"),
+        z.literal("none"),
       ]),
     ),
     response_format: z.optional(

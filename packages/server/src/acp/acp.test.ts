@@ -13,12 +13,18 @@ import {
 } from "radium-crypto";
 
 import { CHAT_DELETED_JOB, chatDeletedPayloadSchema } from "chatroom/chats/deletion";
-import { acpCommands, acpSessions } from "agent-runtime/db/schema/acp";
+import { acpAgentSessions, acpCommands, acpSessions } from "agent-runtime/db/schema/acp";
 import { drainJobs } from "platform/jobs/drain";
 import { defineJob } from "platform/jobs/registry";
 import type { Services } from "../http/services";
 import { getTestServices } from "../test/auth";
-import { type ChatTestUser, keyedTeam, type KeyedTeam, TestChatKeys } from "../test/chats";
+import {
+  type ChatTestUser,
+  createKeyedChat,
+  keyedTeam,
+  type KeyedTeam,
+  TestChatKeys,
+} from "../test/chats";
 import { certifiedWorker, type TestWorker } from "../test/workers";
 import { createChatDeletedHandler } from "agent-runtime/acp/chat-deleted";
 import { pruneAcp } from "agent-runtime/acp/retention";
@@ -455,6 +461,54 @@ describe("sessions and commands", () => {
     await expect(
       other.caller.worker.acp.updateSession({ chatId, patch: { status: "failed" } }),
     ).rejects.toMatchObject({ code: "NOT_FOUND" });
+  });
+
+  test("openSession hides a session linked to a chat the owner cannot see", async () => {
+    const { setup, worker } = await acpTeam();
+    const keys = async () =>
+      new TestChatKeys(setup.workspace, setup.owner.identity).setup({
+        identities: [setup.owner.identity],
+      });
+    const link = async (sessionId: string, chatId: string) => {
+      await services.ports.db.insert(acpAgentSessions).values({
+        workerId: worker.id,
+        agentId: "test-agent",
+        sessionId,
+        workspaceId: setup.workspace,
+        cwd: "/tmp/radium-acp",
+        updatedAt: new Date(),
+        chatId,
+      });
+    };
+    const open = async (sessionId: string) =>
+      setup.owner.caller.acp.openSession({
+        workspace: setup.workspace,
+        worker: worker.id,
+        agentId: "test-agent",
+        sessionId,
+        keys: await keys(),
+      });
+
+    // A shared chat between the two members: the workspace owner is not a member.
+    const hidden = await createKeyedChat(setup, setup.member, "shared", [setup.other]);
+    await link("hidden-1", hidden.id);
+    await expect(open("hidden-1")).rejects.toMatchObject({ code: "NOT_FOUND" });
+
+    // The index leaves the hidden row out, and the owner is not a member of its chat.
+    const index = await setup.owner.caller.acp.sessionIndex({
+      workspace: setup.workspace,
+      agentId: "test-agent",
+    });
+    expect(index.page.map((row) => row.sessionId)).not.toContain("hidden-1");
+
+    // Visible linked chats still open to their existing chat: workspace scope, and a shared
+    // chat the owner belongs to.
+    const workspaceChat = await createKeyedChat(setup, setup.owner, "workspace");
+    await link("visible-1", workspaceChat.id);
+    const shared = await createKeyedChat(setup, setup.member, "shared", [setup.other, setup.owner]);
+    await link("visible-2", shared.id);
+    await expect(open("visible-1")).resolves.toEqual({ chatId: workspaceChat.id });
+    await expect(open("visible-2")).resolves.toEqual({ chatId: shared.id });
   });
 });
 

@@ -36,10 +36,13 @@ export class EnrollmentNotFoundError extends Error {
  * new identity: E2EE keys are generated, published and saved. A failed pairing leaves an enrolled,
  * unpaired Worker that `pair` completes with a pairing code.
  *
- * A re-enrollment (v4) code instead discards whatever local state exists first — previous-backend,
- * identity-bearing, or credential-missing — through the same removal `forget` uses, then enrolls
- * a fresh key; the completed identity must name the Worker the code pins. A v3 code keeps refusing
- * to touch existing state exactly as before.
+ * A re-enrollment (v4) code instead discards stale local state first — previous-backend,
+ * identity-bearing, credential-missing, or for another server — through the same removal `forget`
+ * uses, then enrolls a fresh key. The exception is a pending state for this server whose credential
+ * hydrates intact: its key may be the only one that can recover a rotation the server committed
+ * but whose response was lost, so recovery with that state runs before any discard, and only a
+ * not-found recovery discards it. The completed identity must name the Worker the code pins. A v3
+ * code keeps refusing to touch existing state exactly as before.
  */
 export async function setupWorker(
   stateDirectory: string,
@@ -48,20 +51,30 @@ export async function setupWorker(
 ): Promise<WorkerIdentity> {
   const setup = parseSetupCode(setupCode, nowOf(options));
   warnIfInsecureOrigin(setup.serverUrl);
-  if (setup.kind === "reenroll") {
+  const recovered =
+    setup.kind === "reenroll" ? await recoverExistingPending(stateDirectory, setup, options) : null;
+  if (setup.kind === "reenroll" && !recovered) {
     await forgetWorkerState(stateDirectory);
   }
-  const state = await getOrCreatePendingState(stateDirectory, setup);
-  if (state.identity) {
-    throw new WorkerProtocolError("This Worker already has an identity; refusing to overwrite it");
-  }
 
+  let state: WorkerState;
   let identity: WorkerIdentity;
-  try {
-    identity = await recoverIdentity(state, options);
-  } catch (error) {
-    if (!(error instanceof EnrollmentNotFoundError)) throw error;
-    identity = await enrollIdentity(state, setup, options);
+  if (recovered) {
+    state = recovered.state;
+    identity = recovered.identity;
+  } else {
+    state = await getOrCreatePendingState(stateDirectory, setup);
+    if (state.identity) {
+      throw new WorkerProtocolError(
+        "This Worker already has an identity; refusing to overwrite it",
+      );
+    }
+    try {
+      identity = await recoverIdentity(state, options);
+    } catch (error) {
+      if (!(error instanceof EnrollmentNotFoundError)) throw error;
+      identity = await enrollIdentity(state, setup, options);
+    }
   }
   if (setup.kind === "reenroll" && identity.workerId !== setup.workerId) {
     throw new WorkerProtocolError(
@@ -71,6 +84,36 @@ export async function setupWorker(
   const enrolled = await saveWorkerIdentity(stateDirectory, state, identity);
   await pairWorker(stateDirectory, enrolled, setup.pairing, options);
   return identity;
+}
+
+/**
+ * Recover an existing same-server pending state for a re-enrollment code, without discarding it.
+ * Returns null when there is no recoverable pending state — no state, an identity-bearing state, a
+ * state for another server, an unreadable state (previous-backend or credential-missing, which the
+ * caller's `forget` removes, surfacing corruption it cannot), or a server with no receipt for the
+ * pending key. Any other recovery failure propagates so the pending key is kept for a retry. Unlike
+ * {@link recoverPendingIdentity}, a not-found result stays distinguishable for that discard decision.
+ */
+async function recoverExistingPending(
+  stateDirectory: string,
+  setup: WorkerSetup,
+  options: AuthOptions,
+): Promise<{ state: WorkerState; identity: WorkerIdentity } | null> {
+  let existing: WorkerState | null;
+  try {
+    existing = await readWorkerState(stateDirectory);
+  } catch {
+    return null;
+  }
+  if (!existing || existing.identity || existing.setup.serverUrl !== setup.serverUrl) {
+    return null;
+  }
+  try {
+    return { state: existing, identity: await recoverIdentity(existing, options) };
+  } catch (error) {
+    if (error instanceof EnrollmentNotFoundError) return null;
+    throw error;
+  }
 }
 
 /** Recover a pending enrollment after restart without retaining the one-time setup token. */

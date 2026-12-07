@@ -272,18 +272,46 @@ describe("chat completions", () => {
     });
   });
 
+  test("validation errors are authenticated and shaped {error:{message,code}}", async () => {
+    const setup = await gateway([{ kind: "ok" }]);
+    // Unauthenticated callers get 401, not schema details.
+    const unauthenticated = await app.fetch(
+      new Request("http://localhost/api/openai/v1/chat/completions", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ model: setup.slug }),
+      }),
+    );
+    expect(unauthenticated.status).toBe(401);
+    expect(await unauthenticated.json()).toEqual({
+      error: { message: "The Authorization field is empty!", code: 401 },
+    });
+
+    // Authenticated callers get a bounded human-readable message in the standard error shape.
+    const invalid = await call(setup.apiKey.key, { model: setup.slug });
+    expect(invalid.status).toBe(400);
+    const body = (await invalid.json()) as { error: { message: unknown; code: unknown } };
+    expect(body.error.code).toBe(400);
+    expect(typeof body.error.message).toBe("string");
+    expect(body.error.message as string).toContain("Invalid request body");
+    expect(body.error.message as string).toContain("messages");
+  });
+
   test("disabled and tombstoned providers are not routable and leave /models", async () => {
     const setup = await gateway([{ kind: "ok" }]);
     const listed: unknown = await (await listModels(setup.apiKey.key)).json();
-    expect(listed).toMatchObject([
-      {
-        id: setup.slug,
-        object: "model",
-        pricing: { prompt: "0.000001", completion: "0.000002" },
-        context_length: 128_000,
-        supported_parameters: ["tools"],
-      },
-    ]);
+    expect(listed).toMatchObject({
+      object: "list",
+      data: [
+        {
+          id: setup.slug,
+          object: "model",
+          pricing: { prompt: "0.000001", completion: "0.000002" },
+          context_length: 128_000,
+          supported_parameters: ["tools"],
+        },
+      ],
+    });
 
     await setup.owner.caller.gateway.providers.setEnabled({
       workspace: setup.workspace,
@@ -295,7 +323,7 @@ describe("chat completions", () => {
     expect(await disabled.json()).toMatchObject({
       error: { message: `Model ${setup.slug} has no configured providers.` },
     });
-    expect(await (await listModels(setup.apiKey.key)).json()).toEqual([]);
+    expect(await (await listModels(setup.apiKey.key)).json()).toEqual({ object: "list", data: [] });
 
     await setup.owner.caller.gateway.providers.setEnabled({
       workspace: setup.workspace,
@@ -305,7 +333,7 @@ describe("chat completions", () => {
     expect((await call(setup.apiKey.key, { ...hello, model: setup.slug })).status).toBe(200);
     await setup.owner.caller.gateway.providers.remove({ workspace: setup.workspace, slug: "p" });
     expect((await call(setup.apiKey.key, { ...hello, model: setup.slug })).status).toBe(400);
-    expect(await (await listModels(setup.apiKey.key)).json()).toEqual([]);
+    expect(await (await listModels(setup.apiKey.key)).json()).toEqual({ object: "list", data: [] });
 
     const unknown = await call(setup.apiKey.key, {
       ...hello,
@@ -463,6 +491,88 @@ describe("routing", () => {
     });
     expect((await call(setup.apiKey.key, { ...hello, model: setup.slug })).status).toBe(200);
     expect(hits.get(setup.keys[1]!)).toBe(1);
+  });
+
+  test("a capability gap fails over to a supporting provider; universal errors still stop", async () => {
+    const setup = await gateway([{ kind: "ok", text: "first" }]);
+    // A second provider for the same model whose connector accepts cache directives.
+    const secondKey = `sk-${crypto.randomUUID()}`;
+    behaviours.set(secondKey, { kind: "ok", text: "second" });
+    await setup.owner.caller.gateway.providers.import({
+      workspace: setup.workspace,
+      provider: {
+        slug: "q",
+        name: "FakeRouter",
+        npm: "@openrouter/ai-sdk-provider",
+        env: ["API_KEY"],
+        api: `http://127.0.0.1:${upstream.port}/v1`,
+      },
+      models: [model(setup.slug)],
+    });
+    const { id: secondCredential } = await setup.owner.caller.gateway.credentials.create({
+      workspace: setup.workspace,
+      provider: "q",
+      values: { API_KEY: secondKey },
+    });
+    await setup.owner.caller.gateway.routing.setSettings({
+      workspace: setup.workspace,
+      settings: { ...DEFAULT_ROUTING_SETTINGS, strategy: "fill-first" },
+    });
+
+    const cached = {
+      model: setup.slug,
+      messages: [
+        {
+          role: "user",
+          content: [{ type: "text", text: "hi", cache_control: { type: "ephemeral" } }],
+        },
+      ],
+    };
+    const response = await call(setup.apiKey.key, cached);
+    expect(response.status).toBe(200);
+    const body = (await response.json()) as ChatCompletions_NotStreaming_ResponseBody_Type;
+    expect(body.provider).toBe("q");
+    expect(body.choices[0]?.message.content).toBe("second");
+    // The capability check precedes dispatch, so the first provider was never called.
+    expect(hits.get(setup.keys[0]!)).toBeUndefined();
+    expect(hits.get(secondKey)).toBe(1);
+    expect(await completionsOf(setup.apiKey.id)).toMatchObject([
+      { provider: "q", credentialId: secondCredential },
+    ]);
+    // A capability gap is not a provider fault: no cooldown is recorded for it.
+    const { cooldowns } = await setup.owner.caller.gateway.routing.configuration({
+      workspace: setup.workspace,
+    });
+    expect(cooldowns).toEqual([]);
+
+    // A universal request error still stops at the first provider.
+    const universal = await call(setup.apiKey.key, { ...hello, model: setup.slug, n: 2 });
+    expect(universal.status).toBe(400);
+    expect(await universal.json()).toMatchObject({
+      error: { message: "Only n=1 is supported." },
+    });
+    expect(hits.get(setup.keys[0]!)).toBeUndefined();
+    expect(hits.get(secondKey)).toBe(1);
+    expect(await completionsOf(setup.apiKey.id)).toHaveLength(1);
+  });
+
+  test("when every provider lacks a capability the request answers 400 with its message", async () => {
+    const setup = await gateway([{ kind: "ok" }]);
+    const response = await call(setup.apiKey.key, {
+      model: setup.slug,
+      messages: [
+        {
+          role: "user",
+          content: [{ type: "text", text: "hi", cache_control: { type: "ephemeral" } }],
+        },
+      ],
+    });
+    expect(response.status).toBe(400);
+    expect(await response.json()).toMatchObject({
+      error: { message: "Explicit cache directives are not supported by this provider." },
+    });
+    expect(hits.get(setup.keys[0]!)).toBeUndefined();
+    expect(await completionsOf(setup.apiKey.id)).toEqual([]);
   });
 });
 

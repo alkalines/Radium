@@ -1,5 +1,6 @@
 import { beforeAll, describe, expect, test } from "bun:test";
-import { eq } from "drizzle-orm";
+import type { UIMessage } from "ai";
+import { asc, eq } from "drizzle-orm";
 import {
   createCapsule,
   encodeCapsule,
@@ -14,6 +15,7 @@ import { e2eeLegacyCustody } from "platform/db/schema/e2ee";
 import { drainJobs } from "platform/jobs/drain";
 import { defineJob } from "platform/jobs/registry";
 import type { Ports } from "platform/ports/types";
+import { loadWorkspaceAccess } from "platform/workspaces/access";
 import {
   WORKSPACE_MEMBER_REMOVED_JOB,
   workspaceMemberRemovedPayloadSchema,
@@ -28,8 +30,10 @@ import {
 import { appRouter } from "../trpc/router";
 import { authorizeChat } from "chatroom/chats/access";
 import { acquireGeneration, reapGenerations } from "chatroom/chats/generation";
-import { currentChatPublicKey } from "chatroom/chats/keys";
+import { currentChatPublicKey, lockChat } from "chatroom/chats/keys";
 import { createMemberRemovedHandler } from "chatroom/chats/member-removal";
+import { saveSealedMessages } from "chatroom/chats/messages";
+import { finishTurn } from "chatroom/chats/turn";
 
 type Caller = ChatTestUser["caller"];
 
@@ -448,6 +452,73 @@ describe("generations", () => {
     });
     expect((await member.caller.chats.get({ chatId: live.id })).activeStream).toBe(true);
     await generation!.release();
+  });
+
+  test("a superseded turn does not overwrite the newer turn's sealed history", async () => {
+    const setup = await team();
+    const { member, workspace } = setup;
+    const chat = await createChat(setup, member, "personal");
+    const access = await authorizeChat(ports.db, chat.id, member.id);
+    const loadedWorkspace = await loadWorkspaceAccess(ports.db, { workspace, userId: member.id });
+    expect(access).not.toBeNull();
+    expect(loadedWorkspace).not.toBeNull();
+    const pinned = {
+      userId: member.id,
+      e2eeId: chat.keys.e2eeId,
+      epoch: 2,
+      publicKey: chat.keys.publicKeys.get(2)!,
+    };
+    const key = await currentChatPublicKey(ports.db, access!.chat, access!.workspace, pinned);
+    expect(key).not.toBeNull();
+    const sealing = { workspace, e2eeId: chat.keys.e2eeId, ...key! };
+
+    // The newer turn already saved its history and cleared its own stream when it ended.
+    const newerMessages: UIMessage[] = [
+      { id: "newer-user", role: "user", parts: [{ type: "text", text: "newer question" }] },
+      { id: "newer-reply", role: "assistant", parts: [{ type: "text", text: "newer reply" }] },
+    ];
+    await ports.db.transaction(async (tx) => {
+      await lockChat(tx, chat.id);
+      await saveSealedMessages(tx, chat.id, sealing, { messages: newerMessages });
+      await tx
+        .update(chats)
+        .set({ activeStreamId: null, interruption: null })
+        .where(eq(chats.id, chat.id));
+    });
+
+    // The stale producer (its lease lapsed while it stalled) now finishes with its own
+    // snapshot; it must save nothing and leave the newer turn's state untouched.
+    const deps = (await getTestServices()).chatroom.deps;
+    const saved = await finishTurn(deps, {
+      chatId: chat.id,
+      workspace: loadedWorkspace!,
+      userId: member.id,
+      streamId: "stream-a",
+      pinned,
+      heads: new Map(),
+      messages: [
+        { id: "stale-user", role: "user", parts: [{ type: "text", text: "stale question" }] },
+        { id: "stale-reply", role: "assistant", parts: [{ type: "text", text: "stale reply" }] },
+      ],
+      responseMessageId: "stale-reply",
+      interruption: "interrupted",
+      title: null,
+    });
+    expect(saved).toBe(false);
+
+    const rows = await ports.db
+      .select({ messageId: chatMessages.messageId, position: chatMessages.position })
+      .from(chatMessages)
+      .where(eq(chatMessages.chatId, chat.id))
+      .orderBy(asc(chatMessages.position));
+    expect(rows).toEqual([
+      { messageId: "newer-user", position: 0 },
+      { messageId: "newer-reply", position: 1 },
+    ]);
+    expect(await member.caller.chats.get({ chatId: chat.id })).toMatchObject({
+      activeStream: false,
+      interruption: null,
+    });
   });
 });
 

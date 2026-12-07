@@ -67,7 +67,10 @@ vi.mock("@trpc/client", async (importOriginal) => {
 vi.mock("./auth/token.js", () => ({ createMachineTokenFetcher: () => mock.tokens }));
 
 const identity = { workerId: "worker", keyId: "key", workspaceId: "workspace", identityEpoch: 1 };
-const state = { setup: { serverUrl: "https://radium.example" }, identity } as unknown as WorkerState;
+const state = {
+  setup: { serverUrl: "https://radium.example" },
+  identity,
+} as unknown as WorkerState;
 const worker: WorkerMetadata = { ...identity, name: "Test", status: "active" };
 
 function trpcError(code: string) {
@@ -96,7 +99,9 @@ test("reports connected only once the socket is open and worker.current matches 
   expect(onStatus).not.toHaveBeenCalledWith({ status: "connected", worker });
 
   open();
-  await vi.waitFor(() => expect(onStatus).toHaveBeenLastCalledWith({ status: "connected", worker }));
+  await vi.waitFor(() =>
+    expect(onStatus).toHaveBeenLastCalledWith({ status: "connected", worker }),
+  );
 
   for (const foreign of [
     { ...worker, workerId: "other" },
@@ -116,7 +121,9 @@ test("reports connected only once the socket is open and worker.current matches 
   }
 
   sync();
-  await vi.waitFor(() => expect(onStatus).toHaveBeenLastCalledWith({ status: "connected", worker }));
+  await vi.waitFor(() =>
+    expect(onStatus).toHaveBeenLastCalledWith({ status: "connected", worker }),
+  );
   mock.connectionChanged?.({ state: "connecting", error: new Error("closed") });
   expect(onStatus).toHaveBeenLastCalledWith({ status: "disconnected", reason: "transport" });
   await control.close();
@@ -160,10 +167,16 @@ test("token exchange failures report whether the identity was refused or the ser
 
   mock.tokens.token.mockRejectedValueOnce(new WorkerProtocolError("request failed"));
   await expect(mock.headers?.()).rejects.toThrow(WorkerProtocolError);
-  expect(onStatus).toHaveBeenLastCalledWith({ status: "disconnected", reason: "token_http_failed" });
+  expect(onStatus).toHaveBeenLastCalledWith({
+    status: "disconnected",
+    reason: "token_http_failed",
+  });
   // A socket failure caused by the exchange keeps the more specific reason.
   mock.connectionChanged?.({ state: "connecting", error: new Error("no token") });
-  expect(onStatus).toHaveBeenLastCalledWith({ status: "disconnected", reason: "token_http_failed" });
+  expect(onStatus).toHaveBeenLastCalledWith({
+    status: "disconnected",
+    reason: "token_http_failed",
+  });
   await control.close();
 });
 

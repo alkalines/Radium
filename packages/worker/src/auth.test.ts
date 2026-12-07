@@ -77,7 +77,7 @@ function trpcServer(handle: (call: Call) => unknown, calls: Call[] = []): Worker
  * A fake server for a full `setupWorker` run: recovery is refused, enrollment returns `returned`,
  * token exchange and key publishing succeed.
  */
-function enrollmentFetch(returned: WorkerIdentity, now: number): WorkerFetch {
+function enrollmentFetch(returned: WorkerIdentity, now: number, calls: Call[] = []): WorkerFetch {
   const challenges = new Map<string, string>();
   return trpcServer(({ path, input }) => {
     if (path === "worker.auth.challenge") {
@@ -93,7 +93,30 @@ function enrollmentFetch(returned: WorkerIdentity, now: number): WorkerFetch {
     }
     expect(path).toBe("worker.publishKeys");
     return null;
-  });
+  }, calls);
+}
+
+/**
+ * A fake server for a committed enrollment whose response was lost: recovery returns `returned`,
+ * token exchange and key publishing succeed, and enrollment completion fails the run if attempted.
+ */
+function recoveryFetch(returned: WorkerIdentity, now: number, calls: Call[] = []): WorkerFetch {
+  const challenges = new Map<string, string>();
+  return trpcServer(({ path, input }) => {
+    if (path === "worker.auth.challenge") {
+      const id = `challenge-${challenges.size + 1}`;
+      challenges.set(id, String(input.kind));
+      return { challengeId: id, expiresAt: now + 60_000, audience: serverUrl };
+    }
+    if (path === "worker.auth.complete") {
+      const kind = challenges.get(String(input.challengeId));
+      if (kind === "recover") return returned;
+      if (kind === "token") return { token: "access-token", expiresAt: now + 300_000 };
+      throw new Error("enrollment must not be attempted");
+    }
+    expect(path).toBe("worker.publishKeys");
+    return null;
+  }, calls);
 }
 
 describe("Worker setup codes", () => {
@@ -459,6 +482,142 @@ describe("Worker machine authentication", () => {
     ).rejects.toThrow("different Worker");
     const pending = await readWorkerState(directory);
     expect(pending?.identity).toBeUndefined();
+  });
+
+  it("re-enrollment setup recovers a same-server pending state instead of discarding its key", async () => {
+    const now = 2_000_000_000_000;
+    const directory = await newStateDirectory();
+    const fields = reenrollFields(now);
+    const pending = await createPendingState(
+      directory,
+      parseSetupCode(encodeSetup(fields, "radium-worker-v4."), now),
+    );
+    const calls: Call[] = [];
+
+    const result = await setupWorker(directory, encodeSetup(fields, "radium-worker-v4."), {
+      fetchImpl: recoveryFetch(identity, now, calls),
+      now: () => now,
+    });
+
+    expect(result).toEqual(identity);
+    expect(calls[0]!.input).toMatchObject({
+      kind: "recover",
+      requestId: pending.requestId,
+      publicKey: pending.publicKey,
+      enrollmentId: fields.enrollmentId,
+    });
+    expect(calls.map(({ path, input }) => (input.kind as string) ?? path)).toEqual([
+      "recover",
+      "worker.auth.complete",
+      "token",
+      "worker.auth.complete",
+      "worker.publishKeys",
+    ]);
+    const saved = await readWorkerState(directory);
+    expect(saved?.requestId).toBe(pending.requestId);
+    expect(saved?.identity).toEqual(identity);
+    expect(saved?.setup.enrollmentId).toBe(fields.enrollmentId);
+  });
+
+  it("re-enrollment setup discards a pending state with no server receipt and enrolls fresh", async () => {
+    const now = 2_000_000_000_000;
+    const directory = await newStateDirectory();
+    const fields = reenrollFields(now);
+    const pending = await createPendingState(
+      directory,
+      parseSetupCode(encodeSetup(fields, "radium-worker-v4."), now),
+    );
+    const calls: Call[] = [];
+
+    const result = await setupWorker(directory, encodeSetup(fields, "radium-worker-v4."), {
+      fetchImpl: enrollmentFetch(identity, now, calls),
+      now: () => now,
+    });
+
+    expect(result).toEqual(identity);
+    expect(calls[0]!.input).toMatchObject({ kind: "recover", requestId: pending.requestId });
+    expect(calls.map(({ path, input }) => (input.kind as string) ?? path)).toEqual([
+      "recover",
+      "worker.auth.complete",
+      "recover",
+      "worker.auth.complete",
+      "enroll",
+      "worker.auth.complete",
+      "token",
+      "worker.auth.complete",
+      "worker.publishKeys",
+    ]);
+    const saved = await readWorkerState(directory);
+    expect(saved?.identity).toEqual(identity);
+    expect(saved?.requestId).not.toBe(pending.requestId);
+    expect(saved?.setup.enrollmentId).toBe(fields.enrollmentId);
+    expect(calls[4]!.input).toMatchObject({ requestId: saved?.requestId });
+    expect(calls[5]!.input).toMatchObject({ token: fields.token });
+  });
+
+  it("re-enrollment setup still discards an identity-bearing state", async () => {
+    const now = 2_000_000_000_000;
+    const directory = await newStateDirectory();
+    const fields = reenrollFields(now);
+    const pending = await createPendingState(
+      directory,
+      parseSetupCode(encodeSetup(fields, "radium-worker-v4."), now),
+    );
+    const completed = await saveWorkerIdentity(directory, pending, identity);
+
+    const result = await setupWorker(directory, encodeSetup(fields, "radium-worker-v4."), {
+      fetchImpl: enrollmentFetch(identity, now),
+      now: () => now,
+    });
+
+    expect(result).toEqual(identity);
+    const saved = await readWorkerState(directory);
+    expect(saved?.identity).toEqual(identity);
+    expect(saved?.requestId).not.toBe(completed.requestId);
+  });
+
+  it("re-enrollment setup discards a pending state for a different server without recovering it", async () => {
+    const now = 2_000_000_000_000;
+    const directory = await newStateDirectory();
+    const fields = reenrollFields(now);
+    const pending = await createPendingState(
+      directory,
+      parseSetupCode(
+        encodeSetup({ ...fields, serverUrl: "https://other.example" }, "radium-worker-v4."),
+        now,
+      ),
+    );
+
+    const result = await setupWorker(directory, encodeSetup(fields, "radium-worker-v4."), {
+      fetchImpl: enrollmentFetch(identity, now),
+      now: () => now,
+    });
+
+    expect(result).toEqual(identity);
+    const saved = await readWorkerState(directory);
+    expect(saved?.identity).toEqual(identity);
+    expect(saved?.requestId).not.toBe(pending.requestId);
+    expect(saved?.setup.serverUrl).toBe(serverUrl);
+  });
+
+  it("re-enrollment setup refuses a recovered identity for a different Worker and keeps the pending state", async () => {
+    const now = 2_000_000_000_000;
+    const directory = await newStateDirectory();
+    const fields = reenrollFields(now);
+    const pending = await createPendingState(
+      directory,
+      parseSetupCode(encodeSetup(fields, "radium-worker-v4."), now),
+    );
+
+    await expect(
+      setupWorker(directory, encodeSetup(fields, "radium-worker-v4."), {
+        fetchImpl: recoveryFetch({ ...identity, workerId: "someone-else" }, now),
+        now: () => now,
+      }),
+    ).rejects.toThrow("different Worker");
+    const after = await readWorkerState(directory);
+    expect(after?.requestId).toBe(pending.requestId);
+    expect(after?.identity).toBeUndefined();
   });
 
   it("bounds authentication response bodies", async () => {

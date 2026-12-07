@@ -35,7 +35,7 @@ import {
 } from "observability/db/schema/telemetry";
 import { workspaces } from "platform/db/schema/workspaces";
 import { projectFolders, workers } from "platform/db/schema/workers";
-import { createBlobs } from "platform/ports/blobs";
+import { createBlobs, type Blobs } from "platform/ports/blobs";
 import type { Database } from "platform/ports/types";
 import { migrateTestDatabase } from "../test/database";
 import { testEnv } from "../test/services";
@@ -85,6 +85,46 @@ afterAll(async () => {
 });
 
 describe("convex importer", () => {
+  test("a failed import removes only the blobs it created, never pre-existing ones", async () => {
+    const fixtureKeys = secretFixtureRows().keys;
+    const keyring = await loadSecretKeyring(fixtureKeys);
+    const versions = new Set(parseKeyEntries(fixtureKeys).map((entry) => entry.version));
+    const planned = planImport(buildConvexExport(validTables(), validStorage()), (version) =>
+      versions.has(version),
+    );
+    expect(planned.issues).toEqual([]);
+    // storagefile1 already exists in the target store; fresh-blob is new; boom-blob fails.
+    planned.plan.blobsToWrite.push(
+      { id: "fresh-blob", bytes: new Uint8Array([1]) },
+      { id: "boom-blob", bytes: new Uint8Array([2]) },
+    );
+    const stored = new Map<string, Uint8Array>([["storagefile1", new Uint8Array([9, 9])]]);
+    const fakeBlobs = {
+      hasItem: async (key: string) => stored.has(key),
+      setItemRaw: async (key: string, bytes: Uint8Array) => {
+        if (key === "boom-blob") throw new Error("disk full");
+        stored.set(key, bytes);
+      },
+      removeItem: async (key: string) => {
+        stored.delete(key);
+      },
+      getItemRaw: async (key: string) => stored.get(key) ?? null,
+    } as unknown as Blobs;
+
+    await expect(
+      runImport(planned, {
+        db,
+        blobs: fakeBlobs,
+        allowNonempty: true,
+        secretStore: new SecretStore(keyring),
+      }),
+    ).rejects.toThrow("disk full");
+    // The pre-existing blob survives (overwritten, not deleted); the newly created one is gone.
+    expect(stored.has("storagefile1")).toBe(true);
+    expect(stored.has("fresh-blob")).toBe(false);
+    expect(stored.has("boom-blob")).toBe(false);
+  });
+
   test("custody-seals legacy plaintext at import and releases it on key creation", async () => {
     const tables = structuredClone(validTables());
     const workspace = tables.workspaces![0]!;

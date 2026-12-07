@@ -69,10 +69,17 @@ function captureStreamError(onError: (error: unknown) => void) {
   };
 }
 
-/** Invalid or unsupported Chat Completions semantics; safe to return as HTTP 400. */
+/**
+ * Invalid or unsupported Chat Completions semantics; safe to return as HTTP 400. A
+ * `capability` error depends on the chosen connector, so routing may try the next
+ * provider; without it the request is invalid for every provider and routing stops.
+ */
 export class CompletionRequestError extends Error {
   readonly status = 400;
-  constructor(message: string) {
+  constructor(
+    message: string,
+    readonly capability = false,
+  ) {
     super(message);
     this.name = "CompletionRequestError";
   }
@@ -113,7 +120,10 @@ function parseTools(request: ChatCompletions_RequestBody_Type, provider: RoutedP
         provider.info.npm !== "@ai-sdk/openai" &&
         provider.info.npm !== "@opencoredev/loginwithchatgpt-ai"
       ) {
-        throw new CompletionRequestError("Custom tools require an OpenAI Responses provider.");
+        throw new CompletionRequestError(
+          "Custom tools require an OpenAI Responses provider.",
+          true,
+        );
       }
       const format = definition.custom.format;
       tools[name] = openai.tools.customTool({
@@ -427,6 +437,7 @@ function getAISDKStream(
   ) {
     throw new CompletionRequestError(
       "This connector does not support the selected reasoning mode.",
+      true,
     );
   }
   if (reqData.n && reqData.n !== 1) throw new CompletionRequestError("Only n=1 is supported.");
@@ -463,6 +474,7 @@ function getAISDKStream(
   if (reqData.response_format?.type === "json_schema" && npm === "@ai-sdk/openai-compatible") {
     throw new CompletionRequestError(
       "This compatible connector cannot guarantee JSON schema output.",
+      true,
     );
   }
   if (
@@ -472,6 +484,7 @@ function getAISDKStream(
   ) {
     throw new CompletionRequestError(
       "This provider does not support reasoning enabled or max_tokens.",
+      true,
     );
   }
   if (
@@ -480,6 +493,7 @@ function getAISDKStream(
   ) {
     throw new CompletionRequestError(
       "Reasoning effort is not supported by this compatible connector.",
+      true,
     );
   }
   const explicitCaching =
@@ -492,6 +506,7 @@ function getAISDKStream(
   if (npm !== "@openrouter/ai-sdk-provider" && npm !== "@ai-sdk/anthropic" && explicitCaching) {
     throw new CompletionRequestError(
       "Explicit cache directives are not supported by this provider.",
+      true,
     );
   }
   const responsesProvider = npm === "@ai-sdk/openai" || npm === "@opencoredev/loginwithchatgpt-ai";
@@ -505,6 +520,7 @@ function getAISDKStream(
   ) {
     throw new CompletionRequestError(
       "OpenAI Responses does not support stop, top_k, seed, or frequency/presence penalties.",
+      true,
     );
   }
   if (
@@ -513,10 +529,11 @@ function getAISDKStream(
   ) {
     throw new CompletionRequestError(
       "Anthropic does not support seed or frequency/presence penalties.",
+      true,
     );
   }
   if (npm === "@ai-sdk/openai-compatible" && reqData.top_k != null)
-    throw new CompletionRequestError("This compatible connector does not support top_k.");
+    throw new CompletionRequestError("This compatible connector does not support top_k.", true);
   const settings = {
     parallelToolCalls: reqData.parallel_tool_calls,
     reasoning:
@@ -532,7 +549,7 @@ function getAISDKStream(
   };
   const baseModel = provider.connector(provider.info.modelId, settings);
   if (typeof baseModel === "string")
-    throw new CompletionRequestError("A routed provider must supply a concrete model.");
+    throw new CompletionRequestError("A routed provider must supply a concrete model.", true);
   const requestedFeatures = new Set<string>();
   const explicitSettings = {
     stopSequences: reqData.stop,
@@ -596,6 +613,7 @@ function getAISDKStream(
                     throw new CompletionRequestError(
                       unsupported.details ??
                         `Unsupported provider setting: ${unsupported.feature}.`,
+                      true,
                     );
                 }
                 options?.onModelStreamPart?.(part);
@@ -659,7 +677,7 @@ function getAISDKStream(
     tier !== "priority" &&
     tier !== "fast"
   )
-    throw new CompletionRequestError(`Anthropic does not support service tier ${tier}.`);
+    throw new CompletionRequestError(`Anthropic does not support service tier ${tier}.`, true);
   if (
     tier &&
     npm === "@ai-sdk/openai-compatible" &&
@@ -669,6 +687,7 @@ function getAISDKStream(
   )
     throw new CompletionRequestError(
       "This compatible model does not advertise the requested service tier.",
+      true,
     );
   return streamText({
     model,

@@ -74,18 +74,6 @@ export function mapNotifications(ctx: ImportContext): void {
         noteRepair(ctx, "notifications dropped (user missing)");
         return;
       }
-      carryRowCustody(
-        ctx,
-        where,
-        "notifications",
-        row._id,
-        {
-          workspaceId: optString(row, where, "workspace") ?? null,
-          chatId: optString(row, where, "chat") ?? null,
-          userId,
-        },
-        row,
-      );
       const kind = reqString(row, where, "kind");
       if (!(NOTIFICATION_KINDS as readonly string[]).includes(kind)) {
         addIssue(ctx, where, `unknown notification kind ${kind}`);
@@ -114,6 +102,9 @@ export function mapNotifications(ctx: ImportContext): void {
           noteRepair(ctx, "notification chats nulled (missing or foreign)");
         }
       }
+      // Custody carries the resolved links, never the raw row ids: a missing/foreign workspace
+      // or chat is nulled above and must not dangle as a sidecar FK.
+      carryRowCustody(ctx, where, "notifications", row._id, { workspaceId, chatId, userId }, row);
       if (row.limitEvent !== undefined) {
         noteRepair(ctx, "notification limit-event links dropped");
       }

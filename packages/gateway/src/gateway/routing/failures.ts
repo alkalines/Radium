@@ -13,6 +13,8 @@ export type UpstreamFailure = {
   code?: string | number;
   type?: string;
   message: string;
+  /** The chosen provider cannot serve this request as shaped; try the next, without cooling this one down. */
+  capability?: boolean;
   body?: string;
   headers?: Record<string, string>;
   /** Output already reached the caller or was buffered as content; never retry then. */
@@ -56,6 +58,19 @@ export const COOLDOWN = {
 
 const MAX_BODY_CHARS = 8192;
 const MAX_MESSAGE_CHARS = 300;
+const REDACTED = "[redacted]";
+/** JWT compact serialization; its segments are long opaque runs the generic pass would also catch. */
+const JWT_PATTERN = /\beyJ[A-Za-z0-9_-]{7,}(?:\.[A-Za-z0-9_-]{7,}){2}\b/g;
+/** `Bearer`/`Basic` auth scheme and its token, echoed by gateways that reflect the presented key. */
+const AUTH_SCHEME_PATTERN = /\b(Bearer|Basic)\s+[A-Za-z0-9._~+/=-]+/gi;
+/** `label: value` / `label=value` credential echoes (headers, JSON fields, query params). */
+const CREDENTIAL_LABEL_PATTERN =
+  /\b((?:x-)?api[-_ ]?key|authorization|auth[-_ ]?token|access[-_ ]?token|refresh[-_ ]?token|token|secret|password|passwd)["']?\s*[:=]\s*["']?[^\s"',}&]+/gi;
+/** Key families with unmistakable prefixes, including Radium's own `rad-sk-…` gateway keys. */
+const KNOWN_KEY_PATTERN =
+  /\b(?:rad-sk-[A-Za-z0-9_-]{8,}|sk-(?:ant-|proj-)?[A-Za-z0-9_-]{8,}|sk_(?:live|test)_[A-Za-z0-9]{8,}|rk_(?:live|test)_[A-Za-z0-9]{8,}|(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{8,}|github_pat_[A-Za-z0-9_]{8,}|xox[baprs]-[A-Za-z0-9-]{8,}|glpat-[A-Za-z0-9_-]{8,}|AIza[A-Za-z0-9_-]{10,}|AKIA[A-Z0-9]{16}|hf_[A-Za-z0-9]{8,})\b/g;
+/** Any 32+ character run; the callback keeps word-like slugs (model ids) readable. */
+const OPAQUE_RUN_PATTERN = /[A-Za-z0-9_-]{32,}/g;
 const TRANSIENT_STATUSES = new Set([408, 500, 502, 503, 504, 520, 521, 522, 523, 524, 525, 526]);
 const RETRY_ROUND_STATUSES = new Set([403, 408, 429, 500, 502, 503, 504]);
 const REQUEST_INVALID_STATUSES = new Set([400, 413, 422]);
@@ -135,14 +150,18 @@ function errorStatus(value: unknown): number | undefined {
     : undefined;
 }
 
-/** Build one bounded error shape without replacing the provider code with an HTTP number. */
+/**
+ * Build one bounded error shape without replacing the provider code with an HTTP number. The
+ * message is re-bounded here so a hand-built failure cannot bypass redaction on its way to
+ * clients.
+ */
 export function gatewayErrorPayload(
   failure: UpstreamFailure,
   provider?: string,
 ): GatewayErrorPayload {
   const status = failure.status ?? (failure.kind === "empty_stream" ? 502 : 503);
   return {
-    message: failure.message,
+    message: boundedMessage(failure.message),
     code: failure.code ?? status,
     status,
     ...(failure.type ? { type: failure.type } : {}),
@@ -184,7 +203,7 @@ export function upstreamFailureFromError(error: unknown, outputStarted: boolean)
       status: cause.details.status,
       code: cause.details.code,
       type: cause.details.type,
-      message: cause.message,
+      message: boundedMessage(cause.message),
       outputStarted,
     };
   }
@@ -232,9 +251,39 @@ export function upstreamFailureFromError(error: unknown, outputStarted: boolean)
   return { kind: "transport", message: boundedMessage(message), outputStarted };
 }
 
-/** Bound upstream text before it is persisted or returned; bodies can echo prompts. */
+/**
+ * Replace credential-shaped material in upstream error text. Pattern-based rather than exact-key:
+ * the presented credential values are only in scope inside provider setup, while every sink
+ * (HTTP/SSE payloads, persisted cooldown records, captures) funnels through {@link boundedMessage},
+ * so redacting by shape at this choke point covers all of them.
+ */
+function redactCredentials(message: string): string {
+  return message
+    .replace(JWT_PATTERN, REDACTED)
+    .replace(AUTH_SCHEME_PATTERN, `$1 ${REDACTED}`)
+    .replace(CREDENTIAL_LABEL_PATTERN, `$1: ${REDACTED}`)
+    .replace(KNOWN_KEY_PATTERN, REDACTED)
+    .replace(OPAQUE_RUN_PATTERN, (run) => {
+      // An opaque token has a long unbroken segment; hyphenated model ids segment into short
+      // word-like parts and stay readable.
+      const opaque =
+        /[A-Za-z]/.test(run) &&
+        /[0-9]/.test(run) &&
+        run.split(/[-_]+/).some((part) => part.length >= 12);
+      return opaque ? REDACTED : run;
+    });
+}
+
+/**
+ * Bound upstream text before it is persisted or returned; bodies can echo prompts and presented
+ * API keys. Redaction runs before truncation so a key straddling the bound cannot leak a partial
+ * prefix.
+ */
 export function boundedMessage(message: string) {
-  return message.length > MAX_MESSAGE_CHARS ? `${message.slice(0, MAX_MESSAGE_CHARS)}…` : message;
+  const redacted = redactCredentials(message);
+  return redacted.length > MAX_MESSAGE_CHARS
+    ? `${redacted.slice(0, MAX_MESSAGE_CHARS)}…`
+    : redacted;
 }
 
 /** First owner rule whose status matches and whose substring or regex matches the body. */
@@ -307,6 +356,10 @@ function classifyStatus(failure: UpstreamFailure, now: number): FailureDecision 
   const status = failure.status ?? 0;
   const text = `${failure.body ?? ""}\n${failure.message}`;
   const retryRound = RETRY_ROUND_STATUSES.has(status) || (status >= 520 && status <= 526);
+
+  // A per-provider capability gap is not a provider fault: move to the next candidate
+  // in this round, with no cooldown and no retry round when every candidate lacks it.
+  if (failure.capability) return base;
 
   if ((status === 400 || status === 404) && MODEL_UNSUPPORTED.test(text)) {
     return { ...base, reason: "model_unsupported", rebindOnQuota: true };

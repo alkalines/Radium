@@ -100,7 +100,11 @@ type Call = {
 };
 
 /** The receipt recipient {@link receiptProof} serves by default, as the signing owner saw it. */
-const defaultRecipient = { chatE2eeId: "chat-e2ee", scope: "personal", creatorId: "owner" } as const;
+const defaultRecipient = {
+  chatE2eeId: "chat-e2ee",
+  scope: "personal",
+  creatorId: "owner",
+} as const;
 
 async function approval(
   signer: SigningKeyPair,
@@ -126,7 +130,9 @@ async function approval(
       input: utf8(input),
       approvedAt,
       receipt:
-        options.receipt === undefined ? { ...defaultRecipient, keyId: "chat-key" } : options.receipt,
+        options.receipt === undefined
+          ? { ...defaultRecipient, keyId: "chat-key" }
+          : options.receipt,
     }),
   );
   return { kind: "approval", input, approvedAt, signature: toBase64Url(signature), signerKeyId };
@@ -190,7 +196,14 @@ async function receiptProof(
     members: [],
     ...input.signed,
   };
-  const key = { workspaceId, chatE2eeId: "chat-e2ee", epoch, keyId: "chat-key", suite: 1, publicKey };
+  const key = {
+    workspaceId,
+    chatE2eeId: "chat-e2ee",
+    epoch,
+    keyId: "chat-key",
+    suite: 1,
+    publicKey,
+  };
   const signature = await sign(signer.keys.seed, chatKeyStatement(key));
   const binding = await sign(signer.keys.seed, chatKeyBindingStatement({ ...key, ...signed }));
   return {
@@ -249,7 +262,13 @@ async function sealedTask(
     encapsulated: toBase64Url(sender.encapsulated),
     request: toBase64Url(sealedRequest),
   };
-  return { task, responseKey: sender.responseKey, requestId, call, sealsReceipt: !!request.receipt };
+  return {
+    task,
+    responseKey: sender.responseKey,
+    requestId,
+    call,
+    sealsReceipt: !!request.receipt,
+  };
 }
 
 /** A server holding `tasks` as `sent` until claimed, recording every completion. */
@@ -259,7 +278,12 @@ function taskServer(tasks: AssignedTask[]) {
   const transport = {
     assigned: vi.fn(async () => pending.slice(0, 4)),
     claim: vi.fn(
-      async ({ taskId }: { taskId: string; claimId: string }): Promise<{ revision: number } | null> => {
+      async ({
+        taskId,
+      }: {
+        taskId: string;
+        claimId: string;
+      }): Promise<{ revision: number } | null> => {
         if (!pending.some((task) => task.id === taskId)) return null;
         pending = pending.filter((task) => task.id !== taskId);
         return { revision: 1 };
@@ -467,7 +491,11 @@ test("an approval or grant never covers a receipt recipient other than the signe
     signed: { scope: "shared", creatorId: "owner", members: ["owner"] },
   });
   const now = Date.now();
-  const { outcomes, editor, bash: shell } = await run(f, [
+  const {
+    outcomes,
+    editor,
+    bash: shell,
+  } = await run(f, [
     await sealedTask(f, bash("stripped"), await approve("stripped"), "stripped", null),
     await sealedTask(f, bash("swapped"), await approve("swapped"), "swapped", shared),
     // Signed for another epoch of the same chat.
@@ -480,16 +508,29 @@ test("an approval or grant never covers a receipt recipient other than the signe
     // Signed for a keyless chat; the server adds a receipt.
     await sealedTask(f, bash("added"), await approve("added", null), "added"),
     await sealedTask(f, read, await grant(f.owner, now), "grant-stripped", null),
-    await sealedTask(f, { ...read, toolCallId: "rr-2" }, await grant(f.owner, now), "grant-swapped", shared),
+    await sealedTask(
+      f,
+      { ...read, toolCallId: "rr-2" },
+      await grant(f.owner, now),
+      "grant-swapped",
+      shared,
+    ),
   ]);
-  expect(outcomes.map((outcome) => outcome.result.code)).toEqual(Array(6).fill("SIGNATURE_INVALID"));
+  expect(outcomes.map((outcome) => outcome.result.code)).toEqual(
+    Array(6).fill("SIGNATURE_INVALID"),
+  );
   expect(shell.execute).not.toHaveBeenCalled();
   expect(editor.execute).not.toHaveBeenCalled();
 });
 
 test("different grants with the same timestamp cannot replace one another", async () => {
   const f = await fixture();
-  const read: Call = { tool: "read", stage: "read", toolCallId: "same-1", input: { path: "a.txt" } };
+  const read: Call = {
+    tool: "read",
+    stage: "read",
+    toolCallId: "same-1",
+    input: { path: "a.txt" },
+  };
   const issuedAt = Date.now();
   const tools = ["read", "bash"] as const;
   const signature = await sign(
@@ -579,21 +620,24 @@ test("tasks run only while available; a failed completion retries the same bytes
   expect(l.editor.close).toHaveBeenCalledTimes(1);
 });
 
-test.each(["CONFLICT", "FORBIDDEN"])("a %s completion ends the task without retrying", async (code) => {
-  const l = await lifecycle();
-  l.transport.complete.mockRejectedValue(
-    new TRPCClientError("refused", {
-      result: { error: { message: "refused", code: -32000, data: { code } } },
-    } as never),
-  );
-  l.consumer.setAvailable(true);
-  await vi.waitFor(() => expect(l.transport.complete).toHaveBeenCalledTimes(1));
-  l.consumer.refresh();
-  await vi.waitFor(() => expect(l.transport.assigned).toHaveBeenCalledTimes(3));
-  expect(l.transport.complete).toHaveBeenCalledTimes(1);
-  expect(l.bash.execute).toHaveBeenCalledTimes(1);
-  await l.consumer.close();
-});
+test.each(["CONFLICT", "FORBIDDEN"])(
+  "a %s completion ends the task without retrying",
+  async (code) => {
+    const l = await lifecycle();
+    l.transport.complete.mockRejectedValue(
+      new TRPCClientError("refused", {
+        result: { error: { message: "refused", code: -32000, data: { code } } },
+      } as never),
+    );
+    l.consumer.setAvailable(true);
+    await vi.waitFor(() => expect(l.transport.complete).toHaveBeenCalledTimes(1));
+    l.consumer.refresh();
+    await vi.waitFor(() => expect(l.transport.assigned).toHaveBeenCalledTimes(3));
+    expect(l.transport.complete).toHaveBeenCalledTimes(1);
+    expect(l.bash.execute).toHaveBeenCalledTimes(1);
+    await l.consumer.close();
+  },
+);
 
 test("a task claimed while the connection dropped is not run and completes without a result", async () => {
   const l = await lifecycle();
@@ -715,7 +759,10 @@ test("a receipt is sealed only to a chat key bound to this chat, scope and audie
       "a workspace-scope binding claimed as personal",
       (f) => receiptProof(f, { signed: { scope: "workspace" }, claim: { scope: "personal" } }),
     ],
-    ["a personal binding claimed as workspace", (f) => receiptProof(f, { claim: { scope: "workspace" } })],
+    [
+      "a personal binding claimed as workspace",
+      (f) => receiptProof(f, { claim: { scope: "workspace" } }),
+    ],
     [
       "an enlarged shared member list",
       (f) =>

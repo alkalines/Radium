@@ -120,10 +120,23 @@ describe("import planning", () => {
     );
   });
 
-  test("refuses when a migration step recorded an error (missing records alone do not refuse)", () => {
-    const tables = structuredClone(validTables());
-    tables["migrations:migrations"] = tables["migrations:migrations"]!.slice(1);
-    expect(plan(tables).issues).toEqual([]);
+  test("refuses when a migration step errored or is not done (missing records alone do not refuse)", () => {
+    // No step records at all: native-workspace deployments may have none, and that alone passes.
+    const missing = structuredClone(validTables());
+    missing["migrations:migrations"] = [];
+    expect(plan(missing).issues).toEqual([]);
+
+    // A present-but-unfinished step is an export taken before runAll completed: refuse.
+    // planImport only surfaces the refusal as an issue; run.ts writes nothing when issues exist.
+    const notDone = structuredClone(validTables());
+    notDone["migrations:migrations"]![0]!.isDone = false;
+    const notDonePlan = plan(notDone);
+    expect(
+      notDonePlan.issues.some(
+        (issue) =>
+          issue.where.startsWith("migrations") && issue.message.includes("has not finished"),
+      ),
+    ).toBe(true);
 
     const errored = structuredClone(validTables());
     errored["migrations:migrations"]![0]!.error = "boom";
@@ -147,6 +160,25 @@ describe("import planning", () => {
     expect(planned.plan.legacyCustody[0]?.tableName).toBe("chat_messages");
     expect(planned.plan.legacyCustody[0]?.keyId).toBe("custody-key");
     expect([...(planned.plan.legacyCustody[0]?.box ?? [])]).toEqual([0]);
+  });
+
+  test("notification custody carries the resolved workspace, not a dangling raw id", () => {
+    const tables = structuredClone(validTables());
+    const notification = tables.notifications![0]!;
+    notification!.workspace = "ws-ghost";
+    notification!.legacyContent = {
+      kind: "custody",
+      keyId: "custody-key",
+      epoch: 1,
+      box: { $bytes: "AA==" },
+    };
+    const planned = plan(tables);
+    expect(planned.issues).toEqual([]);
+    expect(planned.plan.notifications[0]?.workspaceId).toBeNull();
+    expect(planned.plan.legacyCustody).toHaveLength(1);
+    expect(planned.plan.legacyCustody[0]?.tableName).toBe("notifications");
+    expect(planned.plan.legacyCustody[0]?.workspaceId).toBeNull();
+    expect(planned.plan.legacyCustody[0]?.userId).toBe("userowner");
   });
 
   test("legacyContent on tables the new schema drops does not block the import", () => {

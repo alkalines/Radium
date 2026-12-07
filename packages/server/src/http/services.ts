@@ -6,6 +6,7 @@ import { workspaces } from "platform/db/schema/workspaces";
 import { readEnv, type ServerEnv } from "platform/env";
 import { type ChatStreams, createChatStreams } from "platform/live/chat-streams";
 import { createSocketSessions, type SocketSessions } from "platform/live/sockets";
+import type { OpenSocket } from "platform/trpc/ws-bridge";
 import { getPorts } from "platform/ports";
 import type { Ports } from "platform/ports/types";
 import { loadSecretKeyring } from "platform/secrets/keys";
@@ -199,6 +200,24 @@ export async function createServices(env: ServerEnv, ports: Ports): Promise<Serv
     acpChat,
     notifyChatWorkers,
   };
+}
+
+/**
+ * Ties a fresh socket to every lifecycle its credentials carry: the browser session of its upgrade
+ * request and, when a token was sent, the Worker it names. The two are independent — a bogus Worker
+ * token must not skip session tracking (sign-out would never close the socket), and a session
+ * cookie must not skip Worker tracking. Legitimate clients send one credential type; the other
+ * track call then finds nothing to register.
+ */
+export async function trackSocketLifecycle(
+  services: Pick<Services, "sockets" | "workerSockets">,
+  socket: OpenSocket,
+  workerToken: string | undefined,
+): Promise<void> {
+  await Promise.all([
+    services.sockets.track(socket),
+    workerToken ? services.workerSockets.track(socket, workerToken) : Promise.resolve(),
+  ]);
 }
 
 let shared: Promise<Services> | undefined;

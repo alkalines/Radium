@@ -7,6 +7,7 @@ import type { GatewayDeps } from "../deps";
 import type { Database } from "platform/ports/types";
 import { createCompletion } from "./completions";
 import { authenticateGatewayKey, bearerToken, type GatewayKeyIdentity } from "./keys";
+import { boundedMessage } from "./routing/failures";
 import type { Models_Response_Type } from "./openai/models";
 import { ChatCompletions_RequestBody } from "./openai/types";
 
@@ -64,6 +65,12 @@ export function createGatewayRoutes(resolveDeps: () => Promise<GatewayDeps>) {
 
   app.post("/api/openai/v1/chat/completions", async (c) => {
     const deps = await resolveDeps();
+    // Authentication uses headers only, so it runs before body validation: unauthenticated
+    // callers get a generic 401 rather than schema details.
+    const auth = await authenticate(deps, c.req.raw);
+    if (!auth.ok) return auth.response;
+    const { identity } = auth;
+
     let body: unknown;
     try {
       body = await c.req.json();
@@ -71,11 +78,16 @@ export function createGatewayRoutes(resolveDeps: () => Promise<GatewayDeps>) {
       return c.json({ error: { message: "The request body must be JSON.", code: 400 } }, 400);
     }
     const parsed = ChatCompletions_RequestBody.safeParse(body);
-    if (!parsed.success) return c.json(parsed.error.issues, 400);
-
-    const auth = await authenticate(deps, c.req.raw);
-    if (!auth.ok) return auth.response;
-    const { identity } = auth;
+    if (!parsed.success) {
+      const first = parsed.error.issues[0];
+      const detail = first
+        ? `${first.path.join(".")}: ${first.message}`
+        : "request body is invalid";
+      return c.json(
+        { error: { message: boundedMessage(`Invalid request body: ${detail}`), code: 400 } },
+        400,
+      );
+    }
     const settings = await captureSettings(deps.store.db, identity);
 
     try {
@@ -102,8 +114,9 @@ export function createGatewayRoutes(resolveDeps: () => Promise<GatewayDeps>) {
     if (!auth.ok) return auth.response;
 
     const routable = await deps.store.listRoutableModels(auth.identity.workspaceId);
-    return c.json(
-      routable.map(({ model, providers }): Models_Response_Type => {
+    return c.json({
+      object: "list",
+      data: routable.map(({ model, providers }): Models_Response_Type => {
         const offer = providers[0]!.offer;
         return {
           id: model.slug,
@@ -141,7 +154,7 @@ export function createGatewayRoutes(resolveDeps: () => Promise<GatewayDeps>) {
           },
         } as Models_Response_Type;
       }),
-    );
+    });
   });
 
   return app;

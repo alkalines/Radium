@@ -1,7 +1,13 @@
 import { workerAccessTokenSchema } from "contracts/worker/auth";
 import { WorkerProtocolError } from "../protocol.js";
 import type { WorkerState } from "./state.js";
-import { type AuthOptions, completeChallenge, nowOf, requestChallenge, signChallenge } from "./proof.js";
+import {
+  type AuthOptions,
+  completeChallenge,
+  nowOf,
+  requestChallenge,
+  signChallenge,
+} from "./proof.js";
 
 /** A cached token is replaced this long before it expires, so no call carries an expiring token. */
 const TOKEN_REFRESH_SKEW_MS = 30_000;

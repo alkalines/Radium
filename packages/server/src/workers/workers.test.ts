@@ -27,7 +27,7 @@ import { tokenDigest } from "agent-runtime/workers/issuer";
 import { apiKeys } from "gateway/db/schema/gateway";
 import { workers as workersTable } from "platform/db/schema/workers";
 import { workspaces } from "platform/db/schema/workspaces";
-import type { Services } from "../http/services";
+import { trackSocketLifecycle, type Services } from "../http/services";
 import type { LiveEvent } from "platform/live/subscription";
 import type { Database } from "platform/ports/types";
 import { createTestContext, getTestServices } from "../test/auth";
@@ -69,8 +69,7 @@ beforeAll(async () => {
   const bridge = createTRPCWebSocketHooks({
     router: appRouter,
     createContext: async ({ request, connectionParams, socket }) => {
-      const token = connectionParams?.token;
-      if (token) await services.workerSockets.track(socket, token);
+      await trackSocketLifecycle(services, socket, connectionParams?.token);
       return createContext(services, { request, connectionParams });
     },
   });

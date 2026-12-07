@@ -4,11 +4,12 @@ import { addIssue, mapRow, type ImportContext } from "./plan";
 /**
  * T11.1 preconditions, checked against the export itself before any row is mapped:
  *
- * 1. No migration step recorded an error. Whether the ownership backfill *ran* is re-derived
+ * 1. No migration step recorded an error or is still unfinished (`isDone` false): an export
+ *    taken before `migrations.ts runAll` completed refuses here, before any row is mapped.
+ *    Absent step records alone do not refuse — deployments that created workspaces natively
+ *    have few or none — and whether the ownership backfill actually *ran* is still re-derived
  *    from the data while mapping (every workspace FK must resolve; unattributable rows refuse
- *    or drop by table policy) rather than trusted from migrations-component records — real
- *    deployments that created workspaces natively have few or no step records, and records
- *    alone prove nothing about the rows.
+ *    or drop by table policy), since records alone prove nothing about the rows.
  * 2. The E2EE migration is not frozen: a frozen export is a mid-migration snapshot whose rows
  *    are still being sealed on Convex, so it cannot be imported consistently.
  *
@@ -30,7 +31,10 @@ function checkMigrationErrors(ctx: ImportContext): void {
     const where = rowWhere("migrations", row);
     mapRow(ctx, where, () => {
       const name = reqString(row, where, "name");
-      reqBool(row, where, "isDone");
+      const isDone = reqBool(row, where, "isDone");
+      if (!isDone) {
+        addIssue(ctx, where, `migration ${name} has not finished. ${RUNBOOK}`);
+      }
       if (row.error !== undefined && row.error !== null) {
         addIssue(ctx, where, `migration ${name} ended with an error. ${RUNBOOK}`);
       }

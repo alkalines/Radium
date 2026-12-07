@@ -315,12 +315,15 @@ function withAttemptRecording<T>(
 /** Capture result of a request that failed before any response was committed. */
 function captureFailure(error: unknown, signal: AbortSignal | null | undefined): CaptureResult {
   if (error instanceof RoutingError || error instanceof GatewayRequestError) {
-    return { status: "error", error: { message: error.message, status: error.status } };
+    return {
+      status: "error",
+      error: { message: boundedMessage(error.message), status: error.status },
+    };
   }
   if (signal?.aborted) return { status: "aborted", canceled: true };
   return {
     status: "error",
-    error: { message: error instanceof Error ? error.message : String(error) },
+    error: { message: boundedMessage(error instanceof Error ? error.message : String(error)) },
   };
 }
 
@@ -379,8 +382,26 @@ async function settle(
 
 /** Unwrap translator stream errors so routing sees the upstream status and headers. */
 function completionFailure(error: unknown, outputStarted: boolean): UpstreamFailure {
+  let requestError: CompletionRequestError | undefined;
+  let started = outputStarted;
   if (error instanceof CompletionRequestError) {
-    return { kind: "http", status: 400, message: boundedMessage(error.message), outputStarted };
+    requestError = error;
+  } else if (error instanceof CompletionStreamError) {
+    // A stream-start capability warning arrives wrapped as a stream error; keep its flag
+    // here so routing still fails over, while `outputStarted` still stops a committed stream.
+    started = outputStarted || error.outputStarted;
+    if (error.upstreamError instanceof CompletionRequestError) {
+      requestError = error.upstreamError;
+    }
+  }
+  if (requestError) {
+    return {
+      kind: "http",
+      status: 400,
+      message: boundedMessage(requestError.message),
+      outputStarted: started,
+      ...(requestError.capability ? { capability: true } : {}),
+    };
   }
   if (error instanceof CompletionStreamError) {
     return upstreamFailureFromError(error.upstreamError, outputStarted || error.outputStarted);

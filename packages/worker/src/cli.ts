@@ -6,9 +6,7 @@ export { runCli };
 
 if (import.meta.main) {
   runCli(process.argv.slice(2)).catch((error: unknown) => {
-    console.error(
-      error instanceof WorkerProtocolError ? error.message : "Worker command failed",
-    );
+    console.error(error instanceof WorkerProtocolError ? error.message : "Worker command failed");
     process.exitCode = 1;
   });
 }

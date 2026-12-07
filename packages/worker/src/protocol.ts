@@ -48,7 +48,8 @@ export interface WorkerPairing {
  * Validated contents of a short-lived, one-time setup code: the server's enrollment bundle plus the
  * pairing the owner's browser added (every enrollment pairs, since only keyed workspaces enroll).
  * A v4 code instead re-enrolls the Worker it names: `workerId` pins the identity the completed
- * enrollment must return, and setup replaces (never migrates) the local state it finds.
+ * enrollment must return, and setup discards (never migrates) stale local state it finds, after
+ * first recovering a same-server pending enrollment whose key the server may already have stamped.
  */
 export type WorkerSetup = WorkerEnrollmentBundle & { pairing: WorkerPairing } & (
     | { kind: "enroll" }

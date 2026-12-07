@@ -310,9 +310,7 @@ export const e2eeLegacyCustody = pgTable(
     keyId: text("key_id").notNull(),
     epoch: integer("epoch").notNull(),
     box: bytea("box").notNull(),
-    createdAt: timestamp("created_at", { withTimezone: true, mode: "date" })
-      .notNull()
-      .defaultNow(),
+    createdAt: timestamp("created_at", { withTimezone: true, mode: "date" }).notNull().defaultNow(),
   },
   (table) => [
     uniqueIndex("e2ee_legacy_custody_record_key").on(table.tableName, table.recordId),

@@ -30,7 +30,9 @@ $ docker compose up -d
 
 Open <http://localhost:3000> (or `$PORT`), create an account, then configure a provider and its credential under **Gateway** and issue an API key. The server applies the checked-in Drizzle migrations on boot (`packages/server/docker-entrypoint.sh`); state lives in the `postgres-data` and `server-data` volumes, while Valkey holds only rebuildable ephemeral state.
 
-Set `SITE_URL` when the deployment has a public origin other than `http://localhost:<port>` (for example behind HTTPS in Caddy with a real hostname), and set `RADIUM_ADDRESS` in the Caddy service environment to that hostname for automatic certificates. The full variable list with defaults is the `environment:` block in [`docker-compose.yml`](../docker-compose.yml) and [`packages/server/.env.example`](../packages/server/.env.example) — copy values from there, not from this page.
+Set `SITE_URL` when the deployment has a public origin other than `http://localhost:<port>` (for example behind HTTPS in Caddy with a real hostname), and set `RADIUM_ADDRESS` in the Caddy service environment (on the `all-in-one` service in the all-in-one release) to that hostname for automatic certificates. The full variable list with defaults is the `environment:` block in [`docker-compose.yml`](../docker-compose.yml) and [`packages/server/.env.example`](../packages/server/.env.example) — copy values from there, not from this page.
+
+> **Warning: fresh volumes only.** The checked-in migration chain is written for a fresh database: it deletes pre-E2EE rows from `files`, adds the E2EE file columns as `NOT NULL` with no default, and drops the plaintext `workspaces.name`/`icon` columns. Never boot this chain against a database populated by an intermediate build (for example a long-lived development volume carried across branch builds) — start from an empty Postgres volume, and bring existing Convex data in through the [importer](#import-into-the-release) below, which targets a fresh database.
 
 **Back up:** the Postgres volume and the `server-data` volume (blob files when `BLOBS_DRIVER=fs`). Nothing in Valkey needs backup.
 

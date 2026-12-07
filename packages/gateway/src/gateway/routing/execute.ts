@@ -79,7 +79,13 @@ export async function routeWithFailover<T>(
 ): Promise<RoutedResult<T>> {
   const { settings } = request.plan;
   let lastFailure:
-    | { failure: UpstreamFailure; decision: FailureDecision; provider: string }
+    | {
+        failure: UpstreamFailure;
+        decision: FailureDecision;
+        provider: string;
+        /** Cooling was disabled for the failed candidate at workspace or provider level. */
+        coolingDisabled: boolean;
+      }
     | undefined;
   let unavailable: { retryAfterMs: number; message: string } | undefined;
 
@@ -140,7 +146,12 @@ export async function routeWithFailover<T>(
       const failure = outcome.failure;
       const decision = decideFailure(failure, target.routing.errorRules, Date.now());
       await report(failureReport(failure, decision));
-      lastFailure = { failure, decision, provider: target.slug };
+      lastFailure = {
+        failure,
+        decision,
+        provider: target.slug,
+        coolingDisabled: settings.disableCooling || target.routing.disableCooling,
+      };
 
       if (failure.kind === "aborted" || request.signal?.aborted) {
         throw request.signal?.reason ?? new DOMException("Request aborted.", "AbortError");
@@ -155,8 +166,9 @@ export async function routeWithFailover<T>(
     if (!retryable) break;
 
     let waitMs = unavailable?.retryAfterMs ?? 0;
-    // With cooling enabled, a provider that just returned 429 is excluded by its cooldown already.
-    if (lastFailure?.failure.status === 429 && settings.disableCooling) {
+    // With cooling enabled (workspace and provider level), a provider that just returned 429 is
+    // excluded by its cooldown already; mirror state.ts so either disable level waits instead.
+    if (lastFailure?.failure.status === 429 && lastFailure.coolingDisabled) {
       waitMs = Math.max(waitMs, MIN_RATE_LIMIT_RETRY_WAIT_MS);
     }
     if (waitMs > 0) {

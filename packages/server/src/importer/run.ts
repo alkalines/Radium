@@ -734,11 +734,14 @@ export async function runImport(
     throw new ImportRefusedError(targetIssues);
   }
 
+  // Only blobs this run created are cleaned up on failure: with `--allow-nonempty` an id may
+  // already exist in the store, and deleting it would destroy a pre-existing file.
   const written: string[] = [];
   try {
     for (const blob of planned.plan.blobsToWrite) {
+      const existed = await blobs.hasItem(blob.id);
       await blobs.setItemRaw(blob.id, blob.bytes);
-      written.push(blob.id);
+      if (!existed) written.push(blob.id);
     }
     await db.transaction(async (tx) => {
       await insertAll(tx, planned.plan);

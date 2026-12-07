@@ -578,8 +578,15 @@ export async function handleChatTurn(deps: ChatroomDeps, request: Request): Prom
  * stream in one transaction. A reply that can no longer be sealed (the key changed mid-run) is
  * dropped and the chat marked `failed`. A first turn's title is stored once generated, without
  * holding the stream open for it. Resolves whether the reply was saved.
+ *
+ * Exported for the host-level regression test of the superseded-turn guard: when the chat row
+ * no longer names this stream (`activeStreamId` cleared by the reaper, or a newer turn took
+ * the lease and `active_stream_id` after this producer stalled past its lease), the stale
+ * turn saves nothing and touches no `activeStreamId`/`interruption` state — the newer turn's
+ * sealed history and interruption stand. Aborting on lease loss in `generation.ts` makes this
+ * the backstop for a producer that resumed and finished before its next refresh tick.
  */
-async function finishTurn(
+export async function finishTurn(
   deps: ChatroomDeps,
   turn: {
     chatId: string;
@@ -601,10 +608,14 @@ async function finishTurn(
     keyEpoch: turn.workspace.keyEpoch,
   };
   const ours = and(eq(chats.id, turn.chatId), eq(chats.activeStreamId, turn.streamId));
-  let saved: { sealing: ChatSealing; chat: ChatRow };
+  let saved: { sealing: ChatSealing; chat: ChatRow } | null;
   try {
     saved = await db.transaction(async (tx) => {
       const chat = await lockChat(tx, turn.chatId);
+      // Defense in depth behind the lease-loss abort: once another turn (or the reaper) owns
+      // `activeStreamId`, this producer is stale and must not overwrite the sealed history
+      // those owners saved, nor the interruption they left. The transaction commits empty.
+      if (chat.activeStreamId !== turn.streamId) return null;
       const key = await currentChatPublicKey(tx, chat, workspace, turn.pinned);
       if (!key) throw new Error("Chat sealing key unavailable");
       const sealing = { workspace: workspace.id, e2eeId: chat.e2eeId, ...key };
@@ -636,6 +647,7 @@ async function finishTurn(
     await db.update(chats).set({ activeStreamId: null, interruption: "failed" }).where(ours);
     return false;
   }
+  if (!saved) return false;
 
   const pending = turn.title;
   if (!pending) return true;

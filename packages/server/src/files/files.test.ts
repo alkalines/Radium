@@ -264,6 +264,36 @@ for (const variant of variants) {
       expect(response.status).toBe(413);
     });
 
+    test("cross-origin multipart uploads are rejected; same-origin and Origin-less ones pass", async () => {
+      const form = async () => {
+        const sealed = await sealFile(workspace, new Uint8Array([1, 2, 3]));
+        const body = new FormData();
+        body.set("workspace", workspace);
+        body.set("file", new File([sealed.envelope], "upload.bin"));
+        body.set("fileId", sealed.fields.fileId);
+        body.set("e2eeParent", sealed.fields.e2eeParent);
+        body.set("capsule", sealed.fields.capsule);
+        body.set("chatEpoch", String(sealed.fields.chatEpoch));
+        body.set("contentType", sealed.fields.contentType);
+        return body;
+      };
+      const post = async (originValue?: string) => {
+        const headers = new Headers(owner.headers);
+        if (originValue) headers.set("origin", originValue);
+        return fetch(`${origin}/api/trpc/files.upload`, {
+          method: "POST",
+          headers,
+          body: await form(),
+        });
+      };
+
+      expect((await post("https://evil.example")).status).toBe(403);
+      // A sibling subdomain is a different origin: its host never matches this request's host.
+      expect((await post(`http://sub.${new URL(origin).host}`)).status).toBe(403);
+      expect((await post(origin)).status).toBe(200);
+      expect((await post()).status).toBe(200);
+    });
+
     test("a pending upload is the uploader's alone; a referencing chat opens it to the chat's readers only", async () => {
       const { uploaded } = await upload(member);
       expect((await download(uploaded.id, member)).status).toBe(200);

@@ -12,6 +12,7 @@ import { z } from "zod";
 import { acpSessions } from "../db/schema/acp";
 import { followLog } from "platform/live/follow";
 import { appendToLog, LOG_OFFSET, type LiveTopic, topicKeys } from "platform/live/log";
+import { type SessionGate, sessionGate } from "platform/live/subscription";
 import type { Bus } from "platform/ports/bus";
 import { defineScript, type Kv } from "platform/ports/kv";
 import type { Database } from "platform/ports/types";
@@ -193,7 +194,8 @@ const EPOCH_POLL_MS = 30_000;
 /**
  * Serves one chat's frames to a viewer who was authorized for it: keeps the chat warm while open,
  * follows the current epoch from its start (or after `lastEventId`) and moves to each new epoch.
- * Ends when the client leaves or the socket closes (session lifecycle).
+ * Ends when the client leaves, the socket closes (session lifecycle), or — when
+ * `currentSessionId` is given, as on SSE — the authorizing session ends.
  */
 export async function* acpStream(
   ports: { db: Database; kv: Kv; bus: Bus },
@@ -201,6 +203,10 @@ export async function* acpStream(
     session: { chatId: string; workerId: string };
     lastEventId: string | null | undefined;
     signal: AbortSignal | undefined;
+    /** Session behind the caller's credentials (`null` once ended); ends the stream when it ends. */
+    currentSessionId?: () => Promise<string | null>;
+    /** Re-read interval of the session watch; tests pass a short one. */
+    sessionCheckMs?: number;
   },
 ) {
   const { session, signal } = input;
@@ -231,26 +237,35 @@ export async function* acpStream(
       });
   }, ACP_WARM_REFRESH_MS);
 
+  // Armed with the session gate inside the `try` below, before the loop runs;
+  // `waitForEpoch` reads it at call time.
+  let gate: SessionGate | null = null;
+  let effectiveSignal = signal;
+
   const waitForEpoch = async () => {
     if (epochChanged) return;
     const { promise, resolve } = Promise.withResolvers<void>();
     const onAbort = () => resolve();
     wake = resolve;
     const timer = setTimeout(resolve, EPOCH_POLL_MS);
-    signal?.addEventListener("abort", onAbort, { once: true });
+    effectiveSignal?.addEventListener("abort", onAbort, { once: true });
     try {
       await promise;
     } finally {
       wake = null;
       clearTimeout(timer);
-      signal?.removeEventListener("abort", onAbort);
+      effectiveSignal?.removeEventListener("abort", onAbort);
     }
   };
 
   try {
+    gate = await sessionGate(ports.bus, signal, input.currentSessionId, input.sessionCheckMs);
+    if (!gate) return;
+    effectiveSignal = gate.signal;
+
     let announced: number | null = null;
     let followed: number | null = null;
-    while (!signal?.aborted) {
+    while (!effectiveSignal?.aborted) {
       epochChanged = false;
       const [row] = await ports.db
         .select({ epoch: acpSessions.epoch })
@@ -280,7 +295,7 @@ export async function* acpStream(
         topic: acpTopic(session.chatId, currentEpoch),
         after: after && LOG_OFFSET.test(after) ? after : null,
         from: "start",
-        signal,
+        signal: effectiveSignal,
       });
       // The follower ends when the epoch's topic closes: a new epoch started.
       for await (const event of events) {
@@ -298,5 +313,6 @@ export async function* acpStream(
   } finally {
     clearInterval(refresh);
     await unsubscribe();
+    await gate?.release();
   }
 }

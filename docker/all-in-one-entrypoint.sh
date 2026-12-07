@@ -11,6 +11,8 @@ export POSTGRES_USER="${POSTGRES_USER:-radium}"
 export POSTGRES_DB="${POSTGRES_DB:-radium}"
 export S3_ENDPOINT="${S3_ENDPOINT:-http://127.0.0.1:9000}"
 export BLOBS_DIR=/data/blobs
+# Caddy's site address (supervisord expands %(ENV_RADIUM_ADDRESS)s, which must be defined).
+export RADIUM_ADDRESS="${RADIUM_ADDRESS:-:80}"
 export RADIUM_START_APP=true
 
 if [ "${1:-}" = "import:convex" ]; then

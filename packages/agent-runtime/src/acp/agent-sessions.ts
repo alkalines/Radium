@@ -192,6 +192,22 @@ const pageInput = z.object({
   limit: z.number().int().min(1).max(INDEX_PAGE_MAX).default(30),
 });
 
+/**
+ * Visibility of the chat an index row is joined to (`chats` on the left join): a workspace-scope
+ * chat, the caller's own chat, or a shared chat the caller belongs to.
+ */
+function visibleLinkedChat(db: Database, userId: string): SQL | undefined {
+  const member = db
+    .select({ one: sql`1` })
+    .from(chatMembers)
+    .where(and(eq(chatMembers.chatId, chats.id), eq(chatMembers.userId, userId)));
+  return or(
+    eq(chats.scope, "workspace"),
+    eq(chats.userId, userId),
+    and(eq(chats.scope, "shared"), exists(member)),
+  );
+}
+
 /** Browser procedures of the `acp` router for the agent session index (owner only). */
 export const acpAgentSessionProcedures = {
   /**
@@ -202,10 +218,6 @@ export const acpAgentSessionProcedures = {
     .input(pageInput.extend({ agentId: acpAgentIdSchema }))
     .output(pageSchema)
     .query(async ({ ctx, input }) => {
-      const picked = ctx.db
-        .select({ one: sql`1` })
-        .from(chatMembers)
-        .where(and(eq(chatMembers.chatId, chats.id), eq(chatMembers.userId, ctx.identity.id)));
       const rows = await ctx.db
         .select({ row: acpAgentSessions })
         .from(acpAgentSessions)
@@ -214,12 +226,7 @@ export const acpAgentSessionProcedures = {
           and(
             eq(acpAgentSessions.workspaceId, ctx.workspace.id),
             eq(acpAgentSessions.agentId, input.agentId),
-            or(
-              isNull(acpAgentSessions.chatId),
-              eq(chats.scope, "workspace"),
-              eq(chats.userId, ctx.identity.id),
-              and(eq(chats.scope, "shared"), exists(picked)),
-            ),
+            or(isNull(acpAgentSessions.chatId), visibleLinkedChat(ctx.db, ctx.identity.id)),
             afterCursor(input.cursor),
           ),
         )
@@ -378,17 +385,22 @@ export const acpAgentSessionProcedures = {
     )
     .output(z.object({ chatId: z.string() }))
     .mutation(async ({ ctx, input }) => {
-      const [row] = await ctx.db
-        .select()
+      // A row linked to a chat the caller cannot see answers like a missing row, as in
+      // `sessionIndex`; only unlinked rows and visible linked chats proceed.
+      const [found] = await ctx.db
+        .select({ row: acpAgentSessions })
         .from(acpAgentSessions)
+        .leftJoin(chats, eq(chats.id, acpAgentSessions.chatId))
         .where(
           and(
             eq(acpAgentSessions.workerId, input.worker),
             eq(acpAgentSessions.agentId, input.agentId),
             eq(acpAgentSessions.sessionId, input.sessionId),
             eq(acpAgentSessions.workspaceId, ctx.workspace.id),
+            or(isNull(acpAgentSessions.chatId), visibleLinkedChat(ctx.db, ctx.identity.id)),
           ),
         );
+      const row = found?.row;
       if (!row) throw new TRPCError({ code: "NOT_FOUND", message: "Agent session not found." });
       if (row.chatId) return { chatId: row.chatId };
       if (input.sealedTitle) validateChatBox(input.sealedTitle, 1);

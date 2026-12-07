@@ -11,7 +11,7 @@ import crossws from "crossws/adapters/bun";
 import { EventSource } from "eventsource";
 import { z } from "zod";
 
-import type { Services } from "../http/services";
+import { trackSocketLifecycle, type Services } from "../http/services";
 import { createTestUser, getTestServices } from "../test/auth";
 import { uniqueKey } from "../test/services";
 import { createContext } from "platform/trpc/context";
@@ -57,7 +57,7 @@ beforeAll(async () => {
     router: testRouter,
     createContext: async ({ request, connectionParams, socket }) => {
       socketOpens++;
-      await services.sockets.track(socket);
+      await trackSocketLifecycle(services, socket, connectionParams?.token);
       return createContext(services, { request, connectionParams });
     },
   });
@@ -109,7 +109,7 @@ afterAll(async () => {
   await server.stop(true);
 });
 
-function wsClient(cookie?: string) {
+function wsClient(cookie?: string, connectionParams?: Record<string, string>) {
   // Bun's WebSocket accepts upgrade headers (the session cookie), as a browser sends its own.
   class WebSocketWithHeaders extends WebSocket {
     constructor(url: string | URL) {
@@ -118,18 +118,33 @@ function wsClient(cookie?: string) {
   }
   const socket = createWSClient({
     url: `ws://localhost:${server.port}/api/ws`,
+    connectionParams,
     retryDelayMs: () => 20,
     WebSocket: WebSocketWithHeaders,
   });
   return { socket, client: createTRPCClient<TestRouter>({ links: [wsLink({ client: socket })] }) };
 }
 
-function sseClient() {
+function sseClient(cookie?: string) {
+  // The fetch-backed EventSource carries the session cookie a browser would send.
+  class EventSourceWithCookie extends EventSource {
+    constructor(url: string | URL) {
+      super(
+        url,
+        cookie
+          ? {
+              fetch: (input, init) =>
+                fetch(input, { ...init, headers: { ...init.headers, cookie } }),
+            }
+          : undefined,
+      );
+    }
+  }
   return createTRPCClient<TestRouter>({
     links: [
       httpSubscriptionLink({
         url: `http://localhost:${server.port}/api/trpc`,
-        EventSource,
+        EventSource: EventSourceWithCookie,
       }),
     ],
   });
@@ -275,4 +290,43 @@ test("signing out closes the session's sockets and ends their subscriptions", as
   expect(await closed.promise).toBe(SESSION_ENDED_CLOSE_CODE);
   await expect(seen.ended).rejects.toThrow("Not signed in.");
   await socket.close();
+});
+
+test("a socket with a session cookie and a bogus worker token still closes on sign-out", async () => {
+  const user = await createTestUser();
+  const { client, socket } = wsClient(user.headers.get("cookie")!, { token: "bogus" });
+
+  const seen = collector();
+  client.live.invalidations.subscribe({}, seen.handlers);
+  await seen.until(() => seen.syncs.length === 1);
+
+  const closed = Promise.withResolvers<number>();
+  socket.connection?.ws.addEventListener("close", (event) => closed.resolve(event.code));
+  await services.auth.api.signOut({ headers: user.headers });
+
+  expect(await closed.promise).toBe(SESSION_ENDED_CLOSE_CODE);
+  await expect(seen.ended).rejects.toThrow("Not signed in.");
+  await socket.close();
+});
+
+test("an SSE invalidation subscription stops delivering after sign-out", async () => {
+  const user = await createTestUser();
+  const client = sseClient(user.headers.get("cookie")!);
+
+  const seen = collector<{ keys: { path: string[] }[] }>();
+  const subscription = client.live.invalidations.subscribe({}, seen.handlers);
+  await seen.until(() => seen.syncs.length === 1);
+
+  await invalidate(services.ports.kv, [user.id], [{ path: ["before-sign-out"] }]);
+  await seen.until(() => seen.entries.length === 1);
+
+  await services.auth.api.signOut({ headers: user.headers });
+  // The follow ends server-side; the client either completes or is refused on resubscribe.
+  await seen.ended.catch(() => undefined);
+
+  await invalidate(services.ports.kv, [user.id], [{ path: ["after-sign-out"] }]);
+  subscription.unsubscribe();
+  expect(seen.entries.map((entry) => entry.data)).toEqual([
+    { keys: [{ path: ["before-sign-out"] }] },
+  ]);
 });

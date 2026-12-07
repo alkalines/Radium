@@ -17,10 +17,27 @@ const MAX_UPLOAD_REQUEST_BYTES = MAX_ENCRYPTED_FILE_BYTES + 64 * 1024;
  * layer never delivers more bytes than `Content-Length` declares, so checking that header bounds
  * the buffer; a multipart request without it (chunked) is refused rather than read unbounded.
  * Mount it on the tRPC endpoint.
+ *
+ * Multipart is a CORS-safelisted content type, so a cross-site page can submit one without a
+ * preflight and with the session cookie attached. An `Origin` whose host is not this request's
+ * host (mirroring the WebSocket bridge's `isSameOrigin`) is refused; non-browser clients send no
+ * `Origin` and keep working, as do same-origin browsers (their `Origin` host always matches).
  */
 export const limitUploadBody: MiddlewareHandler = async (c, next) => {
   const contentType = c.req.header("content-type") ?? "";
   if (!contentType.toLowerCase().startsWith("multipart/form-data")) return next();
+
+  const origin = c.req.header("origin");
+  if (origin) {
+    const host = c.req.header("x-forwarded-host") ?? c.req.header("host");
+    let sameOrigin = false;
+    try {
+      sameOrigin = new URL(origin).host === host;
+    } catch {
+      sameOrigin = false;
+    }
+    if (!sameOrigin) return c.json({ error: "Cross-origin upload rejected" }, 403);
+  }
 
   const declared = c.req.header("content-length");
   if (declared === undefined) return c.json({ error: "Content-Length required" }, 411);

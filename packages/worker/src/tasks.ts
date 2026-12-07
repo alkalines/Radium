@@ -119,7 +119,13 @@ export interface TaskConsumer {
  * A completion waiting for delivery; the sealed bytes are produced once and retried as they are.
  * `revision` is the claim's, so a completion can never overwrite a newer revision.
  */
-type Receipt = { task: AssignedTask; revision: number; ok: boolean; result?: string; receipt?: string };
+type Receipt = {
+  task: AssignedTask;
+  revision: number;
+  ok: boolean;
+  result?: string;
+  receipt?: string;
+};
 
 /** A preview this process staged for one signed Edit/Create call; only it can be applied. */
 type StagedPreview = { previewId: string; sessionId: string; directory: string; input: string };

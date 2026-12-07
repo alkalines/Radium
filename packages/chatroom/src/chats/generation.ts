@@ -48,7 +48,7 @@ export async function readLease(kv: Kv, chatId: string): Promise<GenerationLease
 
 /** A running generation's handle in its producing process. */
 export type Generation = {
-  /** Aborted by `chat.stop` from any process. */
+  /** Aborted by `chat.stop` from any process, or when the generation lease is lost. */
   signal: AbortSignal;
   /** Stops refreshing, listening for stops, and releases the lease. Idempotent. */
   release(): Promise<void>;
@@ -56,13 +56,18 @@ export type Generation = {
 
 /**
  * Takes the chat's generation lease for `lease.streamId`, or returns `null` when another
- * generation holds it. While held, the lease is refreshed every {@link LEASE_REFRESH_MS} and a
- * stop request for this stream aborts `signal`.
+ * generation holds it. While held, the lease is refreshed every {@link LEASE_REFRESH_MS} (or
+ * `options.refreshMs`) and a stop request for this stream aborts `signal`. A refresh that
+ * reports the lease is no longer ours (it expired and a newer turn took it, or it was deleted)
+ * aborts `signal` the same way, so a stale producer stops instead of finishing over the newer
+ * turn; a failed refresh (a transient Valkey outage) only logs, and the next successful
+ * refresh aborting on `0` bounds how long a stale producer can run past its lease.
  */
 export async function acquireGeneration(
   ports: { kv: Kv; bus: Bus },
   chatId: string,
   lease: GenerationLease,
+  options: { refreshMs?: number } = {},
 ): Promise<Generation | null> {
   const value = JSON.stringify(lease);
   const key = leaseKey(chatId);
@@ -79,10 +84,18 @@ export async function acquireGeneration(
     throw error;
   }
   const timer = setInterval(() => {
-    ports.kv.eval(touchLease, [key], [value, String(LEASE_TTL_MS)]).catch((error: unknown) => {
-      console.error(`[chats] lease refresh for ${chatId} failed`, error);
-    });
-  }, LEASE_REFRESH_MS);
+    ports.kv
+      .eval(touchLease, [key], [value, String(LEASE_TTL_MS)])
+      .then((result) => {
+        // `0` means the lease no longer holds our value: it expired and a newer turn took
+        // it, or it was deleted. Abort like a user stop so this producer ends as
+        // `interrupted` instead of saving over the newer turn's history.
+        if (Number(result) === 0) abort.abort(new Error("Generation lease lost."));
+      })
+      .catch((error: unknown) => {
+        console.error(`[chats] lease refresh for ${chatId} failed`, error);
+      });
+  }, options.refreshMs ?? LEASE_REFRESH_MS);
 
   let released = false;
   return {

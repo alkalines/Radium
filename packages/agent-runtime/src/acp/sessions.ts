@@ -38,6 +38,7 @@ import { announceChatChange, chatAudience } from "chatroom/chats/audience";
 import { chatKeyIsStale } from "chatroom/chats/keys";
 import { createInput, insertChat } from "chatroom/chats/router";
 import { validateChatBox } from "chatroom/chats/sealing";
+import { readSession } from "platform/auth/session";
 import { toBuffer } from "platform/db/bytes";
 import { acpSessions } from "../db/schema/acp";
 import { chats, e2eeChatKeys } from "platform/db/schema/chats";
@@ -367,11 +368,16 @@ export const acpSessionProcedures = {
    * The Session's frames: keeps the chat warm while subscribed, replays the current epoch from
    * its start (or after `lastEventId`), then follows it and every later epoch.
    */
-  stream: acpChatProcedure
-    .input(acpStreamInput)
-    .subscription(({ ctx, input, signal }) =>
-      acpStream(ctx, { session: ctx.session, lastEventId: input.lastEventId, signal }),
-    ),
+  stream: acpChatProcedure.input(acpStreamInput).subscription(({ ctx, input, signal }) =>
+    acpStream(ctx, {
+      session: ctx.session,
+      lastEventId: input.lastEventId,
+      signal,
+      // `ctx.session` here is the ACP row; the authorizing Better Auth session is re-read from
+      // the credentials so the stream ends with it on transports without socket lifecycle.
+      currentSessionId: async () => (await readSession(ctx.auth, ctx.headers))?.session.id ?? null,
+    }),
+  ),
 
   /**
    * The title a client sealed from the first prompt, for agents that send none. Ignored once the
