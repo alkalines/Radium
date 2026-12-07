@@ -26,7 +26,9 @@ export default defineConfig({
     // Usage polls and budget rollovers every minute (adapters set their own pace through
     // `next_poll_at`); chats whose generation process died are reaped every minute. Expired
     // ChatGPT sessions, old limit events, expired invites and unreferenced files are pruned hourly.
-    "* * * * *": ["limits:poll", "chats:reap"],
+    // `jobs:drain` is the edge presets' job runner (on Bun/Node it is a backstop next to the
+    // in-process worker): each tick drains the outbox in batches until quiet.
+    "* * * * *": ["limits:poll", "chats:reap", "jobs:drain"],
     "23 * * * *": [
       "limits:prune",
       "subscriptions:prune",

@@ -4,6 +4,7 @@ import {
   createWSClient,
   httpBatchLink,
   httpLink,
+  httpSubscriptionLink,
   isNonJsonSerializable,
   splitLink,
   wsLink,
@@ -40,10 +41,25 @@ function getTabSocket() {
  * Drops the Tab's socket after an identity change. The server authenticates a socket from the
  * cookie of its upgrade request, so a socket opened as another user (or signed out) must be
  * replaced; `wsLink` reopens it for the subscriptions still running, resuming them from their
- * last event ID, and lazily for the next one otherwise.
+ * last event ID, and lazily for the next one otherwise. On the SSE transport there is no socket
+ * to drop: `httpSubscriptionLink` reconnects with the current cookies and resumes from each
+ * subscription's last event ID.
  */
 export function reconnectTabSocket() {
   tabSocket?.connection?.ws.close();
+}
+
+/**
+ * Subscription transport for this build: WebSocket (one socket per Tab) on Bun/Node servers, SSE
+ * when the server is deployed on an edge preset that cannot hold WebSockets. The server router is
+ * the same either way; only this client link changes, and `lastEventId` resume works over both.
+ * Set `VITE_SUBSCRIPTION_TRANSPORT=sse` when building the web app against an edge server.
+ */
+function subscriptionLink(): TRPCLink<AppRouter> {
+  if (import.meta.env.VITE_SUBSCRIPTION_TRANSPORT === "sse") {
+    return httpSubscriptionLink({ url: "/api/trpc" });
+  }
+  return wsLink({ client: getTabSocket() });
 }
 
 /** The visitor's `cookie` header for the SSR request being rendered; absent in the browser bundle. */
@@ -68,7 +84,7 @@ function createLinks(): TRPCLink<AppRouter>[] {
   return [
     splitLink({
       condition: (op) => op.type === "subscription",
-      true: wsLink({ client: getTabSocket() }),
+      true: subscriptionLink(),
       // `FormData` (file uploads) cannot be batched as JSON; it goes as its own request.
       false: splitLink({
         condition: (op) => isNonJsonSerializable(op.input),
@@ -79,7 +95,7 @@ function createLinks(): TRPCLink<AppRouter>[] {
   ];
 }
 
-/** The vanilla client for packages/server: queries and mutations over batched HTTP, subscriptions over the Tab's WebSocket. */
+/** The vanilla client for packages/server: queries and mutations over batched HTTP, subscriptions over the Tab's WebSocket (or SSE on edge builds). */
 export function createServerClient() {
   return createTRPCClient<AppRouter>({ links: createLinks() });
 }

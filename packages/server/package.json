@@ -11,6 +11,8 @@
     "dev": "bun --bun nitro dev --port 3001",
     "build": "nitro build",
     "build:node": "nitro build --preset node_server",
+    "build:cloudflare": "nitro build --preset cloudflare_module",
+    "build:vercel": "nitro build --preset vercel",
     "start": "bun .output/server/index.mjs",
     "start:node": "node --env-file-if-exists=.env .output/server/index.mjs",
     "smoke": "bun scripts/smoke.ts",
@@ -68,6 +70,7 @@
     "auth": "1.7.18",
     "drizzle-kit": "1.0.0-rc.6",
     "eventsource": "^5.1.6",
-    "typescript": "^7.0.2"
+    "typescript": "^7.0.2",
+    "unenv": "^2.0.0-rc.24"
   }
 }

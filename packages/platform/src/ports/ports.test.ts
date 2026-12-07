@@ -5,15 +5,40 @@ import { drizzle } from "drizzle-orm/bun-sql";
 import { migrate } from "drizzle-orm/bun-sql/migrator";
 import { readMigrationFiles } from "drizzle-orm/migrator";
 
+import type { ServerEnv } from "../env";
+import { startFakeRestRedis } from "../testkit/fake-rest-redis";
 import { testEnv, uniqueKey } from "../testkit/services";
 import { createBunPorts } from "./bun";
+import { createEdgePorts } from "./edge";
 import { defineScript } from "./kv";
 import { createNodePorts } from "./node";
 import type { Ports } from "./types";
 
-const adapters = {
+// The edge adapter runs against a local Upstash-compatible REST shim over the same real Valkey,
+// so its kv/bus semantics (Lua, streams, TTLs) are the production ones; only the transport is
+// local. Blobs are not exercised here (see blobs.test.ts); the `s3` values only need to parse,
+// because the edge adapter refuses the `fs` driver.
+const fakeRedis = await startFakeRestRedis(testEnv.VALKEY_URL ?? "redis://localhost:6379");
+const edgeEnv: ServerEnv = {
+  ...testEnv,
+  RADIUM_PORTS: "edge",
+  REDIS_REST_URL: fakeRedis.url,
+  REDIS_REST_TOKEN: fakeRedis.token,
+  BLOBS_DRIVER: "s3",
+  S3_ENDPOINT: "http://127.0.0.1:9000",
+  S3_BUCKET: "radium-test",
+  S3_ACCESS_KEY_ID: "radium-dev",
+  S3_SECRET_ACCESS_KEY: "radium-dev-secret",
+};
+
+afterAll(async () => {
+  await fakeRedis.stop();
+});
+
+const adapters: Record<string, (env: ServerEnv) => Promise<Ports>> = {
   bun: createBunPorts,
   node: createNodePorts,
+  edge: () => createEdgePorts(edgeEnv),
 };
 
 // Swaps two keys' values atomically; exercises EVALSHA and its NOSCRIPT fallback.
@@ -124,6 +149,21 @@ test("bus messages cross between Bun and Node processes' adapters", async () => 
     await received.stop();
   } finally {
     await Promise.all([bun.close(), node.close()]);
+  }
+});
+
+test("bus messages cross between the Node adapter and the edge adapter", async () => {
+  const node = await createNodePorts(testEnv);
+  const edge = await createEdgePorts(edgeEnv);
+  const channel = uniqueKey("cross-edge");
+
+  try {
+    const received = await nextMessage(edge, channel);
+    await node.bus.publish(channel, "hello");
+    expect(await received.message).toBe("hello");
+    await received.stop();
+  } finally {
+    await Promise.all([node.close(), edge.close()]);
   }
 });
 

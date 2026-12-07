@@ -10,6 +10,11 @@ import type { Ports } from "./types";
 
 /** Node adapter: postgres-js for Postgres and ioredis for Valkey. */
 export async function createNodePorts(env: ServerEnv): Promise<Ports> {
+  if (env.VALKEY_URL === undefined) {
+    throw new Error(
+      "VALKEY_URL is required by the Node ports adapter (set it or use RADIUM_PORTS=edge)",
+    );
+  }
   const sql = postgres(env.DATABASE_URL);
   const redis = new Redis(env.VALKEY_URL, { enableAutoPipelining: true });
   // A connection in subscriber mode accepts no other commands, so the bus gets its own.

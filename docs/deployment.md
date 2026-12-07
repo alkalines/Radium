@@ -59,6 +59,34 @@ The release workflow ([`.github/workflows/release.yml`](../.github/workflows/rel
 
 ---
 
+## Edge presets (Cloudflare / Vercel)
+
+The same server package also builds for edge runtimes that cannot hold a long-lived process or TCP connections. Bun/Node remain the reference deployment (and the only one that serves Worker machine sockets); an edge build is for deployments that accept the limits below.
+
+```sh
+$ bun run --cwd packages/server build:cloudflare   # cloudflare_module preset; writes .output/server/wrangler.json
+$ bun run --cwd packages/server build:vercel       # vercel preset; writes .vercel/output
+$ VITE_SUBSCRIPTION_TRANSPORT=sse bun run --cwd apps/web vite:build
+```
+
+Deploy the Cloudflare build with Wrangler against the generated config (`.wrangler/deploy/config.json` → `.output/server/wrangler.json`), or the Vercel build as a prebuilt deployment. Give the server the same secrets as a Bun/Node deployment (`packages/server/.env.example` is the full list), plus the edge-only values from that file:
+
+- **Ports adapter:** set `RADIUM_PORTS=edge`. The adapter runs Postgres through postgres-js against a pooled endpoint, Valkey over its HTTP REST API, and blobs over S3 — the interfaces the domains already use, with no per-preset forks in domain code.
+- **Database:** on Cloudflare, declare a Hyperdrive binding named `HYPERDRIVE` and the adapter reads its `connectionString` (Hyperdrive pools in transaction mode, which the interactive `db.transaction` calls throughout the server rely on; Neon-class HTTP drivers, which cannot run interactive transactions, are not used). On Vercel, set `DATABASE_URL` to a pooled Postgres endpoint. Apply the checked-in Drizzle migrations to that database before first traffic, exactly as for a self-hosted deployment.
+- **Redis:** set `REDIS_REST_URL` and `REDIS_REST_TOKEN` to an Upstash-compatible REST endpoint; `VALKEY_URL` is then not needed. Commands (including the Lua scripts the live log runs) go over REST, and pub/sub over the REST subscribe endpoint's SSE stream. Keep all server processes of one deployment on the same adapter family: the bus tags payloads for single-line SSE transport in every adapter, and a rolling mix of adapter generations is not a supported topology.
+- **Blobs:** `BLOBS_DRIVER=s3` is required (edge isolates have no filesystem). Point the S3 settings at R2 (endpoint `https://<account>.r2.cloudflarestorage.com`, region `auto`, bucket provisioned in advance) or any S3-compatible bucket; switching drivers does not move existing attachments.
+
+The limits that come with the presets, stated plainly so none of them surprise anyone:
+
+- **Jobs have no in-process runner.** The lifecycle plugin starts the polling worker only on Bun/Node presets. On edge, Nitro turns the `scheduledTasks` in `packages/server/nitro.config.ts` into Cloudflare Cron Triggers / Vercel Cron, and the `jobs:drain` task drains the same outbox every minute (batches of 10, up to 20 rounds per tick; the next tick continues). Expect job pickup latency of up to about a minute plus handler time, and check the job's `last_error` for failures exactly as on Bun/Node.
+- **Subscriptions use SSE.** Build the web app with `VITE_SUBSCRIPTION_TRANSPORT=sse`; the routers are unchanged and resume from `lastEventId` works over SSE as it does over WebSocket, with server pings keeping idle streams alive. SSE needs HTTP/2 end-to-end (Cloudflare and Vercel front doors provide it): behind a self-run HTTP/1.1 proxy, browsers cap concurrent SSE streams per origin and tabs will queue. One stream is also bounded by the platform's per-request duration limit (on Vercel, the function's `maxDuration`); when the platform ends a stream, the client reconnects and resumes from its last event ID rather than losing data, so treat the limit as a reconnect cadence, not a correctness boundary.
+- **Worker machine sockets are not served.** Worker enrollment is HTTP, but task dispatch rides a WebSocket per machine, and these presets have no WebSocket server without Durable Objects (rejected for this project). Run Workers against a Bun/Node server deployment; an edge-only deployment has no local file/command execution.
+- **OPAQUE on Workers is unmeasured.** The auth caveat in the edge-presets design stands: loading the OPAQUE WASM under a Workers isolate has not been measured in this change, and a preset that cannot load it will fail password sign-in while the rest of the server works. Verify sign-in on a deployed preview before relying on it; the fallback named in the design is classic email/password, and switching an existing account between flows is an auth decision, not a deployment toggle.
+
+Verified for this change: both Nitro builds above, the ports adapter test suite (including the edge adapter against a local REST-redis shim over real Valkey, and a Node-runtime smoke), resumable-stream resume across adapters, and SSE resume locally. Not verified: a deployed preview passing the live-layer resume tests and a Gateway smoke test — that needs hosted Postgres, HTTP Redis, and bucket credentials, and is tracked as the remaining tasks of the `edge-presets` change.
+
+---
+
 ## Local development
 
 ```sh

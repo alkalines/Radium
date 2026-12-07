@@ -8,10 +8,25 @@ const optionalText = z
 
 const envSchema = z
   .object({
-    /** Postgres connection URL, the system of record. */
+    /** Postgres connection URL, the system of record. On Cloudflare this is the Hyperdrive connection string (the `HYPERDRIVE` binding's `connectionString`, injected as `DATABASE_URL`). */
     DATABASE_URL: z.url({ protocol: /^postgres(ql)?$/ }),
-    /** Valkey (or Redis-compatible) URL for ephemeral state and fan-out. */
-    VALKEY_URL: z.url({ protocol: /^rediss?$/ }),
+    /**
+     * Valkey (or Redis-compatible) TCP URL for ephemeral state and fan-out, used by the Bun/Node
+     * adapters. Required unless `REDIS_REST_URL` selects the HTTP (edge) adapter instead.
+     */
+    VALKEY_URL: z.url({ protocol: /^rediss?$/ }).optional(),
+    /**
+     * HTTP Redis REST endpoint (Upstash-compatible) for the edge adapter: no TCP connection is
+     * held, so this is the only KV/bus transport Cloudflare Workers can use. Both values or
+     * neither; setting them also makes `auto` port selection choose the edge adapter off Bun.
+     */
+    REDIS_REST_URL: z.url({ protocol: /^https?$/ }).optional(),
+    REDIS_REST_TOKEN: optionalText,
+    /**
+     * Ports adapter selection: `auto` (Bun native on Bun, edge when `REDIS_REST_URL` is set,
+     * else Node), or one concrete adapter. Edge presets (Cloudflare/Vercel) set `edge`.
+     */
+    RADIUM_PORTS: z.enum(["auto", "bun", "node", "edge"]).default("auto"),
 
     /**
      * Public origin of the web app (`https://radium.example`). Better Auth's base URL and trusted
@@ -91,6 +106,40 @@ const envSchema = z
         path: ["WEB_PUSH_VAPID_PRIVATE_KEY"],
         message: "WEB_PUSH_VAPID_PUBLIC_KEY and WEB_PUSH_VAPID_PRIVATE_KEY are set together",
       });
+    }
+
+    if ((env.REDIS_REST_URL === undefined) !== (env.REDIS_REST_TOKEN === undefined)) {
+      issues.addIssue({
+        code: "custom",
+        path: ["REDIS_REST_TOKEN"],
+        message: "REDIS_REST_URL and REDIS_REST_TOKEN are set together",
+      });
+    }
+
+    if (env.VALKEY_URL === undefined && env.REDIS_REST_URL === undefined) {
+      issues.addIssue({
+        code: "custom",
+        path: ["VALKEY_URL"],
+        message: "required unless REDIS_REST_URL selects the edge HTTP Redis adapter",
+      });
+    }
+
+    if (env.RADIUM_PORTS === "edge") {
+      if (env.REDIS_REST_URL === undefined) {
+        issues.addIssue({
+          code: "custom",
+          path: ["REDIS_REST_URL"],
+          message: "required when RADIUM_PORTS=edge",
+        });
+      }
+      if (env.BLOBS_DRIVER !== "s3") {
+        issues.addIssue({
+          code: "custom",
+          path: ["BLOBS_DRIVER"],
+          message:
+            "edge presets require BLOBS_DRIVER=s3 (R2-class storage); there is no local filesystem",
+        });
+      }
     }
 
     if (env.BLOBS_DRIVER !== "s3") return;

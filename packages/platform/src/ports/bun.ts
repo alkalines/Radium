@@ -9,6 +9,11 @@ import type { Ports } from "./types";
 
 /** Bun adapter: Bun.SQL for Postgres and Bun's built-in Valkey client. */
 export async function createBunPorts(env: ServerEnv): Promise<Ports> {
+  if (env.VALKEY_URL === undefined) {
+    throw new Error(
+      "VALKEY_URL is required by the Bun ports adapter (set it or use RADIUM_PORTS=edge)",
+    );
+  }
   const sql = new SQL(env.DATABASE_URL);
   const redis = new RedisClient(env.VALKEY_URL);
   // A connection in subscriber mode accepts no other commands, so the bus gets its own.

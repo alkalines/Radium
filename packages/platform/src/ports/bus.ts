@@ -2,6 +2,39 @@
 export type BusListener = (message: string) => void;
 
 /**
+ * Wire tagging for bus payloads. One subscriber transport (the edge adapter's REST subscribe
+ * stream) carries messages as single SSE lines, so a payload may not contain a newline — but
+ * `resumable-stream` publishes raw chat chunks, which can. `createBus` therefore publishes a
+ * tagged base64url payload and unwraps it before delivery, in every runtime adapter alike, so
+ * the wire format does not depend on which adapter published. Payloads that bypass `createBus`
+ * (the live log's Lua append script publishes wake entry IDs directly) carry no tag and pass
+ * through raw.
+ */
+const BUS_ENCODING_PREFIX = "radium-bus-v1:";
+
+function encodeBusMessage(message: string): string {
+  const bytes = new TextEncoder().encode(message);
+  let binary = "";
+  for (let offset = 0; offset < bytes.length; offset += 0x8000) {
+    binary += String.fromCharCode(...bytes.subarray(offset, offset + 0x8000));
+  }
+  const base64 = btoa(binary).replaceAll("+", "-").replaceAll("/", "_").replaceAll("=", "");
+  return `${BUS_ENCODING_PREFIX}${base64}`;
+}
+
+function decodeBusMessage(payload: string): string {
+  if (!payload.startsWith(BUS_ENCODING_PREFIX)) return payload;
+  const unpadded = payload
+    .slice(BUS_ENCODING_PREFIX.length)
+    .replaceAll("-", "+")
+    .replaceAll("_", "/");
+  const base64 = unpadded.padEnd(Math.ceil(unpadded.length / 4) * 4, "=");
+  const binary = atob(base64);
+  const bytes = Uint8Array.from(binary, (char) => char.charCodeAt(0));
+  return new TextDecoder().decode(bytes);
+}
+
+/**
  * Process-wide publish/subscribe over Valkey channels, used to wake local subscribers (live log,
  * job runner, socket lifecycle). Delivery is at-most-once and only to processes connected at
  * publish time: durable data travels through Postgres or the live log, never through the bus.
@@ -46,7 +79,7 @@ export function createBus(connection: PubSubConnection): Bus {
 
   return {
     async publish(channel, message) {
-      await connection.publish(channel, message);
+      await connection.publish(channel, encodeBusMessage(message));
     },
 
     async subscribe(channel, listener) {
@@ -54,9 +87,10 @@ export function createBus(connection: PubSubConnection): Bus {
       if (!entry) {
         const listeners = new Set<BusListener>();
         const deliver = (message: string) => {
+          const decoded = decodeBusMessage(message);
           for (const each of listeners) {
             try {
-              each(message);
+              each(decoded);
             } catch (error) {
               console.error(`[bus] listener for ${channel} threw`, error);
             }
