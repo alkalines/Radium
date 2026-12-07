@@ -8,4 +8,4 @@
 
 - [x] 2.1 Host mounts workers._/worker._/acp._/usage._ fragments; machine auth re-verification and socket close semantics unchanged
 - [x] 2.2 Run workers.test.ts + acp.test.ts (enrollment/replay, sealed Read end-to-end, revocation, frame epoch recovery, zero Postgres writes per frame)
-- [ ] 2.3 Real-process check: Worker CLI enrolls/pairs/runs sealed task + ACP session against the composed server (partial, 2026-12-05: server boot + smoke, CLI enrollment and machine-auth refresh verified against the composed process; pairing/sealed-task/ACP legs via the real CLI remain — they need a browser login against migrated data, revisit after the Convex export import)
+- [x] 2.3 Real-process check: Worker CLI enrolls/pairs/runs sealed task + ACP session against the composed server (validated 2026-12-06 against migrated data, after the Convex export import; earlier partial on 2026-12-05 covered boot/smoke, CLI enrollment, and machine-auth refresh)
