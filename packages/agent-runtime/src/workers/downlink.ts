@@ -10,7 +10,8 @@ import type { Database } from "platform/ports/types";
  * `trust`: the workspace roster or key epoch changed. `gateway`: its Gateway access changed.
  * `worker`: its own metadata changed. `acp-commands`: ACP commands are waiting. `acp-warm`: a chat
  * started being watched (or its binding changed). `acp-answers`: an interaction was answered.
- * `acp-definitions`: the workspace's ACP agent definitions changed.
+ * `acp-definitions`: the workspace's ACP agent definitions changed. `local-ai`: local-AI commands
+ * are waiting (the Worker re-reads its queued commands and reports engine/model state).
  */
 export type WorkerNotice =
   | "tasks"
@@ -20,7 +21,8 @@ export type WorkerNotice =
   | "acp-commands"
   | "acp-warm"
   | "acp-answers"
-  | "acp-definitions";
+  | "acp-definitions"
+  | "local-ai";
 
 /** Notices are tiny and idempotent; a Worker behind the cap gets a reset and re-reads everything. */
 const DOWNLINK_MAX_LEN = 100;

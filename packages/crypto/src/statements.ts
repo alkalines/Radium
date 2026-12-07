@@ -276,6 +276,29 @@ export function acpCommandStatement(input: {
   );
 }
 
+/**
+ * One local-AI management command (`local_ai_commands`), signed by the workspace owner. `payload`
+ * is the exact stored bytes (a box sealed to the Worker's encryption key); `clientId` is the
+ * idempotency key the backend dedupes on, so a replayed row is the same command. Kept separate
+ * from the ACP command statement so chat-bound ACP checks are never weakened to reuse it.
+ */
+export function localAiCommandStatement(input: {
+  workspaceId: string;
+  workerId: string;
+  kind: string;
+  clientId: string;
+  payload: Uint8Array;
+}): Uint8Array {
+  return signingMessage(
+    "radium/v1/local-ai-command",
+    utf8(input.workspaceId),
+    utf8(input.workerId),
+    utf8(input.kind),
+    utf8(input.clientId),
+    input.payload,
+  );
+}
+
 /** An answer to one ACP interaction (`requestKey`), sealed to the Worker and signed by the answering user. */
 export function acpAnswerStatement(input: {
   workspaceId: string;

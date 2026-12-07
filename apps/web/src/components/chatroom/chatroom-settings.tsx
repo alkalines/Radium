@@ -1,4 +1,4 @@
-import { BotIcon, SlidersHorizontalIcon, WrenchIcon } from "lucide-react";
+import { BotIcon, CpuIcon, SlidersHorizontalIcon, WrenchIcon } from "lucide-react";
 import { AcpMark } from "@/components/icons/acp-mark";
 
 /**
@@ -7,6 +7,7 @@ import { AcpMark } from "@/components/icons/acp-mark";
  */
 export const chatroomSections = [
   { value: "workers", label: "Workers", icon: BotIcon },
+  { value: "local-ai", label: "Local AI", icon: CpuIcon },
   { value: "acp", label: "ACP", icon: AcpMark },
   { value: "preferences", label: "Chat defaults", icon: SlidersHorizontalIcon },
   { value: "tools", label: "Tools", icon: WrenchIcon },

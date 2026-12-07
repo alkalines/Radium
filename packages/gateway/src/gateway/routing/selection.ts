@@ -88,6 +88,21 @@ export function highestPriorityTier<T extends SelectionCandidate>(candidates: T[
 }
 
 /**
+ * The loaded members of a tier, in tier order. Within one model pick the provider slug
+ * identifies loaded-ness (markers are per provider+model), so the strategy still rotates
+ * among loaded members exactly as it would among the whole tier. When no member is loaded
+ * the tier is returned unchanged, so stale or absent reports stay neutral and the existing
+ * strategy decides.
+ */
+export function loadedSubset<T extends { provider: string }>(
+  tier: readonly T[],
+  loadedProviders: ReadonlySet<string>,
+): T[] {
+  const loaded = tier.filter((candidate) => loadedProviders.has(candidate.provider));
+  return loaded.length > 0 ? loaded : [...tier];
+}
+
+/**
  * Pick one provider from a single priority tier and return the updated cursor.
  * - `round-robin`: the first provider after the last pick in slug order, wrapping. Tracking
  *   identity instead of an index keeps rotation stable when the tier shrinks.

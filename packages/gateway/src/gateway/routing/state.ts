@@ -1,4 +1,5 @@
 import type { InferenceMode, ProviderPricing } from "contracts/gateway/provider";
+import { LOCAL_AI_LOADED_FRESH_MS, localAiLoadedKey } from "contracts/local-ai/contract";
 import {
   DEFAULT_ROUTING_SETTINGS,
   type CooldownReason,
@@ -25,6 +26,7 @@ import {
 } from "./preferences";
 import {
   highestPriorityTier,
+  loadedSubset,
   pickFromTier,
   providersForServiceTier,
   roundRobinSuccessor,
@@ -49,6 +51,10 @@ import type { RoutingSession } from "./session";
  *   Convex prune cron) so quota backoff keeps escalating across nearby windows.
  * - `routing:{ws}:cooldowns`: sorted set of cooldown ids scored by their key's expiry, the index
  *   the owner's configuration view lists.
+ * - `routing:<ws>:local-loaded:<provider>/<model>` (contracts `localAiLoadedKey`, no hash tag):
+ *   advisory JSON `{loadedAt}` marker a Worker report writes while its model is resident. Read
+ *   in a separate best-effort batch on new picks only — never an optimistic check — so a stale
+ *   or flipped marker cannot churn an affinity binding or force a recompute.
  *
  * Pick and report are optimistic transactions, as the Convex mutations were under OCC: one `MGET`
  * reads the state, the decision is computed here (the same tested policy functions), and one Lua
@@ -205,6 +211,56 @@ const applyIfUnchanged = defineScript(`
 async function readKeys(kv: Kv, keys: string[]): Promise<Array<string | null>> {
   if (keys.length === 0) return [];
   return (await kv.command("MGET", keys)) as Array<string | null>;
+}
+
+/**
+ * Whether one local-loaded marker value is fresh at `now`. The marker is advisory JSON
+ * `{loadedAt}` written from a Worker report; absent, unparsable, or non-numeric values are
+ * cold. A `loadedAt` slightly in the future (clock skew) still satisfies the window.
+ */
+function isFreshLoadedMarker(value: string | null | undefined, now: number): boolean {
+  if (!value) return false;
+  try {
+    const marker: unknown = JSON.parse(value);
+    if (!marker || typeof marker !== "object" || !("loadedAt" in marker)) return false;
+    const loadedAt: unknown = marker.loadedAt;
+    return (
+      typeof loadedAt === "number" &&
+      Number.isFinite(loadedAt) &&
+      now - loadedAt <= LOCAL_AI_LOADED_FRESH_MS
+    );
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Providers among `candidates` reporting the model loaded, per their fresh local-loaded
+ * markers. Best-effort and advisory: a failed batch read leaves every candidate cold, so
+ * the existing strategy decides; callers must not put these keys in optimistic checks.
+ */
+async function freshLoadedProviders(
+  kv: Kv,
+  workspaceId: string,
+  model: string,
+  candidates: readonly SelectionCandidate[],
+  now: number,
+): Promise<ReadonlySet<string>> {
+  const loaded = new Set<string>();
+  if (candidates.length === 0) return loaded;
+  let values: Array<string | null>;
+  try {
+    values = await readKeys(
+      kv,
+      candidates.map((candidate) => localAiLoadedKey(workspaceId, candidate.provider, model)),
+    );
+  } catch {
+    return loaded;
+  }
+  for (const [index, candidate] of candidates.entries()) {
+    if (isFreshLoadedMarker(values[index], now)) loaded.add(candidate.provider);
+  }
+  return loaded;
 }
 
 async function applyWrites(
@@ -523,10 +579,14 @@ async function decidePick(
     cursorChanged = true;
     return target(slug, picked);
   };
-  const pickNew = (): RoutingPick => {
+  const pickNew = async (): Promise<RoutingPick> => {
     const top = highestPriorityTier(available);
-    if (settings.strategy === "fill-first") return pickCredentialOf(top[0]!.provider);
-    const result = pickFromTier(settings.strategy, top, {
+    // Residency preference inside the tier only, on new picks: pins and orders have already
+    // collapsed the tier (often to one provider), affinity reuse never reaches this path, and
+    // loadedSubset is neutral when no marker is fresh. The marker read stays out of `checks`.
+    const subset = loadedSubset(top, await freshLoadedProviders(kv, workspaceId, model, top, now));
+    if (settings.strategy === "fill-first") return pickCredentialOf(subset[0]!.provider);
+    const result = pickFromTier(settings.strategy, subset, {
       lastProvider: cursor.lastProvider,
       weighted: cursor.weighted,
     })!;
@@ -536,7 +596,7 @@ async function decidePick(
     return pickCredentialOf(result.picked.provider);
   };
 
-  if (!session || !primaryKey) return finish(pickNew());
+  if (!session || !primaryKey) return finish(await pickNew());
 
   const ttlMs = settings.sessionAffinityTtlSeconds * 1000;
   const bind = (key: string, pick: Extract<RoutingPick, { ok: true }>) => {
@@ -578,7 +638,7 @@ async function decidePick(
         .get(binding.provider)
         ?.credentials.some((credential) => credential.id === binding.credential) ?? false;
     const hardBlocked = !configured || (block !== undefined && HARD_BLOCK_REASONS[block.reason]);
-    const picked = pickNew();
+    const picked = await pickNew();
     if (settings.sessionAffinityRebindOn === "quota" && !hardBlocked) return finish(picked);
     if (picked.ok) bind(primaryKey, picked);
     return finish(picked);
@@ -590,7 +650,7 @@ async function decidePick(
     const fallbackRaw = raw.get(fallbackKey);
     if (fallbackRaw) picked = reuseBinding(JSON.parse(fallbackRaw) as Binding);
   }
-  picked ??= pickNew();
+  picked ??= await pickNew();
   if (!picked.ok) return finish(picked);
 
   bind(primaryKey, picked);

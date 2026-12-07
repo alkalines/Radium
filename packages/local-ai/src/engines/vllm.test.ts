@@ -1,0 +1,356 @@
+import { describe, expect, test } from "bun:test";
+import { createServer } from "node:http";
+import type { AddressInfo } from "node:net";
+
+import type { LocalAiDeps } from "../types.js";
+import { createVllmAdapter } from "./vllm.js";
+import { createStubDocker, stubDockerCommand, type StubDocker } from "./stub-docker.js";
+
+interface StubServer {
+  url: string;
+  port: number;
+  requests: string[];
+  close(): Promise<void>;
+}
+
+/** A real loopback HTTP server on a free port, answering by status-per-path. */
+async function startStubServer(statusFor: (path: string) => number): Promise<StubServer> {
+  const requests: string[] = [];
+  const server = createServer((request, response) => {
+    const path = request.url ?? "/";
+    requests.push(path);
+    response.statusCode = statusFor(path);
+    response.end("stub");
+  });
+  const listening = Promise.withResolvers<void>();
+  server.once("error", listening.reject);
+  server.listen(0, "127.0.0.1", () => listening.resolve());
+  await listening.promise;
+  const address = server.address();
+  if (address === null || typeof address === "string") throw new Error("stub server has no port");
+  const port = (address as AddressInfo).port;
+  return {
+    url: `http://127.0.0.1:${port}`,
+    port,
+    requests,
+    async close() {
+      const closed = Promise.withResolvers<void>();
+      server.close(() => closed.resolve());
+      await closed.promise;
+    },
+  };
+}
+
+function makeAdapter(stub: StubDocker, extra: LocalAiDeps = {}) {
+  return createVllmAdapter({
+    process: stub.process,
+    which: stub.which,
+    stateDirectory: "/tmp/radium-vllm-test",
+    ...extra,
+  });
+}
+
+function runCall(stub: StubDocker) {
+  return stub.calls.find((call) => call.args[0] === "run");
+}
+
+describe("vllm-docker detection", () => {
+  test("docker missing (which gives null) reports docker-unavailable and never throws", async () => {
+    const stub = createStubDocker();
+    const adapter = createVllmAdapter({
+      process: stub.process,
+      which: () => null,
+      stateDirectory: "/tmp/radium-vllm-test",
+    });
+    const detection = await adapter.detect();
+    expect(detection).toMatchObject({
+      engine: "vllm-docker",
+      available: false,
+      reason: "docker-unavailable",
+    });
+    expect(stub.calls).toHaveLength(0);
+  });
+
+  test("docker present reports its version; capability matrix is safetensors-only", async () => {
+    const stub = createStubDocker();
+    const adapter = makeAdapter(stub);
+    const detection = await adapter.detect();
+    expect(detection).toMatchObject({ engine: "vllm-docker", available: true, version: "27.0.0" });
+    expect(adapter.capabilityMatrix()).toEqual({
+      engine: "vllm-docker",
+      formats: ["safetensors", "safetensors-awq", "safetensors-gptq", "safetensors-fp8"],
+      unloadSupport: "stop-mapped",
+    });
+    const root = await adapter.storeRoot();
+    expect(root).toEqual({
+      engine: "vllm-docker",
+      root: "/tmp/radium-vllm-test/vllm-weights",
+      relocatable: true,
+    });
+  });
+
+  test("VLLM_WEIGHTS_DIR env overrides the weights root", async () => {
+    const stub = createStubDocker();
+    const adapter = makeAdapter(stub, { env: { VLLM_WEIGHTS_DIR: "/data/weights" } });
+    expect((await adapter.storeRoot()).root).toBe("/data/weights");
+  });
+});
+
+describe("vllm-docker start", () => {
+  test("builds the run argv from the profile and polls /health", async () => {
+    const server = await startStubServer(() => 200);
+    try {
+      const stub = createStubDocker();
+      const adapter = makeAdapter(stub);
+      const info = await adapter.start("Qwen/Qwen2.5-7B-Instruct", {
+        profile: {
+          engine: "vllm-docker",
+          bindPort: server.port,
+          contextLength: 8192,
+          kvCacheDtype: "fp8",
+          maxNumSeqs: 4,
+          gpuFlags: ["--gpus=all"],
+        },
+      });
+      expect(runCall(stub)?.file).toBe("docker");
+      expect(runCall(stub)?.args).toEqual([
+        "run",
+        "-d",
+        "--name",
+        "radium-vllm-qwen-qwen2-5-7b-instruct",
+        "-p",
+        `127.0.0.1:${server.port}:8000`,
+        "--gpus=all",
+        "vllm/vllm-openai:latest",
+        "--model",
+        "Qwen/Qwen2.5-7B-Instruct",
+        "--served-model-name",
+        "Qwen/Qwen2.5-7B-Instruct",
+        "--max-model-len",
+        "8192",
+        "--kv-cache-dtype",
+        "fp8",
+        "--max-num-seqs",
+        "4",
+      ]);
+      expect(server.requests).toContain("/health");
+      expect(info).toMatchObject({
+        engine: "vllm-docker",
+        modelId: "Qwen/Qwen2.5-7B-Instruct",
+        state: "loaded",
+        capabilities: ["chat"],
+        capabilitiesKnown: true,
+        contextLength: 8192,
+      });
+      expect(info?.endpoint).toEqual({
+        url: `http://127.0.0.1:${server.port}/v1`,
+        kind: "openai-compatible",
+        upstreamModelId: "Qwen/Qwen2.5-7B-Instruct",
+        contextLength: 8192,
+      });
+    } finally {
+      await server.close();
+    }
+  });
+
+  test("falls back to /v1/models when /health does not answer", async () => {
+    const server = await startStubServer((path) => (path === "/v1/models" ? 200 : 503));
+    try {
+      const stub = createStubDocker();
+      const adapter = makeAdapter(stub);
+      const info = await adapter.start("org/model", {
+        profile: { engine: "vllm-docker", bindPort: server.port },
+      });
+      expect(info?.state).toBe("loaded");
+      expect(server.requests).toContain("/health");
+      expect(server.requests).toContain("/v1/models");
+    } finally {
+      await server.close();
+    }
+  });
+
+  test("profile image wins over the default, device all adds --gpus=all, default port is 8000", async () => {
+    const server = await startStubServer(() => 200);
+    try {
+      const stub = createStubDocker();
+      const adapter = makeAdapter(stub, { endpoints: { "vllm-docker": server.url } });
+      await adapter.start("org/model", {
+        profile: { engine: "vllm-docker", image: "custom/vllm:rocm", device: "all" },
+      });
+      const args = runCall(stub)?.args ?? [];
+      expect(args).toContain("custom/vllm:rocm");
+      expect(args).toContain("--gpus=all");
+      // No bindPort: the publish port follows the endpoints-override port (the stub's).
+      expect(args).toContain(`127.0.0.1:${server.port}:8000`);
+    } finally {
+      await server.close();
+    }
+  });
+
+  test("no GPU flag by default, and a storeRoot mounts at /models with a path-like model arg", async () => {
+    const server = await startStubServer(() => 200);
+    try {
+      const stub = createStubDocker();
+      const adapter = makeAdapter(stub);
+      await adapter.start("org/model", {
+        profile: { engine: "vllm-docker", bindPort: server.port, storeRoot: "/tmp/weights-store" },
+      });
+      const args = runCall(stub)?.args ?? [];
+      expect(args.some((arg) => arg.startsWith("--gpus"))).toBe(false);
+      const mountIndex = args.indexOf("/tmp/weights-store:/models:ro");
+      expect(mountIndex).toBeGreaterThan(-1);
+      expect(args[mountIndex - 1]).toBe("-v");
+      expect(args[args.indexOf("--model") + 1]).toBe("/models/org/model");
+    } finally {
+      await server.close();
+    }
+  });
+
+  test("unhealthy start fails with the fixed code (clock-jumped deadline keeps it fast)", async () => {
+    const server = await startStubServer(() => 503);
+    try {
+      const stub = createStubDocker();
+      let tick = 0;
+      const adapter = makeAdapter(stub, {
+        now: () => {
+          tick += 10_000;
+          return tick;
+        },
+      });
+      await expect(
+        adapter.start("org/model", {
+          profile: { engine: "vllm-docker", bindPort: server.port },
+        }),
+      ).rejects.toThrow("LOCAL_AI_FAILED");
+      expect(server.requests.length).toBeGreaterThan(1);
+    } finally {
+      await server.close();
+    }
+  });
+
+  test("health() probes the endpoint override without any docker call", async () => {
+    const server = await startStubServer((path) => (path === "/v1/models" ? 200 : 503));
+    try {
+      const stub = createStubDocker();
+      const adapter = makeAdapter(stub, { endpoints: { "vllm-docker": server.url } });
+      await expect(adapter.health()).resolves.toBe(true);
+      expect(stub.calls).toHaveLength(0);
+    } finally {
+      await server.close();
+    }
+  });
+});
+
+describe("vllm-docker list/pull/stop/remove", () => {
+  test("list parses ps lines into loaded/stopped models with loopback endpoints", async () => {
+    const stub = createStubDocker();
+    stub.on(stubDockerCommand("ps"), {
+      stdout:
+        "radium-vllm-org-model Up 2 minutes\nradium-vllm-other Exited (0) 3 minutes ago\n\nunrelated Up 1 minute\n",
+    });
+    const adapter = makeAdapter(stub);
+    const models = await adapter.list();
+    expect(models).toHaveLength(2);
+    expect(models[0]).toMatchObject({
+      engine: "vllm-docker",
+      modelId: "org-model",
+      state: "loaded",
+      capabilities: ["chat"],
+      capabilitiesKnown: true,
+    });
+    expect(models[0]?.endpoint).toEqual({
+      url: "http://127.0.0.1:8000/v1",
+      kind: "openai-compatible",
+      upstreamModelId: "org-model",
+    });
+    expect(models[1]).toMatchObject({ modelId: "other", state: "stopped" });
+    expect(models[1]?.endpoint).toBeUndefined();
+  });
+
+  test("pull docker-pulls the default image and records the model unloaded", async () => {
+    const stub = createStubDocker();
+    const adapter = makeAdapter(stub);
+    const progress: string[] = [];
+    const info = await adapter.pull({
+      reference: "org/model",
+      contextLength: 4096,
+      onProgress: (entry) => progress.push(entry.state),
+    });
+    expect(stub.calls[0]?.args).toEqual(["pull", "vllm/vllm-openai:latest"]);
+    expect(info).toMatchObject({
+      engine: "vllm-docker",
+      modelId: "org/model",
+      state: "unloaded",
+      capabilities: ["chat"],
+      capabilitiesKnown: true,
+      contextLength: 4096,
+    });
+    expect(progress).toEqual(["running", "succeeded"]);
+    // The pulled expectation is listed (unloaded) even before any container exists.
+    await expect(adapter.inspect("org/model")).resolves.toMatchObject({ state: "unloaded" });
+  });
+
+  test("stop and remove issue docker stop/rm for the deterministic container name", async () => {
+    const stub = createStubDocker();
+    const adapter = makeAdapter(stub);
+    await adapter.pull({ reference: "org/model" });
+    stub.reset();
+    const stopped = await adapter.stop("org/model");
+    expect(stopped?.state).toBe("stopped");
+    await adapter.remove("org/model");
+    expect(stub.calls.map((call) => call.args)).toEqual([
+      ["stop", "radium-vllm-org-model"],
+      ["stop", "radium-vllm-org-model"],
+      ["rm", "radium-vllm-org-model"],
+    ]);
+    // Pull state is forgotten with the container.
+    await expect(adapter.inspect("org/model")).resolves.toBeNull();
+  });
+
+  test("load maps to start and unload maps to stop (stop-mapped)", async () => {
+    const server = await startStubServer(() => 200);
+    try {
+      const stub = createStubDocker();
+      const adapter = makeAdapter(stub);
+      const loaded = await adapter.load("org/model", {
+        profile: { engine: "vllm-docker", bindPort: server.port },
+      });
+      expect(loaded.state).toBe("loaded");
+      const unloaded = await adapter.unload("org/model");
+      expect(unloaded.state).toBe("stopped");
+      expect(stub.calls.map((call) => call.args[0])).toEqual(["run", "stop"]);
+    } finally {
+      await server.close();
+    }
+  });
+});
+
+describe("vllm-docker importLocal", () => {
+  test("records the source dir without copying, and start bind-mounts it read-only", async () => {
+    const server = await startStubServer(() => 200);
+    try {
+      const stub = createStubDocker();
+      const adapter = makeAdapter(stub);
+      const imported = await adapter.importLocal?.({
+        sourceDir: "/data/models/org-model",
+        digest: "a".repeat(64),
+      });
+      expect(imported).toMatchObject({
+        engine: "vllm-docker",
+        modelId: "org-model",
+        state: "unloaded",
+        storePath: "/data/models/org-model",
+        digest: "a".repeat(64),
+      });
+      expect(stub.calls).toHaveLength(0);
+      await adapter.start("org-model", {
+        profile: { engine: "vllm-docker", bindPort: server.port },
+      });
+      const args = runCall(stub)?.args ?? [];
+      expect(args).toContain("/data/models/org-model:/weights:ro");
+      expect(args[args.indexOf("--model") + 1]).toBe("/weights");
+    } finally {
+      await server.close();
+    }
+  });
+});

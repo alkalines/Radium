@@ -2,6 +2,7 @@ import { createFileRoute, notFound } from "@tanstack/react-router";
 
 import { chatroomSections } from "@/components/chatroom/chatroom-settings";
 import { AcpPanel } from "@/components/chatroom/acp-panel";
+import { LocalAiPanel } from "@/components/chatroom/local-ai-panel";
 import { PreferencesPanel } from "@/components/chatroom/preferences-panel";
 import { ToolsPanel } from "@/components/chatroom/tools-panel";
 import { WorkspaceSettingsGate } from "@/components/settings/workspace-settings-gate";
@@ -50,6 +51,15 @@ function ChatroomPage() {
           ownerOnlyDetail={chatroomOwnerOnlyDetail}
         >
           <PreferencesPanel />
+        </WorkspaceSettingsGate>
+      );
+    case "local-ai":
+      return (
+        <WorkspaceSettingsGate
+          title={chatroomSection.label}
+          ownerOnlyDetail="Local engines, models, and tuning stay with the workspace owner. You can still start and use chats here."
+        >
+          <LocalAiPanel />
         </WorkspaceSettingsGate>
       );
     case "acp":

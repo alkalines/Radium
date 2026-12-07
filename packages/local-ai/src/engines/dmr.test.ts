@@ -1,0 +1,172 @@
+import { afterEach, describe, expect, test } from "bun:test";
+import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
+
+import type { OperationProgress } from "../types.js";
+import { createDmrAdapter } from "./dmr.js";
+
+let server: Server | undefined;
+
+interface RecordedRequest {
+  method: string;
+  url: string;
+  body: string;
+}
+
+const requests: RecordedRequest[] = [];
+
+afterEach(async () => {
+  await stopStub();
+  requests.length = 0;
+});
+
+function sendJson(res: ServerResponse, status: number, value: unknown): void {
+  res.writeHead(status, { "content-type": "application/json", connection: "close" });
+  res.end(JSON.stringify(value));
+}
+
+async function readBody(req: IncomingMessage): Promise<string> {
+  const parts: Buffer[] = [];
+  for await (const part of req) parts.push(Buffer.from(part as Buffer));
+  return Buffer.concat(parts).toString();
+}
+
+async function startStub(): Promise<string> {
+  server = createServer((req, res) => {
+    void handle(req, res);
+  });
+  const listening = Promise.withResolvers<void>();
+  server.listen(0, "127.0.0.1", () => listening.resolve());
+  await listening.promise;
+  const address = server.address();
+  if (address === null || typeof address === "string") {
+    throw new Error("stub server did not bind");
+  }
+  return `http://127.0.0.1:${address.port}`;
+}
+
+async function stopStub(): Promise<void> {
+  if (server === undefined) return;
+  const current = server;
+  server = undefined;
+  const closed = Promise.withResolvers<void>();
+  current.close(() => closed.resolve());
+  await closed.promise;
+}
+
+async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> {
+  const url = req.url ?? "";
+  const body = await readBody(req);
+  requests.push({ method: req.method ?? "", url, body });
+  if (req.method === "GET" && url === "/engines/v1/models") {
+    sendJson(res, 200, { version: "0.4.2", data: [] });
+    return;
+  }
+  if (req.method === "GET" && url === "/models") {
+    sendJson(res, 200, [
+      {
+        name: "ai/qwen2.5-coder",
+        digest: `sha256:${"a".repeat(64)}`,
+        size: 12345,
+        capabilities: ["chat"],
+      },
+      { id: "embed/model", sizeBytes: 999 },
+    ]);
+    return;
+  }
+  if (req.method === "POST" && url === "/models/create") {
+    sendJson(res, 201, { name: "ai/qwen2.5-coder" });
+    return;
+  }
+  if (req.method === "GET" && url === "/models/ai/qwen2.5-coder") {
+    sendJson(res, 200, {
+      name: "ai/qwen2.5-coder",
+      digest: `sha256:${"a".repeat(64)}`,
+      size: 12345,
+      capabilities: ["chat"],
+    });
+    return;
+  }
+  if (req.method === "POST" && url === "/models/ai/qwen2.5-coder/unload") {
+    sendJson(res, 200, {});
+    return;
+  }
+  if (req.method === "POST" && url === "/models/ai/qwen2.5-coder/load") {
+    sendJson(res, 200, {});
+    return;
+  }
+  sendJson(res, 404, { error: "not found" });
+}
+
+describe("docker model runner adapter", () => {
+  test("detect reports available with the exposed version", async () => {
+    const base = await startStub();
+    const adapter = createDmrAdapter({ endpoints: { "docker-model-runner": base } });
+    const detection = await adapter.detect();
+    expect(detection.available).toBe(true);
+    expect(detection.version).toBe("0.4.2");
+    expect(detection.reason).toBeUndefined();
+    expect(detection.endpoint?.url).toBe(`${base}/engines/v1`);
+  });
+
+  test("list maps native entries, digests, sizes, and capabilities", async () => {
+    const base = await startStub();
+    const adapter = createDmrAdapter({ endpoints: { "docker-model-runner": base } });
+    const models = await adapter.list();
+    expect(models).toHaveLength(2);
+    expect(models[0]?.modelId).toBe("ai/qwen2.5-coder");
+    expect(models[0]?.digest).toBe("a".repeat(64));
+    expect(models[0]?.sizeBytes).toBe(12345);
+    expect(models[0]?.capabilities).toEqual(["chat"]);
+    expect(models[0]?.capabilitiesKnown).toBe(true);
+    expect(models[0]?.state).toBe("unloaded");
+    expect(models[1]?.modelId).toBe("embed/model");
+    expect(models[1]?.capabilitiesKnown).toBe(false);
+  });
+
+  test("pull posts to the native create endpoint and returns the listed model", async () => {
+    const base = await startStub();
+    const adapter = createDmrAdapter({ endpoints: { "docker-model-runner": base } });
+    const progress: OperationProgress[] = [];
+    const model = await adapter.pull({
+      reference: "ai/qwen2.5-coder",
+      onProgress: (entry) => progress.push(entry),
+    });
+    expect(model.modelId).toBe("ai/qwen2.5-coder");
+    expect(progress.map((entry) => entry.state)).toEqual(["running", "succeeded"]);
+    const create = requests.find((entry) => entry.url === "/models/create");
+    expect(create?.method).toBe("POST");
+    expect(JSON.parse(create?.body ?? "{}") as unknown).toEqual({
+      from: "ai/qwen2.5-coder",
+    });
+  });
+
+  test("unload hits the native unload endpoint and reports unloaded", async () => {
+    const base = await startStub();
+    const adapter = createDmrAdapter({ endpoints: { "docker-model-runner": base } });
+    const model = await adapter.unload("ai/qwen2.5-coder");
+    expect(model.state).toBe("unloaded");
+    expect(
+      requests.some(
+        (entry) => entry.method === "POST" && entry.url === "/models/ai/qwen2.5-coder/unload",
+      ),
+    ).toBe(true);
+    expect(adapter.capabilityMatrix().unloadSupport).toBe("native");
+  });
+
+  test("a non-loopback base is refused without any request", async () => {
+    let fetchCalls = 0;
+    const adapter = createDmrAdapter({
+      endpoints: { "docker-model-runner": "http://203.0.113.10:12434" },
+      fetch: (async () => {
+        fetchCalls += 1;
+        throw new Error("must not be called");
+      }) as unknown as typeof fetch,
+    });
+    const detection = await adapter.detect();
+    expect(detection.available).toBe(false);
+    expect(detection.reason).toBe("non-loopback-refused");
+    expect(fetchCalls).toBe(0);
+    expect(await adapter.health()).toBe(false);
+    expect(fetchCalls).toBe(0);
+  });
+});

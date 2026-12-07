@@ -409,6 +409,14 @@ export function WorkerManagement() {
           >
             ACP settings
           </Link>
+          . Manage local AI engines and models in the{" "}
+          <Link
+            to="/chatroom/$section"
+            params={{ section: "local-ai" }}
+            className="text-foreground underline underline-offset-4"
+          >
+            Local AI settings
+          </Link>
           .
         </p>
       ) : null}

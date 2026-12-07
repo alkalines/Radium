@@ -6,4 +6,5 @@
  */
 export * from "./workers";
 export * from "./acp";
+export * from "./local-ai";
 export * from "./usage";

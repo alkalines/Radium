@@ -327,6 +327,7 @@ export async function forgetWorkerState(
   } catch (error) {
     if (isMissing(error)) {
       await deleteTrustMarks(stateDirectory);
+      await deleteLocalAiStateFiles(stateDirectory);
       return;
     }
     throw new WorkerProtocolError("Worker state could not be opened for removal");
@@ -379,6 +380,7 @@ export async function forgetWorkerState(
   await credentialStore.delete(parsed.requestId);
   await wipeAndUnlinkPrivateFile(path, info, MAX_STATE_BYTES, "Worker state");
   await deleteTrustMarks(stateDirectory);
+  await deleteLocalAiStateFiles(stateDirectory);
   await syncDirectory(stateDirectory);
 }
 
@@ -826,6 +828,21 @@ function assertKeyPair(privateKey: PrivateP256Jwk, publicKey: PublicP256Jwk): vo
     privateKey.y !== publicKey.y
   ) {
     throw new WorkerProtocolError("Worker state key pair is invalid");
+  }
+}
+
+/** Remove the local-AI desired-configuration files (part of `forget`). */
+async function deleteLocalAiStateFiles(stateDirectory: string): Promise<void> {
+  for (const name of ["local-ai-config.json", "custom-images.json"]) {
+    const path = join(stateDirectory, name);
+    let info;
+    try {
+      info = await lstat(path);
+    } catch (error) {
+      if (isMissing(error)) continue;
+      throw new WorkerProtocolError("Local AI state could not be opened for removal");
+    }
+    await wipeAndUnlinkPrivateFile(path, info, 8 * 1024 * 1024, "Local AI state");
   }
 }
 

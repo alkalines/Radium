@@ -106,6 +106,18 @@ Web-only work is `bun run --cwd apps/web vite:dev`. The web app forwards `/api/*
 
 ---
 
+## Local AI
+
+A Worker can also manage local inference engines already installed on its machine — Docker Model Runner, native vLLM via Docker, Ollama, Hipfire, and operator custom images — through the standalone `packages/local-ai` package the Worker runs. Nothing is installed for you: engines, Docker, GPU drivers, and ROCm are owner host decisions, and detection only reports what is already present. The owner pulls models, tunes engines, and registers a reported local endpoint as an ordinary Gateway provider (explicit zero pricing) under **Settings → Local AI**; the full operator detail is [`packages/local-ai/README.md`](../packages/local-ai/README.md) and the Worker integration is in [`packages/worker/README.md`](../packages/worker/README.md).
+
+Engine endpoints bind to loopback on the Worker host by default, because local engine APIs (Docker Model Runner, Ollama, Hipfire) are commonly unauthenticated: anyone who can reach them can use them, so treat a non-loopback bind — an explicit owner opt-in in the tuning profile, shown in reported state — as exposing an unauthenticated inference API to that network, and do not expose these ports beyond a trusted network.
+
+> **A remote server cannot reach a loopback engine.** The endpoint a Worker reports is host-local. If the Radium server runs on a different machine than the Worker, completions to a registered local provider will fail with the Gateway's normal upstream errors until the engine is reachable from the server (same host, LAN bind with the opt-in above, or a tunnel you control). Running inference through the Worker itself is a named follow-up, not implemented here; nothing about the local option changes that.
+
+Hugging Face tokens for gated models are read only from the Worker machine's own environment (`HF_TOKEN`) or local configuration; the server never receives or stores them, and unsigned or stale management commands are refused by the Worker. Automated verification of this change ran against stub HTTP servers and a stub Docker binary only: real Docker Model Runner, vLLM-on-ROCm, Ollama, and Hipfire runs on GPU hardware remain owner-hardware checks, and a green unit suite does not prove they work on your machine.
+
+---
+
 ## Import an existing Convex deployment
 
 This is the one place Convex still appears, and it is one-off operator tooling, not a running service: the importer parses a `convex export` ZIP offline and writes Postgres and the blob store. Nothing Convex runs in `bun run dev`, the Docker images, or Compose. If you are starting fresh, skip this section.

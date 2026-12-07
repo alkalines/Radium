@@ -24,6 +24,10 @@ import {
   startLocalUsageSync,
   type LocalUsageSync,
 } from "../usage/local-usage.js";
+import { LocalAiManager } from "local-ai";
+import { LocalAiConfig } from "../local-ai/config.js";
+import { LocalAiHost } from "../local-ai/host.js";
+import { serverLocalAiTransport } from "../local-ai/transport.js";
 import type { CliOptions } from "./options.js";
 import { storageDescription } from "./prompt.js";
 import { serverTrustTransport, WorkerTrust } from "../e2ee/trust.js";
@@ -62,6 +66,7 @@ export async function startWorker(options: CliOptions): Promise<void> {
   let diagnosticsTimer: ReturnType<typeof setInterval> | undefined;
   let presence: PresenceReporter | undefined;
   let acp: AcpHost | undefined;
+  let localAi: LocalAiHost | undefined;
   let localUsage: LocalUsageSync | undefined;
   const close = async () => {
     clearInterval(diagnosticsTimer);
@@ -69,6 +74,7 @@ export async function startWorker(options: CliOptions): Promise<void> {
     localUsage?.close();
     try {
       await acp?.close();
+      await localAi?.close();
       if (tasks) await tasks.close();
       else {
         await bash?.close();
@@ -87,6 +93,7 @@ export async function startWorker(options: CliOptions): Promise<void> {
       tasks?.setAvailable(status.status === "connected");
       presence?.setAvailable(status.status === "connected");
       acp?.setAvailable(status.status === "connected");
+      localAi?.setAvailable(status.status === "connected");
       localUsage?.setAvailable(status.status === "connected");
       const statusKey =
         status.status === "connected" ? "connected" : `disconnected:${status.reason}`;
@@ -120,6 +127,7 @@ export async function startWorker(options: CliOptions): Promise<void> {
     control.onNotice((notice) => {
       if (notice === "sync" || notice === "trust") trustTransport.refresh();
       if (notice === "sync" || notice === "tasks") consumer.refresh();
+      if (notice === "sync" || notice === "local-ai") localAi?.refresh();
     });
     tasks.setAvailable(previousStatusKey === "connected");
     console.info("Worker edit and Bash task consumer enabled.");
@@ -137,6 +145,27 @@ export async function startWorker(options: CliOptions): Promise<void> {
     localUsage = startLocalUsageSync(serverLocalUsageTransport(client));
     localUsage.setAvailable(previousStatusKey === "connected");
     console.info("Worker ACP host and local usage sync enabled.");
+    // Local-AI detection and reporting are advisory: a host that cannot start (bad machine-local
+    // configuration, a manager that fails to construct) must never take tasks or ACP down with it.
+    try {
+      const localAiConfig = await LocalAiConfig.open(options.stateDirectory);
+      const manager = new LocalAiManager({
+        stateDirectory: options.stateDirectory,
+        customImages: localAiConfig.customImages,
+        env: process.env,
+      });
+      localAi = new LocalAiHost(serverLocalAiTransport(client, control), trust, manager, {
+        stateDirectory: options.stateDirectory,
+        config: localAiConfig,
+      });
+      localAi.setAvailable(previousStatusKey === "connected");
+      console.info("Worker local AI host enabled.");
+    } catch (error) {
+      console.warn(
+        `Worker local AI host unavailable (${error instanceof Error ? error.message : "failed to start"}); tasks and ACP continue.`,
+      );
+      localAi = undefined;
+    }
     await waitForShutdown(close);
   } catch (error) {
     await close().catch(() => undefined);

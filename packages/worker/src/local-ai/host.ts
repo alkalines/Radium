@@ -1,0 +1,533 @@
+import {
+  LocalAiError,
+  localAiErrorCode,
+  selectVariant,
+  type EngineId,
+  type EngineProfile,
+  type LocalAiSnapshot,
+  type ManagerPreflightInput,
+  type ModelInfo,
+  type OperationProgress,
+  type PreflightVerdict,
+  type PullRequest,
+  type RelocateRequest,
+  type ResolvedReference,
+  type ResidencyDesired,
+} from "local-ai";
+import type { ManagerOperationOptions } from "local-ai/manager";
+import type { BaseProfile } from "local-ai/types";
+import type { LocalAiCommandPayload, LocalAiErrorCode } from "contracts/local-ai/contract";
+import type { LocalAiTuningProfile } from "contracts/local-ai/profiles";
+
+import { AcpLifecycle } from "../acp/lifecycle.js";
+import type { WorkerTrust } from "../e2ee/trust.js";
+import { LocalAiConfig } from "./config.js";
+import { buildLocalAiReport } from "./report.js";
+import { LocalAiRefusal, verifyLocalAiCommand, type VerifiedLocalAiCommand } from "./signed.js";
+import type { LocalAiClaim, LocalAiTransport } from "./transport.js";
+
+/** Minimum spacing between progress-driven reports during one long operation. */
+const PROGRESS_REPORT_MS = 2_000;
+/** Bounded wait for in-flight engine work during shutdown. */
+const CLOSE_TAILS_MS = 2_000;
+
+/**
+ * The `local-ai` manager surface the host drives: only the methods the signed-command mapping
+ * calls, structurally, so tests inject a fake without constructing real engines. The real
+ * `LocalAiManager` satisfies it.
+ */
+export interface LocalAiManagerLike {
+  snapshot(opts?: { residency?: ResidencyDesired; signal?: AbortSignal }): Promise<LocalAiSnapshot>;
+  setResidencyDesired(desired: ResidencyDesired): void;
+  pull(req: PullRequest & { clientId?: string; engine: EngineId }): Promise<ModelInfo>;
+  load(engine: EngineId, modelId: string, opts?: ManagerOperationOptions): Promise<ModelInfo>;
+  unload(engine: EngineId, modelId: string, opts?: ManagerOperationOptions): Promise<ModelInfo>;
+  remove(engine: EngineId, modelId: string, opts?: ManagerOperationOptions): Promise<void>;
+  start(
+    engine: EngineId,
+    modelId?: string,
+    opts?: ManagerOperationOptions,
+  ): Promise<ModelInfo | null>;
+  stop(
+    engine: EngineId,
+    modelId?: string,
+    opts?: ManagerOperationOptions,
+  ): Promise<ModelInfo | null>;
+  resolveReference(reference: string, clientId?: string): Promise<ResolvedReference>;
+  preflight(input: ManagerPreflightInput): Promise<PreflightVerdict>;
+  relocate(req: RelocateRequest & { clientId?: string }): Promise<void>;
+  close(): Promise<void>;
+}
+
+/** Host construction options: the state directory backing machine-local config, and a clock seam. */
+export interface LocalAiHostOptions {
+  stateDirectory?: string;
+  now?: () => number;
+  /** Preloaded configuration (the startup wiring shares one instance with the manager). */
+  config?: LocalAiConfig;
+}
+
+/** Per-execution context handed to the command mapping: identity, abort signal, progress hook. */
+interface OperationContext {
+  clientId: string;
+  signal: AbortSignal;
+  onProgress: (progress: OperationProgress) => void;
+}
+
+/** The serialization key of a command: per engine, so different engines' pulls may overlap. */
+function engineKeyFor(payload: LocalAiCommandPayload): string {
+  if ("engine" in payload) return `engine:${payload.engine}`;
+  if (payload.kind === "retune") return `engine:${payload.profile.engine}`;
+  return "worker";
+}
+
+/** Translate a contracts tuning profile onto the manager's engine profile (re-validated on save). */
+function toManagerProfile(profile: LocalAiTuningProfile): EngineProfile {
+  const base: BaseProfile = {
+    contextLength: profile.contextLength,
+    storeRoot: profile.storeRoot,
+    bindHost: profile.bindHost,
+    bindPort: profile.bindPort,
+    nonLoopbackOptIn: profile.nonLoopbackOptIn,
+    kvCacheDtype: profile.kvCacheDtype,
+    device: profile.device,
+    residency: profile.residency ? { ...profile.residency } : undefined,
+    residentBudget: profile.residentBudget ? { ...profile.residentBudget } : undefined,
+  };
+  switch (profile.engine) {
+    case "vllm-docker":
+      return {
+        ...base,
+        engine: profile.engine,
+        image: profile.image,
+        gpuFlags: profile.gpuFlags ? [...profile.gpuFlags] : undefined,
+        maxNumSeqs: profile.maxNumSeqs,
+      };
+    case "ollama":
+      return { ...base, engine: profile.engine, keepAlive: profile.keepAlive };
+    case "custom-image":
+      return {
+        ...base,
+        engine: profile.engine,
+        declaration: {
+          ...profile.declaration,
+          argv: [...profile.declaration.argv],
+          capabilities: [...profile.declaration.capabilities],
+          envNames: [...profile.declaration.envNames],
+        },
+      };
+    default:
+      return { ...base, engine: profile.engine };
+  }
+}
+
+/**
+ * Hosts the `local-ai` engine package under the Worker's lifecycle: claims owner-signed commands
+ * from the machine queue, verifies each before any engine action, executes it through the manager
+ * serialized per engine, and sends bounded reports. Delivery of reports and finishes reuses
+ * {@link AcpLifecycle} (delivery-only retry; its permanent-failure rule — an `AcpRefusal` or a
+ * tRPC 4xx other than token/timeout/throttle — is accepted because a refused report or finish
+ * must never re-execute an engine operation). Detection and reporting failures are never fatal:
+ * the host retries on the next notice, `sync` or poll.
+ */
+export class LocalAiHost {
+  private readonly lifecycle = new AcpLifecycle();
+  private readonly tails = new Map<string, Promise<void>>();
+  private readonly claimed = new Set<string>();
+  private readonly opControllers = new Set<AbortController>();
+  private readonly unsubscribers: (() => void)[] = [];
+  private readonly retryInterval: NodeJS.Timeout;
+  private readonly reportInterval: NodeJS.Timeout;
+  private readonly now: () => number;
+  private readonly configPromise: Promise<LocalAiConfig>;
+  private pending: { id: string }[] = [];
+  private available = false;
+  private stopped = false;
+  private recovered = false;
+  private initialized = false;
+  private pumping = false;
+  private commandDirty = false;
+  private reporting = false;
+  private reportDirty = false;
+  private initializing: Promise<void> | undefined;
+  private closePromise: Promise<void> | undefined;
+
+  constructor(
+    private readonly transport: LocalAiTransport,
+    private readonly trust: WorkerTrust,
+    private readonly manager: LocalAiManagerLike,
+    options: LocalAiHostOptions = {},
+  ) {
+    this.now = options.now ?? Date.now;
+    if (options.config) {
+      this.configPromise = Promise.resolve(options.config);
+    } else {
+      this.configPromise = LocalAiConfig.open(options.stateDirectory);
+    }
+    this.retryInterval = setInterval(() => {
+      void this.connect();
+      void this.pump();
+    }, 1_000);
+    this.reportInterval = setInterval(() => {
+      void this.reportState();
+    }, 30_000);
+  }
+
+  /**
+   * Control availability gates recovery, claims and report building; delivery retries already
+   * queued wait inside the lifecycle. Engine operations in flight keep running (their manager
+   * signal is not aborted) but finish delivery queues until reconnected.
+   */
+  setAvailable(value: boolean): void {
+    const reconnected = value && !this.available;
+    this.available = value;
+    this.lifecycle.setAvailable(value);
+    if (!value || this.stopped) return;
+    void this.connect();
+    if (reconnected && this.initialized) {
+      void this.pump();
+      void this.reportState();
+    }
+  }
+
+  /** Re-read point for downlink notices: (re)connect if needed, then claim pending and report. */
+  refresh(): void {
+    if (this.stopped) return;
+    void this.connect();
+    void this.pump();
+    void this.reportState();
+  }
+
+  private async connect(): Promise<void> {
+    if (!this.available || this.stopped || this.initialized || this.initializing) return;
+    this.initializing = (async () => {
+      // Commands claimed by a previous process fail before this one follows any state, and are
+      // never auto-resumed: recovery runs exactly once, before the first commands read.
+      if (!this.recovered) {
+        await this.transport.recover();
+        this.recovered = true;
+      }
+      if (this.stopped) return;
+      this.unsubscribers.push(
+        this.transport.commands((assignments) => {
+          this.pending = assignments;
+          this.commandDirty = true;
+          const pending = new Set(assignments.map((assignment) => assignment.id));
+          for (const command of this.claimed)
+            if (!pending.has(command)) this.claimed.delete(command);
+          void this.pump();
+        }),
+      );
+      this.initialized = true;
+      void this.reportState();
+      void this.pump();
+    })()
+      .catch(() => undefined)
+      .finally(() => {
+        this.initializing = undefined;
+      });
+    await this.initializing;
+  }
+
+  private async pump(): Promise<void> {
+    if (!this.initialized || !this.available || this.stopped || this.pumping) return;
+    this.pumping = true;
+    this.commandDirty = false;
+    try {
+      for (const assignment of this.pending) {
+        if (!this.available || this.stopped) return;
+        if (this.claimed.has(assignment.id)) continue;
+        let claim: LocalAiClaim | null;
+        try {
+          claim = await this.transport.claim({ commandId: assignment.id });
+        } catch {
+          return;
+        }
+        if (!claim) continue;
+        this.claimed.add(claim.commandId);
+        let verified: VerifiedLocalAiCommand;
+        try {
+          verified = await verifyLocalAiCommand(this.trust, claim, this.now());
+        } catch (error) {
+          // A definitive refusal runs no engine action. A trust throw after the claim is also
+          // terminal here: the payload was single-claim consumed, so an honest `LOCAL_AI_FAILED`
+          // replaces an impossible retry.
+          const code = error instanceof LocalAiRefusal ? error.code : "LOCAL_AI_FAILED";
+          void this.deliverFinish(claim.commandId, "failed", code);
+          continue;
+        }
+        const key = engineKeyFor(verified.payload);
+        const work = (this.tails.get(key) ?? Promise.resolve())
+          .catch(() => undefined)
+          .then(() => this.execute(claim, verified))
+          .catch(() => undefined);
+        this.tails.set(key, work);
+        void work.finally(() => {
+          if (this.tails.get(key) === work) this.tails.delete(key);
+        });
+      }
+    } finally {
+      this.pumping = false;
+      if (this.commandDirty) void this.pump();
+    }
+  }
+
+  /** Run one verified command to a terminal receipt; the receipt carries a fixed code only. */
+  private async execute(claim: LocalAiClaim, verified: VerifiedLocalAiCommand): Promise<void> {
+    if (this.stopped) {
+      await this.deliverFinish(claim.commandId, "failed", "LOCAL_AI_FAILED");
+      return;
+    }
+    const controller = new AbortController();
+    this.opControllers.add(controller);
+    let lastReportAt: number | null = null;
+    const context: OperationContext = {
+      clientId: claim.clientId,
+      signal: controller.signal,
+      onProgress: () => {
+        const at = this.now();
+        if (lastReportAt !== null && at - lastReportAt < PROGRESS_REPORT_MS) return;
+        lastReportAt = at;
+        void this.reportState();
+      },
+    };
+    let failure: LocalAiErrorCode | undefined;
+    try {
+      await this.applyCommand(claim, verified.payload, context);
+    } catch (error) {
+      failure = localAiErrorCode(error);
+    } finally {
+      this.opControllers.delete(controller);
+    }
+    await this.reportState();
+    await this.deliverFinish(claim.commandId, failure ? "failed" : "done", failure);
+  }
+
+  /** The contracts-payload to manager mapping, one branch per command kind. */
+  private async applyCommand(
+    claim: LocalAiClaim,
+    payload: LocalAiCommandPayload,
+    context: OperationContext,
+  ): Promise<void> {
+    switch (payload.kind) {
+      case "pull": {
+        const storeRoot =
+          payload.storeRoot ?? (await this.config()).engineStoreRoot(payload.engine);
+        await this.manager.pull({
+          engine: payload.engine,
+          reference: payload.reference,
+          variant: payload.variant,
+          contextLength: payload.contextLength,
+          experimentalContext: payload.experimentalContext,
+          ...(storeRoot !== undefined ? { storeRoot } : {}),
+          clientId: context.clientId,
+          signal: context.signal,
+          onProgress: context.onProgress,
+        });
+        return;
+      }
+      case "load":
+        await this.applyResidencyDesired();
+        await this.manager.load(
+          payload.engine,
+          payload.modelId,
+          await this.operationOptions(payload.engine, payload.modelId, context),
+        );
+        return;
+      case "unload":
+        await this.manager.unload(
+          payload.engine,
+          payload.modelId,
+          await this.operationOptions(payload.engine, payload.modelId, context),
+        );
+        return;
+      case "remove":
+        await this.manager.remove(
+          payload.engine,
+          payload.modelId,
+          await this.operationOptions(payload.engine, payload.modelId, context),
+        );
+        return;
+      case "start":
+        await this.applyResidencyDesired();
+        await this.manager.start(
+          payload.engine,
+          payload.modelId,
+          await this.operationOptions(payload.engine, payload.modelId, context),
+        );
+        return;
+      case "stop":
+        await this.manager.stop(
+          payload.engine,
+          payload.modelId,
+          await this.operationOptions(payload.engine, payload.modelId, context),
+        );
+        return;
+      case "retune": {
+        const config = await this.config();
+        await config.saveProfile(payload.profile, payload.modelId);
+        await this.applyResidencyDesired(config);
+        return;
+      }
+      case "configure": {
+        const config = await this.config();
+        if (payload.declaration) await config.saveCustomImage(payload.declaration);
+        if (payload.storeRoot) await config.saveEngineStoreRoot(payload.engine, payload.storeRoot);
+        return;
+      }
+      case "relocate": {
+        const fromRoot = await this.currentStoreRoot(payload.engine);
+        if (!fromRoot) throw new LocalAiError("LOCAL_AI_UNSUPPORTED");
+        await this.manager.relocate({
+          engine: payload.engine,
+          ...(payload.modelId !== undefined ? { modelId: payload.modelId } : {}),
+          fromRoot,
+          toRoot: payload.toRoot,
+          clientId: context.clientId,
+          signal: context.signal,
+          onProgress: context.onProgress,
+        });
+        return;
+      }
+      case "resolve":
+        await this.manager.resolveReference(payload.reference, claim.clientId);
+        return;
+      case "preflight":
+        await this.runPreflight(payload, claim, context);
+        return;
+    }
+  }
+
+  /**
+   * The manager preflights a resolution, not a bare reference: resolve first (no weights move),
+   * select the chosen variant, then verdict. A named-but-missing variant selects none, so the
+   * verdict reports unknown weights instead of substituting another variant.
+   */
+  private async runPreflight(
+    payload: Extract<LocalAiCommandPayload, { kind: "preflight" }>,
+    claim: LocalAiClaim,
+    context: OperationContext,
+  ): Promise<void> {
+    const resolution = await this.manager.resolveReference(payload.reference, claim.clientId);
+    const variant = selectVariant(resolution, payload.variant);
+    await this.manager.preflight({
+      resolution,
+      variant: variant ?? (payload.variant !== undefined ? null : undefined),
+      contextLength: payload.contextLength,
+      experimentalContext: payload.experimentalContext,
+      ...(payload.storeRoot !== undefined ? { storeRoot: payload.storeRoot } : {}),
+      clientId: context.clientId,
+    });
+  }
+
+  /** The machine-local configuration, loaded once (from the state directory when given). */
+  private config(): Promise<LocalAiConfig> {
+    return this.configPromise;
+  }
+
+  /** Push stored residency/budgets to the manager when any profile carries them. */
+  private async applyResidencyDesired(loaded?: LocalAiConfig): Promise<void> {
+    const config = loaded ?? (await this.config());
+    const desired = config.residencyDesired();
+    if (desired.perModel.size === 0 && desired.budgets.size === 0) return;
+    this.manager.setResidencyDesired(desired);
+  }
+
+  /** Lifecycle options for a model operation, with the stored profile attached only when found. */
+  private async operationOptions(
+    engine: EngineId,
+    modelId: string,
+    context: OperationContext,
+  ): Promise<ManagerOperationOptions> {
+    const stored = (await this.config()).profileFor(engine, modelId);
+    return {
+      clientId: context.clientId,
+      signal: context.signal,
+      onProgress: context.onProgress,
+      ...(stored ? { profile: toManagerProfile(stored) } : {}),
+    };
+  }
+
+  /** The engine's current reported store root (snapshot first, configured root as fallback). */
+  private async currentStoreRoot(engine: EngineId): Promise<string | undefined> {
+    try {
+      const snapshot = await this.manager.snapshot();
+      const reported = snapshot.engines.find((entry) => entry.engine === engine)?.storeRoot;
+      if (reported) return reported;
+    } catch {
+      // Fall through to the configured root below.
+    }
+    return (await this.config()).engineStoreRoot(engine);
+  }
+
+  /** Queue one terminal receipt for delivery-only retry; it never re-executes the operation. */
+  private async deliverFinish(
+    commandId: string,
+    status: "done" | "failed",
+    error?: LocalAiErrorCode,
+  ): Promise<void> {
+    try {
+      await this.lifecycle.run(`local-ai-finish:${commandId}`, () =>
+        this.transport.finish(error ? { commandId, status, error } : { commandId, status }),
+      );
+    } catch {
+      // A permanent refusal or shutdown abort: the engine work already reached its outcome.
+    }
+  }
+
+  /** Build and queue a bounded report; coalesces overlapping calls into one rebuild. */
+  private async reportState(): Promise<void> {
+    if (this.stopped || !this.available || !this.initialized) return;
+    if (this.reporting) {
+      this.reportDirty = true;
+      return;
+    }
+    this.reporting = true;
+    try {
+      do {
+        this.reportDirty = false;
+        await this.reportOnce();
+      } while (this.reportDirty && !this.stopped && this.available);
+    } finally {
+      this.reporting = false;
+    }
+  }
+
+  private async reportOnce(): Promise<void> {
+    let snapshot: LocalAiSnapshot;
+    try {
+      snapshot = await this.manager.snapshot();
+    } catch {
+      return;
+    }
+    const report = buildLocalAiReport(this.trust.workerId, snapshot, this.now());
+    if (!report) return;
+    void this.lifecycle
+      .run("local-ai-report", () => this.transport.report(report))
+      .catch(() => undefined);
+  }
+
+  /** Stop claims, abort in-flight operations, flush delivery bounded, then close the manager. */
+  close(): Promise<void> {
+    this.closePromise ??= this.shutdown();
+    return this.closePromise;
+  }
+
+  private async shutdown(): Promise<void> {
+    this.stopped = true;
+    clearInterval(this.retryInterval);
+    clearInterval(this.reportInterval);
+    for (const unsubscribe of this.unsubscribers) unsubscribe();
+    for (const controller of this.opControllers) controller.abort();
+    const deadline = Promise.withResolvers<void>();
+    const timer = setTimeout(deadline.resolve, CLOSE_TAILS_MS);
+    await Promise.race([Promise.allSettled(this.tails.values()), deadline.promise]);
+    clearTimeout(timer);
+    await this.lifecycle.close().catch(() => undefined);
+    try {
+      await this.manager.close();
+    } catch {
+      // Engine children are stopped best-effort; shutdown must not mask the control close.
+    }
+  }
+}

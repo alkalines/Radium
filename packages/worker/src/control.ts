@@ -32,7 +32,8 @@ export type WorkerControlStatus =
 /**
  * What the downlink tells the Worker to re-read: `sync` (connected, or notices were missed:
  * re-read everything) or the state a notice names. The `acp-*` notices name the ACP host's
- * pending commands, warm Sessions, answered interactions and agent definitions.
+ * pending commands, warm Sessions, answered interactions and agent definitions. `local-ai` names
+ * the local-AI host's pending management commands (it re-reads them and reports engine state).
  */
 export type WorkerNotice =
   | "sync"
@@ -43,7 +44,8 @@ export type WorkerNotice =
   | "acp-commands"
   | "acp-warm"
   | "acp-answers"
-  | "acp-definitions";
+  | "acp-definitions"
+  | "local-ai";
 
 /** One outbound connection with diagnostic state and idempotent lifecycle cleanup. */
 export interface WorkerControlConnection {
