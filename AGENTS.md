@@ -10,7 +10,7 @@
 
 ## Spec-driven development (OpenSpec)
 
-- `openspec/specs/` is the source of truth for behavior (one capability per spec: platform, workspaces, e2ee, gateway, chatroom, worker-backend, acp, telemetry, notifications, live-layer, interface-design). `docs/` keeps runbooks, research history, and preserved deprecated originals (`docs/deprecated/`) only — do not add behavior content there; propose it as an OpenSpec change instead.
+- `openspec/specs/` is the source of truth for behavior (one capability per spec: platform, workspaces, e2ee, gateway, chatroom, worker-backend, acp, telemetry, notifications, live-layer, interface-design, instance-admin). `docs/` keeps runbooks, research history, and preserved deprecated originals (`docs/deprecated/`) only — do not add behavior content there; propose it as an OpenSpec change instead.
 - Workflow: branch per change off the integration branch (`refactor/openspec-new-backend` while the rewrite is unmerged) → `openspec/changes/<name>/` (proposal, delta specs or `skip_specs: true` for pure refactors/docs, design, checkbox tasks) → implement task by task → `openspec validate --all --strict` → archive (delta merges into specs). The `openspec` CLI is a machine install (<https://openspec.dev>), not a repo dependency; skills live in `.agents/skills/openspec-*`.
 - Specs state observable behavior with WHEN/THEN scenarios mapped to tests; implementation choices go in the change's `design.md`. The backend-rewrite history migrated here from `docs/deprecated/tasks/14_Backend_Rewrite.md` (preserved original); remaining work is tracked as changes (`edge-presets`, `admin-dashboard`), with the package extractions, live-layer pilot, the data importer, and this cutover archived.
 

@@ -1,4 +1,5 @@
 import { acpRouter } from "agent-runtime/acp/router";
+import { adminRouter } from "../admin/router";
 import { chatsRouter } from "chatroom/chats/router";
 import { e2eeRouter } from "../e2ee/router";
 import { filesRouter } from "../files/router";
@@ -22,6 +23,8 @@ import { router } from "platform/trpc/init";
  */
 export const appRouter = router({
   acp: acpRouter,
+  /** Instance-admin surface (grant-checked per call; see `admin/README.md`). */
+  admin: adminRouter,
   chats: chatsRouter,
   e2ee: e2eeRouter,
   files: filesRouter,

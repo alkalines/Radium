@@ -10,16 +10,17 @@ import {
 import { useQuery } from "@tanstack/react-query";
 import { useNavigate, useParams, useRouterState, useSearch } from "@tanstack/react-router";
 import { AnimatePresence, Reorder } from "motion/react";
-import { HouseIcon, PlusIcon, SquarePenIcon, XIcon } from "lucide-react";
+import { HouseIcon, PlusIcon, ServerIcon, SquarePenIcon, XIcon } from "lucide-react";
 
 import { AgentStatus, type RunState } from "@/components/agentic/agent-status";
-import { UserButton } from "@/components/auth/user/user-button";
+import { UserButton, type UserButtonLink } from "@/components/auth/user/user-button";
 import { StripTab, TabEars, stripTabClassName } from "@/components/harness/strip-tab";
 import { NotificationCenter } from "@/components/notifications/notification-center";
 import { SessionProjectTile } from "@/components/session/run-target-picker";
 import { AcpSessionScreen } from "@/components/session/acp/acp-session-screen";
 import { SessionScreen, type SessionTabHint } from "@/components/session/session-screen";
 import { pruneTabStates, removeTabState } from "@/components/session/tab-state";
+import { AdminLayout } from "@/components/admin/admin-layout";
 import { SettingsLayout } from "@/components/settings/settings-layout";
 import { Button } from "@/components/ui/button";
 import { Spinner } from "@/components/ui/spinner";
@@ -27,6 +28,7 @@ import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip
 import { WorkspaceSwitcher } from "@/components/workspaces/workspace-switcher";
 import { EncryptionNotice } from "@/components/auth/encryption-notice";
 import { spring, transitions } from "@/lib/motion";
+import { useSignedIn } from "@/lib/use-signed-in";
 import { useTRPC } from "@/lib/use-trpc";
 import { cn } from "@/lib/utils";
 import { keyManager } from "@/lib/crypto/key-manager";
@@ -50,6 +52,43 @@ const isWorkingRunState: Record<RunState, boolean> = {
   failed: false,
   cancelled: false,
 };
+
+/** The User menu's Admin Dashboard entry, present only for instance admins. */
+function adminUserButtonLinks(isInstanceAdmin: boolean): UserButtonLink[] {
+  if (!isInstanceAdmin) return [];
+  return [
+    {
+      label: "Admin Dashboard",
+      href: "/admin",
+      icon: <ServerIcon className="text-muted-foreground" />,
+    },
+  ];
+}
+
+/** Panel content for the sidebar screens: Settings and Admin wrap their routes in a layout. */
+function ScreenPanel({
+  screen,
+  wide,
+  backHref,
+  children,
+}: {
+  screen: "home" | "session" | "settings" | "admin" | undefined;
+  wide: boolean;
+  backHref: string;
+  children: ReactNode;
+}) {
+  if (screen === "settings") {
+    return (
+      <SettingsLayout wide={wide} backHref={backHref}>
+        {children}
+      </SettingsLayout>
+    );
+  }
+  if (screen === "admin") {
+    return <AdminLayout backHref={backHref}>{children}</AdminLayout>;
+  }
+  return <>{children}</>;
+}
 
 /**
  * The harness Window (`docs/Interface_Design.md` §4): the 44px Tab strip and the one Panel.
@@ -87,6 +126,15 @@ export function HarnessWindow({ children }: { children: ReactNode }) {
   const search: { draft?: string; project?: string; model?: string; provider?: string } = useSearch(
     { strict: false },
   );
+
+  // The User menu's Admin Dashboard entry, shown only to instance admins (the read answers
+  // `false` for everyone else; the server enforces the grant on every `admin.*` procedure).
+  const trpc = useTRPC();
+  const { isAuthenticated } = useSignedIn();
+  const { data: adminMe } = useQuery(
+    trpc.admin.me.queryOptions(undefined, { enabled: isAuthenticated }),
+  );
+  const userButtonLinks = adminUserButtonLinks(adminMe?.isInstanceAdmin === true);
 
   const [tabs, setTabs] = useState<SessionTab[]>([]);
   const [isRestored, setIsRestored] = useState(false);
@@ -391,7 +439,12 @@ export function HarnessWindow({ children }: { children: ReactNode }) {
 
         <div className="flex h-9 shrink-0 items-center pl-1">
           {/* Better Auth UI account menu: profile, Settings, theme, account switching, sign out. */}
-          <UserButton size="icon" align="end" avatarClassName="size-6 text-[11px]" />
+          <UserButton
+            links={userButtonLinks}
+            size="icon"
+            align="end"
+            avatarClassName="size-6 text-[11px]"
+          />
         </div>
       </header>
 
@@ -403,13 +456,9 @@ export function HarnessWindow({ children }: { children: ReactNode }) {
           screen === "home" && "rounded-tl-none",
         )}
       >
-        {screen === "settings" ? (
-          <SettingsLayout wide={isWideSettings} backHref={lastAppHref}>
-            {children}
-          </SettingsLayout>
-        ) : (
-          children
-        )}
+        <ScreenPanel screen={screen} wide={isWideSettings} backHref={lastAppHref}>
+          {children}
+        </ScreenPanel>
 
         {panelTabs.map((tab) => {
           const isActive = tab.id === activeTabId;

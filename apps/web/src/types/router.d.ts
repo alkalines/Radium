@@ -13,9 +13,11 @@ declare module "@tanstack/react-router" {
      * Which Window screen owns the Panel (`docs/Interface_Design.md` §4). `home` connects the
      * Home tab; `session` hands the Panel to the open session Tabs, which the Window keeps mounted
      * itself (the route component renders nothing); `settings` wraps the route in the Settings
-     * sidebar and connects no Tab. Unset routes render plainly in the Panel.
+     * sidebar and connects no Tab; `admin` wraps the route in the Admin sidebar (the Settings
+     * layout anatomy over instance sections) and connects no Tab. Unset routes render plainly
+     * in the Panel.
      */
-    screen?: "home" | "session" | "settings";
+    screen?: "home" | "session" | "settings" | "admin";
     /**
      * Settings pages whose content is a wide table (Activity, Telemetry) opt out of the 760px
      * settings column.

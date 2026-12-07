@@ -182,3 +182,23 @@ After the import, sign in, unlock your keys, and verify an old chat and its atta
 - **Refusals load no rows or blobs.** Storage and the target schema may already be initialized. Fix the issue in the report (for example a frozen migration, unavailable KEK version, or missing stored file), then retry.
 - **A failed run can be re-run as-is.** Blobs written before the row transaction are removed again when it fails, and rows insert in one transaction, so re-running against the same target is safe.
 - **Post-commit verification failure is the exception:** if the importer reports that verification failed after rows were committed, wipe the target database and re-run the import from scratch. `--allow-nonempty` is for tests and deliberate recovery, not for resuming a partial import.
+
+## Instance admins
+
+Instance admins administer the whole deployment (Settings → Instance: users, workspaces, jobs, storage, health, audit log). The grant is separate from workspace ownership — being an admin opens no workspace, chat, credential, or telemetry content — and every grant, revoke, and forced sign-out is audit-recorded.
+
+The first admin cannot be created from the web UI (by design, so nobody can self-promote). Create it from the server host, where the server `.env` is available:
+
+```bash
+$ bun run admin:grant you@example.com
+Granted instance admin to you@example.com (<user id>).
+```
+
+Replace the email with a user id if you have one; both forms work. Afterwards, manage grants in the web UI or from the CLI:
+
+```bash
+$ bun run admin:list
+$ bun run admin:revoke you@example.com
+```
+
+Revoking the last remaining admin is refused everywhere except the explicit break-glass form `admin:revoke --revoke-last-admin <userId|email>`, for recovering a locked-out instance from the host.
