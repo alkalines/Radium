@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import type { ChatWorkerSelection } from "contracts/worker/chat-tools";
+import type { ChatWorkerSelection, WorkerExecutionTarget } from "contracts/worker/chat-tools";
 import { WORKER_GRANT_TTL_MS } from "contracts/worker/tasks";
 import {
   forgetWorkerApproval,
@@ -16,10 +16,14 @@ const target: WorkerAuthorizationTarget = {
   e2eeId: "e2ee",
 };
 const now = 10 * WORKER_GRANT_TTL_MS;
-const served = (grantAge?: number): ChatWorkerSelection => ({
+const served = (
+  grantAge?: number,
+  executionTarget?: WorkerExecutionTarget,
+): ChatWorkerSelection => ({
   workerId: target.workerId,
   directory: target.directory,
   tools: ["read", "edit"],
+  ...(executionTarget ? { executionTarget } : {}),
   ...(grantAge === undefined
     ? {}
     : {
@@ -66,6 +70,18 @@ describe("Worker grant signing", () => {
     expect(action(served(), { ...target, workerId: "other" })).toBe("confirm");
     expect(action(served(), { ...target, directory: "/" })).toBe("confirm");
     expect(action({ ...served(), tools: ["read", "bash"] })).toBe("confirm");
+  });
+
+  test("flipping the execution target re-enters confirmation", () => {
+    const sandboxTarget: WorkerAuthorizationTarget = { ...target, executionTarget: "sandbox" };
+    // Approved for the host target: a sandbox selection is a different selection.
+    recordWorkerApproval("me", target, ["read", "edit"]);
+    expect(action(served())).toBe("sign");
+    expect(action(served(undefined, "sandbox"), sandboxTarget)).toBe("confirm");
+    // Approved for the sandbox target: re-signed there, but no longer for the host selection.
+    recordWorkerApproval("me", sandboxTarget, ["read", "edit"]);
+    expect(action(served(undefined, "sandbox"), sandboxTarget)).toBe("sign");
+    expect(action(served())).toBe("confirm");
   });
 
   test("a new pick drops the approval, so its server-derived directory is confirmed again", () => {

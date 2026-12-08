@@ -4,6 +4,7 @@ import { z } from "zod";
 import { bytesField, keyIdSchema } from "../e2ee/account";
 import { boxField, userIdSchema } from "../e2ee/keys";
 import { validChatWorkerDirectory } from "../worker/chat-tools";
+import { sandboxReasonSchema } from "../worker/presence";
 
 /*
  * ACP relay contract shared by the server, the Worker and Chatroom (docs/deprecated/ACP/Transport.md).
@@ -105,6 +106,19 @@ export const acpDirectorySchema = z
 export const ACP_PROFILES = ["native", "gateway"] as const;
 export const acpProfileSchema = z.enum(ACP_PROFILES);
 export type AcpProfile = z.infer<typeof acpProfileSchema>;
+
+/**
+ * Where an ACP session's agent process runs: on the Worker host (path-policy confinement, never a
+ * sandbox) or inside a Docker Sandbox on that Worker. Chosen per session in the picker and signed
+ * into the binding; absent on stored pre-sandbox sessions means host.
+ */
+export const ACP_BACKENDS = ["host", "sandbox"] as const;
+export const acpBackendSchema = z.enum(ACP_BACKENDS);
+export type AcpBackend = z.infer<typeof acpBackendSchema>;
+
+/** Fixed sandbox failure reasons an agent report may carry; never free text (paths leak). */
+export { sandboxReasonSchema };
+export type AcpSandboxReason = z.infer<typeof sandboxReasonSchema>;
 
 /** `acp_sessions.status`; mapped to the UI `RunState` once at the data boundary. */
 export const ACP_SESSION_STATUSES = [
@@ -314,6 +328,12 @@ export const acpAgentReportSchema = z.object({
   capabilities: acpAgentCapabilitiesSchema,
   authMethods: z.array(acpAuthMethodSchema).max(32),
   defaults: acpAgentDefaultsSchema.optional(),
+  /**
+   * Sandbox-backend availability on this Worker, present only when the definition declares a
+   * sandbox backend. Independent of `status` (the host probe): a host binary can be missing
+   * while the sandbox works, and vice versa. `reason` is the fixed code when unavailable.
+   */
+  sandbox: z.object({ available: z.boolean(), reason: sandboxReasonSchema.optional() }).optional(),
 });
 export type AcpAgentReport = z.infer<typeof acpAgentReportSchema>;
 
@@ -332,6 +352,36 @@ const ACP_AGENT_ENV_VALUE_MAX = 4096;
 
 const envEntrySchema = z.object({ name: z.string().max(256), value: z.string().max(8192) });
 
+const ACP_SANDBOX_KIT_MAX = 256;
+const ACP_SANDBOX_HOSTS_MAX = 32;
+const ACP_SANDBOX_HOST_MAX = 253;
+
+/**
+ * The Docker Sandboxes backend of one definition, declared beside (never instead of) the host
+ * launch line: `kit` is a built-in agent name or kit/image reference as `sbx create` accepts,
+ * `command`/`args` resolve inside the sandbox image, and `network` lists bare hostnames the
+ * sandbox may reach (deny by default). `credentialBinding` names an sbx secret the host-side
+ * proxy may inject for `host` egress; without a verified binding a Gateway-profile sandbox
+ * session fails explicitly instead of receiving the Gateway key.
+ */
+export const acpSandboxSchema = z.object({
+  kit: z.string().max(ACP_SANDBOX_KIT_MAX + 1),
+  command: z.string().max(ACP_AGENT_COMMAND_MAX + 1),
+  args: z.array(z.string().max(ACP_AGENT_ARG_MAX + 1)).max(ACP_AGENT_ARGS_MAX + 1),
+  network: z.array(z.string().max(ACP_SANDBOX_HOST_MAX + 1)).max(ACP_SANDBOX_HOSTS_MAX + 1),
+  credentialBinding: z
+    .object({ secret: z.string().max(128), host: z.string().max(ACP_SANDBOX_HOST_MAX + 1) })
+    .optional(),
+});
+export type AcpSandbox = z.infer<typeof acpSandboxSchema>;
+
+/** Bare hostnames a sandbox network rule may name (optional `*.` prefix, optional `:port`). */
+export function validAcpSandboxHost(value: string): boolean {
+  return /^(?:\*\.)?[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*(?::\d{1,5})?$/i.test(
+    value,
+  );
+}
+
 /**
  * How a Worker launches one agent. `command` is resolved on the Worker's `PATH` unless it is a
  * path; a Worker that cannot find it reports the agent `unavailable`. `env` holds non-secret
@@ -347,6 +397,7 @@ export const acpAgentDefinitionSchema = z.object({
   gateway: z
     .object({ enabled: z.boolean(), env: z.array(envEntrySchema).max(ACP_AGENT_ENV_MAX + 1) })
     .optional(),
+  sandbox: acpSandboxSchema.optional(),
   enabled: z.boolean(),
   source: acpAgentSourceSchema,
   icon: z.string().max(65_536).optional(),
@@ -435,6 +486,37 @@ export function acpAgentDefinitionError(definition: AcpAgentDefinition): string 
   }
   if (definition.gateway?.enabled && !definition.gateway.env.length)
     return "Add at least one Gateway environment variable.";
+  if (definition.sandbox) return sandboxDefinitionError(definition.sandbox, noNul);
+  return null;
+}
+
+/** Validate the optional sandbox block with the same bounds/style as the host launch line. */
+function sandboxDefinitionError(
+  sandbox: AcpSandbox,
+  noNul: (value: string) => boolean,
+): string | null {
+  const kit = sandbox.kit.trim();
+  if (!kit || kit.length > ACP_SANDBOX_KIT_MAX || !noNul(kit) || /\s/.test(kit))
+    return "The sandbox kit reference is required.";
+  const command = sandbox.command.trim();
+  if (!command || command.length > ACP_AGENT_COMMAND_MAX || !noNul(command))
+    return "The in-sandbox command is required.";
+  if (
+    sandbox.args.length > ACP_AGENT_ARGS_MAX ||
+    sandbox.args.some((arg) => arg.length > ACP_AGENT_ARG_MAX || !noNul(arg))
+  )
+    return `At most ${ACP_AGENT_ARGS_MAX} arguments, each under ${ACP_AGENT_ARG_MAX} characters.`;
+  if (
+    sandbox.network.length > ACP_SANDBOX_HOSTS_MAX ||
+    sandbox.network.some((host) => !validAcpSandboxHost(host))
+  )
+    return "Sandbox network hosts must be bare hostnames.";
+  const binding = sandbox.credentialBinding;
+  if (
+    binding &&
+    (!/^[a-z][a-z0-9_-]{0,127}$/i.test(binding.secret) || !validAcpSandboxHost(binding.host))
+  )
+    return "The sandbox credential binding needs a secret name and a bare hostname.";
   return null;
 }
 
@@ -457,6 +539,7 @@ export type AcpPromptBlock = z.infer<typeof acpPromptBlockSchema>;
 const deletedSessionTarget = {
   agentId: z.string(),
   profile: acpProfileSchema,
+  backend: acpBackendSchema.optional(),
   sessionId: z.string(),
   cwd: z.string(),
 };
@@ -549,6 +632,7 @@ export const ACP_WORKER_ERROR_CODES = [
   "ACP_FAILED",
   "ACP_EXPIRED",
   "ACP_SESSION_DELETED",
+  "ACP_SANDBOX_UNAVAILABLE",
 ] as const;
 export const acpWorkerErrorCodeSchema = z.enum(ACP_WORKER_ERROR_CODES);
 export type AcpWorkerErrorCode = z.infer<typeof acpWorkerErrorCodeSchema>;
@@ -621,6 +705,7 @@ export const acpDeletedTargetSchema = z.object({
   creatorUserId: z.string(),
   agentId: z.string(),
   profile: acpProfileSchema,
+  backend: acpBackendSchema.optional(),
   cwd: z.string(),
   sessionId: z.string(),
   binding: acpSignedBindingSchema,

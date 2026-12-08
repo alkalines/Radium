@@ -2,23 +2,33 @@
 
 ## ADDED Requirements
 
-### Requirement: Sandbox execution is a signed per-agent backend, host is the default
+### Requirement: Sandbox execution is a signed per-agent backend chosen per session, host is the default
 
-An ACP agent definition MAY declare a Docker Sandboxes backend (kit/image reference, in-sandbox ACP launch command, network allowlist) inside the same owner-signed authorization as the rest of the definition. Absent the declaration, the agent SHALL spawn on the host exactly as today. Changing a definition's backend SHALL apply to new spawns only; a live session finishes on the process and containment it started with.
+An ACP agent definition MAY declare a Docker Sandboxes backend (kit/image, in-sandbox launch command, network allowlist) in its owner-signed authorization, beside its host launch line. Absent the declaration the agent spawns on the host exactly as today. Where declared, the picker SHALL offer the sandbox form as a distinct entry, and the chosen backend SHALL be signed into the session binding. Changing the sandbox block SHALL apply to new spawns only.
 
 #### Scenario: Existing definition unchanged
 
 - **WHEN** a stored definition has no sandbox declaration
-- **THEN** its agent spawns on the host with the same command resolution, environment filtering, and path policy as before this change
+- **THEN** its agent spawns on the host with the same command resolution, environment filtering, and path policy as before this change, and its stored signature still verifies
+
+#### Scenario: Owner chooses the sandbox form for a new session
+
+- **WHEN** a definition carries both launch lines and the owner starts a session from its sandbox picker entry on a Worker reporting sandbox availability
+- **THEN** the session binding names the sandbox backend and that session's agent runs inside a sandbox, while a session started from the host entry of the same agent runs on the host
 
 #### Scenario: Backend switch does not move a live session
 
-- **WHEN** the owner saves a definition with the sandbox backend while a session is mid-turn on the host
-- **THEN** the running turn finishes on the host process and the next spawn uses the sandbox
+- **WHEN** the owner saves a definition with a changed sandbox block while a session is mid-turn
+- **THEN** the running turn finishes on the process and containment it started with and the next spawn uses the saved block
+
+#### Scenario: Server cannot substitute the backend
+
+- **WHEN** a relayed binding names a backend the signed definition does not declare, or names host for a sandbox-chosen session
+- **THEN** the Worker refuses the session rather than spawning under the substituted containment
 
 ### Requirement: Sandboxed spawns speak ACP over sbx exec stdio
 
-For the sandbox backend the Worker SHALL launch the agent with `sbx exec -i` (interactive stdio, no TTY) bound to a per-session sandbox, and the ACP connection SHALL behave identically to a host spawn. The agent command SHALL be resolved inside the sandbox, never by executing host binaries through it.
+For the sandbox backend the Worker SHALL launch the agent with `sbx exec -i` (interactive stdio, no TTY) bound to a per-session sandbox, passing only policy-allowed definition env explicitly, and the ACP connection SHALL behave identically to a host spawn. The agent command SHALL be resolved inside the sandbox, never by executing host binaries through it. Availability probing for a sandbox agent SHALL run against an ephemeral sandbox and SHALL NOT fall back to probing the host binary.
 
 #### Scenario: ACP session inside the sandbox works like a host session
 
@@ -32,7 +42,7 @@ For the sandbox backend the Worker SHALL launch the agent with `sbx exec -i` (in
 
 ### Requirement: Sandbox lifecycle follows the session lifecycle
 
-The Worker SHALL create a session's sandbox on first spawn with the session directory mounted at its real absolute path so edits land in the project folder, SHALL reuse it across warm restarts and idle-stop/respawn of that session, and SHALL remove it when the session is closed/deleted terminally. Sandboxes the Worker created MUST be identifiable as Radium-owned, and unbound Radium-owned sandboxes found at startup SHALL be removed rather than left running.
+The Worker SHALL create a session's sandbox on first spawn with the session directory mounted at its real absolute path, SHALL reuse it across warm restarts and idle-stop/respawn of that session, and SHALL remove it when the session is closed/deleted terminally. Radium-owned sandboxes MUST be scoped per Worker, and unbound ones found at startup SHALL be removed.
 
 #### Scenario: Edits land in the real folder
 
@@ -46,22 +56,22 @@ The Worker SHALL create a session's sandbox on first spawn with the session dire
 
 #### Scenario: Orphan from a crashed Worker is cleaned up
 
-- **WHEN** a Worker starts and finds a Radium-owned sandbox bound to no live session
-- **THEN** it removes the orphan instead of leaving a microVM running unattended
+- **WHEN** a Worker starts and finds one of its own Radium-owned sandboxes bound to no live session
+- **THEN** it removes the orphan instead of leaving a microVM running unattended, and sandboxes it did not create are left untouched
 
 ### Requirement: No silent downgrade from sandbox to host
 
-When a definition requires the sandbox backend and `sbx` is missing, too old, cannot create the sandbox, or the in-sandbox command is absent, spawning SHALL fail with a fixed explicit reason shown in the agent/session state. The Worker MUST NOT fall back to host execution for such a definition under any automatic path.
+When a session requires the sandbox backend and `sbx` is missing, too old, cannot create the sandbox, or the in-sandbox command is absent, spawning SHALL fail with a fixed explicit reason shown in the agent/session state. The Worker MUST NOT fall back to host execution for such a session under any automatic path, including probing.
 
 #### Scenario: Worker without sbx refuses honestly
 
-- **WHEN** the owner prompts a sandbox-required agent on a Worker with no `sbx` installed
+- **WHEN** the owner prompts a sandbox session on a Worker with no `sbx` installed
 - **THEN** the turn fails naming the missing sandbox capability and no host process is spawned
 
 #### Scenario: Host-backend agents are unaffected on the same Worker
 
 - **WHEN** the same Worker without `sbx` is asked to run a host-backend agent
-- **THEN** it spawns normally, since only sandbox-required definitions depend on `sbx`
+- **THEN** it spawns normally, since only sandbox-required sessions depend on `sbx`
 
 ### Requirement: Host credentials never enter the sandbox
 

@@ -374,6 +374,7 @@ describe("paired ACP host refuses what the backend could have authored", () => {
       chatId: input.chat ?? id,
       agentId: "scripted",
       profile: "native",
+      backend: "host",
       cwd: tmpdir(),
       sessionId: null,
       status: "idle",

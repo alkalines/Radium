@@ -1,4 +1,8 @@
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
+import { realpath, rm, mkdtemp } from "node:fs/promises";
+import { randomUUID } from "node:crypto";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { Readable, Writable } from "node:stream";
 import {
   client,
@@ -18,7 +22,9 @@ import {
   type AcpAgentDefinition,
   type AcpAgentReport,
 } from "contracts/acp/contract";
-import { agentEnvironment, resolveAgentCommand } from "./config.js";
+import { agentEnvironment, resolveAgentCommand, sandboxEnvironment } from "./config.js";
+import { SandboxError, sandboxErrorForExit, type SandboxManager } from "../sandbox/manager.js";
+import type { AcpProfile } from "contracts/acp/contract";
 
 /** Local protocol callbacks; raw requests never cross the server boundary. */
 export interface AcpProcessHandlers {
@@ -46,11 +52,22 @@ export class AcpAgentProcess {
     command: string,
     handlers: AcpProcessHandlers,
     environment: NodeJS.ProcessEnv = agentEnvironment(definition),
+    /**
+     * Launcher seam: supplies the already-spawned child instead of the host
+     * `spawn(command, definition.args)` path. The sandbox backend passes an
+     * `sbx exec -i` child from the sandbox manager; the ACP connection above the
+     * transport is identical for both backends.
+     */
+    spawnChild?: () => ChildProcessWithoutNullStreams,
+    /** Cold starts inside a sandbox (VM boot + agent boot) legitimately exceed the host budget. */
+    initializeTimeoutMs = 15_000,
   ) {
-    this.child = spawn(command, definition.args, {
-      env: environment,
-      stdio: ["pipe", "pipe", "pipe"],
-    });
+    this.child = spawnChild
+      ? spawnChild()
+      : spawn(command, definition.args, {
+          env: environment,
+          stdio: ["pipe", "pipe", "pipe"],
+        });
     const app = client({ name: "radium-worker" })
       .onRequest(methods.client.session.requestPermission, ({ params }) =>
         handlers.permission(params),
@@ -100,7 +117,7 @@ export class AcpAgentProcess {
     const timeout = Promise.withResolvers<never>();
     const timer = setTimeout(
       () => timeout.reject(new Error("Agent initialization timed out")),
-      15_000,
+      initializeTimeoutMs,
     );
     this.ready = Promise.race([
       this.connection.agent.request(methods.agent.initialize, {
@@ -157,6 +174,7 @@ export class AcpAgentProcess {
 export function agentReport(
   definition: AcpAgentDefinition,
   response?: InitializeResponse,
+  sandbox?: AcpAgentReport["sandbox"],
 ): AcpAgentReport {
   const capabilities = response?.agentCapabilities;
   const session = capabilities?.sessionCapabilities;
@@ -187,7 +205,96 @@ export function agentReport(
       type: "type" in method && method.type === "terminal" ? "terminal" : "agent",
       ...(method.description ? { description: method.description } : {}),
     })),
+    ...(sandbox ? { sandbox } : {}),
   };
+}
+
+/** Options for {@link probeAgent}: the shared sandbox manager, and the profile being probed. */
+export interface ProbeAgentOptions {
+  sandboxManager?: SandboxManager;
+  profile?: AcpProfile;
+}
+
+/**
+ * Sandbox availability for one report, probed against an ephemeral sandbox (created in a temp
+ * cwd, initialized, removed). Always present when the definition declares a sandbox block; a
+ * Gateway profile without a declared credential binding reports the fixed binding reason and
+ * never places the Gateway key anywhere. Host probing is never substituted for this path.
+ */
+export async function probeSandboxAvailability(
+  definition: AcpAgentDefinition,
+  options: ProbeAgentOptions = {},
+  signal?: AbortSignal,
+): Promise<NonNullable<AcpAgentReport["sandbox"]> | undefined> {
+  const sandbox = definition.sandbox;
+  if (!sandbox) return undefined;
+  if (options.profile === "gateway" && definition.gateway?.enabled && !sandbox.credentialBinding) {
+    return { available: false, reason: "sandbox_binding_unavailable" };
+  }
+  const manager = options.sandboxManager;
+  if (!manager) return { available: false, reason: "sandbox_unavailable" };
+  const probe = await manager.probe().catch(() => undefined);
+  if (!probe?.available) {
+    return { available: false, reason: probe?.reason ?? "sandbox_unavailable" };
+  }
+  if (signal?.aborted || acpAgentDefinitionError(definition)) {
+    return { available: true };
+  }
+  const mountPath = await realpath(await mkdtemp(join(tmpdir(), "radium-sbx-probe-"))).catch(
+    async () => mkdtemp(join(tmpdir(), "radium-sbx-probe-")),
+  );
+  const name = manager.sandboxName("probe", `probe:${definition.agentId}:${randomUUID()}`);
+  let process: AcpAgentProcess | undefined;
+  try {
+    await manager.ensureSandbox({
+      name,
+      kit: sandbox.kit,
+      mountPath,
+      networkHosts: sandbox.network,
+    });
+    const abort = () => {
+      void process?.stop();
+    };
+    signal?.addEventListener("abort", abort, { once: true });
+    try {
+      process = new AcpAgentProcess(
+        definition,
+        manager.binary() ?? "sbx",
+        {
+          update: () => undefined,
+          exited: () => undefined,
+          permission: async () => ({ outcome: { outcome: "cancelled" } }),
+          elicitation: async () => ({ action: "cancel" }),
+        },
+        sandboxEnvironment(definition),
+        () =>
+          manager.execStdio({
+            name,
+            argv: [sandbox.command, ...sandbox.args],
+            env: sandboxEnvironment(definition),
+          }),
+      );
+      if (signal?.aborted) abort();
+      await process.ready;
+      return { available: true };
+    } catch (error) {
+      if (error instanceof SandboxError) return { available: false, reason: error.reason };
+      const exitCode = process?.child.exitCode;
+      if (exitCode === 127 || exitCode === 125) {
+        return { available: false, reason: sandboxErrorForExit(exitCode).reason };
+      }
+      return { available: false, reason: "sandbox_command_missing" };
+    } finally {
+      signal?.removeEventListener("abort", abort);
+      await process?.stop().catch(() => undefined);
+    }
+  } catch (error) {
+    if (error instanceof SandboxError) return { available: false, reason: error.reason };
+    return { available: false, reason: "sandbox_create_failed" };
+  } finally {
+    await manager.removeSandbox(name).catch(() => undefined);
+    await rm(mountPath, { recursive: true, force: true }).catch(() => undefined);
+  }
 }
 
 /**
@@ -197,12 +304,23 @@ export function agentReport(
 export async function probeAgent(
   definition: AcpAgentDefinition,
   signal?: AbortSignal,
+  options: ProbeAgentOptions = {},
 ): Promise<AcpAgentReport> {
   const report = agentReport(definition);
-  if (acpAgentDefinitionError(definition)) return { ...report, status: "failed" };
+  // Sandbox availability is independent of the host probe (either backend may work while the
+  // other does not) and is reported whenever the definition declares a sandbox block.
+  const sandbox = definition.sandbox
+    ? await probeSandboxAvailability(definition, options, signal).catch(() => ({
+        available: false as const,
+        reason: "sandbox_unavailable" as const,
+      }))
+    : undefined;
+  const withSandbox = (next: AcpAgentReport): AcpAgentReport =>
+    sandbox ? { ...next, sandbox } : next;
+  if (acpAgentDefinitionError(definition)) return withSandbox({ ...report, status: "failed" });
   const command = await resolveAgentCommand(definition.command);
-  if (!command) return { ...report, status: "unavailable" };
-  if (signal?.aborted) return { ...report, status: "failed" };
+  if (!command) return withSandbox({ ...report, status: "unavailable" });
+  if (signal?.aborted) return withSandbox({ ...report, status: "failed" });
   const process = new AcpAgentProcess(definition, command, {
     update: () => undefined,
     exited: () => undefined,
@@ -215,9 +333,9 @@ export async function probeAgent(
   signal?.addEventListener("abort", abort, { once: true });
   if (signal?.aborted) abort();
   try {
-    return agentReport(definition, await process.ready);
+    return withSandbox(agentReport(definition, await process.ready));
   } catch {
-    return { ...report, status: "failed" };
+    return withSandbox({ ...report, status: "failed" });
   } finally {
     signal?.removeEventListener("abort", abort);
     await process.stop();

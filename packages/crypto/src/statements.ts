@@ -183,6 +183,13 @@ export function acpAgentDefinitionStatement(input: {
     args: string[];
     env: { name: string; value: string }[];
     gateway?: { enabled: boolean; env: { name: string; value: string }[] };
+    sandbox?: {
+      kit: string;
+      command: string;
+      args: string[];
+      network: string[];
+      credentialBinding?: { secret: string; host: string };
+    };
     enabled: boolean;
     source: "registry" | "custom";
     icon?: string;
@@ -190,29 +197,38 @@ export function acpAgentDefinitionStatement(input: {
   };
 }): Uint8Array {
   const definition = input.definition;
+  const fields: unknown[] = [
+    definition.agentId,
+    definition.name,
+    definition.command,
+    definition.args,
+    definition.env.map(({ name, value }) => [name, value]),
+    definition.gateway
+      ? [definition.gateway.enabled, definition.gateway.env.map(({ name, value }) => [name, value])]
+      : null,
+    definition.enabled,
+    definition.source,
+    definition.icon ?? null,
+    definition.version ?? null,
+  ];
+  // Appended only when present: stored host-only definitions keep byte-identical legacy
+  // statements, so their owner signatures keep verifying after this field exists.
+  if (definition.sandbox) {
+    fields.push([
+      definition.sandbox.kit,
+      definition.sandbox.command,
+      definition.sandbox.args,
+      definition.sandbox.network,
+      definition.sandbox.credentialBinding
+        ? [definition.sandbox.credentialBinding.secret, definition.sandbox.credentialBinding.host]
+        : null,
+    ]);
+  }
   return signingMessage(
     "radium/v1/acp-agent-definition",
     utf8(input.workspaceId),
     decimal(input.issuedAt),
-    utf8(
-      JSON.stringify([
-        definition.agentId,
-        definition.name,
-        definition.command,
-        definition.args,
-        definition.env.map(({ name, value }) => [name, value]),
-        definition.gateway
-          ? [
-              definition.gateway.enabled,
-              definition.gateway.env.map(({ name, value }) => [name, value]),
-            ]
-          : null,
-        definition.enabled,
-        definition.source,
-        definition.icon ?? null,
-        definition.version ?? null,
-      ]),
-    ),
+    utf8(JSON.stringify(fields)),
   );
 }
 
@@ -230,13 +246,13 @@ export function acpBindingStatement(input: {
   workerId: string;
   agentId: string;
   profile: string;
+  backend?: string;
   cwd: string;
   scope: ChatScopeName;
   members: string[];
   version: number;
 }): Uint8Array {
-  return signingMessage(
-    "radium/v1/acp-binding",
+  const parts = [
     utf8(input.workspaceId),
     utf8(input.chatId),
     utf8(input.chatE2eeId),
@@ -248,7 +264,10 @@ export function acpBindingStatement(input: {
     utf8(input.scope),
     lengthPrefixed([...input.members].sort().map(utf8)),
     decimal(input.version),
-  );
+  ];
+  // Appended only for the sandbox backend: host bindings keep legacy bytes and verify as before.
+  if (input.backend === "sandbox") parts.push(utf8("sandbox"));
+  return signingMessage("radium/v1/acp-binding", ...parts);
 }
 
 /**
@@ -382,10 +401,10 @@ export function toolApprovalStatement(input: {
   toolCallId: string;
   input: Uint8Array;
   approvedAt: number;
+  executionTarget?: string;
   receipt: (NonNullable<ToolReceiptRecipient> & { keyId: string }) | null;
 }): Uint8Array {
-  return signingMessage(
-    "radium/v2/tool-approval",
+  const parts = [
     utf8(input.workspaceId),
     utf8(input.chatId),
     utf8(input.workerId),
@@ -395,7 +414,11 @@ export function toolApprovalStatement(input: {
     input.input,
     decimal(input.approvedAt),
     receiptRecipientPart(input.receipt),
-  );
+  ];
+  // Appended only for sandbox execution: host approvals keep legacy bytes and verify as before,
+  // while a sandbox approval can never be replayed as a host approval (target mismatch refuses).
+  if (input.executionTarget === "sandbox") parts.push(utf8("sandbox"));
+  return signingMessage("radium/v2/tool-approval", ...parts);
 }
 
 /**
@@ -412,10 +435,10 @@ export function toolGrantStatement(input: {
   directory: string;
   tools: string[];
   issuedAt: number;
+  executionTarget?: string;
   receipt: ToolReceiptRecipient;
 }): Uint8Array {
-  return signingMessage(
-    "radium/v2/tool-grant",
+  const parts = [
     utf8(input.workspaceId),
     utf8(input.chatId),
     utf8(input.workerId),
@@ -423,5 +446,9 @@ export function toolGrantStatement(input: {
     lengthPrefixed([...input.tools].sort().map(utf8)),
     decimal(input.issuedAt),
     receiptRecipientPart(input.receipt),
-  );
+  ];
+  // Appended only for sandbox execution: host grants keep legacy bytes; a target flip therefore
+  // changes the signed statement and the old grant no longer verifies for the new target.
+  if (input.executionTarget === "sandbox") parts.push(utf8("sandbox"));
+  return signingMessage("radium/v2/tool-grant", ...parts);
 }

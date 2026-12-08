@@ -15,6 +15,8 @@ import {
 } from "../tasks.js";
 import { WorkerDirectoryEdits } from "../edit/directories.js";
 import { createBashExecutor } from "../bash/service.js";
+import { SandboxManager, resolveSandboxConfig } from "../sandbox/manager.js";
+import { SandboxBashExecutor, SandboxEditExecutor } from "../sandbox/native.js";
 import { prepareTempDirectory, startPresenceReporter, type PresenceReporter } from "../presence.js";
 import { createGatewayKeyStore } from "../auth/gateway.js";
 import { serverAcpTransport } from "../acp/transport.js";
@@ -72,7 +74,9 @@ export async function startWorker(options: CliOptions): Promise<void> {
   let localAi: LocalAiHost | undefined;
   let localUsage: LocalUsageSync | undefined;
   let machineMetrics: MachineMetricsSampler | undefined;
+  let sandboxManager: SandboxManager | undefined;
   const close = async () => {
+    sandboxManager?.stopIdleSweep();
     clearInterval(diagnosticsTimer);
     presence?.close();
     localUsage?.close();
@@ -92,6 +96,16 @@ export async function startWorker(options: CliOptions): Promise<void> {
   try {
     editor = new WorkerDirectoryEdits();
     bash = createBashExecutor();
+    // One sandbox manager shared by presence, ACP and the native executors; naming is scoped by
+    // the enrolled Worker id when the state file already carries it.
+    const createdManager = new SandboxManager({
+      workerId: state.identity?.workerId,
+      stateDirectory: options.stateDirectory,
+    });
+    sandboxManager = createdManager;
+    const sandboxConfig = resolveSandboxConfig(process.env);
+    const sandboxEdit = new SandboxEditExecutor(createdManager, sandboxConfig);
+    const sandboxBash = new SandboxBashExecutor(createdManager, sandboxConfig);
     const tempDirectory = await prepareTempDirectory();
     let previousStatusKey: string | undefined;
     control = connectWorkerControl(state, (status) => {
@@ -108,7 +122,12 @@ export async function startWorker(options: CliOptions): Promise<void> {
       console.info(formatControlStatus(status));
     });
     const client = control.client;
-    presence = startPresenceReporter(() => client.worker.reportPresence.mutate({ tempDirectory }));
+    presence = startPresenceReporter(async () =>
+      client.worker.reportPresence.mutate({
+        tempDirectory,
+        sandbox: await createdManager.capability(sandboxConfig),
+      }),
+    );
     // The Worker verifies every command against the pinned owner and the roster it signed.
     const trustTransport = serverTrustTransport(client);
     const trust = await WorkerTrust.open({
@@ -117,6 +136,10 @@ export async function startWorker(options: CliOptions): Promise<void> {
       transport: trustTransport,
     });
     if (!trust) throw new WorkerProtocolError(UNPAIRED_GUIDANCE);
+    createdManager.setWorkerId(trust.workerId);
+    // Background cron: native sandboxes idle over ten minutes are removed even when no further
+    // sandbox task arrives (executor activity also sweeps, but must not be the only trigger).
+    createdManager.startIdleSweep();
     console.info("End-to-end encryption: paired; commands must be signed by the workspace owner.");
     // Report an owner-key change, rollback or missing certification at startup (fixed messages).
     void trust.roster().catch(() => undefined);
@@ -128,7 +151,10 @@ export async function startWorker(options: CliOptions): Promise<void> {
         `Worker connection pending: socket=${diagnostics.socketConnected ? "open" : "closed"}, auth=${diagnostics.authenticated ? "accepted" : "pending"}, identity=${diagnostics.identityAvailable ? "available" : "pending"}, tokenExchange=${diagnostics.tokenExchangePending ? "pending" : "idle"}, socketRetries=${diagnostics.connectionRetries}.`,
       );
     }, 15_000);
-    tasks = consumeEditTasks(serverTaskTransport(client), editor, bash, trust);
+    tasks = consumeEditTasks(serverTaskTransport(client), editor, bash, trust, {
+      edit: sandboxEdit,
+      bash: sandboxBash,
+    });
     const consumer = tasks;
     control.onNotice((notice) => {
       if (notice === "sync" || notice === "trust") trustTransport.refresh();
@@ -144,6 +170,7 @@ export async function startWorker(options: CliOptions): Promise<void> {
           url: `${state.setup.serverUrl}/api/openai/v1`,
           keys: createGatewayKeyStore(options.stateDirectory),
         },
+        sandbox: createdManager,
       },
       trust,
     );

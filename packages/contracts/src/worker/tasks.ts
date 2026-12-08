@@ -1,7 +1,12 @@
 import type { AadParts } from "radium-crypto";
 import { z } from "zod";
 
-import { chatWorkerToolSchema, type ChatWorkerTool, validChatWorkerDirectory } from "./chat-tools";
+import {
+  chatWorkerToolSchema,
+  type ChatWorkerTool,
+  validChatWorkerDirectory,
+  workerExecutionTargetSchema,
+} from "./chat-tools";
 
 /*
  * Worker task contract shared by the server, the Worker and the web (docs/deprecated/E2EE/Data.md "Worker
@@ -94,6 +99,21 @@ export function workerReceiptAad(input: {
     field: "result",
   };
 }
+
+/**
+ * Fixed codes a Worker returns (in the usual `ok:false` result shape) when a sandbox-target call
+ * cannot run inside its sandbox. Sandbox-required calls never fall back to host execution; these
+ * codes are the only failure vocabulary shared by the server tool layer and the Worker.
+ */
+export const WORKER_SANDBOX_ERROR_CODES = [
+  "SANDBOX_UNAVAILABLE",
+  "SANDBOX_CREATE_FAILED",
+  "SANDBOX_COMMAND_MISSING",
+  "SANDBOX_KIT_UNCONFIGURED",
+  "SANDBOX_TARGET_MISMATCH",
+] as const;
+export const workerSandboxErrorCodeSchema = z.enum(WORKER_SANDBOX_ERROR_CODES);
+export type WorkerSandboxErrorCode = (typeof WORKER_SANDBOX_ERROR_CODES)[number];
 
 /** Foreground commands have a deadline shorter than the Chatroom receipt wait. */
 export const WORKER_BASH_TIMEOUT_SECONDS = 30;
@@ -305,6 +325,7 @@ export const workerSealedTaskRequestSchema = z.object({
   tool: z.enum(["read", "edit", "create", "bash"]),
   toolCallId: z.string().min(1).max(128),
   stage: z.enum(["read", "preview", "apply", "execute"]),
+  executionTarget: workerExecutionTargetSchema.optional(),
   authorization: workerToolAuthorizationSchema,
   input: z
     .string()

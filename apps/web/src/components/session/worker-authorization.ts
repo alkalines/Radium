@@ -2,6 +2,7 @@ import {
   grantedChatWorkerTools,
   type ChatWorkerGrant,
   type ChatWorkerSelection,
+  type WorkerExecutionTarget,
 } from "contracts/worker/chat-tools";
 import {
   WORKER_GRANT_TTL_MS,
@@ -35,6 +36,8 @@ export type WorkerAuthorizationTarget = {
   directory: string;
   /** The chat's key identity (`chat.e2eeId`). */
   e2eeId: string;
+  /** Where the chat's Worker tools execute; absent means the Worker host. */
+  executionTarget?: WorkerExecutionTarget;
 };
 
 /**
@@ -73,6 +76,7 @@ export async function signToolApproval(
       toolCallId: call.toolCallId,
       input: utf8(input),
       approvedAt,
+      executionTarget: target.executionTarget,
       receipt,
     }),
   );
@@ -105,6 +109,7 @@ export async function signToolGrant(
       directory: target.directory,
       tools,
       issuedAt,
+      executionTarget: selection.executionTarget,
       receipt,
     }),
   );
@@ -121,6 +126,8 @@ type WorkerApproval = {
   workerId: string;
   directory: string;
   tools: string[];
+  /** Execution target confirmed with the approval; absent in approvals recorded before the choice existed. */
+  executionTarget?: WorkerExecutionTarget;
 };
 
 const approvalStorageKey = (userId: string, workspaceId: string, chatId: string) =>
@@ -139,19 +146,20 @@ export function forgetWorkerApproval(userId: string, workspaceId: string, chatId
   }
 }
 
-/** Records the user's approval of exactly this Worker, directory and tools for the chat. */
+/** Records the user's approval of exactly this Worker, directory, tools and execution target. */
 export function recordWorkerApproval(
   userId: string,
   target: WorkerAuthorizationTarget,
   tools: string[],
 ): void {
-  const { workspaceId, chatId, workerId, directory } = target;
+  const { workspaceId, chatId, workerId, directory, executionTarget } = target;
   const approval: WorkerApproval = {
     workspaceId,
     chatId,
     workerId,
     directory,
     tools: [...tools].sort(),
+    ...(executionTarget ? { executionTarget } : {}),
   };
   try {
     localStorage.setItem(approvalStorageKey(userId, workspaceId, chatId), JSON.stringify(approval));
@@ -173,7 +181,10 @@ function storedApproval(userId: string, target: WorkerAuthorizationTarget): Work
       typeof record.workerId !== "string" ||
       typeof record.directory !== "string" ||
       !Array.isArray(record.tools) ||
-      !record.tools.every((tool) => typeof tool === "string")
+      !record.tools.every((tool) => typeof tool === "string") ||
+      (record.executionTarget !== undefined &&
+        record.executionTarget !== "host" &&
+        record.executionTarget !== "sandbox")
     )
       return null;
     return record as WorkerApproval;
@@ -187,10 +198,12 @@ const sortedTools = (tools: readonly string[]) => JSON.stringify([...tools].sort
 /**
  * What this browser may do about the standing grant of a chat's server-reported selection (which
  * includes Read). Never signs from server data alone:
- * - `sign`: exactly the selection approved here (Worker, directory, tools) whose grant is missing,
- *   not signed by `signerKeyId`, for other tools, or past half of `WORKER_GRANT_TTL_MS`; re-sign.
+ * - `sign`: exactly the selection approved here (Worker, directory, tools, execution target) whose
+ *   grant is missing, not signed by `signerKeyId`, for other tools, or past half of
+ *   `WORKER_GRANT_TTL_MS`; re-sign.
  * - `confirm`: not approved here and without a fresh grant; only the user confirming this exact
- *   selection (directory shown) records the approval and signs.
+ *   selection (directory shown) records the approval and signs. A flipped execution target is a
+ *   different selection here, so it re-enters this confirmation.
  * - `none`: the grant is fresh.
  * The served grant only decides when to refresh; Workers verify it themselves.
  */
@@ -210,8 +223,11 @@ export function workerGrantAction(input: {
     now - grant.issuedAt < WORKER_GRANT_TTL_MS / 2;
   if (fresh) return "none";
   const approval = storedApproval(input.userId, target);
+  const approvedTarget = approval?.executionTarget ?? "host";
+  const currentTarget = selection.executionTarget ?? target.executionTarget ?? "host";
   return approval?.workerId === target.workerId &&
     approval.directory === target.directory &&
+    approvedTarget === currentTarget &&
     sortedTools(approval.tools) === sortedTools(selection.tools)
     ? "sign"
     : "confirm";

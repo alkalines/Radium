@@ -1,6 +1,8 @@
 import { describe, expect, it } from "vitest";
 import { equalBytes, utf8 } from "./encoding";
 import {
+  acpAgentDefinitionStatement,
+  acpBindingStatement,
   chatKeyBindingStatement,
   recoveryWrapperStatement,
   rosterStatement,
@@ -70,6 +72,104 @@ describe("tool authorization statements", () => {
       expect(equalBytes(toolGrantStatement(grant), toolGrantStatement(variant))).toBe(false);
     }
   });
+
+  it("binds the sandbox execution target without changing host statement bytes", () => {
+    const hostApproval = toolApprovalStatement({ ...approval, executionTarget: "host" });
+    expect(equalBytes(hostApproval, toolApprovalStatement(approval))).toBe(true);
+    expect(
+      equalBytes(toolApprovalStatement({ ...approval, executionTarget: "sandbox" }), hostApproval),
+    ).toBe(false);
+    const grant = {
+      workspaceId: "ws",
+      chatId: "chat",
+      workerId: "worker",
+      directory: "/repo",
+      tools: ["read"],
+      issuedAt: 1,
+      receipt,
+    };
+    expect(
+      equalBytes(
+        toolGrantStatement({ ...grant, executionTarget: "host" }),
+        toolGrantStatement(grant),
+      ),
+    ).toBe(true);
+    expect(
+      equalBytes(
+        toolGrantStatement({ ...grant, executionTarget: "sandbox" }),
+        toolGrantStatement(grant),
+      ),
+    ).toBe(false);
+  });
+});
+
+describe("ACP sandbox statements", () => {
+  const definition = {
+    agentId: "agent",
+    name: "Agent",
+    command: "agent",
+    args: [] as string[],
+    env: [] as { name: string; value: string }[],
+    enabled: true,
+    source: "custom" as const,
+  };
+  const sandbox = {
+    kit: "shell",
+    command: "agent",
+    args: ["--acp"],
+    network: ["api.example.com"],
+  };
+
+  it("covers the sandbox block while host-only definitions keep legacy bytes", () => {
+    const base = acpAgentDefinitionStatement({ workspaceId: "ws", issuedAt: 1, definition });
+    expect(
+      equalBytes(
+        acpAgentDefinitionStatement({
+          workspaceId: "ws",
+          issuedAt: 1,
+          definition: { ...definition, sandbox: undefined },
+        }),
+        base,
+      ),
+    ).toBe(true);
+    for (const changed of [
+      { ...sandbox, kit: "claude" },
+      { ...sandbox, command: "other" },
+      { ...sandbox, args: [] },
+      { ...sandbox, network: [] },
+      { ...sandbox, credentialBinding: { secret: "api", host: "api.example.com" } },
+    ]) {
+      expect(
+        equalBytes(
+          acpAgentDefinitionStatement({
+            workspaceId: "ws",
+            issuedAt: 1,
+            definition: { ...definition, sandbox: changed },
+          }),
+          base,
+        ),
+      ).toBe(false);
+    }
+  });
+
+  it("binds the sandbox backend in session bindings without changing host bytes", () => {
+    const binding = {
+      workspaceId: "ws",
+      chatId: "chat",
+      chatE2eeId: "object",
+      creatorUserId: "creator",
+      workerId: "worker",
+      agentId: "agent",
+      profile: "native",
+      cwd: "/repo",
+      scope: "personal" as const,
+      members: [] as string[],
+      version: 1,
+    };
+    const host = acpBindingStatement(binding);
+    expect(equalBytes(acpBindingStatement({ ...binding, backend: "host" }), host)).toBe(true);
+    expect(equalBytes(acpBindingStatement({ ...binding, backend: "sandbox" }), host)).toBe(false);
+  });
 });
 
 describe("chat recipient bindings", () => {
@@ -89,9 +189,16 @@ describe("chat recipient bindings", () => {
       members: ["reader-b", "reader-a"],
     };
     const signature = await sign(seed, chatKeyBindingStatement(input));
-    expect(await verify(publicKey, chatKeyBindingStatement({
-      ...input, members: ["reader-a", "reader-b", "reader-a"],
-    }), signature)).toBe(true);
+    expect(
+      await verify(
+        publicKey,
+        chatKeyBindingStatement({
+          ...input,
+          members: ["reader-a", "reader-b", "reader-a"],
+        }),
+        signature,
+      ),
+    ).toBe(true);
     for (const changed of [
       { ...input, chatId: "other-chat" },
       { ...input, workspaceId: "other-workspace" },
@@ -105,9 +212,12 @@ describe("chat recipient bindings", () => {
     ]) {
       expect(await verify(publicKey, chatKeyBindingStatement(changed), signature)).toBe(false);
     }
-    expect(() => chatKeyBindingStatement({
-      ...input, members: Array.from({ length: 1001 }, (_, i) => `reader-${i}`),
-    })).toThrow("Too many chat members");
+    expect(() =>
+      chatKeyBindingStatement({
+        ...input,
+        members: Array.from({ length: 1001 }, (_, i) => `reader-${i}`),
+      }),
+    ).toThrow("Too many chat members");
   });
 });
 
@@ -140,7 +250,9 @@ describe("recovery wrapper statement", () => {
   it("cannot be confused with another statement over the same parts", () => {
     const statement = recoveryWrapperStatement(input);
     const parts = [utf8(input.userId), utf8(input.keyId), input.wrapper, input.previousWrapperHash];
-    expect(equalBytes(statement, signingMessage("radium/v1/recovery-wrapper", ...parts))).toBe(true);
+    expect(equalBytes(statement, signingMessage("radium/v1/recovery-wrapper", ...parts))).toBe(
+      true,
+    );
     expect(equalBytes(statement, signingMessage("radium/v1/roster", ...parts))).toBe(false);
     expect(
       equalBytes(statement, rosterStatement({ workspaceId: input.userId, body: input.wrapper })),

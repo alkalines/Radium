@@ -3,6 +3,7 @@ import {
   ACP_BUSY_STATUSES,
   ACP_CANCELLED,
   acpAgentIdSchema,
+  acpBackendSchema,
   acpChatE2eeSchema,
   acpCommandKindSchema,
   acpCommandStatusSchema,
@@ -398,6 +399,7 @@ export type AcpDeletionSession = Pick<
   | "workerId"
   | "agentId"
   | "profile"
+  | "backend"
   | "cwd"
   | "sessionId"
   | "bindingVersion"
@@ -456,6 +458,7 @@ export async function queueAcpDeletion(
       creatorUserId: chat.userId,
       agentId: session.agentId,
       profile: session.profile,
+      ...(session.backend === "sandbox" ? { backend: session.backend } : {}),
       cwd: session.cwd,
       sessionId: session.sessionId,
       binding,
@@ -513,6 +516,7 @@ async function dispatchAgentCommand(
 const sessionBindingSchema = z.object({
   agentId: z.string(),
   profile: acpProfileSchema,
+  backend: acpBackendSchema,
   cwd: z.string(),
   sessionId: z.string().nullable(),
   status: acpSessionStatusSchema,
@@ -553,6 +557,7 @@ async function sessionBinding(db: Database, chatId: string) {
     binding: {
       agentId: session.agentId,
       profile: session.profile,
+      backend: session.backend,
       cwd: session.cwd,
       sessionId: session.sessionId,
       status: session.status,

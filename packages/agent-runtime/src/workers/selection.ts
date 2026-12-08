@@ -21,7 +21,7 @@ import type { Database } from "platform/ports/types";
 /** The selection columns of a chat row, as written together. */
 export type StoredWorkerSelection = Pick<
   ChatRow,
-  "workerId" | "workerDirectory" | "workerTools" | "workerGrant"
+  "workerId" | "workerDirectory" | "workerTools" | "workerExecutionTarget" | "workerGrant"
 >;
 
 /** No selection. */
@@ -29,6 +29,7 @@ export const NO_WORKER_SELECTION: StoredWorkerSelection = {
   workerId: null,
   workerDirectory: null,
   workerTools: null,
+  workerExecutionTarget: null,
   workerGrant: null,
 };
 
@@ -39,6 +40,7 @@ export function chatWorkerSelection(chat: StoredWorkerSelection): ChatWorkerSele
     tools: chat.workerTools,
     ...(chat.workerId !== null ? { workerId: chat.workerId } : {}),
     ...(chat.workerDirectory !== null ? { directory: chat.workerDirectory } : {}),
+    ...(chat.workerExecutionTarget !== null ? { executionTarget: chat.workerExecutionTarget } : {}),
     ...(chat.workerGrant !== null ? { grant: chat.workerGrant } : {}),
   };
 }
@@ -104,7 +106,9 @@ export async function deriveChatWorkerDirectory(
  * Validates an owner's requested selection and returns the columns to store. When the Worker is
  * unchanged and a directory is already stored (only tools were toggled), that directory is kept,
  * and the grant survives while it still covers exactly the granted tools; otherwise the directory
- * is derived again for the chat's Project and the owner's browser re-signs.
+ * is derived again for the chat's Project and the owner's browser re-signs. The execution target
+ * is part of the signed selection: any change (including to or from sandbox) drops the grant.
+ * Only `sandbox` is stored non-null; absent/`host` both mean host execution.
  */
 export async function resolveChatWorkerSelection(
   db: Database,
@@ -118,8 +122,21 @@ export async function resolveChatWorkerSelection(
 ): Promise<StoredWorkerSelection> {
   requireWorkerConfigurationAuthority(input.workspace, input.userId);
   const { workerId, tools } = input.requested;
+  const executionTarget = input.requested.executionTarget === "sandbox" ? "sandbox" : null;
+  if (executionTarget === "sandbox" && workerId === undefined) {
+    throw new TRPCError({
+      code: "BAD_REQUEST",
+      message: "Sandbox execution requires a Worker.",
+    });
+  }
   if (workerId === undefined) {
-    return { workerId: null, workerDirectory: null, workerTools: tools, workerGrant: null };
+    return {
+      workerId: null,
+      workerDirectory: null,
+      workerTools: tools,
+      workerExecutionTarget: executionTarget,
+      workerGrant: null,
+    };
   }
 
   const worker = await requireActiveWorker(db, input.workspace.id, workerId);
@@ -129,12 +146,14 @@ export async function resolveChatWorkerSelection(
     const grant = current.workerGrant;
     const keepsGrant =
       grant !== null &&
+      (current.workerExecutionTarget ?? null) === executionTarget &&
       grant.tools.length === granted.length &&
       grant.tools.every((tool, index) => tool === granted[index]);
     return {
       workerId,
       workerDirectory: current.workerDirectory,
       workerTools: tools,
+      workerExecutionTarget: executionTarget,
       workerGrant: keepsGrant ? grant : null,
     };
   }
@@ -143,6 +162,7 @@ export async function resolveChatWorkerSelection(
     workerId,
     workerDirectory: await deriveChatWorkerDirectory(db, worker, input.projectId),
     workerTools: tools,
+    workerExecutionTarget: executionTarget,
     workerGrant: null,
   };
 }
@@ -194,5 +214,6 @@ export function attachChatWorkerGrant(
       message: "The Worker selection changed; authorize it again.",
     });
   }
-  return { ...chat, workerGrant: grant };
+  // The stored execution target rides along unchanged: the grant was signed for this selection.
+  return { ...chat, workerExecutionTarget: chat.workerExecutionTarget, workerGrant: grant };
 }

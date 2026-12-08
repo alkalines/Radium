@@ -15,6 +15,22 @@ export async function resolveAgentCommand(command: string): Promise<string | nul
   }
 }
 
+/**
+ * Environment for a sandbox-backend agent: the definition's own env only, through the same
+ * forbidden-key checks. Nothing is inherited from the Worker process (no `RADIUM_*`, no host
+ * credentials, and never a Gateway-expanded entry — Gateway env expansion does not apply here).
+ */
+export function sandboxEnvironment(definition: AcpAgentDefinition): Record<string, string> {
+  const env: Record<string, string> = {};
+  for (const { name, value } of definition.env) {
+    if (forbiddenAgentEnv(name) || /^RADIUM_/i.test(name)) {
+      throw new Error(`Unsafe environment key: ${name}`);
+    }
+    env[name] = value;
+  }
+  return env;
+}
+
 /** Remove machine credentials/config before applying the validated owner-defined overrides. */
 export function agentEnvironment(
   definition: AcpAgentDefinition,

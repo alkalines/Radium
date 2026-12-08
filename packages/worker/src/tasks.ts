@@ -14,7 +14,8 @@ import {
   utf8,
   type ChatScopeName,
 } from "radium-crypto";
-import { chatWorkerSessionId } from "contracts/worker/chat-tools";
+import { chatWorkerSessionId, type WorkerExecutionTarget } from "contracts/worker/chat-tools";
+import { SandboxError } from "./sandbox/manager.js";
 import {
   parseWorkerToolInput,
   WORKER_APPROVAL_CLOCK_SKEW_MS,
@@ -90,6 +91,22 @@ export interface BashExecutor {
   close(): Promise<void>;
 }
 
+/** Sandbox-target edit executor: a host-target task for a session drops its sandbox. */
+export interface SandboxEditExecutorLike extends EditExecutor {
+  hostTarget?(sessionId: string): Promise<void>;
+}
+
+/** Sandbox-target Bash executor: a host-target task for a session drops its sandbox. */
+export interface SandboxBashExecutorLike extends BashExecutor {
+  hostTarget?(sessionId: string): Promise<void>;
+}
+
+/** Sandbox executors selected per sealed task by its signed execution target. */
+export interface SandboxTaskSelection {
+  edit?: SandboxEditExecutorLike;
+  bash?: SandboxBashExecutorLike;
+}
+
 /** What the task consumer needs from a paired Worker's trust anchor (`WorkerTrust`). */
 export type TaskTrust = Pick<
   WorkerTrust,
@@ -128,7 +145,13 @@ type Receipt = {
 };
 
 /** A preview this process staged for one signed Edit/Create call; only it can be applied. */
-type StagedPreview = { previewId: string; sessionId: string; directory: string; input: string };
+type StagedPreview = {
+  previewId: string;
+  sessionId: string;
+  directory: string;
+  input: string;
+  executionTarget: WorkerExecutionTarget;
+};
 
 /** Receipt deliveries are retried this often while any is pending. */
 const RECEIPT_RETRY_MS = 5_000;
@@ -151,6 +174,7 @@ export function consumeEditTasks(
   executor: EditExecutor,
   bashExecutor: BashExecutor | undefined,
   trust: TaskTrust,
+  sandbox?: SandboxTaskSelection,
 ): TaskConsumer {
   const claimId = crypto.randomUUID();
   let available = false;
@@ -226,6 +250,7 @@ export function consumeEditTasks(
           executor,
           bashExecutor,
           previews,
+          sandbox,
         });
         receipts.set(task.id, receipt);
         if (stopped || !available) return;
@@ -272,6 +297,7 @@ export function consumeEditTasks(
       clearInterval(retry);
       clearInterval(poll);
       await bashExecutor?.close();
+      await sandbox?.bash?.close();
       await running;
       // Finish an already-running local edit before closing the transport. This is
       // a bounded best-effort flush; a crash/partition still has an unknown outcome.
@@ -289,6 +315,7 @@ export function consumeEditTasks(
         }
       }
       previews.clear();
+      await sandbox?.edit?.close();
       await executor.close();
     },
   };
@@ -317,6 +344,7 @@ type Refusal =
   | "PREVIEW_UNKNOWN"
   | "ALREADY_EXECUTED"
   | "RECEIPT_KEY_INVALID"
+  | "SANDBOX_TARGET_MISMATCH"
   | "TRUST_UNAVAILABLE";
 
 const REFUSAL_MESSAGES: Record<Refusal, string> = {
@@ -335,6 +363,8 @@ const REFUSAL_MESSAGES: Record<Refusal, string> = {
   PREVIEW_UNKNOWN: "This Worker did not stage a preview for this approved call.",
   ALREADY_EXECUTED: "This approved call already ran on the Worker.",
   RECEIPT_KEY_INVALID: "The chat key for this call is not bound to this chat.",
+  SANDBOX_TARGET_MISMATCH:
+    "This call was approved for a different execution target. Approve it again for the selected target.",
   TRUST_UNAVAILABLE: "The Worker cannot verify the workspace roster.",
 };
 
@@ -363,6 +393,7 @@ async function authorize(
   operation: WorkerToolOperation;
   input: string;
   signerUserId: string;
+  executionTarget: WorkerExecutionTarget;
   approvedAt?: number;
 }> {
   const { authorization } = request;
@@ -376,6 +407,9 @@ async function authorize(
       }
     : null;
   const now = Date.now();
+  // The sealed request's execution target is part of the signed statement (appended only for
+  // sandbox, so host approvals/grants keep verifying byte-for-byte).
+  const executionTarget: WorkerExecutionTarget = request.executionTarget ?? "host";
   let message: Uint8Array;
   let input: string;
   if (request.tool === "read") {
@@ -401,6 +435,7 @@ async function authorize(
       directory: request.directory,
       tools: authorization.tools,
       issuedAt: authorization.issuedAt,
+      executionTarget,
       receipt: recipient,
     });
     input = request.input;
@@ -415,6 +450,7 @@ async function authorize(
       toolCallId: request.toolCallId,
       input: utf8(authorization.input),
       approvedAt: authorization.approvedAt,
+      executionTarget,
       receipt: recipient && request.receipt ? { ...recipient, keyId: request.receipt.keyId } : null,
     });
     input = authorization.input;
@@ -431,7 +467,41 @@ async function authorize(
     .catch(() => {
       throw new TaskRefusal("TRUST_UNAVAILABLE");
     });
-  if (!signer) throw new TaskRefusal("SIGNATURE_INVALID");
+  if (!signer) {
+    // A signature valid for the opposite target is a target mismatch, not a forgery: the owner
+    // approved this call for the other backend and this request must not run under either.
+    const other: WorkerExecutionTarget = executionTarget === "sandbox" ? "host" : "sandbox";
+    const otherMessage =
+      authorization.kind === "grant"
+        ? toolGrantStatement({
+            workspaceId: request.workspaceId,
+            chatId: request.chatId,
+            workerId: request.workerId,
+            directory: request.directory,
+            tools: authorization.tools,
+            issuedAt: authorization.issuedAt,
+            executionTarget: other,
+            receipt: recipient,
+          })
+        : toolApprovalStatement({
+            workspaceId: request.workspaceId,
+            chatId: request.chatId,
+            workerId: request.workerId,
+            directory: request.directory,
+            tool: request.tool,
+            toolCallId: request.toolCallId,
+            input: utf8(authorization.input),
+            approvedAt: authorization.approvedAt,
+            executionTarget: other,
+            receipt:
+              recipient && request.receipt ? { ...recipient, keyId: request.receipt.keyId } : null,
+          });
+    const otherSigner = await trust
+      .verifyUser({ signerKeyId: authorization.signerKeyId, message: otherMessage, signature })
+      .catch(() => null);
+    if (otherSigner?.role === "owner") throw new TaskRefusal("SANDBOX_TARGET_MISMATCH");
+    throw new TaskRefusal("SIGNATURE_INVALID");
+  }
   // Only owners get Worker tools; a member's valid signature authorizes nothing here.
   if (signer.role !== "owner") throw new TaskRefusal("SIGNER_NOT_OWNER");
 
@@ -448,7 +518,7 @@ async function authorize(
     if (authorization.issuedAt < trust.highWater(grantMark(request.chatId))) {
       throw new TaskRefusal("GRANT_SUPERSEDED");
     }
-    return { operation, input, signerUserId: signer.userId };
+    return { operation, input, signerUserId: signer.userId, executionTarget };
   }
   // The window bounds how long executed approvals must be remembered to refuse replays.
   if (
@@ -457,7 +527,13 @@ async function authorize(
   ) {
     throw new TaskRefusal("APPROVAL_EXPIRED");
   }
-  return { operation, input, signerUserId: signer.userId, approvedAt: authorization.approvedAt };
+  return {
+    operation,
+    input,
+    signerUserId: signer.userId,
+    executionTarget,
+    approvedAt: authorization.approvedAt,
+  };
 }
 
 /**
@@ -474,6 +550,7 @@ async function runSealedTask(
     executor: EditExecutor;
     bashExecutor?: BashExecutor;
     previews: Map<string, StagedPreview>;
+    sandbox?: SandboxTaskSelection;
   },
 ): Promise<Receipt> {
   const failed: Receipt = { task, revision, ok: false };
@@ -596,10 +673,14 @@ async function execute(
     executor: EditExecutor;
     bashExecutor?: BashExecutor;
     previews: Map<string, StagedPreview>;
+    sandbox?: SandboxTaskSelection;
   },
   receipt?: VerifiedReceipt,
 ): Promise<WorkerEditResult> {
-  const { operation, input, signerUserId, approvedAt } = await authorize(request, trust);
+  const { operation, input, signerUserId, executionTarget, approvedAt } = await authorize(
+    request,
+    trust,
+  );
   if (receipt) {
     // The approving owner must belong to the chat's audience and nothing older than an epoch
     // already seen may receive new content; the creator is pinned for the chat's lifetime.
@@ -642,6 +723,14 @@ async function execute(
   const previewKey = `${request.chatId}:${request.toolCallId}`;
 
   try {
+    // Executor selection by signed target: sandbox previews/apply and Bash run in the guest,
+    // reads stay with the host computation, and a sandbox-required call with no sandbox
+    // executor fails fixed — never a silent host fallback.
+    if (executionTarget === "host") {
+      await local.sandbox?.edit?.hostTarget?.(sessionId).catch(() => undefined);
+      await local.sandbox?.bash?.hostTarget?.(sessionId).catch(() => undefined);
+    }
+    const editExecutor = executionTarget === "sandbox" ? local.sandbox?.edit : local.executor;
     switch (operation.tool) {
       case "read": {
         const { path, startLine, maxLines } = operation;
@@ -654,8 +743,9 @@ async function execute(
       }
       case "edit":
       case "create": {
+        if (!editExecutor) return { ok: false, code: "SANDBOX_UNAVAILABLE" };
         if (request.stage === "preview") {
-          const output = await local.executor.execute({
+          const output = await editExecutor.execute({
             sessionId,
             directory,
             writeMode: operation.tool,
@@ -668,22 +758,34 @@ async function execute(
             if (local.previews.size >= 64) {
               local.previews.delete(local.previews.keys().next().value!);
             }
-            local.previews.set(previewKey, { previewId, sessionId, directory, input });
+            local.previews.set(previewKey, {
+              previewId,
+              sessionId,
+              directory,
+              input,
+              executionTarget,
+            });
           }
           return result;
         }
-        // Apply only the preview this process staged for the same signed call and input.
+        // Apply only the preview this process staged for the same signed call and input,
+        // under the same execution target it was previewed with.
         const staged = local.previews.get(previewKey);
         local.previews.delete(previewKey);
         if (
-          !staged ||
-          staged.input !== input ||
-          staged.sessionId !== sessionId ||
-          staged.directory !== directory
+          staged &&
+          (staged.input !== input ||
+            staged.sessionId !== sessionId ||
+            staged.directory !== directory ||
+            staged.executionTarget !== executionTarget)
         ) {
+          if (staged.executionTarget !== executionTarget) {
+            throw new TaskRefusal("SANDBOX_TARGET_MISMATCH");
+          }
           throw new TaskRefusal("PREVIEW_UNKNOWN");
         }
-        const output = await local.executor.execute({
+        if (!staged) throw new TaskRefusal("PREVIEW_UNKNOWN");
+        const output = await editExecutor.execute({
           sessionId,
           directory,
           writeMode: operation.tool,
@@ -692,8 +794,14 @@ async function execute(
         return executionResult(output, "edit");
       }
       case "bash": {
-        if (!local.bashExecutor) return { ok: false, code: "BASH_UNAVAILABLE" };
-        const output = await local.bashExecutor.execute({
+        const bashExecutor =
+          executionTarget === "sandbox" ? local.sandbox?.bash : local.bashExecutor;
+        if (!bashExecutor) {
+          return executionTarget === "sandbox"
+            ? { ok: false, code: "SANDBOX_UNAVAILABLE" }
+            : { ok: false, code: "BASH_UNAVAILABLE" };
+        }
+        const output = await bashExecutor.execute({
           directory,
           sessionId,
           command: operation.command,
@@ -704,6 +812,7 @@ async function execute(
     }
   } catch (error) {
     if (error instanceof TaskRefusal) throw error;
+    if (error instanceof SandboxError) return { ok: false, code: error.code };
     return {
       ok: false,
       code: request.tool === "bash" ? "BASH_EXECUTION_FAILED" : "EDIT_EXECUTION_FAILED",

@@ -318,6 +318,7 @@ describe("Worker CLI credential lifecycle", () => {
     await vi.mocked(startPresenceReporter).mock.calls.at(-1)![0]();
     expect(connection.client.worker.reportPresence.mutate).toHaveBeenCalledWith({
       tempDirectory: "/tmp/radium",
+      sandbox: expect.objectContaining({ available: expect.any(Boolean), kit: "shell" }),
     });
 
     const notify = connection.onNotice.mock.calls[0]![0] as (notice: string) => void;

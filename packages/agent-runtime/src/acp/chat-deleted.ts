@@ -27,6 +27,7 @@ export function createChatDeletedHandler(getDb: () => Promise<Database>, getKv: 
       workerId: session.workerId,
       agentId: session.agentId,
       profile: session.profile,
+      backend: session.backend ?? "host",
       cwd: session.cwd,
       sessionId: session.sessionId,
       bindingVersion: session.binding?.version ?? null,

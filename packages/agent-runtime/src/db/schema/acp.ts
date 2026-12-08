@@ -2,12 +2,14 @@ import type {
   AcpAgentCapabilities,
   AcpAgentDefaults,
   AcpAuthMethod,
+  AcpSandbox,
   AcpTurnUsage,
   AcpUsage,
 } from "contracts/acp/contract";
 import {
   ACP_AGENT_SOURCES,
   ACP_AGENT_STATUSES,
+  ACP_BACKENDS,
   ACP_COMMAND_KINDS,
   ACP_COMMAND_STATUSES,
   ACP_HISTORY_KINDS,
@@ -17,6 +19,7 @@ import {
   ACP_SESSION_STATUSES,
   ACP_STOP_REASONS,
 } from "contracts/acp/contract";
+import { SANDBOX_REASONS, type SandboxReason } from "contracts/worker/presence";
 import { CHAT_SCOPES } from "contracts/chatroom/chat";
 import { sql } from "drizzle-orm";
 import {
@@ -67,6 +70,8 @@ export const acpAgents = pgTable(
     args: text("args").array().notNull(),
     env: jsonb("env").$type<EnvEntry[]>().notNull(),
     gateway: jsonb("gateway").$type<{ enabled: boolean; env: EnvEntry[] }>(),
+    /** Docker Sandboxes backend beside the host launch line; `null` = host-only definition. */
+    sandbox: jsonb("sandbox").$type<AcpSandbox>(),
     enabled: boolean("enabled").notNull(),
     source: text("source", { enum: ACP_AGENT_SOURCES }).notNull(),
     icon: text("icon"),
@@ -106,6 +111,13 @@ export const workerAgents = pgTable(
     capabilities: jsonb("capabilities").$type<AcpAgentCapabilities>().notNull(),
     authMethods: jsonb("auth_methods").$type<AcpAuthMethod[]>().notNull(),
     defaults: jsonb("defaults").$type<AcpAgentDefaults>(),
+    /**
+     * The report's Docker Sandboxes passthrough (`report.sandbox`): availability and its fixed
+     * reason code, independent of the host-probe `status` above. `null` when the Worker reported
+     * no sandbox state for this agent (older Worker, or a host-only definition).
+     */
+    sandboxAvailable: boolean("sandbox_available"),
+    sandboxReason: text("sandbox_reason", { enum: SANDBOX_REASONS }).$type<SandboxReason>(),
     /** Last agent session index sync on this Worker (`syncSessions`). */
     sessionsSync: jsonb("sessions_sync").$type<{
       status: "running" | "done" | "failed";
@@ -122,6 +134,10 @@ export const workerAgents = pgTable(
     check(
       "worker_agents_status_check",
       sql`${table.status} in ('ready', 'needs_auth', 'unavailable', 'failed')`,
+    ),
+    check(
+      "worker_agents_sandbox_reason_check",
+      sql`${table.sandboxReason} is null or ${table.sandboxReason} in ('sandbox_unavailable', 'sandbox_too_old', 'sandbox_create_failed', 'sandbox_command_missing', 'sandbox_binding_unavailable', 'sandbox_kit_unconfigured')`,
     ),
   ],
 );
@@ -151,6 +167,8 @@ export const acpSessions = pgTable(
       .references(() => workers.id, { onDelete: "cascade" }),
     agentId: text("agent_id").notNull(),
     profile: text("profile", { enum: ACP_PROFILES }).notNull(),
+    /** Where the agent process runs, chosen per Session and signed into the binding. */
+    backend: text("backend", { enum: ACP_BACKENDS }).notNull().default("host"),
     agentVersion: text("agent_version").notNull(),
     cwd: text("cwd").notNull(),
     sessionId: text("session_id"),
@@ -196,6 +214,7 @@ export const acpSessions = pgTable(
       sql`${table.status} in ('starting', 'idle', 'running', 'awaiting', 'failed', 'ended')`,
     ),
     check("acp_sessions_profile_check", sql`${table.profile} in ('native', 'gateway')`),
+    check("acp_sessions_backend_check", sql`${table.backend} in ('host', 'sandbox')`),
     check(
       "acp_sessions_binding_check",
       sql`(${table.bindingVersion} is null) = (${table.bindingSignature} is null) and (${table.bindingVersion} is null) = (${table.bindingScope} is null)`,

@@ -88,8 +88,9 @@ function errorMessage(error: unknown): string {
 }
 
 function definitionFields(agent: AcpAgentDefinition): AcpAgentDefinition {
-  const { agentId, name, command, args, env, gateway, enabled, source, icon, version } = agent;
-  return { agentId, name, command, args, env, gateway, enabled, source, icon, version };
+  const { agentId, name, command, args, env, gateway, sandbox, enabled, source, icon, version } =
+    agent;
+  return { agentId, name, command, args, env, gateway, sandbox, enabled, source, icon, version };
 }
 
 /**
@@ -280,17 +281,29 @@ export function AcpPanel() {
         ) : (
           definitions.map((agent) => {
             const command = formatAgentCommandLine([agent.command, ...agent.args]);
+            const rowTags = [
+              agent.gateway?.enabled ? (
+                <Tag
+                  key="gateway"
+                  title="Also offered as a Gateway profile, with model calls through the Radium Gateway"
+                >
+                  Gateway
+                </Tag>
+              ) : null,
+              agent.sandbox ? (
+                <Tag
+                  key="sandbox"
+                  title="Also offered in a Docker Sandbox on the Worker, beside the host launch"
+                >
+                  Sandbox
+                </Tag>
+              ) : null,
+            ].filter((entry) => entry !== null);
             return (
               <Row
                 key={agent.id}
                 leading={<AcpAgentIcon name={agent.name} icon={agent.icon} className="size-6" />}
-                tag={
-                  agent.gateway?.enabled ? (
-                    <span title="Also offered as a Gateway profile, with model calls through the Radium Gateway">
-                      Gateway
-                    </span>
-                  ) : undefined
-                }
+                tag={rowTags.length > 0 ? rowTags : undefined}
                 title={
                   <>
                     {agent.name}
@@ -673,6 +686,12 @@ function AgentDefinitionDialog({
   const [env, setEnv] = useState<AgentEnv>([]);
   const [gatewayEnabled, setGatewayEnabled] = useState(false);
   const [gatewayEnv, setGatewayEnv] = useState<AgentEnv>([]);
+  const [sandboxEnabled, setSandboxEnabled] = useState(false);
+  const [sandboxKit, setSandboxKit] = useState("");
+  const [sandboxCommandLine, setSandboxCommandLine] = useState("");
+  const [sandboxNetwork, setSandboxNetwork] = useState("");
+  const [sandboxBindingSecret, setSandboxBindingSecret] = useState("");
+  const [sandboxBindingHost, setSandboxBindingHost] = useState("");
   const [enabled, setEnabled] = useState(true);
   const [submitting, setSubmitting] = useState(false);
   const [saveError, setSaveError] = useState<string | null>(null);
@@ -688,6 +707,16 @@ function AgentDefinitionDialog({
     setEnv(target?.env.map((entry) => ({ ...entry })) ?? []);
     setGatewayEnabled(gateway?.enabled ?? false);
     setGatewayEnv(gateway?.env.map((entry) => ({ ...entry })) ?? []);
+    setSandboxEnabled(target?.sandbox !== undefined);
+    setSandboxKit(target?.sandbox?.kit ?? "");
+    setSandboxCommandLine(
+      target?.sandbox
+        ? formatAgentCommandLine([target.sandbox.command, ...target.sandbox.args])
+        : "",
+    );
+    setSandboxNetwork(target?.sandbox?.network.join(", ") ?? "");
+    setSandboxBindingSecret(target?.sandbox?.credentialBinding?.secret ?? "");
+    setSandboxBindingHost(target?.sandbox?.credentialBinding?.host ?? "");
     setEnabled(target?.enabled ?? true);
     setSaveError(null);
   }, [open, target, setup]);
@@ -699,6 +728,21 @@ function AgentDefinitionDialog({
   } catch (error) {
     parseError = errorMessage(error);
   }
+  let sandboxArgv: string[] = [];
+  let sandboxParseError: string | null = null;
+  if (sandboxEnabled) {
+    try {
+      sandboxArgv = parseAgentCommandLine(sandboxCommandLine);
+    } catch (error) {
+      sandboxParseError = errorMessage(error);
+    }
+  }
+  const sandboxNetworkHosts = sandboxNetwork
+    .split(/[,\s]+/)
+    .map((host) => host.trim())
+    .filter((host) => host.length > 0);
+  const sandboxBindingSecretValue = sandboxBindingSecret.trim();
+  const sandboxBindingHostValue = sandboxBindingHost.trim();
   const definition: AcpAgentDefinition = {
     agentId,
     name: name.trim(),
@@ -710,12 +754,28 @@ function AgentDefinitionDialog({
       gatewayEnabled || gatewayEnv.length > 0
         ? { enabled: gatewayEnabled, env: gatewayEnv }
         : undefined,
+    sandbox: sandboxEnabled
+      ? {
+          kit: sandboxKit.trim(),
+          command: sandboxArgv[0] ?? "",
+          args: sandboxArgv.slice(1),
+          network: sandboxNetworkHosts,
+          ...(sandboxBindingSecretValue || sandboxBindingHostValue
+            ? {
+                credentialBinding: {
+                  secret: sandboxBindingSecretValue,
+                  host: sandboxBindingHostValue,
+                },
+              }
+            : {}),
+        }
+      : undefined,
     enabled,
     source: target?.source ?? (setup ? "registry" : "custom"),
     icon: target?.icon ?? setup?.icon,
     version: target?.version ?? setup?.version,
   };
-  const validationError = parseError ?? acpAgentDefinitionError(definition);
+  const validationError = parseError ?? sandboxParseError ?? acpAgentDefinitionError(definition);
   const template = ACP_GATEWAY_TEMPLATES[agentId];
 
   async function save(event: FormEvent<HTMLFormElement>) {
@@ -797,7 +857,7 @@ function AgentDefinitionDialog({
               </Field>
             ) : null}
             <Field data-invalid={parseError !== null}>
-              <FieldLabel htmlFor="agent-command">Command line</FieldLabel>
+              <FieldLabel htmlFor="agent-command">Host command line</FieldLabel>
               <Input
                 id="agent-command"
                 className="font-mono"
@@ -812,7 +872,8 @@ function AgentDefinitionDialog({
                 {parseError ?? `argv: ${JSON.stringify(argv)}`}
               </FieldDescription>
               <FieldDescription>
-                Use quotes or backslashes for spaces. No shell expansion, pipes, or redirects.
+                Runs directly on the Worker host under its path policy — not a sandbox. Use quotes
+                or backslashes for spaces. No shell expansion, pipes, or redirects.
               </FieldDescription>
             </Field>
             <FieldSet>
@@ -876,6 +937,118 @@ function AgentDefinitionDialog({
                       Use OpenCode template
                     </Button>
                   ) : null}
+                </>
+              ) : null}
+            </FieldSet>
+            <FieldSet>
+              <FieldLegend>Docker Sandbox</FieldLegend>
+              <FieldDescription>
+                Also offers this agent as <q>{name.trim() || "Agent"} · Sandbox</q>: it runs inside
+                a Docker Sandbox (<code className="font-mono text-xs">sbx</code>) on the Worker
+                instead of on the host. The sandbox is created per Session with this chat's
+                directory mounted at its real path, and reaches no network hosts except the
+                allowlist below. A Gateway-profile sandbox session requires a credential binding
+                (below) and currently fails explicitly without one: Radium never puts the Worker
+                Gateway key inside a sandbox.
+              </FieldDescription>
+              <Field orientation="horizontal">
+                <Switch
+                  id="agent-sandbox"
+                  checked={sandboxEnabled}
+                  disabled={submitting}
+                  onCheckedChange={setSandboxEnabled}
+                />
+                <FieldLabel htmlFor="agent-sandbox">Offer a sandbox backend</FieldLabel>
+              </Field>
+              {sandboxEnabled ? (
+                <>
+                  <Field>
+                    <FieldLabel htmlFor="agent-sandbox-kit">Sandbox kit</FieldLabel>
+                    <Input
+                      id="agent-sandbox-kit"
+                      className="font-mono"
+                      placeholder="shell"
+                      value={sandboxKit}
+                      disabled={submitting}
+                      onChange={(event) => setSandboxKit(event.target.value)}
+                    />
+                    <FieldDescription>
+                      Built-in agent name or kit/image reference as{" "}
+                      <code className="font-mono text-xs">sbx create</code> accepts it. The kit must
+                      contain the in-sandbox command below.
+                    </FieldDescription>
+                  </Field>
+                  <Field data-invalid={sandboxParseError !== null}>
+                    <FieldLabel htmlFor="agent-sandbox-command">In-sandbox command line</FieldLabel>
+                    <Input
+                      id="agent-sandbox-command"
+                      className="font-mono"
+                      placeholder="my-agent --acp"
+                      value={sandboxCommandLine}
+                      disabled={submitting}
+                      aria-invalid={sandboxParseError !== null}
+                      aria-describedby="agent-sandbox-argv"
+                      onChange={(event) => setSandboxCommandLine(event.target.value)}
+                    />
+                    <FieldDescription id="agent-sandbox-argv" className="break-all font-mono">
+                      {sandboxParseError ?? `argv: ${JSON.stringify(sandboxArgv)}`}
+                    </FieldDescription>
+                    <FieldDescription>
+                      Resolved inside the sandbox image, not on the Worker's PATH. Use quotes or
+                      backslashes for spaces. No shell expansion, pipes, or redirects.
+                    </FieldDescription>
+                  </Field>
+                  <Field>
+                    <FieldLabel htmlFor="agent-sandbox-network">Network allowlist</FieldLabel>
+                    <Input
+                      id="agent-sandbox-network"
+                      className="font-mono"
+                      placeholder="api.example.com, *.example.com"
+                      value={sandboxNetwork}
+                      disabled={submitting}
+                      onChange={(event) => setSandboxNetwork(event.target.value)}
+                    />
+                    <FieldDescription>
+                      Comma-separated bare hostnames the sandbox may reach, including the agent's
+                      model provider (and any update or telemetry hosts it needs). Empty means the
+                      sandbox reaches no network hosts, so a provider-dependent agent will fail to
+                      connect.
+                    </FieldDescription>
+                  </Field>
+                  <Field>
+                    <FieldLabel htmlFor="agent-sandbox-binding-secret">
+                      Credential binding
+                    </FieldLabel>
+                    <Field orientation="horizontal">
+                      <FieldLabel className="sr-only" htmlFor="agent-sandbox-binding-secret">
+                        Binding secret name
+                      </FieldLabel>
+                      <Input
+                        id="agent-sandbox-binding-secret"
+                        placeholder="Secret name"
+                        value={sandboxBindingSecret}
+                        className="min-w-0 flex-1 font-mono"
+                        disabled={submitting}
+                        onChange={(event) => setSandboxBindingSecret(event.target.value)}
+                      />
+                      <FieldLabel className="sr-only" htmlFor="agent-sandbox-binding-host">
+                        Binding host
+                      </FieldLabel>
+                      <Input
+                        id="agent-sandbox-binding-host"
+                        placeholder="api.example.com"
+                        value={sandboxBindingHost}
+                        className="min-w-0 flex-1 font-mono"
+                        disabled={submitting}
+                        onChange={(event) => setSandboxBindingHost(event.target.value)}
+                      />
+                    </Field>
+                    <FieldDescription>
+                      Optional: the name of a secret configured on the Worker and the bare hostname
+                      its credential may be used for. A Gateway-profile sandbox session without a
+                      binding fails explicitly instead of receiving the Gateway key.
+                    </FieldDescription>
+                  </Field>
                 </>
               ) : null}
             </FieldSet>

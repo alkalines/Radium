@@ -146,13 +146,16 @@ function EnabledToolsDialog({
     if (!worker) return;
     const workerId = worker.selection?.workerId;
     const tools = withWorkerToolOption(worker.selection?.tools ?? [], option, enabled);
+    // Toggling worker tools never changes where they execute; keep the selection's target.
+    const executionTarget = worker.selection?.executionTarget;
+    const target = executionTarget ? { executionTarget } : {};
 
     // Without a Worker the selection only carries tools; none left means no selection at all.
     if (workerId === undefined) {
-      worker.onChange(tools.length > 0 ? { tools } : null);
+      worker.onChange(tools.length > 0 ? { tools, ...target } : null);
       return;
     }
-    worker.onChange({ workerId, tools });
+    worker.onChange({ workerId, tools, ...target });
   }
 
   return (

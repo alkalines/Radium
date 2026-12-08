@@ -26,6 +26,7 @@ import {
   type ChatScopeName,
 } from "radium-crypto";
 import type {
+  AcpBackend,
   AcpAgentDefinition,
   AcpAgentDefinitionWire,
   AcpAgentReport,
@@ -167,6 +168,7 @@ export async function signedBinding(
     e2eeId?: string;
     creator?: User;
     profile?: AcpProfile;
+    backend?: AcpBackend;
   } = {},
 ): Promise<AcpSignedBinding> {
   const { version = 1, scope = "personal", members = [], signer = env.creator } = input;
@@ -181,6 +183,7 @@ export async function signedBinding(
       workerId: WORKER_ID,
       agentId: "scripted",
       profile: input.profile ?? "native",
+      backend: input.backend,
       cwd: tmpdir(),
       scope,
       members,
@@ -390,15 +393,22 @@ export class SignedTransport implements AcpTransport {
     readonly env: Environment,
     binding: AcpSignedBinding,
     profile: AcpProfile = "native",
+    backend: AcpBackend = "host",
   ) {
-    this.chats.set(CHAT, this.newChat(CHAT, binding, profile));
+    this.chats.set(CHAT, this.newChat(CHAT, binding, profile, backend));
   }
 
-  private newChat(chat: string, binding: AcpSignedBinding, profile: AcpProfile): ChatState {
+  private newChat(
+    chat: string,
+    binding: AcpSignedBinding,
+    profile: AcpProfile,
+    backend: AcpBackend = "host",
+  ): ChatState {
     return {
       binding: {
         agentId: "scripted",
         profile,
+        backend,
         cwd: tmpdir(),
         sessionId: null,
         status: "idle",
@@ -428,10 +438,19 @@ export class SignedTransport implements AcpTransport {
   }
 
   /** Serve another chat of this Worker, bound by its creator for `profile`. */
-  async bindChat(chat: string, profile: AcpProfile = "native"): Promise<void> {
+  async bindChat(
+    chat: string,
+    profile: AcpProfile = "native",
+    backend: AcpBackend = "host",
+  ): Promise<void> {
     this.chats.set(
       chat,
-      this.newChat(chat, await signedBinding(this.env, { chat, profile }), profile),
+      this.newChat(
+        chat,
+        await signedBinding(this.env, { chat, profile, backend }),
+        profile,
+        backend,
+      ),
     );
   }
 
@@ -526,6 +545,7 @@ export class SignedTransport implements AcpTransport {
             epoch: this.epoch,
             agentId: state.binding.agentId,
             profile: state.binding.profile,
+            backend: state.binding.backend,
             cwd: state.binding.cwd,
             sessionId: state.binding.sessionId,
             status: state.binding.status,
@@ -588,6 +608,7 @@ export class SignedTransport implements AcpTransport {
         creatorUserId: state.e2ee.creatorUserId,
         agentId: state.binding.agentId,
         profile: state.binding.profile,
+        ...(state.binding.backend === "sandbox" ? { backend: state.binding.backend } : {}),
         cwd: state.binding.cwd,
         sessionId: state.binding.sessionId!,
         binding: state.e2ee.binding!,

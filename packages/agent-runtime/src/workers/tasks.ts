@@ -1,5 +1,5 @@
 import { TRPCError } from "@trpc/server";
-import { validChatWorkerDirectory } from "contracts/worker/chat-tools";
+import { validChatWorkerDirectory, type WorkerExecutionTarget } from "contracts/worker/chat-tools";
 import {
   WORKER_SEALED_RESULT_BYTES,
   WORKER_TASK_ENCAPSULATED_BYTES,
@@ -55,6 +55,8 @@ export type SealedDispatch = {
   tool: WorkerChatTool;
   toolCallId: string;
   stage: WorkerChatStage;
+  /** The chat's stored execution target at dispatch; absent means host. */
+  executionTarget?: WorkerExecutionTarget;
   keyId: string;
   encapsulated: Uint8Array;
   request: Uint8Array;
@@ -78,7 +80,10 @@ async function authorizeDispatch(
     chat.workerId !== input.workerId ||
     chat.workerDirectory !== input.directory ||
     !validChatWorkerDirectory(input.directory) ||
-    !chat.workerTools?.includes(input.tool)
+    !chat.workerTools?.includes(input.tool) ||
+    // The stored target re-checked under the lock: a flip since the turn built its tools (or
+    // since a preview was staged) must not redirect this stage to another backend.
+    (chat.workerExecutionTarget ?? "host") !== (input.executionTarget ?? "host")
   ) {
     return taskDenied();
   }
@@ -204,6 +209,12 @@ export async function sealedTaskOutcome(
 
 /** How long a turn waits for one stage, and how often it re-reads besides the wake. */
 const OUTCOME_WAIT_MS = 45_000;
+/**
+ * Sandbox stages may pay first-create latency (kit pull + microVM boot) inside the claimed task,
+ * which legitimately exceeds the host budget. Waiting longer only delays the unknown-outcome
+ * answer; it never re-executes anything.
+ */
+const SANDBOX_OUTCOME_WAIT_MS = 240_000;
 const OUTCOME_REREAD_MS = 5_000;
 
 /**
@@ -213,10 +224,16 @@ const OUTCOME_REREAD_MS = 5_000;
  */
 export async function waitForSealedOutcome(
   deps: { db: Database; bus: Bus },
-  input: { chatId: string; userId: string; taskId: string },
+  input: {
+    chatId: string;
+    userId: string;
+    taskId: string;
+    executionTarget?: WorkerExecutionTarget;
+  },
   signal?: AbortSignal,
 ): Promise<SealedOutcome | null> {
-  const deadline = Date.now() + OUTCOME_WAIT_MS;
+  const deadline =
+    Date.now() + (input.executionTarget === "sandbox" ? SANDBOX_OUTCOME_WAIT_MS : OUTCOME_WAIT_MS);
   // A wake that arrives between a read and the next wait is kept, not lost.
   let woken = false;
   let wake: (() => void) | undefined;

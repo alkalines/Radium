@@ -1,10 +1,12 @@
 import { describe, expect, test } from "bun:test";
+import type { AcpSandboxReason } from "contracts/acp/contract";
 import {
   agentAvailability,
   agentListed,
   builtInAgent,
   firstReadyWorker,
   restoreAgentId,
+  sandboxReasonLabel,
   sessionAgentById,
   workspaceAgents,
   type SessionAgentDefinition,
@@ -47,7 +49,18 @@ const gatewayDefinition: SessionAgentDefinition = {
   ...definition,
   gateway: { enabled: true, env: gatewayEnv },
 };
-function report(worker: string, status: SessionAgentRow["status"] = "ready"): SessionAgentRow {
+const sandboxBlock = { kit: "shell", command: "codex", args: [], network: ["api.example.com"] };
+const sandboxDefinition: SessionAgentDefinition = { ...definition, sandbox: sandboxBlock };
+const gatewaySandboxDefinition: SessionAgentDefinition = {
+  ...gatewayDefinition,
+  sandbox: sandboxBlock,
+};
+type ReportSandbox = { available: boolean; reason?: AcpSandboxReason };
+function report(
+  worker: string,
+  status: SessionAgentRow["status"] = "ready",
+  sandbox?: ReportSandbox,
+): SessionAgentRow {
   return {
     workerId: worker,
     checkedAt: 0,
@@ -71,6 +84,7 @@ function report(worker: string, status: SessionAgentRow["status"] = "ready"): Se
       mcpSse: false,
     },
     authMethods: [],
+    ...(sandbox ? { sandbox } : {}),
   };
 }
 
@@ -275,5 +289,150 @@ describe("workspace ACP agent selection", () => {
     ];
     const rows = [report("off"), report("pending"), report("auth", "needs_auth")];
     expect(firstReadyWorker(gateway, workers, rows, now)?.workerId).toBe("auth");
+  });
+
+  test("a sandbox block adds sandbox entries beside the host and Gateway forms", () => {
+    const agents = workspaceAgents([sandboxDefinition], undefined, []);
+    expect(agents.map((agent) => agent.id)).toEqual(["radium", "acp:codex", "acp-sandbox:codex"]);
+    expect(sessionAgentById("acp-sandbox:codex", agents)).toMatchObject({
+      protocol: "acp",
+      agentId: "codex",
+      profile: "native",
+      backend: "sandbox",
+      name: "Codex · Sandbox",
+    });
+    expect(sessionAgentById("acp:codex", agents)).toMatchObject({ backend: "host" });
+
+    const both = workspaceAgents([gatewaySandboxDefinition], undefined, []);
+    expect(both.map((agent) => agent.id)).toEqual([
+      "radium",
+      "acp:codex",
+      "acp-sandbox:codex",
+      "acp-gateway:codex",
+      "acp-gateway-sandbox:codex",
+    ]);
+    expect(sessionAgentById("acp-gateway-sandbox:codex", both)).toMatchObject({
+      profile: "gateway",
+      backend: "sandbox",
+      name: "Codex · Gateway · Sandbox",
+    });
+    // A host-only definition gains no sandbox entry.
+    expect(workspaceAgents([gatewayDefinition], undefined, []).map((agent) => agent.id)).toEqual([
+      "radium",
+      "acp:codex",
+      "acp-gateway:codex",
+    ]);
+  });
+
+  test("sandbox ids round-trip and malformed ones fall back to the built-in agent", () => {
+    expect(restoreAgentId("acp-sandbox:codex")).toEqual({ id: "acp-sandbox:codex" });
+    expect(restoreAgentId("acp-gateway-sandbox:codex")).toEqual({
+      id: "acp-gateway-sandbox:codex",
+    });
+    expect(restoreAgentId("acp-sandbox:")).toEqual({ id: "radium" });
+    expect(restoreAgentId("acp-gateway-sandbox:one:codex")).toEqual({ id: "radium" });
+    const agents = workspaceAgents([gatewaySandboxDefinition], "one", []);
+    expect(sessionAgentById("acp-sandbox:codex", agents)).toMatchObject({ backend: "sandbox" });
+    expect(sessionAgentById("acp-sandbox:codex", workspaceAgents([definition], "one", []))).toBe(
+      builtInAgent,
+    );
+  });
+
+  test("sandbox availability follows the report's sandbox state, not the host probe", () => {
+    const sandbox = sessionAgentById(
+      "acp-sandbox:codex",
+      workspaceAgents([sandboxDefinition], undefined, []),
+    );
+    const online = worker("one");
+    expect(agentAvailability(sandbox, undefined, now, [])).toBe("no_worker");
+    // The host binary can be missing while the sandbox works.
+    expect(
+      agentAvailability(sandbox, online, now, [report("one", "unavailable", { available: true })]),
+    ).toBe("ready");
+    expect(
+      agentAvailability(sandbox, online, now, [
+        report("one", "ready", { available: false, reason: "sandbox_too_old" }),
+      ]),
+    ).toBe("sandbox_too_old");
+    expect(
+      agentAvailability(sandbox, online, now, [report("one", "ready", { available: false })]),
+    ).toBe("sandbox_unavailable");
+    expect(agentAvailability(sandbox, online, now, [report("one")])).toBe("sandbox_unavailable");
+    expect(agentAvailability(sandbox, online, now, [])).toBe("sandbox_unavailable");
+    expect(
+      agentAvailability(sandbox, worker("one", now - 60_001), now, [
+        report("one", "ready", { available: true }),
+      ]),
+    ).toBe("offline");
+    expect(
+      firstReadyWorker(
+        sandbox,
+        [worker("bare"), online],
+        [report("bare", "ready"), report("one", "unavailable", { available: true })],
+        now,
+      )?.workerId,
+    ).toBe("one");
+
+    expect(sandboxReasonLabel(undefined)).toBe("Install sbx on this Worker");
+    expect(sandboxReasonLabel("sandbox_too_old")).toBe("sbx too old on this Worker");
+    expect(sandboxReasonLabel("sandbox_binding_unavailable")).toBe(
+      "Credential binding unavailable",
+    );
+  });
+
+  test("the Gateway+sandbox combo is always labelled with the binding reason", () => {
+    const combo = sessionAgentById(
+      "acp-gateway-sandbox:codex",
+      workspaceAgents([gatewaySandboxDefinition], undefined, []),
+    );
+    const available = [report("one", "ready", { available: true })];
+    expect(agentAvailability(combo, worker("one", now, "active"), now, available)).toBe(
+      "sandbox_binding_unavailable",
+    );
+    expect(agentAvailability(combo, worker("one", now, "off"), now, available)).toBe("gateway_off");
+    expect(agentListed(combo, worker("one", now, "off"), [worker("one")])).toBe(false);
+    expect(agentListed(combo, worker("one", now, "active"), [worker("one")])).toBe(true);
+  });
+
+  test("stored sandbox agent ids and execution targets survive a reload", () => {
+    const original = Object.getOwnPropertyDescriptor(globalThis, "window");
+    const stored = JSON.stringify({
+      tab: {
+        agentId: "acp-sandbox:codex",
+        draft: {
+          workspaceId: "workspace",
+          scope: "personal",
+          worker: { workerId: "one", tools: ["read"], executionTarget: "sandbox" },
+          project: null,
+          tools: null,
+        },
+      },
+      other: {
+        agentId: "acp-gateway-sandbox:codex",
+        draft: {
+          workspaceId: "workspace",
+          scope: "personal",
+          worker: { workerId: "one", tools: [], executionTarget: "sideways" },
+          project: null,
+          tools: null,
+        },
+      },
+    });
+    Object.defineProperty(globalThis, "window", {
+      configurable: true,
+      value: { localStorage: { getItem: () => stored } },
+    });
+    try {
+      expect(readTabState("tab")).toMatchObject({
+        agentId: "acp-sandbox:codex",
+        draft: { worker: { workerId: "one", tools: ["read"], executionTarget: "sandbox" } },
+      });
+      // An unknown target is not a valid selection, so the whole draft is discarded.
+      expect(readTabState("other")).toMatchObject({ agentId: "acp-gateway-sandbox:codex" });
+      expect(readTabState("other")?.draft).toBeUndefined();
+    } finally {
+      if (original) Object.defineProperty(globalThis, "window", original);
+      else Reflect.deleteProperty(globalThis, "window");
+    }
   });
 });

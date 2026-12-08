@@ -56,6 +56,7 @@ export function Row({
   /** Leading visual other than a lucide icon, such as a provider logo or Project tile. */
   leading?: ReactNode;
   title: ReactNode;
+  /** One Tag label, or several ready-made Tags rendered beside each other. */
   tag?: ReactNode;
   description?: ReactNode;
 }) {
@@ -72,7 +73,11 @@ export function Row({
       <div className="flex min-w-0 flex-1 flex-col">
         <div className="flex min-w-0 items-center gap-2">
           <span className="truncate text-sm font-medium">{title}</span>
-          {tag ? <Tag>{tag}</Tag> : null}
+          {tag ? (
+            <span className="flex shrink-0 items-center gap-1">
+              {Array.isArray(tag) ? tag : <Tag>{tag}</Tag>}
+            </span>
+          ) : null}
         </div>
         {description ? (
           <div className="truncate text-sm text-muted-foreground">{description}</div>

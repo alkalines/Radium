@@ -1,4 +1,4 @@
-import type { AcpProfile } from "contracts/acp/contract";
+import type { AcpBackend, AcpProfile, AcpSandboxReason } from "contracts/acp/contract";
 import { acpGatewayProfileOffered } from "contracts/acp/gateway";
 import { isWorkerOnline } from "contracts/worker/presence";
 import type { ProjectSummary } from "@/components/projects/project-glyph";
@@ -16,6 +16,8 @@ export type AcpSessionAgent = Pick<SessionAgentDefinition, "agentId" | "name" | 
   protocol: "acp";
   /** `gateway` runs the same harness with its model calls through the Radium Gateway. */
   profile: AcpProfile;
+  /** `sandbox` runs the harness inside a Docker Sandbox on the Worker; `host` runs it on the host. */
+  backend: AcpBackend;
   installation?: SessionAgentRow;
 };
 
@@ -28,16 +30,22 @@ export type AgentAvailability =
   | "offline"
   | "no_worker"
   | "gateway_off"
-  | "gateway_pending";
+  | "gateway_pending"
+  | "sandbox_unavailable"
+  | "sandbox_too_old"
+  | "sandbox_binding_unavailable";
 
 export const builtInAgent: BuiltInAgent = { id: "radium", name: "Radium", protocol: "built-in" };
 
 const gatewayPrefix = "acp-gateway:";
+const sandboxPrefix = "acp-sandbox:";
+const gatewaySandboxPrefix = "acp-gateway-sandbox:";
 
 /**
  * Every enabled definition stays visible, even without a Worker or a successful report. A
- * definition that offers the Gateway profile also gets a `<Name> · Gateway` entry; its id has its
- * own prefix, so it never collides with `acp:<id>` or a legacy `acp:<worker>:<id>`.
+ * definition that offers the Gateway profile also gets a `<Name> · Gateway` entry; a definition
+ * declaring a Docker Sandbox backend also gets its sandbox forms. Every prefixed id has its own
+ * prefix, so none collides with `acp:<id>` or a legacy `acp:<worker>:<id>`.
  */
 export function workspaceAgents(
   definitions: readonly SessionAgentDefinition[] | undefined,
@@ -53,6 +61,7 @@ export function workspaceAgents(
           id: `acp:${definition.agentId}`,
           protocol: "acp",
           profile: "native",
+          backend: "host",
           agentId: definition.agentId,
           name: definition.name,
           icon: definition.icon,
@@ -60,16 +69,33 @@ export function workspaceAgents(
             (row) => row.workerId === workerId && row.agentId === definition.agentId,
           ),
         };
-        if (!acpGatewayProfileOffered(definition)) return [native];
-        return [
-          native,
-          {
+        const entries: AcpSessionAgent[] = [native];
+        if (definition.sandbox) {
+          entries.push({
+            ...native,
+            id: `${sandboxPrefix}${definition.agentId}`,
+            backend: "sandbox",
+            name: `${definition.name} · Sandbox`,
+          });
+        }
+        if (acpGatewayProfileOffered(definition)) {
+          const gateway: AcpSessionAgent = {
             ...native,
             id: `${gatewayPrefix}${definition.agentId}`,
             profile: "gateway",
             name: `${definition.name} · Gateway`,
-          },
-        ];
+          };
+          entries.push(gateway);
+          if (definition.sandbox) {
+            entries.push({
+              ...gateway,
+              id: `${gatewaySandboxPrefix}${definition.agentId}`,
+              backend: "sandbox",
+              name: `${definition.name} · Gateway · Sandbox`,
+            });
+          }
+        }
+        return entries;
       }),
   ];
 }
@@ -77,7 +103,10 @@ export function workspaceAgents(
 /**
  * Presence wins over a stale installation's status; missing reports are unavailable online. The
  * Gateway profile follows the Worker's Gateway access, then the native report, where a missing
- * agent login does not matter because the Gateway key replaces it.
+ * agent login does not matter because the Gateway key replaces it. A sandbox entry follows the
+ * report's own sandbox availability instead of its host probe, and the Gateway+sandbox combo is
+ * always labelled with the binding reason: no verified credential binding exists yet, so the
+ * Gateway key is never placed inside a sandbox.
  */
 export function agentAvailability(
   agent: SessionAgent,
@@ -97,6 +126,7 @@ export function agentAvailability(
     : agent.installation?.workerId === worker.workerId
       ? agent.installation
       : undefined;
+  if (agent.backend === "sandbox") return sandboxAvailability(agent, installation);
   if (installation?.status === "ready") return "ready";
   if (installation?.status === "needs_auth") {
     return agent.profile === "gateway" ? "ready" : "needs_auth";
@@ -105,8 +135,46 @@ export function agentAvailability(
 }
 
 /**
- * Whether the Agent list shows an entry. A Gateway entry is hidden where Gateway access is off:
- * on the selected Worker, or, without one, on every active Worker.
+ * Sandbox availability from the chosen Worker's report: the report's own sandbox state decides,
+ * never its host probe. The Gateway+sandbox combo always reports the binding reason.
+ */
+function sandboxAvailability(
+  agent: AcpSessionAgent,
+  installation: SessionAgentRow | undefined,
+): AgentAvailability {
+  if (agent.profile === "gateway") return "sandbox_binding_unavailable";
+  if (installation?.sandbox?.available === true) return "ready";
+  if (installation?.sandbox?.reason === "sandbox_too_old") return "sandbox_too_old";
+  if (installation?.sandbox?.reason === "sandbox_binding_unavailable") {
+    return "sandbox_binding_unavailable";
+  }
+  return "sandbox_unavailable";
+}
+
+/**
+ * Actionable picker label for one fixed sandbox report reason. Reports never carry free text, so
+ * each reason maps to what the owner can do about it.
+ */
+export function sandboxReasonLabel(reason: AcpSandboxReason | undefined): string {
+  switch (reason) {
+    case "sandbox_too_old":
+      return "sbx too old on this Worker";
+    case "sandbox_binding_unavailable":
+      return "Credential binding unavailable";
+    case "sandbox_create_failed":
+      return "Sandbox could not be created on this Worker";
+    case "sandbox_command_missing":
+      return "In-sandbox command missing on this Worker";
+    case "sandbox_kit_unconfigured":
+      return "Sandbox kit not configured on this Worker";
+    default:
+      return "Install sbx on this Worker";
+  }
+}
+
+/**
+ * Whether the Agent list shows an entry. A Gateway entry (any backend) is hidden where Gateway
+ * access is off: on the selected Worker, or, without one, on every active Worker.
  */
 export function agentListed(
   agent: SessionAgent,
@@ -132,8 +200,9 @@ export function firstReadyWorker(
 /** Accept old Worker-qualified ids without making Worker identity part of the new agent id. */
 export function restoreAgentId(id: string): { id: string; workerId?: string } {
   if (id === "radium") return { id };
-  if (id.startsWith(gatewayPrefix)) {
-    const agentId = id.slice(gatewayPrefix.length);
+  for (const prefix of [gatewaySandboxPrefix, sandboxPrefix, gatewayPrefix]) {
+    if (!id.startsWith(prefix)) continue;
+    const agentId = id.slice(prefix.length);
     return agentId && !agentId.includes(":") ? { id } : { id: "radium" };
   }
   if (!id.startsWith("acp:")) return { id: "radium" };

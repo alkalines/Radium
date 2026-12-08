@@ -1,0 +1,270 @@
+{
+  "type": "diff",
+  "version": "10",
+  "dialect": "postgres",
+  "id": "817b361f-ebe0-4c31-aa46-797ee48f4719",
+  "prevIds": [
+    "4115ec82-f673-4253-8f19-8ff338f0fb1d"
+  ],
+  "footprints": [
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "chats",
+        "worker_execution_target"
+      ],
+      "writes": [
+        "s|col|public.chats.worker_execution_target",
+        "n|col|public.chats.worker_execution_target",
+        "e|col|public.chats.worker_execution_target"
+      ],
+      "reads": [
+        "n|tbl|public.chats",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "acp_agents",
+        "sandbox"
+      ],
+      "writes": [
+        "s|col|public.acp_agents.sandbox",
+        "n|col|public.acp_agents.sandbox",
+        "e|col|public.acp_agents.sandbox"
+      ],
+      "reads": [
+        "n|tbl|public.acp_agents",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "acp_sessions",
+        "backend"
+      ],
+      "writes": [
+        "s|col|public.acp_sessions.backend",
+        "n|col|public.acp_sessions.backend",
+        "e|col|public.acp_sessions.backend"
+      ],
+      "reads": [
+        "n|tbl|public.acp_sessions",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "worker_agents",
+        "sandbox_available"
+      ],
+      "writes": [
+        "s|col|public.worker_agents.sandbox_available",
+        "n|col|public.worker_agents.sandbox_available",
+        "e|col|public.worker_agents.sandbox_available"
+      ],
+      "reads": [
+        "n|tbl|public.worker_agents",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "worker_agents",
+        "sandbox_reason"
+      ],
+      "writes": [
+        "s|col|public.worker_agents.sandbox_reason",
+        "n|col|public.worker_agents.sandbox_reason",
+        "e|col|public.worker_agents.sandbox_reason"
+      ],
+      "reads": [
+        "n|tbl|public.worker_agents",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_check",
+      "statementTarget": [
+        "table",
+        "public",
+        "chats"
+      ],
+      "writes": [
+        "s|ck|public.chats.chats_worker_execution_target_check",
+        "n|ck|public.chats.chats_worker_execution_target_check",
+        "e|ck|public.chats.chats_worker_execution_target_check",
+        "n|con|public.chats.chats_worker_execution_target_check"
+      ],
+      "reads": [
+        "n|tbl|public.chats",
+        "n|sch|public",
+        "n|col|public.chats.worker_execution_target"
+      ]
+    },
+    {
+      "statementType": "add_check",
+      "statementTarget": [
+        "table",
+        "public",
+        "acp_sessions"
+      ],
+      "writes": [
+        "s|ck|public.acp_sessions.acp_sessions_backend_check",
+        "n|ck|public.acp_sessions.acp_sessions_backend_check",
+        "e|ck|public.acp_sessions.acp_sessions_backend_check",
+        "n|con|public.acp_sessions.acp_sessions_backend_check"
+      ],
+      "reads": [
+        "n|tbl|public.acp_sessions",
+        "n|sch|public",
+        "n|col|public.acp_sessions.backend"
+      ]
+    },
+    {
+      "statementType": "add_check",
+      "statementTarget": [
+        "table",
+        "public",
+        "worker_agents"
+      ],
+      "writes": [
+        "s|ck|public.worker_agents.worker_agents_sandbox_reason_check",
+        "n|ck|public.worker_agents.worker_agents_sandbox_reason_check",
+        "e|ck|public.worker_agents.worker_agents_sandbox_reason_check",
+        "n|con|public.worker_agents.worker_agents_sandbox_reason_check"
+      ],
+      "reads": [
+        "n|tbl|public.worker_agents",
+        "n|sch|public",
+        "n|col|public.worker_agents.sandbox_reason"
+      ]
+    }
+  ],
+  "deltas": [
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "chats",
+        "name": "worker_execution_target",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "acp_agents",
+        "name": "sandbox",
+        "type": "jsonb",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "acp_sessions",
+        "name": "backend",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "'host'",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "worker_agents",
+        "name": "sandbox_available",
+        "type": "boolean",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "worker_agents",
+        "name": "sandbox_reason",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "chats",
+        "name": "chats_worker_execution_target_check",
+        "value": "\"worker_execution_target\" is null or \"worker_execution_target\" in ('host', 'sandbox')",
+        "entityType": "checks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "acp_sessions",
+        "name": "acp_sessions_backend_check",
+        "value": "\"backend\" in ('host', 'sandbox')",
+        "entityType": "checks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "worker_agents",
+        "name": "worker_agents_sandbox_reason_check",
+        "value": "\"sandbox_reason\" is null or \"sandbox_reason\" in ('sandbox_unavailable', 'sandbox_too_old', 'sandbox_create_failed', 'sandbox_command_missing', 'sandbox_binding_unavailable', 'sandbox_kit_unconfigured')",
+        "entityType": "checks"
+      }
+    }
+  ]
+}

@@ -1,4 +1,8 @@
-import { acpProfileSchema, acpSignedCommandInputSchema } from "contracts/acp/contract";
+import {
+  acpBackendSchema,
+  acpProfileSchema,
+  acpSignedCommandInputSchema,
+} from "contracts/acp/contract";
 import { chatScopeSchema } from "contracts/chatroom/chat";
 import { defineJobType } from "platform/jobs/registry";
 import { z } from "zod";
@@ -63,6 +67,7 @@ export const chatDeletedPayloadSchema = z.object({
     workerId: z.string(),
     agentId: z.string(),
     profile: acpProfileSchema,
+    backend: acpBackendSchema.optional(),
     cwd: z.string(),
     sessionId: z.string().nullable(),
     binding: bindingSnapshotSchema,
