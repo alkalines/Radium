@@ -44,6 +44,22 @@ describe("parseMounts", () => {
   test("keeps real mounts in order, skipping pseudo trees and duplicates", () => {
     expect(parseMounts(MOUNTS)).toEqual(["/", "/data", "/mnt/my disk"]);
   });
+
+  test("keeps real partitions and mapper volumes only, one entry per source device", () => {
+    const text = [
+      "/dev/mapper/vg0-root / ext4 rw 0 0",
+      "/dev/loop12 /snap/firefox/123 squashfs ro 0 0",
+      "overlay /var/lib/docker/overlay2/abc/merged overlay rw 0 0",
+      "nas:/share /mnt/nas nfs rw 0 0",
+      "sshfs#user@host:/data /mnt/remote fuse.sshfs rw 0 0",
+      "/dev/nvme0n1p2 /boot ext2 rw 0 0",
+      "/dev/nvme0n1p2 /boot/efi vfat rw 0 0",
+      "/dev/sdb1 /mnt/bind ext4 rw 0 0",
+      "/dev/sdb1 /mnt/bind-again ext4 rw 0 0",
+      "/dev/mapper/cryptdata /data xfs rw 0 0",
+    ].join("\n");
+    expect(parseMounts(text)).toEqual(["/", "/boot", "/mnt/bind", "/data"]);
+  });
 });
 
 describe("createDiskCollector", () => {
@@ -85,7 +101,7 @@ describe("createDiskCollector", () => {
       (_unused, index) => `/mnt${index}`,
     );
     const mountsText = mountPoints
-      .map((mountPoint) => `/dev/sda1 ${mountPoint} ext4 rw 0 0`)
+      .map((mountPoint, index) => `/dev/sda${index + 1} ${mountPoint} ext4 rw 0 0`)
       .join("\n");
     const collect = createDiskCollector({
       readDiskstats: async () => null,

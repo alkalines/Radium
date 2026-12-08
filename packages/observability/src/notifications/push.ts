@@ -159,7 +159,7 @@ export async function pushNotification(
       : {}),
     title: notificationTitle(row.kind),
     body: row.chatId ? "Session" : "Workspace",
-    path: notificationPath({ chat: row.chatId }),
+    path: notificationPath({ chat: row.chatId, kind: row.kind }),
     ...(row.workspaceId ? { workspace: row.workspaceId } : {}),
   });
   const limits = notificationCategory(row.kind) === "limits";

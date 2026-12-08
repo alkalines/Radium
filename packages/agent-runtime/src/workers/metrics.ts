@@ -1,9 +1,11 @@
 import { TRPCError } from "@trpc/server";
+import { workerLoadNotificationBody } from "contracts/notifications/contract";
 import {
   WORKER_MACHINE_METRICS_LATEST_TTL_MS,
   WORKER_MACHINE_METRICS_MAX_HISTORY,
   WORKER_MACHINE_METRICS_MAX_PAYLOAD_BYTES,
   WORKER_MACHINE_METRICS_STALE_MS,
+  machineMetricAlerts,
   machineMetricSampleSchema,
   machineMetricSnapshotSchema,
   machineMetricsStateSchema,
@@ -38,6 +40,11 @@ import { workerProcedure } from "./procedures";
  * snapshot is also a durable history row. The cached copy expires on purpose; the owner read then
  * falls back to the newest history row so a disconnected Worker's snapshot stays visible as
  * last-reported (marked stale by `observedAt`), never as live values.
+ *
+ * On storing, the report also evaluates the snapshot against the previously stored one: a
+ * resource entering the critical band (see `machineMetricAlerts`) notifies the workspace owner
+ * through the host-wired best-effort notify port. That reacts to stored state only — it never
+ * signals the Worker — and its failure can never refuse the report.
  */
 
 /** Samples older than this are pruned by `pruneMachineMetrics`. */
@@ -241,6 +248,14 @@ export const machineMetricsMachineProcedures = {
       ...input,
       observedAt: Math.min(input.observedAt, Date.now()),
     };
+    // The previous latest is read before storing so the high-load evaluation can edge-trigger on
+    // entering the critical band; staying critical against it stays silent (see the contract's
+    // `machineMetricAlerts`).
+    const previous = await readLatestMachineMetrics(
+      { db: ctx.db, kv: ctx.kv },
+      ctx.worker.workspaceId,
+      ctx.worker.id,
+    );
     await storeMachineMetrics(
       { db: ctx.db, kv: ctx.kv },
       ctx.worker.id,
@@ -252,6 +267,21 @@ export const machineMetricsMachineProcedures = {
       { id: ctx.worker.workspaceId, ownerId: ctx.worker.ownerId },
       ctx.worker.id,
     );
+    // Reacting to stored state is not control of sampling: the server still asks the Worker for
+    // nothing. The alert is best-effort through the host-wired notify port (a failure rolls back
+    // only its savepoint, so it can never refuse this report) and announced by job, since no hook
+    // runs after this procedure commits — the same posture as limit events. Owner only, like every
+    // metrics read; the port itself honors the owner's `workers` category preference.
+    const alerts = machineMetricAlerts(previous?.snapshot ?? null, snapshot);
+    if (alerts.length > 0 && ctx.notifyBestEffort) {
+      await ctx.notifyBestEffort(ctx.db, {
+        userId: ctx.worker.ownerId,
+        workspaceId: ctx.worker.workspaceId,
+        kind: "worker_high_load",
+        body: workerLoadNotificationBody({ worker: ctx.worker.name, resources: alerts }),
+        announceByJob: true,
+      });
+    }
   }),
 };
 

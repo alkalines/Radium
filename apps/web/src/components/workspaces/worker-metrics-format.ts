@@ -1,8 +1,8 @@
-import type {
-  MachineMetricGpuDevice,
-  MachineMetricMount,
-  MachineMetricSample,
-  MachineMetricSnapshot,
+import {
+  machineMetricCritical,
+  type MachineMetricGpuDevice,
+  type MachineMetricMount,
+  type MachineMetricSnapshot,
 } from "contracts/worker/metrics";
 
 import { formatRelativeTime } from "@/components/home/recency";
@@ -96,10 +96,19 @@ export function mountSummary(mount: MachineMetricMount): string {
   return `${formatBytes(mount.freeBytes)} free of ${formatBytes(mount.totalBytes)}`;
 }
 
-/** Row title for one GPU device: the reported model, else its vendor/index identity. */
+/**
+ * Row title for one GPU device: `GPU 0: AMD Radeon RX 9060 XT`. A hex PCI id reported as the
+ * vendor (`0x1002`, as older Workers sent) is never shown as identity — model wins, then a
+ * human vendor name, then the bare index.
+ */
 export function gpuDeviceTitle(device: MachineMetricGpuDevice): string {
-  if (device.model) return device.model;
-  return device.vendor ? `${device.vendor} GPU ${device.index}` : `GPU ${device.index}`;
+  const vendor = device.vendor?.trim();
+  let humanVendor: string | undefined;
+  if (vendor && !/^0x[0-9a-f]+$/i.test(vendor)) {
+    humanVendor = /advanced micro devices/i.test(vendor) ? "AMD" : vendor;
+  }
+  const name = device.model ?? humanVendor;
+  return name ? `GPU ${device.index}: ${name}` : `GPU ${device.index}`;
 }
 
 /** One device's figures joined; only fields the host reported appear. */
@@ -124,31 +133,27 @@ export function gpuDeviceSummary(device: MachineMetricGpuDevice): string {
   return parts.length > 0 ? parts.join(" · ") : "No figures reported";
 }
 
-/** One compact history line: sampling time plus the headline figures that were measured. */
-export function historyLine(sample: MachineMetricSample): string {
-  const time = new Intl.DateTimeFormat(undefined, { timeStyle: "short" }).format(
-    new Date(sample.observedAt),
-  );
-  const parts: string[] = [time];
-  const { snapshot } = sample;
-  if (snapshot.cpu.available && snapshot.cpu.utilizationPercent !== undefined) {
-    parts.push(`CPU ${formatPercent(snapshot.cpu.utilizationPercent)}`);
+/**
+ * Mounts to show meters for: entries with identical total/free space are one filesystem seen at
+ * several paths (bind mounts, btrfs subvolumes — including every snapshot stored before the
+ * Worker collector reported real partitions only), so keep the shortest path per space signature
+ * and drop the rest. Order follows first appearance in the snapshot.
+ */
+export function displayMounts(mounts: MachineMetricMount[]): MachineMetricMount[] {
+  const bySpace = new Map<string, MachineMetricMount>();
+  for (const mount of mounts) {
+    const key = `${mount.totalBytes}:${mount.freeBytes}`;
+    const existing = bySpace.get(key);
+    if (!existing || mount.mountPoint.length < existing.mountPoint.length) {
+      bySpace.set(key, mount);
+    }
   }
-  if (snapshot.memory.available) {
-    parts.push(
-      `RAM ${formatBytes(snapshot.memory.usedBytes)}/${formatBytes(snapshot.memory.totalBytes)}`,
-    );
-  }
-  if (snapshot.gpu.available && snapshot.gpu.devices.length > 0) {
-    const totalVram = snapshot.gpu.devices.reduce(
-      (sum, device) => sum + (device.vramTotalBytes ?? 0),
-      0,
-    );
-    const usedVram = snapshot.gpu.devices.reduce(
-      (sum, device) => sum + (device.vramUsedBytes ?? 0),
-      0,
-    );
-    if (totalVram > 0) parts.push(`VRAM ${formatBytes(usedVram)}/${formatBytes(totalVram)}`);
-  }
-  return parts.join(" — ");
+  return [...bySpace.values()];
+}
+
+/** `CPU 96% · Memory 91%` for the resources a snapshot already shows critical, or `null`. */
+export function highLoadSummary(snapshot: MachineMetricSnapshot): string | null {
+  const critical = machineMetricCritical(snapshot);
+  if (critical.length === 0) return null;
+  return critical.map((alert) => `${alert.label} ${formatPercent(alert.percent)}`).join(" · ");
 }

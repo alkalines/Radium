@@ -72,6 +72,14 @@ const cues: Record<NotificationCategory, Cue> = {
     timbre: mallet,
     notes: [{ frequency: 523.25, at: 0, decay: 1.2, level: 0.8 }],
   },
+  // A soft low note lifted a step: informational, distinct from limits.
+  workers: {
+    timbre: mallet,
+    notes: [
+      { frequency: 392, at: 0, decay: 0.9, level: 0.8 },
+      { frequency: 523.25, at: 0.12, decay: 1.1 },
+    ],
+  },
 };
 
 const NOTE_PEAK = 0.16;

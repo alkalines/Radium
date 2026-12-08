@@ -8,6 +8,7 @@ import {
   MonitorIcon,
   OctagonXIcon,
   RadioTowerIcon,
+  ServerIcon,
   ShieldAlertIcon,
   SmartphoneIcon,
   Volume2Icon,
@@ -64,6 +65,12 @@ const categories: {
     icon: GaugeIcon,
     title: "Usage limits",
     description: "Credentials in workspaces you own run low, run out, reset, or are rejected.",
+  },
+  {
+    category: "workers",
+    icon: ServerIcon,
+    title: "Worker load",
+    description: "A Worker you own crosses into critical CPU, GPU, memory, VRAM, or disk load.",
   },
 ];
 
@@ -200,7 +207,7 @@ export function NotificationsPanel() {
     <>
       <PageHeader
         title="Notifications"
-        description="Radium tells you when a session finishes, needs you, or fails, and when usage limits change. An open tab shows a toast and plays the sound; if no tab is open, your subscribed devices get a push notification instead, so nothing rings twice."
+        description="Radium tells you when a session finishes, needs you, or fails, when usage limits change, and when a Worker comes under heavy load. An open tab shows a toast and plays the sound; if no tab is open, your subscribed devices get a push notification instead, so nothing rings twice."
       />
 
       <GroupList title="This device">

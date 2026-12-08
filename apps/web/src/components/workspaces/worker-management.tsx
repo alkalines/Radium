@@ -62,7 +62,7 @@ import {
 } from "@/lib/crypto/workers";
 import type { RouterOutputs } from "@/lib/trpc";
 import { useTRPC } from "@/lib/use-trpc";
-import { WorkerMachineMetricsPanel } from "./worker-metrics-panel";
+import { WorkerMachineMetricsDialog } from "./worker-metrics-dialog";
 import { useWorkspace } from "./workspace-provider";
 
 type WorkerList = RouterOutputs["workers"]["list"];
@@ -131,6 +131,8 @@ export function WorkerManagement() {
   const [copied, setCopied] = useState(false);
   const [pendingAction, setPendingAction] = useState<string | null>(null);
   const [revokeTarget, setRevokeTarget] = useState<WorkerList[number] | null>(null);
+  /** Worker whose machine-metrics dialog is open (`…` menu), unmounted when closed. */
+  const [metricsWorker, setMetricsWorker] = useState<WorkerList[number] | null>(null);
   const workspaceIdRef = useRef(workspaceId);
 
   // Async handlers consult this ref before changing setup codes and workspace-scoped dialogs.
@@ -144,6 +146,7 @@ export function WorkerManagement() {
     setName("");
     setRevokeTarget(null);
     setPendingAction(null);
+    setMetricsWorker(null);
   }, [workspaceId]);
 
   // Pairing state needs the unlocked owner key (pairing secrets are sealed to it).
@@ -384,6 +387,7 @@ export function WorkerManagement() {
           onPair={(worker) => void issuePairingCode(worker)}
           onReenroll={(worker) => void issueReenrollmentCode(worker)}
           onRevoke={setRevokeTarget}
+          onShowMetrics={setMetricsWorker}
           onGatewayAccess={(worker, enabled) =>
             void updateGateway(worker.workerId, (workspace) =>
               setGatewayAccess.mutateAsync({ workspace, workerId: worker.workerId, enabled }),
@@ -400,8 +404,12 @@ export function WorkerManagement() {
           }
         />
       </GroupList>
-      {isOwnerWorkspace && workspaceId ? (
-        <WorkerMachineMetricsPanel workspaceId={workspaceId} workers={workers} />
+      {metricsWorker && isOwnerWorkspace && workspaceId ? (
+        <WorkerMachineMetricsDialog
+          workspaceId={workspaceId}
+          worker={metricsWorker}
+          onClose={() => setMetricsWorker(null)}
+        />
       ) : null}
       {isOwner ? (
         <p className="px-4 text-sm text-muted-foreground">
@@ -626,6 +634,7 @@ function WorkerRows({
   onPair,
   onReenroll,
   onRevoke,
+  onShowMetrics,
   onGatewayAccess,
   onGatewayTelemetry,
 }: {
@@ -641,6 +650,7 @@ function WorkerRows({
   onPair: (worker: WorkerList[number]) => void;
   onReenroll: (worker: WorkerList[number]) => void;
   onRevoke: (worker: WorkerList[number]) => void;
+  onShowMetrics: (worker: WorkerList[number]) => void;
   onGatewayAccess: (worker: WorkerList[number], enabled: boolean) => void;
   onGatewayTelemetry: (worker: WorkerList[number], enabled: boolean) => void;
 }) {
@@ -697,6 +707,7 @@ function WorkerRows({
       onPair={canPair ? () => onPair(worker) : undefined}
       onReenroll={canPair ? () => onReenroll(worker) : undefined}
       onRevoke={() => onRevoke(worker)}
+      onShowMetrics={() => onShowMetrics(worker)}
       onGatewayAccess={(enabled) => onGatewayAccess(worker, enabled)}
       onGatewayTelemetry={(enabled) => onGatewayTelemetry(worker, enabled)}
     />
@@ -741,6 +752,7 @@ function WorkerRow({
   onPair,
   onReenroll,
   onRevoke,
+  onShowMetrics,
   onGatewayAccess,
   onGatewayTelemetry,
 }: {
@@ -754,6 +766,8 @@ function WorkerRow({
   /** Present like `onPair`: a re-enrollment code carries a pairing secret sealed to the owner. */
   onReenroll: (() => void) | undefined;
   onRevoke: () => void;
+  /** Opens this Worker's machine-metrics dialog (owner reads only). */
+  onShowMetrics: () => void;
   onGatewayAccess: (enabled: boolean) => void;
   onGatewayTelemetry: (enabled: boolean) => void;
 }) {
@@ -787,6 +801,7 @@ function WorkerRow({
             </DropdownMenuTrigger>
             <DropdownMenuContent align="end">
               <DropdownMenuGroup>
+                <DropdownMenuItem onSelect={onShowMetrics}>Machine metrics</DropdownMenuItem>
                 {onPair ? <DropdownMenuItem onSelect={onPair}>Pair</DropdownMenuItem> : null}
                 {onReenroll ? (
                   <DropdownMenuItem onSelect={onReenroll}>Re-enroll</DropdownMenuItem>

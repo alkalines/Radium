@@ -82,21 +82,45 @@ function isWholeDisk(name: string): boolean {
 }
 
 /**
- * Parse the mount points of `/proc/mounts` in file order, skipping pseudo filesystems and the
- * `/proc`, `/sys` and `/dev` trees, with duplicates (bind mounts) collapsed to their first
- * occurrence. Octal escapes in mount points (`\040` for a space, …) are decoded.
+ * Whether a `/proc/mounts` source is a real block partition, i.e. the only mounts whose space a
+ * snapshot reports: `sd`/`vd`/`xvd`/`hd` devices and partitions, NVMe/eMMC namespaces and their
+ * partitions, and `/dev/mapper/*` volumes (LVM, LUKS). Loop and RAM devices are plumbing, not a
+ * machine's disks, so snap images never qualify; anything not under `/dev/` — overlays, FUSE,
+ * network shares, pseudo filesystems — is not a mounted partition either.
+ */
+function isPartitionDevice(source: string): boolean {
+  if (!source.startsWith("/dev/")) return false;
+  const device = source.slice("/dev/".length);
+  if (device.startsWith("loop") || device.startsWith("ram")) return false;
+  if (device.startsWith("mapper/")) return device.length > "mapper/".length;
+  return (
+    /^(?:sd|vd|xvd|hd)[a-z]+\d*$/.test(device) ||
+    /^nvme\d+n\d+(?:p\d+)?$/.test(device) ||
+    /^mmcblk\d+(?:p\d+)?$/.test(device)
+  );
+}
+
+/**
+ * Parse the mount points of `/proc/mounts` in file order, keeping only real-partition mounts (see
+ * {@link isPartitionDevice}) outside the `/proc`, `/sys` and `/dev` trees. The same source device
+ * mounted or bind-mounted at several points (or several btrfs subvolumes on one device) reports
+ * once, at its first occurrence, so one filesystem's space is never listed twice. Octal escapes
+ * in mount points (`\040` for a space, …) are decoded.
  */
 export function parseMounts(text: string): string[] {
   const mountPoints: string[] = [];
-  const seen = new Set<string>();
+  const seenSources = new Set<string>();
+  const seenMountPoints = new Set<string>();
   for (const line of text.split("\n")) {
     const fields = line.trim().split(/\s+/);
     if (fields.length < 3) continue;
+    const source = fields[0] ?? "";
     const mountPoint = (fields[1] ?? "").replace(/\\([0-7]{3})/g, (_escape, octal: string) =>
       String.fromCharCode(Number.parseInt(octal, 8)),
     );
     const filesystemType = fields[2] ?? "";
     if (!mountPoint || PSEUDO_FILESYSTEMS.has(filesystemType)) continue;
+    if (!isPartitionDevice(source)) continue;
     if (
       mountPoint === "/proc" ||
       mountPoint === "/sys" ||
@@ -107,8 +131,9 @@ export function parseMounts(text: string): string[] {
     ) {
       continue;
     }
-    if (seen.has(mountPoint)) continue;
-    seen.add(mountPoint);
+    if (seenSources.has(source) || seenMountPoints.has(mountPoint)) continue;
+    seenSources.add(source);
+    seenMountPoints.add(mountPoint);
     mountPoints.push(mountPoint);
   }
   return mountPoints;
@@ -138,7 +163,8 @@ async function readHostMounts(): Promise<string | null> {
  * Throughput is a delta of cumulative counters over the elapsed interval, summed over the
  * whole disks present at both ticks; the first tick (or a tick with no elapsed time) omits the
  * throughput fields rather than fabricating a rate from a zero baseline. Mount space comes from
- * `statfs` per mount point (bounded at `WORKER_MACHINE_METRICS_MAX_MOUNTS` with
+ * `statfs` per real-partition mount point (see {@link parseMounts}; bounded at
+ * `WORKER_MACHINE_METRICS_MAX_MOUNTS` with
  * `mountsTruncated` flagging the cap); one failing `statfs` skips only that mount. Off Linux —
  * or when the mount list cannot be read — the honest bounded fallback is the root mount `/`
  * alone. When neither counters nor any mount produce data the section is unavailable.

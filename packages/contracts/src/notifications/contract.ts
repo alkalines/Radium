@@ -17,22 +17,35 @@ export const SESSION_NOTIFICATION_KINDS = [
 export const sessionNotificationKindSchema = z.enum(SESSION_NOTIFICATION_KINDS);
 export type SessionNotificationKind = z.infer<typeof sessionNotificationKindSchema>;
 
-/** Every notification kind: session outcomes plus every limit event kind. */
+/** A Worker machine entered the critical load band (high CPU/GPU/memory/VRAM/disk). */
+export const WORKER_LOAD_NOTIFICATION_KINDS = ["worker_high_load"] as const;
+export const workerLoadNotificationKindSchema = z.enum(WORKER_LOAD_NOTIFICATION_KINDS);
+export type WorkerLoadNotificationKind = z.infer<typeof workerLoadNotificationKindSchema>;
+
+/** Every notification kind: session outcomes, limit events, and Worker load. */
 export const notificationKindSchema = z.union([
   sessionNotificationKindSchema,
   limitEventKindSchema,
+  workerLoadNotificationKindSchema,
 ]);
 export type NotificationKind = z.infer<typeof notificationKindSchema>;
 export const NOTIFICATION_KINDS = [
   ...SESSION_NOTIFICATION_KINDS,
   ...limitEventKindSchema.options,
+  ...WORKER_LOAD_NOTIFICATION_KINDS,
 ] as const satisfies readonly NotificationKind[];
 
 /**
  * User-facing groups that preferences switch on and off. `attention` covers a run that stopped to
  * wait for the user (tool approval, question).
  */
-export const NOTIFICATION_CATEGORIES = ["finished", "attention", "failed", "limits"] as const;
+export const NOTIFICATION_CATEGORIES = [
+  "finished",
+  "attention",
+  "failed",
+  "limits",
+  "workers",
+] as const;
 export const notificationCategorySchema = z.enum(NOTIFICATION_CATEGORIES);
 export type NotificationCategory = z.infer<typeof notificationCategorySchema>;
 
@@ -50,6 +63,7 @@ export const storedNotificationPreferencesSchema = z.object({
   attention: categoryPreferenceSchema.optional(),
   failed: categoryPreferenceSchema.optional(),
   limits: categoryPreferenceSchema.optional(),
+  workers: categoryPreferenceSchema.optional(),
 });
 export type StoredNotificationPreferences = z.infer<typeof storedNotificationPreferencesSchema>;
 
@@ -58,16 +72,18 @@ export const notificationPreferencesSchema = z.object({
   attention: categoryPreferenceSchema,
   failed: categoryPreferenceSchema,
   limits: categoryPreferenceSchema,
+  workers: categoryPreferenceSchema,
 });
 export type NotificationPreferences = z.infer<typeof notificationPreferencesSchema>;
 
-// Session outcomes need the user to come back, so they sound by default; limit events are owner
-// housekeeping and only show.
+// Session outcomes need the user to come back, so they sound by default; limit events and Worker
+// load are owner housekeeping and only show.
 const DEFAULT_PREFERENCES: NotificationPreferences = {
   finished: { enabled: true, sound: true },
   attention: { enabled: true, sound: true },
   failed: { enabled: true, sound: true },
   limits: { enabled: true, sound: false },
+  workers: { enabled: true, sound: false },
 };
 
 export function resolveNotificationPreferences(
@@ -78,6 +94,7 @@ export function resolveNotificationPreferences(
     attention: stored?.attention ?? DEFAULT_PREFERENCES.attention,
     failed: stored?.failed ?? DEFAULT_PREFERENCES.failed,
     limits: stored?.limits ?? DEFAULT_PREFERENCES.limits,
+    workers: stored?.workers ?? DEFAULT_PREFERENCES.workers,
   };
 }
 
@@ -90,6 +107,8 @@ export function notificationCategory(kind: NotificationKind): NotificationCatego
       return "attention";
     case "session_failed":
       return "failed";
+    case "worker_high_load":
+      return "workers";
     default:
       return "limits";
   }
@@ -120,6 +139,8 @@ export function notificationTitle(kind: NotificationKind): string {
       return "Credential restored";
     case "poll_failed":
       return "Usage check failed";
+    case "worker_high_load":
+      return "Worker under heavy load";
   }
 }
 
@@ -143,11 +164,17 @@ export function notificationAad(userId: string, workspace: string | null | undef
 }
 
 /**
- * App-relative path a notification opens: its session, or Gateway > Limits for limit events. The
- * client switches to the notification's workspace before opening a workspace page.
+ * App-relative path a notification opens: its session, the Workers settings for Worker load, or
+ * Gateway > Limits for limit events. The client switches to the notification's workspace before
+ * opening a workspace page.
  */
-export function notificationPath(notification: { chat?: string | null }): string {
-  return notification.chat ? `/chat/${notification.chat}` : "/gateway/limits";
+export function notificationPath(notification: {
+  chat?: string | null;
+  kind?: NotificationKind;
+}): string {
+  if (notification.chat) return `/chat/${notification.chat}`;
+  if (notification.kind === "worker_high_load") return "/chatroom/workers";
+  return "/gateway/limits";
 }
 
 /** Sealed body of a limit notification: credential, provider and meter, each bounded. */
@@ -158,4 +185,33 @@ export function limitNotificationBody(parts: {
 }): string {
   const meter = parts.meter ? ` · ${parts.meter.slice(0, 80)}` : "";
   return `${parts.credential.slice(0, 80)} · ${parts.provider.slice(0, 80)}${meter}`;
+}
+
+/** Sealed-body budget; resources are added whole until the next one would pass it. */
+const WORKER_LOAD_BODY_MAX = 160;
+
+/**
+ * Sealed body of a Worker load notification: the Worker name, then each crossed resource with its
+ * percent (`Build machine: CPU 96% · Memory 91%`). The name is capped and whole resources are
+ * appended only while the body fits the sealed budget, so a long mount path can truncate the tail
+ * of the list but never the budget itself.
+ */
+export function workerLoadNotificationBody(parts: {
+  worker: string;
+  resources: readonly { label: string; percent: number }[];
+}): string {
+  const worker = parts.worker.trim().slice(0, 40) || "Worker";
+  const prefix = `${worker}:`;
+  let body = prefix;
+  for (const resource of parts.resources) {
+    const item = ` ${resource.label} ${Math.round(resource.percent)}%`;
+    const next = body === prefix ? `${body}${item}` : `${body} ·${item}`;
+    if (next.length > WORKER_LOAD_BODY_MAX) break;
+    body = next;
+  }
+  if (body === prefix && parts.resources[0]) {
+    const only = parts.resources[0];
+    return `${prefix} ${only.label} ${Math.round(only.percent)}%`.slice(0, WORKER_LOAD_BODY_MAX);
+  }
+  return body;
 }

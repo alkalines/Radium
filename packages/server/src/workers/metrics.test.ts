@@ -3,6 +3,7 @@ import type { MachineMetricSnapshot } from "contracts/worker/metrics";
 import { WORKER_MACHINE_METRICS_MAX_CORES } from "contracts/worker/metrics";
 import { eq, sql } from "drizzle-orm";
 
+import { notifications } from "observability/db/schema/notifications";
 import { workerMetricSamples } from "agent-runtime/db/schema/metrics";
 import {
   pruneMachineMetrics,
@@ -54,6 +55,27 @@ function snapshot(workerId: string, observedAt: number): MachineMetricSnapshot {
       ],
     },
   };
+}
+
+/** The standard snapshot with CPU aggregate utilization replaced (band/alert tests). */
+function snapshotWithCpu(
+  workerId: string,
+  observedAt: number,
+  utilizationPercent: number,
+): MachineMetricSnapshot {
+  const base = snapshot(workerId, observedAt);
+  if (!base.cpu.available) throw new Error("Expected an available CPU section");
+  return { ...base, cpu: { ...base.cpu, utilizationPercent } };
+}
+
+/** Worker-load notification rows for one user, oldest first. */
+async function loadNotifications(userId: string) {
+  const rows = await services.ports.db
+    .select()
+    .from(notifications)
+    .where(eq(notifications.userId, userId))
+    .orderBy(notifications.createdAt);
+  return rows.filter((row) => row.kind === "worker_high_load");
 }
 
 /** A keyed team with a plain enrolled Worker (metrics need no pairing or certification). */
@@ -212,6 +234,61 @@ describe("worker machine metrics reads", () => {
     expect(latest.observedAt).toBeGreaterThanOrEqual(before);
     expect(latest.observedAt).toBeLessThanOrEqual(Date.now());
     expect(latest.stale).toBe(false);
+  });
+});
+
+describe("worker machine metrics high-load notifications", () => {
+  test("entering the critical band notifies only the owner, once per episode", async () => {
+    const { setup, worker } = await metricsTeam();
+    const now = Date.now();
+    const report = (index: number, cpu: number) =>
+      worker.caller.worker.machineMetrics.report(
+        snapshotWithCpu(worker.id, now + index * 20_000, cpu),
+      );
+
+    await report(0, 42);
+    await report(1, 85); // Elevated band alone never notifies.
+    expect(await loadNotifications(setup.owner.id)).toHaveLength(0);
+
+    await report(2, 96); // Entering critical: one owner notification.
+    const afterCrossing = await loadNotifications(setup.owner.id);
+    expect(afterCrossing).toHaveLength(1);
+    expect(afterCrossing[0]).toMatchObject({
+      workspaceId: setup.workspace,
+      kind: "worker_high_load",
+    });
+    expect(await loadNotifications(setup.member.id)).toHaveLength(0);
+
+    await report(3, 97); // Staying critical stays silent.
+    expect(await loadNotifications(setup.owner.id)).toHaveLength(1);
+
+    await report(4, 40); // Leaving the band re-arms the edge.
+    await report(5, 95);
+    expect(await loadNotifications(setup.owner.id)).toHaveLength(2);
+  });
+
+  test("a first-ever critical snapshot notifies the owner", async () => {
+    const { setup, worker } = await metricsTeam();
+    await worker.caller.worker.machineMetrics.report(snapshotWithCpu(worker.id, Date.now(), 99));
+    expect(await loadNotifications(setup.owner.id)).toHaveLength(1);
+  });
+
+  test("a disabled workers category creates no row but the report still stores", async () => {
+    const { setup, worker } = await metricsTeam();
+    await setup.owner.caller.notifications.setPreference({
+      category: "workers",
+      enabled: false,
+      sound: false,
+    });
+    const now = Date.now();
+    await worker.caller.worker.machineMetrics.report(snapshotWithCpu(worker.id, now, 42));
+    await worker.caller.worker.machineMetrics.report(snapshotWithCpu(worker.id, now + 20_000, 96));
+    expect(await loadNotifications(setup.owner.id)).toHaveLength(0);
+    const latest = await setup.owner.caller.workers.machineMetrics.latest({
+      workspace: setup.workspace,
+      workerId: worker.id,
+    });
+    expect(latest.snapshot?.cpu).toMatchObject({ utilizationPercent: 96 });
   });
 });
 

@@ -92,7 +92,7 @@ export const notificationsRouter = router({
       // Fixed text: the sealed content is the only place with specifics.
       title: notificationTitle(row.kind),
       body: notificationGenericBody({ chat: row.chatId }),
-      path: notificationPath({ chat: row.chatId }),
+      path: notificationPath({ chat: row.chatId, kind: row.kind }),
       ...(row.workspaceId ? { workspace: row.workspaceId } : {}),
       ...(row.chatId ? { chat: row.chatId } : {}),
       createdAt: row.createdAt.getTime(),

@@ -1,14 +1,15 @@
 import { describe, expect, test } from "bun:test";
-import type { MachineMetricSample, MachineMetricSnapshot } from "contracts/worker/metrics";
+import { machineMetricBand, type MachineMetricSnapshot } from "contracts/worker/metrics";
 
 import {
   cpuSummary,
   diskSummary,
+  displayMounts,
   formatBytes,
   formatPercent,
   gpuDeviceSummary,
   gpuDeviceTitle,
-  historyLine,
+  highLoadSummary,
   memorySummary,
   reportedLabel,
 } from "./worker-metrics-format";
@@ -82,7 +83,7 @@ describe("worker-metrics-format", () => {
     expect(cpuSummary(measured)).toBe("42% · 2 cores");
     expect(memorySummary(measured)).toBe("6 KiB of 16 KiB used · 9 KiB available");
     expect(diskSummary(measured)).toBe("Read 1.5 KiB/s · Write 2 KiB/s");
-    expect(gpuDeviceTitle(gpuDevice)).toBe("Test GPU");
+    expect(gpuDeviceTitle(gpuDevice)).toBe("GPU 0: Test GPU");
     expect(gpuDeviceSummary(gpuDevice)).toBe("3 KiB of 8 KiB VRAM · 55% utilized · 61°C · 121 W");
   });
 
@@ -129,27 +130,57 @@ describe("worker-metrics-format", () => {
     expect(cpuSummary(many)).toBe("10% · 512 cores · first 256 shown");
   });
 
-  test("gpu device without model falls back to vendor and index", () => {
-    expect(gpuDeviceTitle({ index: 1, vendor: "AMD" })).toBe("AMD GPU 1");
+  test("gpu device without model falls back to vendor and index, never a hex PCI id", () => {
+    expect(gpuDeviceTitle({ index: 1, vendor: "AMD" })).toBe("GPU 1: AMD");
     expect(gpuDeviceTitle({ index: 2 })).toBe("GPU 2");
+    expect(gpuDeviceTitle({ index: 0, vendor: "0x1002" })).toBe("GPU 0");
+    expect(gpuDeviceTitle({ index: 0, vendor: "Advanced Micro Devices, Inc. [AMD/ATI]" })).toBe(
+      "GPU 0: AMD",
+    );
     expect(gpuDeviceSummary({ index: 0 })).toBe("No figures reported");
   });
 
-  test("historyLine carries only the figures that were measured", () => {
-    const sample: MachineMetricSample = { observedAt: now, snapshot: snapshot() };
-    const line = historyLine(sample);
-    expect(line).toContain("CPU 42%");
-    expect(line).toContain("RAM 6 KiB/16 KiB");
-    expect(line).toContain("VRAM 3 KiB/8 KiB");
-    const empty: MachineMetricSample = {
-      observedAt: now,
-      snapshot: snapshot({
-        cpu: { available: false },
-        memory: { available: false },
-        gpu: { available: false },
-      }),
-    };
-    expect(historyLine(empty)).not.toContain("CPU");
-    expect(historyLine(empty)).not.toContain("RAM");
+  test("machineMetricBand switches at the 80/90 bounds", () => {
+    expect(machineMetricBand(0)).toBe("normal");
+    expect(machineMetricBand(79.9)).toBe("normal");
+    expect(machineMetricBand(80)).toBe("elevated");
+    expect(machineMetricBand(89.9)).toBe("elevated");
+    expect(machineMetricBand(90)).toBe("critical");
+    expect(machineMetricBand(100)).toBe("critical");
+  });
+
+  test("displayMounts collapses one filesystem seen at several paths to its shortest path", () => {
+    const mounts = [
+      { mountPoint: "/var/lib/docker", totalBytes: 100, freeBytes: 40 },
+      { mountPoint: "/", totalBytes: 100, freeBytes: 40 },
+      { mountPoint: "/data", totalBytes: 200, freeBytes: 50 },
+      { mountPoint: "/data/bind", totalBytes: 200, freeBytes: 50 },
+    ];
+    expect(displayMounts(mounts).map((mount) => mount.mountPoint)).toEqual(["/", "/data"]);
+  });
+
+  test("highLoadSummary names only resources at or above the critical band", () => {
+    expect(highLoadSummary(snapshot())).toBeNull();
+    const hot = snapshot({
+      cpu: {
+        available: true,
+        utilizationPercent: 96,
+        perCorePercent: [96],
+        coresTotal: 1,
+        coresTruncated: false,
+      },
+      memory: { available: true, totalBytes: 100, usedBytes: 91 },
+    });
+    expect(highLoadSummary(hot)).toBe("CPU 96% · Memory 91%");
+    const elevated = snapshot({
+      cpu: {
+        available: true,
+        utilizationPercent: 85,
+        perCorePercent: [85],
+        coresTotal: 1,
+        coresTruncated: false,
+      },
+    });
+    expect(highLoadSummary(elevated)).toBeNull();
   });
 });

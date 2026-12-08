@@ -1,6 +1,11 @@
 import { describe, expect, test, vi } from "vitest";
 import { WORKER_MACHINE_METRICS_MAX_GPUS } from "contracts/worker/metrics";
-import { amdGpuDeviceFromFiles, createGpuCollector, parseNvidiaSmiCsv } from "./gpu.js";
+import {
+  amdGpuDeviceFromFiles,
+  createGpuCollector,
+  parseNvidiaSmiCsv,
+  parseRocmSmiProductNames,
+} from "./gpu.js";
 
 const MIB = 1024 * 1024;
 
@@ -41,7 +46,7 @@ describe("parseNvidiaSmiCsv", () => {
 });
 
 describe("amdGpuDeviceFromFiles", () => {
-  test("converts sysfs units and keeps the reported vendor", () => {
+  test("converts sysfs units and reports AMD, never the PCI hex vendor id", () => {
     expect(
       amdGpuDeviceFromFiles(0, {
         vendor: "0x1002\n",
@@ -53,7 +58,7 @@ describe("amdGpuDeviceFromFiles", () => {
       }),
     ).toEqual({
       index: 0,
-      vendor: "0x1002",
+      vendor: "AMD",
       utilizationPercent: 37,
       vramUsedBytes: 2147483648,
       vramTotalBytes: 17179869184,
@@ -65,6 +70,24 @@ describe("amdGpuDeviceFromFiles", () => {
   test("a non-AMD vendor and an empty card are not devices", () => {
     expect(amdGpuDeviceFromFiles(1, { vendor: "0x8086", vramTotalBytes: "1024" })).toBeUndefined();
     expect(amdGpuDeviceFromFiles(2, {})).toBeUndefined();
+  });
+});
+
+describe("parseRocmSmiProductNames", () => {
+  test("reads marketing names by device id and index from recorded rocm-smi output", () => {
+    const text = [
+      "GPU[0]\t\t: Device Name:\t\tAMD Radeon RX 9060 XT",
+      "GPU[0]\t\t: Device ID:\t\t0x7590",
+      "GPU[0]\t\t: Card Model:\t\t0x7590",
+      "GPU[1]\t\t: Device Name:\t\t0x744c",
+      "GPU[1]\t\t: Device ID:\t\t0x744C",
+    ].join("\n");
+    const names = parseRocmSmiProductNames(text);
+    expect(names.byDeviceId.get("0x7590")).toBe("AMD Radeon RX 9060 XT");
+    expect(names.byIndex.get(0)).toBe("AMD Radeon RX 9060 XT");
+    // A hex id reported as a name is not a name.
+    expect(names.byIndex.get(1)).toBeUndefined();
+    expect(names.byDeviceId.get("0x744c")).toBeUndefined();
   });
 });
 
@@ -128,7 +151,7 @@ describe("createGpuCollector", () => {
       devices: [
         {
           index: 0,
-          vendor: "0x1002",
+          vendor: "AMD",
           utilizationPercent: 12,
           vramUsedBytes: 1073741824,
           vramTotalBytes: 8589934592,
@@ -136,6 +159,57 @@ describe("createGpuCollector", () => {
           powerWatts: 45,
         },
       ],
+    });
+  });
+
+  test("names an AMD card from rocm-smi by device id and caches the lookup", async () => {
+    const run = vi.fn(async () => ({
+      stdout: [
+        "GPU[0]\t\t: Device Name:\t\tAMD Radeon RX 9060 XT",
+        "GPU[0]\t\t: Device ID:\t\t0x7590",
+      ].join("\n"),
+      stderr: "",
+      exitCode: 0,
+    }));
+    const files: Record<string, string> = {
+      "/sys/class/drm/card0/device/vendor": "0x1002\n",
+      "/sys/class/drm/card0/device/device": "0x7590\n",
+      "/sys/class/drm/card0/device/mem_info_vram_total": "17179869184\n",
+      "/sys/class/drm/card0/device/mem_info_vram_used": "2147483648\n",
+      "/sys/class/drm/card0/device/gpu_busy_percent": "37\n",
+    };
+    const collect = createGpuCollector({
+      which: (name) => (name === "rocm-smi" ? "/opt/rocm/bin/rocm-smi" : null),
+      process: { run },
+      readdir: async (path) => {
+        if (path === "/sys/class/drm") return ["card0"];
+        throw new Error(`unexpected readdir ${path}`);
+      },
+      readFile: async (path) => {
+        const value = files[path];
+        if (value === undefined) throw new Error(`missing ${path}`);
+        return value;
+      },
+    });
+    const expected = {
+      available: true,
+      devices: [
+        {
+          index: 0,
+          vendor: "AMD",
+          model: "AMD Radeon RX 9060 XT",
+          utilizationPercent: 37,
+          vramUsedBytes: 2147483648,
+          vramTotalBytes: 17179869184,
+        },
+      ],
+    };
+    await expect(collect()).resolves.toEqual(expected);
+    await expect(collect()).resolves.toEqual(expected);
+    expect(run).toHaveBeenCalledTimes(1);
+    expect(run).toHaveBeenCalledWith("/opt/rocm/bin/rocm-smi", ["--showproductname", "--showid"], {
+      signal: undefined,
+      timeoutMs: expect.any(Number),
     });
   });
 

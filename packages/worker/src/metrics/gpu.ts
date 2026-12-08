@@ -11,6 +11,8 @@ import type { ProcessRunner } from "local-ai/types";
 const DRM_SYSFS_ROOT = "/sys/class/drm";
 /** Bounded wait for one vendor probe inside a tick; the sampler deadline still rules the tick. */
 const NVIDIA_PROBE_TIMEOUT_MS = 2_500;
+/** Bounded wait for the once-per-process `rocm-smi` product-name lookup; cached after success. */
+const ROCM_PROBE_TIMEOUT_MS = 2_500;
 /** MiB as `nvidia-smi --format=csv,noheader,nounits` reports memory. */
 const MIB_BYTES = 1024 * 1024;
 
@@ -66,6 +68,45 @@ export function parseNvidiaSmiCsv(text: string): MachineMetricGpuDevice[] {
 }
 
 /**
+ * Parse `rocm-smi --showproductname --showid` output into marketing names keyed by PCI device id
+ * and by rocm-smi GPU index. Sysfs exposes only the hex device id (`0x7590`), so this is the
+ * name source for AMD cards with no `product_name` file; a hex "name" is an id, not a name, and
+ * is dropped. Fixture-tested with recorded output, not verified on all rocm-smi versions.
+ */
+/** Marketing names from `rocm-smi`, keyed by PCI device id and by rocm-smi GPU index. */
+export type RocmProductNames = {
+  byDeviceId: Map<string, string>;
+  byIndex: Map<number, string>;
+};
+
+export function parseRocmSmiProductNames(text: string): RocmProductNames {
+  const namesByIndex = new Map<number, string>();
+  const deviceIdsByIndex = new Map<number, string>();
+  for (const rawLine of text.split("\n")) {
+    const line = rawLine.trim();
+    const nameMatch = /^GPU\[(\d+)\]\s*:\s*Device Name:\s*(.+)$/.exec(line);
+    if (nameMatch) {
+      const index = Number(nameMatch[1]);
+      const name = (nameMatch[2] ?? "").trim();
+      if (Number.isInteger(index) && name && !/^0x[0-9a-f]+$/i.test(name)) {
+        namesByIndex.set(index, name.slice(0, 128));
+      }
+      continue;
+    }
+    const idMatch = /^GPU\[(\d+)\]\s*:\s*Device ID:\s*(0x[0-9a-fA-F]+)/.exec(line);
+    if (idMatch && Number.isInteger(Number(idMatch[1]))) {
+      deviceIdsByIndex.set(Number(idMatch[1]), (idMatch[2] ?? "").toLowerCase());
+    }
+  }
+  const byDeviceId = new Map<string, string>();
+  for (const [index, name] of namesByIndex) {
+    const deviceId = deviceIdsByIndex.get(index);
+    if (deviceId) byDeviceId.set(deviceId, name);
+  }
+  return { byDeviceId, byIndex: namesByIndex };
+}
+
+/**
  * Build one AMD device from its sysfs attribute texts (any may be missing). Temperatures arrive
  * in millidegrees and power in microwatts and are converted; percentages and temperatures out of
  * contract range are omitted. Returns `undefined` for a card that reports nothing AMD-like, so
@@ -101,7 +142,9 @@ export function amdGpuDeviceFromFiles(
   if (!hasAmdEvidence) return undefined;
 
   const device: MachineMetricGpuDevice = { index };
-  if (vendor) device.vendor = vendor.slice(0, 64);
+  // The sysfs vendor is a PCI hex id (`0x1002`), never a display name; the only vendor that
+  // survives the check above is AMD, so store that instead of the hex.
+  if (vendor) device.vendor = "AMD";
   if (model) device.model = model.slice(0, 128);
   if (busy !== undefined) device.utilizationPercent = busy;
   if (vramUsed !== undefined) device.vramUsedBytes = vramUsed;
@@ -146,9 +189,12 @@ function parseNonnegativeInt(value: string | undefined): number | undefined {
 
 /**
  * Create the GPU collector, probing only what the host already has and installing nothing:
- * `nvidia-smi` in query mode when present on PATH, else the amdgpu sysfs tree. No tooling or no
- * devices is `{ available: false }`; `signal` aborts an in-flight probe when the sampler's
- * per-tick deadline fires. Devices are capped at `WORKER_MACHINE_METRICS_MAX_GPUS`.
+ * `nvidia-smi` in query mode when present on PATH, else the amdgpu sysfs tree, with device
+ * marketing names looked up once from `rocm-smi --showproductname` when present (sysfs carries
+ * only hex PCI ids; names do not change, so a successful lookup is cached for the process and a
+ * missing/failing tool is simply retried next tick). No tooling or no devices is
+ * `{ available: false }`; `signal` aborts an in-flight probe when the sampler's per-tick deadline
+ * fires. Devices are capped at `WORKER_MACHINE_METRICS_MAX_GPUS`.
  */
 export function createGpuCollector(sources: GpuSources = {}) {
   const which = sources.which ?? defaultWhich;
@@ -161,6 +207,26 @@ export function createGpuCollector(sources: GpuSources = {}) {
       return await readFileOf(path);
     } catch {
       return undefined;
+    }
+  }
+
+  let rocmNames: RocmProductNames | undefined;
+
+  async function loadRocmNames(signal?: AbortSignal): Promise<RocmProductNames> {
+    if (rocmNames) return rocmNames;
+    const empty = parseRocmSmiProductNames("");
+    const rocmSmi = which("rocm-smi");
+    if (!rocmSmi) return empty;
+    try {
+      const result = await processRunner.run(rocmSmi, ["--showproductname", "--showid"], {
+        signal,
+        timeoutMs: ROCM_PROBE_TIMEOUT_MS,
+      });
+      if (result.exitCode !== 0) return empty;
+      rocmNames = parseRocmSmiProductNames(result.stdout);
+      return rocmNames;
+    } catch {
+      return empty;
     }
   }
 
@@ -225,9 +291,16 @@ export function createGpuCollector(sources: GpuSources = {}) {
       const busyPercent =
         (await readOptional(`${deviceDir}/gpu_busy_percent`)) ??
         (await readOptional(`${DRM_SYSFS_ROOT}/card${index}/gpu_busy_percent`));
+      // Marketing name: the card's own `product_name` file where the driver exposes one, else
+      // the cached rocm-smi lookup matched by PCI device id (index is only a fallback for
+      // rocm-smi output without device ids).
+      const names = await loadRocmNames(signal);
+      const pciDeviceId = (await readOptional(`${deviceDir}/device`))?.trim().toLowerCase();
+      const rocmModel =
+        (pciDeviceId ? names.byDeviceId.get(pciDeviceId) : undefined) ?? names.byIndex.get(index);
       const device = amdGpuDeviceFromFiles(index, {
         vendor: await readOptional(`${deviceDir}/vendor`),
-        model: await readOptional(`${deviceDir}/product_name`),
+        model: (await readOptional(`${deviceDir}/product_name`)) || rocmModel,
         vramTotalBytes: await readOptional(`${deviceDir}/mem_info_vram_total`),
         vramUsedBytes: await readOptional(`${deviceDir}/mem_info_vram_used`),
         busyPercent,
