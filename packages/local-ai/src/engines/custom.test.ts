@@ -398,7 +398,12 @@ describe("custom-image start", () => {
       // The launch itself succeeds; the container then exits before ever serving.
       stub.on(stubDockerCommand("inspect"), { stdout: "exited\n" });
       const adapter = makeAdapter(stub, { customImages: [declaration(server.port)] });
-      await expect(adapter.start("ocr-local")).rejects.toThrow("LOCAL_AI_FAILED");
+      const failure = await adapter.start("ocr-local").catch((error: unknown) => error);
+      expect(failure).toBeInstanceOf(LocalAiError);
+      const localAiFailure = failure as LocalAiError;
+      expect(localAiFailure.code).toBe("LOCAL_AI_FAILED");
+      // No log output was stubbed: the excerpt carries the honest fallback explanation.
+      expect(localAiFailure.detail?.join("\n")).toContain("never became healthy");
       expect(stub.calls.some((call) => call.args[0] === "inspect")).toBe(true);
       expect(server.requests.length).toBeGreaterThan(0);
     } finally {

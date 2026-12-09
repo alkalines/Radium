@@ -2,7 +2,7 @@ import { mkdir, readFile, rm } from "node:fs/promises";
 import { join } from "node:path";
 
 import { resolveDeps } from "../defaults.js";
-import { LocalAiError } from "../errors.js";
+import { boundedErrorDetail, LocalAiError } from "../errors.js";
 import { LOCAL_AI_PRESETS, presetById, presetLaunchForVendor } from "../presets.js";
 import type {
   CapabilityKind,
@@ -627,9 +627,14 @@ export function createCustomImageAdapter(deps: LocalAiDeps): EngineAdapter {
         { signal: options?.signal },
       );
       if (result.exitCode !== 0) {
+        const detail = dockerErrorDetail(result);
         throw new LocalAiError(
           dockerFailureCode(result, "LOCAL_AI_FAILED"),
-          dockerErrorDetail(result),
+          detail.length > 0
+            ? detail
+            : [
+                `docker run for ${declaration.id} failed (exit ${result.exitCode}) and printed no output`,
+              ],
         );
       }
       started.add(declaration.id);
@@ -651,11 +656,23 @@ export function createCustomImageAdapter(deps: LocalAiDeps): EngineAdapter {
         const detail = await dockerContainerLogDetail(runner, containerNameFor(declaration.id), {
           signal: options?.signal,
         });
-        throw new LocalAiError("LOCAL_AI_FAILED", detail);
+        throw new LocalAiError(
+          "LOCAL_AI_FAILED",
+          detail !== undefined && detail.length > 0
+            ? detail
+            : [
+                `${declaration.id} container never became healthy and produced no log output (still downloading or starting, or it exited silently)`,
+              ],
+        );
       }
     } catch (error) {
       reportOperationProgress(options, "failed");
-      throw error instanceof LocalAiError ? error : new LocalAiError("LOCAL_AI_FAILED");
+      throw error instanceof LocalAiError
+        ? error
+        : new LocalAiError(
+            "LOCAL_AI_FAILED",
+            boundedErrorDetail([error instanceof Error ? error.message : String(error)]),
+          );
     }
     reportOperationProgress(options, "succeeded");
     return infoFor(declaration, "loaded", effectiveContext);

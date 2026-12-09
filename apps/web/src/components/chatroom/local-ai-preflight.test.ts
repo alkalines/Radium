@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test";
 import type {
   LocalAiEngineReport,
   LocalAiModelReport,
+  LocalAiOperationReport,
   LocalAiReport,
   LocalAiPreflight,
   LocalAiResolution,
@@ -10,13 +11,19 @@ import type {
 import {
   authorForUpstream,
   backendChipsFor,
+  backendChipsForGroup,
   backendListEntries,
   concurrencyCue,
   configFieldsFor,
   describeLocalAiError,
+  candidateFitText,
   effectiveContextFor,
+  effectiveModelFacts,
+  engineLoadCandidates,
   estimateFootprint,
   evidenceLabel,
+  fitBreakdownLine,
+  fitMeterValueText,
   footprintFitLine,
   groupBackendEntries,
   installHintFor,
@@ -26,17 +33,22 @@ import {
   engineStatus,
   formatBytes,
   formatContextLength,
+  groupModelInstances,
   isRegisterable,
   latestPreflight,
   latestResolution,
   modelSlugFor,
+  modelsRepresentSameWeights,
   modelStatus,
+  operationCoveredByModelRow,
   operationStatus,
   preflightNeedsPullAnyway,
   providerSlugFor,
   showUninstallFor,
+  sizingContextFor,
   slugifyModelId,
   sufficiencyLabel,
+  trustRemoteCodeHint,
   unavailableReasonLabel,
   vramPressure,
 } from "./local-ai-preflight";
@@ -278,8 +290,25 @@ describe("footprint estimate", () => {
       minBytes: 1000,
       maxBytes: null,
       known: false,
+      weightsBytes: 1000,
     });
     expect(estimateFootprint({ weightsBytes: 1000, kv, contextLength: 0 }).known).toBe(false);
+  });
+
+  test("the sizing context falls back chosen, then served, then trained maximum", () => {
+    expect(
+      sizingContextFor({
+        chosenContextLength: 8192,
+        servedContextLength: 4096,
+        trainedMaxContext: 131072,
+      }),
+    ).toBe(8192);
+    // No context knob (Docker Model Runner): the served context sizes the estimate.
+    expect(sizingContextFor({ servedContextLength: 4096, trainedMaxContext: 131072 })).toBe(4096);
+    // Nothing served reported: the trained maximum sizes it, labelled by the breakdown.
+    expect(sizingContextFor({ trainedMaxContext: 131072 })).toBe(131072);
+    expect(sizingContextFor({})).toBeUndefined();
+    expect(sizingContextFor({ chosenContextLength: 0, servedContextLength: 2048 })).toBe(2048);
   });
 
   test("KV term sizes at the chosen context and dtype (mirrors the Worker formula)", () => {
@@ -297,6 +326,55 @@ describe("footprint estimate", () => {
       kvCacheDtype: "fp8",
     });
     expect(fp8.kvBytes).toBe(240 * 1024 * 1024);
+    // The band carries its terms and sizing context so the fit can label them.
+    expect(at8k).toMatchObject({ weightsBytes: 1000, contextLength: 8192 });
+  });
+
+  test("a weights-only fit keeps its honest at-least bar and breakdown", () => {
+    const gib = 1024 * 1024 * 1024;
+    // A Docker Model Runner safetensors model pulled outside Radium: weights known, no KV
+    // evidence and no served context — the estimate is a lower bound, never a measurement.
+    const fit = loadFit({
+      estimate: estimateFootprint({ weightsBytes: 5 * gib }),
+      hardware: { vramBytes: 16 * gib },
+      distribution: { method: "single", gpuIndexes: [] },
+    });
+    expect(fit).toMatchObject({
+      verdict: "fits",
+      known: false,
+      weightsBytes: 5 * gib,
+      basisBytes: 5 * gib,
+      selectedVramBytes: 16 * gib,
+    });
+    expect(fit.headline).toContain("at least 5.0 GiB");
+    expect(fitMeterValueText(fit)).toBe("at least 5.0 GiB of 16.0 GiB VRAM");
+    expect(fitBreakdownLine(fit)).toBe("Weights only — KV evidence unknown");
+  });
+
+  test("a KV-sized fit labels its bar approximate and names weights, KV, and context", () => {
+    const gib = 1024 * 1024 * 1024;
+    const estimate = estimateFootprint({
+      weightsBytes: 1000,
+      kv,
+      contextLength: sizingContextFor({ trainedMaxContext: 8192 }),
+    });
+    const fit = loadFit({
+      estimate,
+      hardware: { vramBytes: 16 * gib },
+      distribution: { method: "single", gpuIndexes: [] },
+    });
+    expect(fit).toMatchObject({
+      known: true,
+      kvBytes: 480 * 1024 * 1024,
+      sizingContextLength: 8192,
+    });
+    expect(fitMeterValueText(fit)).toBe(
+      `~${formatBytes(estimate.maxBytes ?? 0)} of ${formatBytes(16 * gib)} VRAM`,
+    );
+    expect(fitBreakdownLine(fit)).toBe(
+      "Weights 1000 B + KV 480.0 MiB at 8,192 tokens · estimate includes runtime overhead",
+    );
+    expect(fitMeterValueText({ ...fit, selectedVramBytes: undefined })).toBeNull();
   });
 
   test("fit line names GPU fit, spill, and combined-memory shortfall", () => {
@@ -366,10 +444,12 @@ describe("footprint estimate", () => {
   test("install hints phrase instructions plainly", () => {
     expect(installHintFor("ollama", true, undefined)).toBeNull();
     expect(installHintFor("ollama", false, "not-installed")).toContain("no sudo needed");
+    expect(installHintFor("ollama", false, "not-installed")).toContain("Default loads…");
     expect(installHintFor("docker-model-runner", false, "service-unreachable")).toContain(
       "Model Runner host access",
     );
     expect(installHintFor("hipfire", false, "binary-missing")).toContain("Hipfire");
+    expect(installHintFor("hipfire", false, "binary-missing")).toContain("Default loads…");
     // Socket permission denied calls for Docker access, not another Docker install.
     const dockerHint = installHintFor("vllm-docker", false, "docker-permission-denied");
     expect(dockerHint).toContain("one-time sudo password to pull the image");
@@ -385,8 +465,20 @@ describe("footprint estimate", () => {
   test("only engines with a load-time context knob offer context", () => {
     expect(configFieldsFor["vllm-docker"].context).toBe(true);
     expect(configFieldsFor.ollama.context).toBe(true);
-    expect(configFieldsFor["docker-model-runner"].context).toBe(false);
+    // DMR configures a per-model context on both its backends (`_configure` context-size).
+    expect(configFieldsFor["docker-model-runner"].context).toBe(true);
     expect(configFieldsFor.hipfire.context).toBe(false);
+  });
+
+  test("a trust-remote-code refusal in engine output points at vLLM (Docker)", () => {
+    expect(trustRemoteCodeHint(undefined)).toBeNull();
+    expect(trustRemoteCodeHint(["unable to load runner: unknown architecture"])).toBeNull();
+    const hint = trustRemoteCodeHint([
+      "Please pass the argument `trust_remote_code=True` to allow custom code to be run.",
+    ]);
+    expect(hint).toContain("vLLM (Docker)");
+    expect(hint).toContain("--trust-remote-code");
+    expect(hint).toContain("Docker Model Runner refuses");
   });
 });
 
@@ -482,6 +574,165 @@ describe("backend chips", () => {
     // on an unavailable backend (Hipfire here) does not chip at all.
     expect(noFormat.find((chip) => chip.engine === "vllm-docker")?.kind).toBe("available");
     expect(noFormat.some((chip) => chip.engine === "hipfire")).toBe(false);
+  });
+});
+
+describe("same-weights grouping", () => {
+  function instance(over: Partial<LocalAiModelReport>): LocalAiModelReport {
+    return {
+      engine: "ollama",
+      modelId: "model",
+      capabilities: ["chat"],
+      capabilitiesKnown: true,
+      state: "unloaded",
+      ...over,
+    };
+  }
+
+  test("equal digests group outright; differing engine digests group by slug and size", () => {
+    const gib = 1024 * 1024 * 1024;
+    const byDigest = instance({ modelId: "a", digest: "d".repeat(64), sizeBytes: gib });
+    const sameDigest = instance({
+      engine: "docker-model-runner",
+      modelId: "totally-different",
+      digest: "d".repeat(64),
+      sizeBytes: 5,
+    });
+    expect(modelsRepresentSameWeights(byDigest, sameDigest)).toBe(true);
+
+    // DMR reports a manifest digest, a bind-mounted vLLM import a fileset digest: different
+    // digests, same hub identity (`hf.co/` prefix stripped) and same reported size.
+    const onDmr = instance({
+      engine: "docker-model-runner",
+      modelId: "hf.co/owner/repo",
+      digest: "f".repeat(64),
+      sizeBytes: 5 * gib,
+    });
+    const onVllm = instance({
+      engine: "vllm-docker",
+      modelId: "owner/repo",
+      digest: "e".repeat(64),
+      sizeBytes: 5 * gib,
+    });
+    expect(modelsRepresentSameWeights(onDmr, onVllm)).toBe(true);
+  });
+
+  test("approximately-equal sizes group; genuinely different sizes or identities do not", () => {
+    const gib = 1024 * 1024 * 1024;
+    const base = instance({ modelId: "org/repo", sizeBytes: 5 * gib });
+    // DMR's human-rounded size vs exact hub bytes (plus config/tokenizer file-set delta).
+    expect(
+      modelsRepresentSameWeights(
+        base,
+        instance({ modelId: "org/repo", sizeBytes: 5 * gib - 50 * 1024 * 1024 }),
+      ),
+    ).toBe(true);
+    expect(
+      modelsRepresentSameWeights(base, instance({ modelId: "org/repo", sizeBytes: 6 * gib })),
+    ).toBe(false);
+    expect(
+      modelsRepresentSameWeights(base, instance({ modelId: "org/other", sizeBytes: 5 * gib })),
+    ).toBe(false);
+    // A quant tag stays a distinct slug token: Q8 is not the Q4 weights.
+    expect(
+      modelsRepresentSameWeights(
+        instance({ modelId: "org/repo:Q4_K_M", sizeBytes: 5 * gib }),
+        instance({ modelId: "org/repo:Q8_0", sizeBytes: 5 * gib }),
+      ),
+    ).toBe(false);
+  });
+
+  test("an unreported size still groups by identity; the same store directory always does", () => {
+    const gib = 1024 * 1024 * 1024;
+    // A container-derived instance after a Worker restart: slug-addressed, no size reported.
+    const containerDerived = instance({ engine: "vllm-docker", modelId: "hf-co-org-repo" });
+    const onDmr = instance({
+      engine: "docker-model-runner",
+      modelId: "hf.co/org/repo",
+      sizeBytes: 5 * gib,
+    });
+    expect(modelsRepresentSameWeights(onDmr, containerDerived)).toBe(true);
+
+    // A bind-mounted import serves from the very directory the source instance reports,
+    // whatever either side reports for size or name.
+    const bundleDir = "/models/bundles/sha256/abc/model";
+    const imported = instance({
+      engine: "vllm-docker",
+      modelId: "something-else",
+      storePath: bundleDir,
+      sizeBytes: 9 * gib,
+    });
+    const source = instance({
+      engine: "docker-model-runner",
+      modelId: "hf.co/org/repo",
+      storePath: bundleDir,
+      sizeBytes: 5 * gib,
+    });
+    expect(modelsRepresentSameWeights(source, imported)).toBe(true);
+
+    // DMR's catalog prefix (`ai/<name>`) vs the hub org identity: same final name segment at
+    // approximately equal size groups; at a genuinely different size it does not.
+    const catalog = instance({
+      engine: "docker-model-runner",
+      modelId: "ai/smollm2",
+      sizeBytes: 5 * gib,
+    });
+    const hub = instance({
+      engine: "vllm-docker",
+      modelId: "hf.co/HuggingFaceTB/smollm2",
+      sizeBytes: 5 * gib - 10 * 1024 * 1024,
+    });
+    expect(modelsRepresentSameWeights(catalog, hub)).toBe(true);
+    expect(modelsRepresentSameWeights(catalog, instance({ ...hub, sizeBytes: 9 * gib }))).toBe(
+      false,
+    );
+  });
+
+  test("groups preserve order and fold only proven matches", () => {
+    const gib = 1024 * 1024 * 1024;
+    const dmr = instance({
+      engine: "docker-model-runner",
+      modelId: "hf.co/owner/repo",
+      sizeBytes: 5 * gib,
+    });
+    const other = instance({ engine: "ollama", modelId: "other:7b", sizeBytes: 4 * gib });
+    const vllm = instance({
+      engine: "vllm-docker",
+      modelId: "owner/repo",
+      sizeBytes: 5 * gib,
+    });
+    const groups = groupModelInstances([dmr, other, vllm]);
+    expect(groups).toHaveLength(2);
+    expect(groups[0]).toEqual([dmr, vllm]);
+    expect(groups[1]).toEqual([other]);
+  });
+
+  test("group chips name every folded runner present with its own state", () => {
+    const gib = 1024 * 1024 * 1024;
+    const onDmr = instance({
+      engine: "docker-model-runner",
+      modelId: "hf.co/owner/repo",
+      digest: "f".repeat(64),
+      sizeBytes: 5 * gib,
+    });
+    const onVllm = instance({
+      engine: "vllm-docker",
+      modelId: "owner/repo",
+      digest: "e".repeat(64),
+      sizeBytes: 5 * gib,
+      state: "loaded",
+    });
+    const engines: LocalAiEngineReport[] = [
+      { engine: "docker-model-runner", available: true, formats: ["safetensors"] },
+      { engine: "vllm-docker", available: true, formats: ["safetensors"] },
+      { engine: "ollama", available: true, formats: ["safetensors"] },
+    ];
+    const chips = backendChipsForGroup(onDmr, [onDmr, onVllm], engines, [onDmr, onVllm]);
+    expect(chips).toEqual([
+      { engine: "docker-model-runner", label: "Docker Model Runner · Unloaded", kind: "present" },
+      { engine: "vllm-docker", label: "vLLM (Docker) · Loaded", kind: "present" },
+      { engine: "ollama", label: "Ollama · Available", kind: "available" },
+    ]);
   });
 });
 
@@ -711,5 +962,145 @@ describe("load fit", () => {
     expect(evidenceLabel("storage-bytes:123")).toBeNull();
     expect(evidenceLabel("spill-to-ram-bytes:5")).toBeNull();
     expect(evidenceLabel("kv-cache-dtype:fp8")).toBe("KV cache dtype fp8");
+  });
+});
+
+describe("engine load candidates", () => {
+  const gib = 1024 * 1024 * 1024;
+  function instance(over: Partial<LocalAiModelReport>): LocalAiModelReport {
+    return {
+      engine: "docker-model-runner",
+      modelId: "hf.co/owner/repo",
+      capabilities: ["chat"],
+      capabilitiesKnown: true,
+      state: "unloaded",
+      format: "safetensors",
+      sizeBytes: 5 * gib,
+      digest: "f".repeat(64),
+      ...over,
+    };
+  }
+  const engines: LocalAiEngineReport[] = [
+    { engine: "docker-model-runner", available: true, formats: ["safetensors"] },
+    { engine: "vllm-docker", available: true, formats: ["safetensors"] },
+    { engine: "ollama", available: true, formats: ["safetensors"] },
+    { engine: "hipfire", available: false, reason: "not-installed", formats: ["safetensors"] },
+    { engine: "custom-image", available: true, formats: ["safetensors"] },
+  ];
+
+  test("present, importable, and missing backends list in menu order with their references", () => {
+    const primary = instance({});
+    const onVllm = instance({
+      engine: "vllm-docker",
+      modelId: "owner/repo",
+      digest: "e".repeat(64),
+      state: "loaded",
+    });
+    const group = [primary, onVllm];
+    const candidates = engineLoadCandidates(primary, group, engines, group);
+    // Custom-image never imports by reference; Hipfire names its missing reason, disabled.
+    expect(candidates.map((entry) => [entry.engine, entry.kind])).toEqual([
+      ["docker-model-runner", "present"],
+      ["vllm-docker", "present"],
+      ["ollama", "import"],
+      ["hipfire", "missing"],
+    ]);
+    expect(candidates[0]?.model).toBe(primary);
+    expect(candidates[1]?.model).toBe(onVllm);
+    expect(candidates[2]?.reference).toBe("hf.co/owner/repo");
+    expect(candidates[3]?.reason).toBe("Not installed");
+  });
+
+  test("a reference with no owner segment imports nowhere; incompatible backends never list", () => {
+    const primary = instance({ engine: "ollama", modelId: "llama3.2", format: "gguf" });
+    const ggufEngines: LocalAiEngineReport[] = [
+      { engine: "ollama", available: true, formats: ["gguf"] },
+      { engine: "docker-model-runner", available: true, formats: ["gguf"] },
+      { engine: "vllm-docker", available: true, formats: ["safetensors-awq"] },
+    ];
+    const candidates = engineLoadCandidates(primary, [primary], ggufEngines, [primary]);
+    expect(candidates.map((entry) => [entry.engine, entry.kind])).toEqual([["ollama", "present"]]);
+  });
+});
+
+describe("sibling fact fallback for the VRAM bar", () => {
+  const gib = 1024 * 1024 * 1024;
+  // A container-derived vLLM instance after a Worker restart: slug id, no size/KV reported.
+  const onVllm: LocalAiModelReport = {
+    engine: "vllm-docker",
+    modelId: "hf-co-owner-repo",
+    capabilities: ["chat"],
+    capabilitiesKnown: true,
+    state: "unloaded",
+  };
+  const onDmr: LocalAiModelReport = {
+    engine: "docker-model-runner",
+    modelId: "hf.co/owner/repo",
+    capabilities: ["chat"],
+    capabilitiesKnown: true,
+    state: "unloaded",
+    sizeBytes: 5 * gib,
+    trainedMaxContext: 32768,
+    kv: { layers: 12, kvHeads: 10, headDim: 128 },
+  };
+
+  test("a sizeless vLLM instance sizes from its DMR sibling", () => {
+    const facts = effectiveModelFacts(onVllm, [onDmr]);
+    expect(facts.weightsBytes).toBe(5 * gib);
+    expect(facts.kv).toEqual({ layers: 12, kvHeads: 10, headDim: 128 });
+    expect(facts.trainedMaxContext).toBe(32768);
+    // The instance's own facts always win over a sibling's.
+    expect(effectiveModelFacts(onDmr, [onVllm]).weightsBytes).toBe(5 * gib);
+    expect(effectiveModelFacts({ ...onVllm, sizeBytes: 99 }, [onDmr]).weightsBytes).toBe(99);
+  });
+
+  test("the fit text draws a bar from sibling facts where the instance alone has none", () => {
+    const report: LocalAiEngineReport = { engine: "vllm-docker", available: true };
+    const hardware = { vramBytes: 16 * gib };
+    expect(candidateFitText(onVllm, report, undefined, hardware)).toBeUndefined();
+    expect(
+      candidateFitText(onVllm, report, undefined, hardware, effectiveModelFacts(onVllm, [onDmr])),
+    ).toContain("of 16.0 GiB VRAM");
+  });
+});
+
+describe("operation coverage by model row", () => {
+  const model: LocalAiModelReport = {
+    engine: "vllm-docker",
+    modelId: "owner/repo",
+    capabilities: ["chat"],
+    capabilitiesKnown: true,
+    state: "starting",
+  };
+  const op = (over: Partial<LocalAiOperationReport>): LocalAiOperationReport => ({
+    clientId: "c1",
+    kind: "load",
+    engine: "vllm-docker",
+    modelId: "owner/repo",
+    state: "running",
+    ...over,
+  });
+
+  test("in-flight duplicates hide unless the operation carries progress", () => {
+    expect(operationCoveredByModelRow(op({}), [model])).toBe(true);
+    expect(operationCoveredByModelRow(op({ kind: "pull", progressPercent: 40 }), [model])).toBe(
+      false,
+    );
+    expect(operationCoveredByModelRow(op({ modelId: undefined }), [model])).toBe(false);
+  });
+
+  test("any failure with a model row is covered (the row carries it, box or not)", () => {
+    const failed = op({ state: "failed", errorCode: "LOCAL_AI_FAILED" });
+    // Even a stopped model row carries the operation's code/output now, so no second box.
+    expect(operationCoveredByModelRow(failed, [model])).toBe(true);
+    expect(operationCoveredByModelRow({ ...failed, detail: ["boom"] }, [model])).toBe(true);
+    expect(
+      operationCoveredByModelRow(op({ state: "failed", errorCode: "LOCAL_AI_DISK_FULL" }), [model]),
+    ).toBe(true);
+    // No matching model row (engine-wide install): the operation row stays.
+    expect(operationCoveredByModelRow(op({ state: "failed", modelId: undefined }), [model])).toBe(
+      false,
+    );
+    expect(operationCoveredByModelRow(failed, [])).toBe(false);
   });
 });

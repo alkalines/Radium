@@ -5479,15 +5479,22 @@ var SESSION_NOTIFICATION_KINDS = [
 var sessionNotificationKindSchema = _enum(SESSION_NOTIFICATION_KINDS);
 var WORKER_LOAD_NOTIFICATION_KINDS = ["worker_high_load"];
 var workerLoadNotificationKindSchema = _enum(WORKER_LOAD_NOTIFICATION_KINDS);
+var LOCAL_AI_NOTIFICATION_KINDS = [
+  "local_ai_operation_finished",
+  "local_ai_operation_failed"
+];
+var localAiNotificationKindSchema = _enum(LOCAL_AI_NOTIFICATION_KINDS);
 var notificationKindSchema = union([
   sessionNotificationKindSchema,
   limitEventKindSchema,
-  workerLoadNotificationKindSchema
+  workerLoadNotificationKindSchema,
+  localAiNotificationKindSchema
 ]);
 var NOTIFICATION_KINDS = [
   ...SESSION_NOTIFICATION_KINDS,
   ...limitEventKindSchema.options,
-  ...WORKER_LOAD_NOTIFICATION_KINDS
+  ...WORKER_LOAD_NOTIFICATION_KINDS,
+  ...LOCAL_AI_NOTIFICATION_KINDS
 ];
 var NOTIFICATION_CATEGORIES = [
   "finished",

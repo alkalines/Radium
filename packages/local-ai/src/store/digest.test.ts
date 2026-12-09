@@ -199,6 +199,50 @@ describe("planImport", () => {
     expect(ollamaPlan.requiresCopy).toBe(true);
   });
 
+  test("a fileset digest resolves through a directory its adapter described by another digest", async () => {
+    const { root, repoDir } = await buildFixture();
+    const listed: ModelInfo = {
+      engine: "docker-model-runner",
+      modelId: "hf.co/owner/repo",
+      digest: "f".repeat(64),
+      sizeBytes: 14,
+      storePath: repoDir,
+      capabilities: [],
+      capabilitiesKnown: false,
+      state: "unloaded",
+    };
+    const adapters: Record<EngineId, EngineAdapter> = {
+      "docker-model-runner": fakeAdapter("docker-model-runner", [listed]),
+      "vllm-docker": fakeAdapter("vllm-docker", []),
+      ollama: fakeAdapter("ollama", []),
+      hipfire: fakeAdapter("hipfire", []),
+      "custom-image": fakeAdapter("custom-image", []),
+    };
+    const index = await indexEngineStores({
+      adapters,
+      roots: [{ engine: "docker-model-runner", root, relocatable: false }],
+    });
+    const expectedFileset = createHash("sha256")
+      .update(`config.json:${sha256Hex("{}")}:2\n`)
+      .update(`model.safetensors:${sha256Hex("tensor-bytes")}:12\n`)
+      .digest("hex");
+    // The adapter's manifest digest shadows the fileset in byDigest…
+    expect(index.byDigest.get(expectedFileset)).toBeUndefined();
+    // …but planning by fileset still finds the bundle directory.
+    const plan = await planImport(index, {
+      digest: expectedFileset,
+      targetEngine: "vllm-docker",
+      targetRoot: root,
+    });
+    expect(plan).toMatchObject({
+      found: true,
+      sourceEngine: "docker-model-runner",
+      sourcePath: repoDir,
+      addedBytes: 0,
+      requiresCopy: false,
+    });
+  });
+
   test("hipfire refuses a non-hipfire source instead of claiming byte-identity", async () => {
     const { root } = await buildFixture();
     const index = await indexEngineStores({

@@ -1,6 +1,12 @@
 import { machineMetricBand, type MachineMetricBand } from "contracts/worker/metrics";
 
 import { cn } from "@/lib/utils";
+import {
+  fitBreakdownLine,
+  fitMeterValueText,
+  formatBytes,
+  type LoadFit,
+} from "./local-ai-preflight";
 
 /*
  * Banded meter in the machine-metrics dialog's visual language (shared 80/90% bounds, Signal
@@ -87,6 +93,42 @@ export function LocalAiMeter({
         ) : null}
       </div>
       {bar}
+    </div>
+  );
+}
+
+/**
+ * The load fit as a meter block: the banded bar of the estimate basis against the selected VRAM
+ * (its value text says `~` for a KV-sized estimate and `at least` for the weights-only lower
+ * bound), the per-GPU share under tensor parallelism, and the breakdown behind the basis. Shared
+ * by the load wizard's Configure and Review steps so neither reduces the fit to headline text.
+ * When no basis or no selected VRAM sizes a bar, only the breakdown line renders (callers keep
+ * the headline beside it).
+ */
+export function LocalAiFitMeter({ fit }: { fit: LoadFit }) {
+  const valueText = fitMeterValueText(fit);
+  const breakdown = fitBreakdownLine(fit);
+  if (valueText === null || fit.basisBytes === undefined || fit.selectedVramBytes === undefined) {
+    return breakdown ? (
+      <span className="text-xs text-muted-foreground tabular-nums">{breakdown}</span>
+    ) : null;
+  }
+  return (
+    <div className="flex flex-col gap-1.5">
+      <LocalAiMeter
+        label="Estimated VRAM"
+        percent={(fit.basisBytes / fit.selectedVramBytes) * 100}
+        valueText={valueText}
+      />
+      {fit.perGpuBytes !== undefined ? (
+        <span className="text-xs text-muted-foreground tabular-nums">
+          ≈{formatBytes(fit.perGpuBytes)} per GPU across {fit.gpuCount} GPUs (tensor parallel
+          estimate)
+        </span>
+      ) : null}
+      {breakdown ? (
+        <span className="text-xs text-muted-foreground tabular-nums">{breakdown}</span>
+      ) : null}
     </div>
   );
 }

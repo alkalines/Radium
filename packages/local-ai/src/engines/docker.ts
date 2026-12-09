@@ -347,18 +347,22 @@ export async function dockerContainerLogDetail(
 }
 
 /** GPU vendors the runner can pick Docker mechanics for; `unknown` keeps declared flags primary. */
-export type DockerGpuVendor = "nvidia" | "amd" | "intel" | "unknown";
+export type DockerGpuVendor = "nvidia" | "amd" | "intel" | "ascend" | "unknown";
 
 /**
  * Classify one enumerated device by vendor field first, then by name (Intel parts the host
  * collector does not enumerate still name themselves). Matching is substring-tolerant because
- * probes report display strings (`NVIDIA`, `AMD`, `Intel Arc A770`, `Radeon RX …`).
+ * probes report display strings (`NVIDIA`, `AMD`, `Intel Arc A770`, `Radeon RX …`,
+ * `Ascend910B3`).
  */
 export function dockerGpuVendorOf(
   device: Pick<HardwareDevice, "vendor" | "name">,
 ): DockerGpuVendor {
   const text = `${device.vendor ?? ""} ${device.name ?? ""}`.toLowerCase();
   if (text.includes("nvidia") || text.includes("geforce")) return "nvidia";
+  if (text.includes("ascend") || text.includes("davinci") || text.includes("huawei")) {
+    return "ascend";
+  }
   if (text.includes("amd") || text.includes("radeon") || text.includes("rocm")) return "amd";
   if (text.includes("intel") || text.includes("iris") || text.includes("arc")) return "intel";
   return "unknown";
@@ -428,6 +432,17 @@ const GPU_VENDOR_FLAGS: Record<Exclude<DockerGpuVendor, "unknown">, readonly str
   ],
   amd: ["--device=/dev/kfd", "--device=/dev/dri", "--group-add", "video", "--group-add", "render"],
   intel: ["--device=/dev/dri", "--group-add", "render", "--group-add", "video"],
+  // The Ascend Docker Runtime path: the runtime (host default) binds the selected NPU devices
+  // itself from the visible-devices env, so only the always-present manager nodes are passed
+  // explicitly. A host without that runtime needs the manual device/mount mapping instead,
+  // which stays available as verbatim profile GPU flags.
+  ascend: [
+    "--device=/dev/davinci_manager",
+    "--device=/dev/devmm_svm",
+    "--device=/dev/hisi_hdc",
+    "-e",
+    "ASCEND_VISIBLE_DEVICES=all",
+  ],
 };
 
 /**
@@ -476,14 +491,17 @@ function gpuVendorArgs(args: readonly string[], vendor: DockerGpuVendor): string
   const { args: strippedArgs, stripped } = stripGenericGpuFlags(args);
   if (!stripped) return undefined;
   const flags =
-    vendor === "amd" || vendor === "intel" ? GPU_VENDOR_FLAGS[vendor] : GPU_VENDOR_FLAGS.nvidia;
+    vendor === "amd" || vendor === "intel" || vendor === "ascend"
+      ? GPU_VENDOR_FLAGS[vendor]
+      : GPU_VENDOR_FLAGS.nvidia;
   return [...flags, ...strippedArgs];
 }
 
 /**
- * The detected GPU vendor for launch mechanics: NVIDIA wins over AMD over Intel when several
- * are enumerated (the generic `--gpus` request is overwhelmingly a CUDA-stack launch), and
- * `unknown` when no hardware seam or device names a vendor.
+ * The detected GPU vendor for launch mechanics: NVIDIA wins over AMD over Ascend over Intel
+ * when several are enumerated (the generic `--gpus` request is overwhelmingly a discrete-
+ * accelerator launch, and an Ascend NPU outranks an integrated Intel GPU), and `unknown` when
+ * no hardware seam or device names a vendor.
  */
 export async function detectDockerGpuVendor(deps: LocalAiDeps): Promise<DockerGpuVendor> {
   if (deps.hardware === undefined) return "unknown";
@@ -496,6 +514,7 @@ export async function detectDockerGpuVendor(deps: LocalAiDeps): Promise<DockerGp
   const vendors = new Set((devices ?? []).map((device) => dockerGpuVendorOf(device)));
   if (vendors.has("nvidia")) return "nvidia";
   if (vendors.has("amd")) return "amd";
+  if (vendors.has("ascend")) return "ascend";
   if (vendors.has("intel")) return "intel";
   return "unknown";
 }
@@ -721,7 +740,7 @@ export function createDockerRunner(deps: LocalAiDeps): DockerRunner {
 
   /**
    * Launch one container with vendor-aware GPU mechanics. A generic `--gpus` request is
-   * rewritten up front for detected AMD/Intel hardware (their stacks cannot honour it);
+   * rewritten up front for detected AMD/Intel/Ascend hardware (their stacks cannot honour it);
    * NVIDIA keeps `--gpus` primary and retries through the NVIDIA runtime only when Docker
    * refuses GPU discovery (no CDI spec). A same-name leftover from an earlier attempt is
    * removed before retrying, so a created-but-never-started container never blocks the
@@ -739,7 +758,7 @@ export function createDockerRunner(deps: LocalAiDeps): DockerRunner {
     let effectiveArgs = args;
     if (stripGenericGpuFlags(args).stripped) {
       const vendor = await detectDockerGpuVendor(resolved);
-      if (vendor === "amd" || vendor === "intel") {
+      if (vendor === "amd" || vendor === "intel" || vendor === "ascend") {
         effectiveArgs = gpuVendorArgs(args, vendor) ?? args;
       }
     }

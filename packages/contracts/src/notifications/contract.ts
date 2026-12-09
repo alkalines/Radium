@@ -22,17 +22,27 @@ export const WORKER_LOAD_NOTIFICATION_KINDS = ["worker_high_load"] as const;
 export const workerLoadNotificationKindSchema = z.enum(WORKER_LOAD_NOTIFICATION_KINDS);
 export type WorkerLoadNotificationKind = z.infer<typeof workerLoadNotificationKindSchema>;
 
-/** Every notification kind: session outcomes, limit events, and Worker load. */
+/** A local-AI lifecycle command (pull/load/install/…) reached a terminal outcome on a Worker. */
+export const LOCAL_AI_NOTIFICATION_KINDS = [
+  "local_ai_operation_finished",
+  "local_ai_operation_failed",
+] as const;
+export const localAiNotificationKindSchema = z.enum(LOCAL_AI_NOTIFICATION_KINDS);
+export type LocalAiNotificationKind = z.infer<typeof localAiNotificationKindSchema>;
+
+/** Every notification kind: session outcomes, limit events, Worker load, and local-AI outcomes. */
 export const notificationKindSchema = z.union([
   sessionNotificationKindSchema,
   limitEventKindSchema,
   workerLoadNotificationKindSchema,
+  localAiNotificationKindSchema,
 ]);
 export type NotificationKind = z.infer<typeof notificationKindSchema>;
 export const NOTIFICATION_KINDS = [
   ...SESSION_NOTIFICATION_KINDS,
   ...limitEventKindSchema.options,
   ...WORKER_LOAD_NOTIFICATION_KINDS,
+  ...LOCAL_AI_NOTIFICATION_KINDS,
 ] as const satisfies readonly NotificationKind[];
 
 /**
@@ -108,6 +118,8 @@ export function notificationCategory(kind: NotificationKind): NotificationCatego
     case "session_failed":
       return "failed";
     case "worker_high_load":
+    case "local_ai_operation_finished":
+    case "local_ai_operation_failed":
       return "workers";
     default:
       return "limits";
@@ -141,6 +153,10 @@ export function notificationTitle(kind: NotificationKind): string {
       return "Usage check failed";
     case "worker_high_load":
       return "Worker under heavy load";
+    case "local_ai_operation_finished":
+      return "Local model operation finished";
+    case "local_ai_operation_failed":
+      return "Local model operation failed";
   }
 }
 
@@ -174,6 +190,11 @@ export function notificationPath(notification: {
 }): string {
   if (notification.chat) return `/chat/${notification.chat}`;
   if (notification.kind === "worker_high_load") return "/chatroom/workers";
+  if (
+    notification.kind === "local_ai_operation_finished" ||
+    notification.kind === "local_ai_operation_failed"
+  )
+    return "/chatroom/local-ai";
   return "/gateway/limits";
 }
 
@@ -214,4 +235,28 @@ export function workerLoadNotificationBody(parts: {
     return `${prefix} ${only.label} ${Math.round(only.percent)}%`.slice(0, WORKER_LOAD_BODY_MAX);
   }
   return body;
+}
+
+/** Sealed-body budget for a local-AI operation outcome, matching the sealing bound. */
+const LOCAL_AI_OPERATION_BODY_MAX = 160;
+
+/**
+ * Sealed body of a local-AI operation notification: the operation in words (`Pull finished`),
+ * the Worker it ran on, the backend where the unsigned routing hint named one, and the fixed
+ * error code on failure. The model is deliberately absent — the command payload is sealed and
+ * erased on claim, so the server never knows it; the Local AI panel the notification opens
+ * carries the model, the readable explanation, and any engine output.
+ */
+export function localAiOperationNotificationBody(parts: {
+  operation: string;
+  worker: string;
+  engine?: string;
+  errorCode?: string;
+}): string {
+  const worker = parts.worker.trim().slice(0, 40) || "Worker";
+  const engine = parts.engine?.trim() ? ` · ${parts.engine.trim().slice(0, 40)}` : "";
+  const code = parts.errorCode?.trim() ? ` · ${parts.errorCode.trim()}` : "";
+  return `${parts.operation} on ${worker}${engine}${code}`
+    .slice(0, LOCAL_AI_OPERATION_BODY_MAX)
+    .trimEnd();
 }

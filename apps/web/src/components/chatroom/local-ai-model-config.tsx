@@ -1,6 +1,5 @@
 import { useEffect, useState } from "react";
 import { ChevronDownIcon } from "lucide-react";
-import { toast } from "sonner";
 
 import {
   isLoopbackHost,
@@ -34,18 +33,19 @@ import {
 import { Slider } from "@/components/ui/slider";
 import { Textarea } from "@/components/ui/textarea";
 import { cn } from "@/lib/utils";
-import { LocalAiMeter } from "./local-ai-meter";
+import { LocalAiFitMeter } from "./local-ai-meter";
 import {
   concurrencyCue,
   configFieldsFor,
-  engineDisplayName,
   estimateFootprint,
   formatBytes,
   formatContextLength,
   loadFit,
+  sizingContextFor,
   type GpuDeviceFigure,
   type GpuDistributionMethod,
   type LoadDistribution,
+  type LoadFit,
   type LocalAiHardwareFigures,
 } from "./local-ai-preflight";
 
@@ -69,12 +69,12 @@ type ResidencyMode = "" | "manual" | "on_demand";
 
 /**
  * The form's current draft, reported upward for wizard chrome: the profile it would save
- * (`null` while a field is invalid), the live fit headline, and the blocking error if any.
+ * (`null` while a field is invalid), the live fit behind the Review step's meter, and the
+ * blocking error if any.
  */
 export interface LocalAiConfigDraft {
   profile: LocalAiTuningProfile | null;
-  fitHeadline?: string;
-  fitVerdict?: "fits" | "spill" | "shortfall" | "unknown";
+  fit?: LoadFit;
   error: string | null;
 }
 
@@ -102,7 +102,6 @@ export function LocalAiModelConfig({
   maxConcurrent,
   disabled,
   submitLabel,
-  successMessage,
   hideSubmit,
   submitRef,
   onDraftChange,
@@ -128,8 +127,6 @@ export function LocalAiModelConfig({
   disabled?: boolean;
   /** Button label for the save action; load flows pass "Save & load". */
   submitLabel?: string;
-  /** Toast shown after a successful save; defaults name the saved configuration. */
-  successMessage?: string;
   /** Hide the built-in submit button (wizard footers submit through `submitRef` instead). */
   hideSubmit?: boolean;
   /** Receives the form's save action so external wizard chrome can submit it. */
@@ -234,18 +231,20 @@ export function LocalAiModelConfig({
     contextValid &&
     trainedMaxContext !== undefined &&
     contextNumber > trainedMaxContext;
+  // Engines with no context knob never produce a chosen context; their estimate sizes at the
+  // served context, else the trained maximum (labelled by the fit breakdown), instead of
+  // collapsing to the weights-only lower bound whenever KV evidence exists.
+  const sizingContextLength = sizingContextFor({
+    chosenContextLength: contextApplies && contextValid ? contextNumber : undefined,
+    servedContextLength: currentContextLength,
+    trainedMaxContext,
+  });
   const estimate = estimateFootprint({
     weightsBytes,
     kv,
-    contextLength: contextValid ? contextNumber : undefined,
+    contextLength: sizingContextLength,
     kvCacheDtype: kvCacheDtype.trim() || undefined,
   });
-  let estimateSuffix = "";
-  if (estimate.kvBytes !== undefined && weightsBytes !== undefined) {
-    estimateSuffix = ` (weights ${formatBytes(weightsBytes)} + KV ${formatBytes(estimate.kvBytes)} at ${formatContextLength(contextValid ? contextNumber : undefined)})`;
-  } else if (estimate.minBytes !== undefined) {
-    estimateSuffix = " (weights only — KV evidence unknown)";
-  }
   const manualGpuCount = (() => {
     const parsed = Number(manualGpuCountInput);
     return Number.isInteger(parsed) && parsed >= 1 && parsed <= 256 ? parsed : 1;
@@ -408,12 +407,8 @@ export function LocalAiModelConfig({
         setSaveError(error);
         return;
       }
-      toast.success(
-        successMessage ??
-          (scope === "model"
-            ? "Saved model configuration."
-            : `Saved ${engineDisplayName(engine)} defaults.`),
-      );
+      // No success toast: saving closes its dialog (load flows) or leaves the saved values
+      // standing in the form (defaults), and a load's outcome arrives as a notification.
       onSaved?.();
     } finally {
       setPending(false);
@@ -437,8 +432,7 @@ export function LocalAiModelConfig({
     }
     onDraftChange?.({
       profile: "error" in built ? null : built.profile,
-      fitHeadline: fit?.headline,
-      fitVerdict: fit?.verdict,
+      fit,
       error: draftError,
     });
   });
@@ -474,36 +468,6 @@ export function LocalAiModelConfig({
             disabled={busy}
             onChange={(event) => setContextInput(event.target.value)}
           />
-          {fit ? (
-            <div className="flex flex-col gap-1.5">
-              <span
-                className={cn(
-                  "text-[13px] tabular-nums",
-                  fit.verdict === "shortfall" && "text-destructive",
-                  fit.verdict === "spill" && "text-signal-awaiting",
-                  fit.verdict === "unknown" && "text-muted-foreground",
-                )}
-              >
-                {fit.headline}
-              </span>
-              {fit.basisBytes !== undefined && fit.selectedVramBytes !== undefined ? (
-                <LocalAiMeter
-                  label="Estimated VRAM at this context"
-                  percent={(fit.basisBytes / fit.selectedVramBytes) * 100}
-                  valueText={`~${formatBytes(fit.basisBytes)} of ${formatBytes(fit.selectedVramBytes)} selected VRAM`}
-                />
-              ) : null}
-              {fit.perGpuBytes !== undefined ? (
-                <span className="text-xs text-muted-foreground tabular-nums">
-                  ≈{formatBytes(fit.perGpuBytes)} per GPU across {fit.gpuCount} GPUs (tensor
-                  parallel estimate)
-                </span>
-              ) : null}
-              {estimateSuffix ? (
-                <span className="text-xs text-muted-foreground tabular-nums">{estimateSuffix}</span>
-              ) : null}
-            </div>
-          ) : null}
           {beyondTrained ? (
             <>
               <Field orientation="horizontal">
@@ -519,6 +483,22 @@ export function LocalAiModelConfig({
             </>
           ) : null}
         </Field>
+      ) : null}
+
+      {scope === "model" && fit ? (
+        <div className="flex flex-col gap-1.5">
+          <span
+            className={cn(
+              "text-[13px] tabular-nums",
+              fit.verdict === "shortfall" && "text-destructive",
+              fit.verdict === "spill" && "text-signal-awaiting",
+              fit.verdict === "unknown" && "text-muted-foreground",
+            )}
+          >
+            {fit.headline}
+          </span>
+          <LocalAiFitMeter fit={fit} />
+        </div>
       ) : null}
 
       {scope === "model" && fields.kvCacheDtype ? (

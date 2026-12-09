@@ -1,5 +1,8 @@
 import { afterEach, describe, expect, test } from "bun:test";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 
 import { LocalAiError } from "../errors.js";
 import type { OperationProgress } from "../types.js";
@@ -20,10 +23,18 @@ const requests: RecordedRequest[] = [];
 /** Resident runners the stub's `/engines/ps` reports; empty unless a test sets it. */
 let psEntries: unknown[] = [];
 
+/** Configurations the stub's `GET /engines/_configure` reports; empty unless a test sets it. */
+let configureEntries: unknown[] = [];
+
+/** When true, the stub refuses `POST /engines/_configure` the way an active runner does (409). */
+let configureRefused = false;
+
 afterEach(async () => {
   await stopStub();
   requests.length = 0;
   psEntries = [];
+  configureEntries = [];
+  configureRefused = false;
 });
 
 function sendJson(res: ServerResponse, status: number, value: unknown): void {
@@ -58,6 +69,24 @@ async function stopStub(): Promise<void> {
   const closed = Promise.withResolvers<void>();
   current.close(() => closed.resolve());
   await closed.promise;
+}
+
+/** The stub's `_configure` routes: configured sizes to read back, refusals when a test sets one. */
+function handleConfigureRoute(req: IncomingMessage, res: ServerResponse, url: string): boolean {
+  if (req.method === "GET" && url === "/engines/_configure") {
+    sendJson(res, 200, configureEntries);
+    return true;
+  }
+  if (req.method === "POST" && url === "/engines/_configure") {
+    if (configureRefused) {
+      res.writeHead(409, { "content-type": "text/plain; charset=utf-8", connection: "close" });
+      res.end("runner already active for this model");
+    } else {
+      sendJson(res, 202, {});
+    }
+    return true;
+  }
+  return false;
 }
 
 async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> {
@@ -133,6 +162,7 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
     sendJson(res, 200, { unloaded_runners: 1 });
     return;
   }
+  if (handleConfigureRoute(req, res, url)) return;
   sendJson(res, 404, { error: "not found" });
 }
 
@@ -214,6 +244,66 @@ describe("docker model runner adapter", () => {
     expect(requests.some((entry) => entry.url === "/models/ai/qwen2.5-coder/load")).toBe(false);
   });
 
+  test("load with a profile context configures the runner before preloading", async () => {
+    const base = await startStub();
+    const adapter = createDmrAdapter({ endpoints: { "docker-model-runner": base } });
+    const model = await adapter.load("ai/qwen2.5-coder", {
+      profile: { engine: "docker-model-runner", contextLength: 8192 },
+    });
+    expect(model.state).toBe("loaded");
+    expect(model.contextLength).toBe(8192);
+    const configure = requests.find(
+      (entry) => entry.method === "POST" && entry.url === "/engines/_configure",
+    );
+    expect(configure).toBeDefined();
+    expect(JSON.parse(configure?.body ?? "{}") as unknown).toEqual({
+      model: "ai/qwen2.5-coder",
+      "context-size": 8192,
+    });
+    const configureIndex = requests.indexOf(configure as RecordedRequest);
+    const preloadIndex = requests.findIndex(
+      (entry) => entry.method === "POST" && entry.url === "/engines/v1/chat/completions",
+    );
+    expect(preloadIndex).toBeGreaterThan(configureIndex);
+    // Without a profile context, no configure call is made at all.
+    requests.length = 0;
+    await adapter.load("ai/qwen2.5-coder");
+    expect(
+      requests.some((entry) => entry.method === "POST" && entry.url === "/engines/_configure"),
+    ).toBe(false);
+  });
+
+  test("a configure refusal fails the load without preloading, with the engine's text", async () => {
+    const base = await startStub();
+    configureRefused = true;
+    const adapter = createDmrAdapter({ endpoints: { "docker-model-runner": base } });
+    const failure = await adapter
+      .load("ai/qwen2.5-coder", {
+        profile: { engine: "docker-model-runner", contextLength: 8192 },
+      })
+      .catch((error: unknown) => error);
+    expect(failure).toBeInstanceOf(LocalAiError);
+    expect((failure as LocalAiError).code).toBe("LOCAL_AI_FAILED");
+    expect((failure as LocalAiError).detail).toEqual(["runner already active for this model"]);
+    expect(requests.some((entry) => entry.url === "/engines/v1/chat/completions")).toBe(false);
+  });
+
+  test("list crosses in the configured context size by tag and digest", async () => {
+    const base = await startStub();
+    configureEntries = [
+      {
+        Model: "ai/qwen2.5-coder",
+        ModelID: `sha256:${"a".repeat(64)}`,
+        Config: { "context-size": 16384 },
+      },
+      { model: "embed/model", config: { ContextSize: 2048 } },
+    ];
+    const adapter = createDmrAdapter({ endpoints: { "docker-model-runner": base } });
+    const models = await adapter.list();
+    expect(models[0]?.contextLength).toBe(16384);
+    expect(models[1]?.contextLength).toBe(2048);
+  });
+
   test("unload posts to /engines/unload with the tag and reports unloaded", async () => {
     const base = await startStub();
     const adapter = createDmrAdapter({ endpoints: { "docker-model-runner": base } });
@@ -241,6 +331,42 @@ describe("docker model runner adapter", () => {
       "unable to load runner: unknown architecture 'deepseek2-ocr': not supported by this llama.cpp build",
       "llama-model-loader: error loading model",
     ]);
+  });
+
+  test("a discovered home store stamps each model's extracted bundle directory", async () => {
+    const base = await startStub();
+    const home = await mkdtemp(join(tmpdir(), "dmr-home-"));
+    try {
+      const bundleDir = join(
+        home,
+        ".docker",
+        "models",
+        "bundles",
+        "sha256",
+        "a".repeat(64),
+        "model",
+      );
+      await mkdir(bundleDir, { recursive: true });
+      await writeFile(join(bundleDir, "model.safetensors"), "weights");
+      await writeFile(join(bundleDir, "config.json"), "{}");
+      const adapter = createDmrAdapter({
+        endpoints: { "docker-model-runner": base },
+        homeDir: home,
+        env: {},
+      });
+      const models = await adapter.list();
+      expect(models[0]?.storePath).toBe(bundleDir);
+      expect(models[1]?.storePath).toBeUndefined();
+      const root = await adapter.storeRoot();
+      expect(root).toMatchObject({
+        engine: "docker-model-runner",
+        relocatable: false,
+        root: join(home, ".docker", "models"),
+        bytesUsed: 1250,
+      });
+    } finally {
+      await rm(home, { recursive: true, force: true });
+    }
   });
 
   test("storeRoot sums the /engines/df model-store and backend bytes", async () => {

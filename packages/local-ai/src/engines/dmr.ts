@@ -1,4 +1,6 @@
-import { basename } from "node:path";
+import { stat } from "node:fs/promises";
+import { homedir } from "node:os";
+import { basename, join } from "node:path";
 
 import { resolveDeps } from "../defaults.js";
 import { errorDetailFromText, LocalAiError, type LocalAiErrorCode } from "../errors.js";
@@ -35,8 +37,12 @@ import {
  * `/models/create`) on 127.0.0.1:12434 by default, plus the OpenAI-compatible `/engines/v1`
  * descriptor. DMR has no `/models/{tag}/load|unload` routes (that prefix only actions
  * tag/push/repackage): loading is a preload-only inference request (`X-Preload-Only: true`
- * on chat completions, which starts the model's runner without generating), unloading is
- * `POST /engines/unload`, and residency is read from `GET /engines/ps`. DMR's API is
+ * on chat completions, which starts the model's runner without generating) preceded, when
+ * the profile carries a context, by `POST /engines/_configure` with that `context-size`;
+ * unloading is `POST /engines/unload`, residency is read from `GET /engines/ps`, and the
+ * configured context is read back best-effort from `GET /engines/_configure`, and its store
+ * root is discovered on this host (`MODELS_PATH`, `~/.docker/models`, or the model-storage
+ * volume) so extracted bundles can be located for cross-engine import. DMR's API is
  * unauthenticated, so a non-loopback base is refused (no request is made) unless a profile
  * explicitly opted in. Adapters are stateless per call: a failed pull or remove never
  * touches other models, and DMR owns the service lifecycle, so engine-level start/stop
@@ -45,6 +51,9 @@ import {
 
 const ENGINE_ID = "docker-model-runner" as const;
 const DEFAULT_BASE_URL = "http://127.0.0.1:12434";
+/** The named volume Docker Engine installs mount the model store into (`/models` in-container). */
+const MODELS_VOLUME = "docker-model-runner-models";
+const DEFAULT_VOLUME_ROOT = "/var/lib/docker/volumes/docker-model-runner-models/_data";
 
 /** DMR model capabilities as the engine declares them; undeclared stays unknown, never invented. */
 function dmrCapabilities(record: Record<string, unknown>): {
@@ -238,6 +247,67 @@ export function createDmrAdapter(deps: LocalAiDeps): EngineAdapter {
   const loopback = isLoopbackUrl(base);
   // Process output excerpts (local imports) kept bounded; owned daemon output is never captured.
   const logLines: string[] = [];
+  // The discovered store root, resolved once per adapter lifetime: installs do not move under
+  // a running Worker, and re-probing the volume on every snapshot would spawn the CLI for
+  // nothing. A miss stays a miss until restart, exactly like other host seams here.
+  let discoveredStoreRoot: string | undefined;
+  let storeRootDiscoveryDone = false;
+
+  /** The model-storage volume's host mountpoint (`docker volume inspect`), when Docker answers. */
+  async function volumeMountpoint(signal?: AbortSignal): Promise<string | undefined> {
+    try {
+      const result = await resolved.process.run(
+        resolved.dockerBinary ?? "docker",
+        ["volume", "inspect", MODELS_VOLUME],
+        { signal },
+      );
+      if (result.exitCode !== 0) return undefined;
+      const parsed = JSON.parse(result.stdout) as unknown;
+      return stringOf(recordOf(arrayOf(parsed)[0])?.Mountpoint);
+    } catch {
+      return undefined;
+    }
+  }
+
+  /**
+   * This host's DMR store root, where one is discoverable: `MODELS_PATH`, then the standalone
+   * default `~/.docker/models`, then the Docker Engine model-storage volume (by daemon-reported
+   * mountpoint, else its rootful default path). Existence-checked; `undefined` when DMR's store
+   * is not on this host's filesystem (e.g. a Docker Desktop VM) — weights then simply cannot
+   * be located for cross-engine import, never guessed at.
+   */
+  async function discoverStoreRoot(signal?: AbortSignal): Promise<string | undefined> {
+    if (storeRootDiscoveryDone) return discoveredStoreRoot;
+    storeRootDiscoveryDone = true;
+    const candidates: string[] = [];
+    const envRoot = resolved.env?.MODELS_PATH?.trim();
+    if (envRoot) candidates.push(envRoot);
+    candidates.push(join(resolved.homeDir ?? resolved.env?.HOME ?? homedir(), ".docker", "models"));
+    const mountpoint = await volumeMountpoint(signal);
+    if (mountpoint !== undefined) candidates.push(mountpoint);
+    candidates.push(DEFAULT_VOLUME_ROOT);
+    for (const candidate of candidates) {
+      const stats = await stat(candidate).catch(() => undefined);
+      if (stats?.isDirectory()) {
+        discoveredStoreRoot = candidate;
+        return candidate;
+      }
+    }
+    return undefined;
+  }
+
+  /** Stamp each model's extracted bundle directory (`<root>/bundles/sha256/<digest>/model`) when present. */
+  async function applyBundlePaths(models: ModelInfo[], signal?: AbortSignal): Promise<void> {
+    if (models.length === 0) return;
+    const root = await discoverStoreRoot(signal);
+    if (root === undefined) return;
+    for (const model of models) {
+      if (model.digest === undefined) continue;
+      const dir = join(root, "bundles", "sha256", model.digest, "model");
+      const stats = await stat(dir).catch(() => undefined);
+      if (stats?.isDirectory()) model.storePath = dir;
+    }
+  }
 
   function assertLoopback(profile?: EngineProfile): void {
     if (loopback) return;
@@ -327,6 +397,57 @@ export function createDmrAdapter(deps: LocalAiDeps): EngineAdapter {
     return resident;
   }
 
+  /**
+   * Per-model context sizes DMR holds from `_configure` calls, keyed by tag and by bare digest.
+   * Best-effort like `/engines/ps`: a DMR build without `GET /engines/_configure` yields an
+   * empty map, so reported context simply stays unknown — never a guessed default. Entry
+   * spellings vary by DMR version (the config nested under `Config`/`config` or flat, the size
+   * as `context-size`/`ContextSize`/`contextSize`), so every known spelling is read, bounded.
+   */
+  async function configuredContextSizes(signal?: AbortSignal): Promise<Map<string, number>> {
+    const sizes = new Map<string, number>();
+    const response = await send("/engines/_configure", { signal });
+    if (!response.ok) return sizes;
+    let entries = arrayOf(response.value);
+    if (entries.length === 0) {
+      const record = recordOf(response.value);
+      entries = [...arrayOf(record?.configs), ...arrayOf(record?.models)].slice(0, 256);
+    }
+    for (const entry of entries.slice(0, 256)) {
+      const record = recordOf(entry);
+      if (record === null) continue;
+      const size = contextSizeOfEntry(record);
+      if (size === undefined || !(size > 0)) continue;
+      const name = stringOf(record.Model ?? record.model);
+      if (name !== undefined) sizes.set(name, size);
+      const id = bareDigest(stringOf(record.ModelID ?? record.modelId ?? record.model_id));
+      if (id !== undefined) sizes.set(id, size);
+    }
+    return sizes;
+  }
+
+  /** One `_configure` entry's context size, in whichever spelling this DMR version writes. */
+  function contextSizeOfEntry(record: Record<string, unknown>): number | undefined {
+    const nested = recordOf(record.Config ?? record.config);
+    for (const candidate of [nested, record]) {
+      const size =
+        numberOf(candidate?.["context-size"]) ??
+        numberOf(candidate?.ContextSize) ??
+        numberOf(candidate?.contextSize);
+      if (size !== undefined) return size;
+    }
+    return undefined;
+  }
+
+  /** Cross a configured context size into one model when DMR holds one and none was reported. */
+  function applyConfiguredContext(model: ModelInfo, sizes: ReadonlyMap<string, number>): void {
+    if (model.contextLength !== undefined) return;
+    const size =
+      sizes.get(model.modelId) ??
+      (model.digest !== undefined ? sizes.get(model.digest) : undefined);
+    if (size !== undefined) model.contextLength = size;
+  }
+
   async function list(signal?: AbortSignal): Promise<ModelInfo[]> {
     assertLoopback();
     const value = await requestOrThrow("/models", { signal }, "LOCAL_AI_FAILED");
@@ -344,6 +465,11 @@ export function createDmrAdapter(deps: LocalAiDeps): EngineAdapter {
     for (const model of models) {
       if (resident.has(model.modelId)) model.state = "loaded";
     }
+    if (models.length > 0) {
+      const sizes = await configuredContextSizes(signal);
+      for (const model of models) applyConfiguredContext(model, sizes);
+    }
+    await applyBundlePaths(models, signal);
     return models;
   }
 
@@ -353,7 +479,42 @@ export function createDmrAdapter(deps: LocalAiDeps): EngineAdapter {
     if (!response.ok) return null;
     const info = mapDmrModel(response.value) ?? fallbackModel(modelId, "unloaded");
     if ((await residentModelIds(signal)).has(info.modelId)) info.state = "loaded";
+    applyConfiguredContext(info, await configuredContextSizes(signal));
+    await applyBundlePaths([info], signal);
     return info;
+  }
+
+  /**
+   * Configure the runner with the profile's context (`POST /engines/_configure`, the call
+   * `docker model configure --context-size` makes), for both backends DMR routes by format:
+   * llama.cpp `--ctx-size` for GGUF, vLLM `--max-model-len` for safetensors. Returns the
+   * configured size, or `undefined` when the profile carries none. A refusal — including 409
+   * when a runner is already active under another configuration — throws with the engine's
+   * own text, so a context DMR did not take is never reported as serving; unloading and
+   * loading again applies it.
+   */
+  async function configureProfileContext(
+    modelId: string,
+    options?: { profile?: EngineProfile; signal?: AbortSignal },
+  ): Promise<number | undefined> {
+    const contextSize =
+      options?.profile?.engine === "docker-model-runner"
+        ? options.profile.contextLength
+        : undefined;
+    if (contextSize === undefined || !(contextSize > 0)) return undefined;
+    const configured = await send("/engines/_configure", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ model: modelId, "context-size": contextSize }),
+      signal: options?.signal,
+    });
+    if (!configured.ok) {
+      throw new LocalAiError(
+        configured.status === 0 ? "LOCAL_AI_ENGINE_UNAVAILABLE" : "LOCAL_AI_FAILED",
+        httpErrorDetail(configured),
+      );
+    }
+    return contextSize;
   }
 
   async function loadOrUnload(
@@ -362,6 +523,7 @@ export function createDmrAdapter(deps: LocalAiDeps): EngineAdapter {
     options?: { profile?: EngineProfile; signal?: AbortSignal },
   ): Promise<ModelInfo> {
     assertLoopback(options?.profile);
+    const contextSize = loaded ? await configureProfileContext(modelId, options) : undefined;
     if (loaded) {
       // No native load route exists: a preload-only inference request makes the scheduler
       // start the model's runner (and fail here, with the backend's own refusal text, when
@@ -393,6 +555,9 @@ export function createDmrAdapter(deps: LocalAiDeps): EngineAdapter {
       fallbackModel(modelId, loaded ? "loaded" : "unloaded");
     // The request above succeeded, so residency now matches the operation just performed.
     info.state = loaded ? "loaded" : "unloaded";
+    // The context just configured is the context this load serves, even where the inspect
+    // payload (or an older DMR's `_configure` read) does not say so yet.
+    if (contextSize !== undefined) info.contextLength = contextSize;
     return info;
   }
 
@@ -501,6 +666,8 @@ export function createDmrAdapter(deps: LocalAiDeps): EngineAdapter {
     async storeRoot(signal) {
       const info: StoreRootInfo = { engine: ENGINE_ID, relocatable: false };
       if (!loopback) return info;
+      const root = await discoverStoreRoot(signal);
+      if (root !== undefined) info.root = root;
       const response = await send("/engines/df", { signal });
       if (response.ok) {
         const bytesUsed = dfBytesUsed(response.value);

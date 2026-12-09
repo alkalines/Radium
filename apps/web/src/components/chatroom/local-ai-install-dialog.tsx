@@ -1,5 +1,4 @@
 import { useState } from "react";
-import { toast } from "sonner";
 
 import type { LocalAiEngine } from "contracts/local-ai/profiles";
 import type { LocalAiEngineReport } from "contracts/local-ai/contract";
@@ -22,6 +21,7 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
+import { showCardNotification } from "@/components/notifications/notification-toast";
 import { useKeyStatus } from "@/lib/crypto/use-key-status";
 import { KeysLockedError } from "@/lib/crypto/key-manager";
 import type { QueueLocalAiCommand } from "./local-ai-pull-dialog";
@@ -115,7 +115,11 @@ export function LocalAiInstallDialog({
       if (asksRunMode && selectedMode !== (runMode ?? "binary") && onSaveRunMode) {
         const saveError = await onSaveRunMode(selectedMode);
         if (saveError !== null) {
-          toast.error(saveError);
+          showCardNotification({
+            title: "Could not save the run mode",
+            body: saveError,
+            tone: "error",
+          });
           return;
         }
       }
@@ -133,15 +137,16 @@ export function LocalAiInstallDialog({
         { engine },
       );
       if (queued) {
-        toast.success(`Install queued for ${engineDisplayName(engine)} on ${workerName}.`);
         onOpenChange(false);
       }
     } catch (error) {
+      let body = "Could not queue the install.";
       if (error instanceof KeysLockedError) {
-        toast.error("Unlock your keys to queue commands on this Worker.");
-      } else {
-        toast.error(error instanceof Error ? error.message : "Could not queue the install.");
+        body = "Unlock your keys to queue commands on this Worker.";
+      } else if (error instanceof Error) {
+        body = error.message;
       }
+      showCardNotification({ title: "Could not queue the install", body, tone: "error" });
     } finally {
       setPending(false);
     }

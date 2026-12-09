@@ -72,6 +72,8 @@ export {
 } from "./store/roots.js";
 export {
   dropReference,
+  FILESET_EXTENSIONS,
+  filesetDigestForFiles,
   hashFile,
   indexEngineStores,
   planImport,

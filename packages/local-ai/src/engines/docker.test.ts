@@ -4,7 +4,9 @@ import { LocalAiError } from "../errors.js";
 import {
   DOCKER_PS_FORMAT,
   createDockerRunner,
+  detectDockerGpuVendor,
   dockerContainerSlug,
+  dockerGpuVendorOf,
   dockerStatusState,
   parseServingRequestGauges,
   pollHttpOk,
@@ -262,6 +264,51 @@ describe("docker runner", () => {
     expect(run?.args).toContain("--device=/dev/dri");
     expect(run?.args).not.toContain("--device=/dev/kfd");
     expect(run?.args).not.toContain("--gpus=all");
+  });
+
+  test("detected Ascend hardware substitutes runtime passthrough for a generic --gpus request up front", async () => {
+    const stub = createStubDocker();
+    const runner = createDockerRunner({
+      process: stub.process,
+      which: stub.which,
+      hardware: async () => ({
+        devices: [{ index: 0, vendor: "Huawei", name: "Ascend910B3", vramTotalBytes: 1024 }],
+      }),
+    });
+    const result = await runner.runContainer(["-d", "--name", "x", "--gpus=all", "img"]);
+    expect(result.exitCode).toBe(0);
+    const run = stub.calls.find((call) => call.args[0] === "run");
+    expect(run?.args).toContain("--device=/dev/davinci_manager");
+    expect(run?.args).toContain("--device=/dev/devmm_svm");
+    expect(run?.args).toContain("--device=/dev/hisi_hdc");
+    expect(run?.args).toContain("ASCEND_VISIBLE_DEVICES=all");
+    expect(run?.args).not.toContain("--gpus=all");
+    expect(run?.args).not.toContain("--device=/dev/kfd");
+  });
+
+  test("vendor classification and precedence cover Ascend between discrete and integrated", async () => {
+    expect(dockerGpuVendorOf({ vendor: "Huawei", name: "Ascend910B3" })).toBe("ascend");
+    expect(dockerGpuVendorOf({ name: "Atlas 800T A2" })).toBe("unknown");
+    expect(dockerGpuVendorOf({ name: "Intel Arc A770" })).toBe("intel");
+    // An Ascend NPU outranks an integrated Intel GPU on the same host; NVIDIA still wins.
+    const ascendAndIntel = await detectDockerGpuVendor({
+      hardware: async () => ({
+        devices: [
+          { index: 0, name: "Intel Arc A770" },
+          { index: 1, vendor: "Ascend", name: "910B3" },
+        ],
+      }),
+    });
+    expect(ascendAndIntel).toBe("ascend");
+    const nvidiaAndAscend = await detectDockerGpuVendor({
+      hardware: async () => ({
+        devices: [
+          { index: 0, vendor: "NVIDIA", name: "GeForce RTX 4090" },
+          { index: 1, vendor: "Ascend", name: "910B3" },
+        ],
+      }),
+    });
+    expect(nvidiaAndAscend).toBe("nvidia");
   });
 
   test("operator-declared device flags launch verbatim and are never retried with vendor mechanics", async () => {

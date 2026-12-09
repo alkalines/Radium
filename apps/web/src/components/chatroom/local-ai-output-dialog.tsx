@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { CheckIcon, CopyIcon } from "lucide-react";
-import { toast } from "sonner";
 
+import { showCardNotification } from "@/components/notifications/notification-toast";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
@@ -40,7 +40,11 @@ export function LocalAiOutputDialog({
       await navigator.clipboard.writeText(detail.join("\n"));
       setCopied(true);
     } catch {
-      toast.error("Could not copy the engine output.");
+      showCardNotification({
+        title: "Could not copy",
+        body: "Could not copy the engine output.",
+        tone: "error",
+      });
     }
   }
 

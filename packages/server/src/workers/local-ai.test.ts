@@ -12,9 +12,17 @@ import {
   toBase64Url,
 } from "radium-crypto";
 
+import {
+  localAiOperationNotificationBody,
+  notificationCategory,
+  notificationPath,
+  notificationTitle,
+} from "contracts/notifications/contract";
+
 import { localAiCommands } from "agent-runtime/db/schema/local-ai";
 import type { WorkerNotice } from "agent-runtime/workers/downlink";
 import { workspaceProviders } from "gateway/db/schema/gateway";
+import { notifications } from "observability/db/schema/notifications";
 import type { LiveEvent } from "platform/live/subscription";
 import { createContext } from "platform/trpc/context";
 import { createTRPCWebSocketHooks } from "platform/trpc/ws-bridge";
@@ -323,6 +331,115 @@ describe("local-ai commands", () => {
         workerId: worker.id,
       }),
     ).toMatchObject([{ id: commandId, status: "failed", errorCode: "LOCAL_AI_FAILED" }]);
+  });
+
+  test("local-ai outcome kinds ride the workers category to the Local AI settings path", () => {
+    expect(notificationCategory("local_ai_operation_finished")).toBe("workers");
+    expect(notificationCategory("local_ai_operation_failed")).toBe("workers");
+    expect(notificationTitle("local_ai_operation_finished")).toContain("finished");
+    expect(notificationTitle("local_ai_operation_failed")).toContain("failed");
+    expect(notificationPath({ kind: "local_ai_operation_failed" })).toBe("/chatroom/local-ai");
+    expect(
+      localAiOperationNotificationBody({
+        operation: "Load failed",
+        worker: "Build machine",
+        engine: "vllm-docker",
+        errorCode: "LOCAL_AI_FAILED",
+      }),
+    ).toBe("Load failed on Build machine · vllm-docker · LOCAL_AI_FAILED");
+    const long = localAiOperationNotificationBody({
+      operation: "Pull finished",
+      worker: "w".repeat(200),
+      engine: "e".repeat(200),
+    });
+    expect(long.length).toBeLessThanOrEqual(160);
+  });
+
+  /** This suite's local-AI outcome notification rows for one owner, oldest first. */
+  async function outcomeRows(userId: string) {
+    const rows = await services.ports.db
+      .select()
+      .from(notifications)
+      .where(eq(notifications.userId, userId))
+      .orderBy(notifications.createdAt);
+    return rows.filter((row) => row.kind.startsWith("local_ai_operation"));
+  }
+
+  /** A fresh team with one queued-and-claimed command of `kind`, ready to receipt. */
+  async function claimedCommand(kind: LocalAiCommandKind, engine?: "ollama" | "vllm-docker") {
+    const team = await localTeam();
+    const { id: commandId } = await team.setup.owner.caller.workers.localAi.queue({
+      workspace: team.setup.workspace,
+      workerId: team.worker.id,
+      kind,
+      ...(engine ? { engine } : {}),
+      signed: await signedCommand(team.setup.owner, {
+        workspaceId: team.setup.workspace,
+        workerId: team.worker.id,
+        kind,
+      }),
+    });
+    await team.worker.caller.worker.localAi.claim({ commandId });
+    return { team, commandId };
+  }
+
+  test("a finished pull notifies the owner exactly once, however often receipted", async () => {
+    const { team, commandId } = await claimedCommand("pull", "ollama");
+    await team.worker.caller.worker.localAi.finish({ commandId, status: "done" });
+    await team.worker.caller.worker.localAi.finish({ commandId, status: "done" });
+    await expect(
+      team.worker.caller.worker.localAi.finish({
+        commandId,
+        status: "failed",
+        error: "LOCAL_AI_FAILED",
+      }),
+    ).rejects.toMatchObject({ code: "CONFLICT" });
+
+    const rows = await outcomeRows(team.setup.owner.id);
+    expect(rows).toHaveLength(1);
+    expect(rows[0]).toMatchObject({
+      kind: "local_ai_operation_finished",
+      userId: team.setup.owner.id,
+      workspaceId: team.setup.workspace,
+    });
+  });
+
+  test("a failed load notifies the owner once with the failed kind", async () => {
+    const { team, commandId } = await claimedCommand("load");
+    await team.worker.caller.worker.localAi.finish({
+      commandId,
+      status: "failed",
+      error: "LOCAL_AI_FAILED",
+    });
+    await team.worker.caller.worker.localAi.finish({
+      commandId,
+      status: "failed",
+      error: "LOCAL_AI_FAILED",
+    });
+
+    const rows = await outcomeRows(team.setup.owner.id);
+    expect(rows).toHaveLength(1);
+    expect(rows[0]).toMatchObject({
+      kind: "local_ai_operation_failed",
+      userId: team.setup.owner.id,
+      workspaceId: team.setup.workspace,
+    });
+  });
+
+  test("a quiet retune finish creates no outcome notification", async () => {
+    const { team, commandId } = await claimedCommand("retune");
+    await team.worker.caller.worker.localAi.finish({ commandId, status: "done" });
+    expect(await outcomeRows(team.setup.owner.id)).toEqual([]);
+  });
+
+  test("restart recovery notifies the failed outcome once", async () => {
+    const { team } = await claimedCommand("load");
+    expect(await team.worker.caller.worker.localAi.recover()).toEqual({ failed: 1 });
+    expect(await team.worker.caller.worker.localAi.recover()).toEqual({ failed: 0 });
+
+    const rows = await outcomeRows(team.setup.owner.id);
+    expect(rows).toHaveLength(1);
+    expect(rows[0]?.kind).toBe("local_ai_operation_failed");
   });
 });
 

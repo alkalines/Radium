@@ -1,3 +1,8 @@
+import { createHash } from "node:crypto";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+
 import { describe, expect, test } from "bun:test";
 
 import { LocalAiError } from "./errors.js";
@@ -165,6 +170,83 @@ describe("LocalAiManager.pull", () => {
     expect(report?.kind).toBe("pull");
     expect(report?.state).toBe("succeeded");
     expect(report?.engine).toBe("ollama");
+  });
+
+  test("pull imports identical local weights instead of downloading them", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "local-ai-manager-import-"));
+    try {
+      const content = "local-weights";
+      const digest = createHash("sha256").update(content).digest("hex");
+      const sourceFile = join(dir, "model.gguf");
+      await writeFile(sourceFile, content);
+      const source = new FakeAdapter({
+        models: [
+          {
+            engine: "ollama",
+            modelId: "m1",
+            digest,
+            sizeBytes: content.length,
+            storePath: sourceFile,
+            capabilities: [],
+            capabilitiesKnown: false,
+            state: "unloaded",
+          },
+        ],
+      });
+      const importRequests: LocalImportRequest[] = [];
+      const target = new FakeAdapter(
+        {
+          importLocalImpl: async (request) => {
+            importRequests.push(request);
+            return {
+              engine: "vllm-docker",
+              modelId: request.modelId ?? "imported",
+              capabilities: ["chat"],
+              capabilitiesKnown: true,
+              state: "unloaded",
+            };
+          },
+        },
+        "vllm-docker",
+      );
+      const fetchFn = (async (input: string | URL | Request) => {
+        const url = String(input);
+        if (url.includes("/api/models/")) {
+          return new Response(
+            JSON.stringify({
+              sha: "importsha",
+              gated: false,
+              private: false,
+              siblings: [{ rfilename: "model.gguf", size: content.length, oid: digest }],
+            }),
+            { status: 200, headers: { "content-type": "application/json" } },
+          );
+        }
+        return new Response("{}", { status: 200, headers: { "content-type": "application/json" } });
+      }) as unknown as typeof fetch;
+      const manager = new LocalAiManager({
+        adapters: { ...fakeAdapters(target), ollama: source },
+        fetch: fetchFn,
+        now: () => 1_700_000_000_000,
+      });
+
+      const model = await manager.pull({
+        engine: "vllm-docker",
+        reference: "hf.co/owner/repo",
+      });
+
+      expect(model.modelId).toBe("hf.co/owner/repo");
+      expect(target.pullCalls).toBe(0);
+      expect(importRequests).toHaveLength(1);
+      expect(importRequests[0]).toMatchObject({
+        sourceFile,
+        digest,
+        modelId: "hf.co/owner/repo",
+      });
+      expect(importRequests[0]?.sourceDir).toBeUndefined();
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
   });
 
   test("a missing named variant refuses before the adapter is touched", async () => {
@@ -546,6 +628,44 @@ describe("LocalAiManager model facts and hardware", () => {
     const model = snapshot.models.find(
       (entry) => entry.engine === "ollama" && entry.modelId === "m1",
     );
+    expect(model?.trainedMaxContext).toBe(32768);
+    expect(model?.kv).toEqual({ layers: 12, kvHeads: 10, headDim: 128 });
+  });
+
+  test("facts keyed by pull reference merge into a container-slug instance after restart", async () => {
+    // A vLLM instance listed from its container after a Worker restart is addressed by slug
+    // (`hf-co-owner-repo`); facts persisted under the hub reference must still fill its size/KV,
+    // or the web fit has no basis and draws no VRAM bar.
+    const vllm = new FakeAdapter(
+      {
+        models: [
+          {
+            engine: "vllm-docker",
+            modelId: "hf-co-owner-repo",
+            capabilities: ["chat"],
+            capabilitiesKnown: true,
+            state: "unloaded",
+          },
+        ],
+      },
+      "vllm-docker",
+    );
+    const manager = makeManager(vllm, {
+      loadModelFacts: async () => [
+        {
+          engine: "vllm-docker",
+          modelId: "owner/repo",
+          sizeBytes: 5000,
+          trainedMaxContext: 32768,
+          kv: { layers: 12, kvHeads: 10, headDim: 128 },
+        },
+      ],
+    });
+    const snapshot = await manager.snapshot();
+    const model = snapshot.models.find(
+      (entry) => entry.engine === "vllm-docker" && entry.modelId === "hf-co-owner-repo",
+    );
+    expect(model?.sizeBytes).toBe(5000);
     expect(model?.trainedMaxContext).toBe(32768);
     expect(model?.kv).toEqual({ layers: 12, kvHeads: 10, headDim: 128 });
   });

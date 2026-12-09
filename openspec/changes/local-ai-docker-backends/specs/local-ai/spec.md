@@ -56,5 +56,5 @@ The Backends pop-up SHALL list standard engine rows flat, and SHALL place custom
 
 #### Scenario: Actions inside an accordion work as before
 
-- **WHEN** the owner expands a custom group and chooses Install…, Configure…, or Uninstall… on a row inside it
+- **WHEN** the owner expands a custom group and chooses Install…, Default loads…, or Uninstall… on a row inside it
 - **THEN** the same pop-up opens and the same signed command queues as when that row stood in the flat list

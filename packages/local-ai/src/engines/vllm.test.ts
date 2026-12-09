@@ -2,8 +2,9 @@ import { describe, expect, test } from "bun:test";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 
+import { LocalAiError } from "../errors.js";
 import type { LocalAiDeps, PrivilegedRunner } from "../types.js";
-import { createVllmAdapter } from "./vllm.js";
+import { createVllmAdapter, vllmImageForVendor } from "./vllm.js";
 import { createStubDocker, stubDockerCommand, type StubDocker } from "./stub-docker.js";
 
 interface StubServer {
@@ -184,6 +185,103 @@ describe("vllm-docker install with socket permission denied", () => {
     const adapter = makeAdapter(stub);
     await expect(adapter.install?.({ runPrivileged })).rejects.toThrow("LOCAL_AI_SUDO_REQUIRED");
     expect(privilegedCalls).toEqual([["docker", "version"]]);
+  });
+});
+
+describe("vllm-docker vendor images", () => {
+  test("each detected vendor resolves its official upstream image; unknown keeps CUDA", () => {
+    expect(vllmImageForVendor("nvidia")).toBe("vllm/vllm-openai:latest");
+    expect(vllmImageForVendor("amd")).toBe("vllm/vllm-openai-rocm:latest");
+    expect(vllmImageForVendor("intel")).toBe("vllm/vllm-openai-xpu:latest");
+    expect(vllmImageForVendor("ascend")).toBe("quay.io/ascend/vllm-ascend:latest");
+    expect(vllmImageForVendor("unknown")).toBe("vllm/vllm-openai:latest");
+  });
+
+  test("an AMD host launches the ROCm image with ROCm passthrough, a profile image wins", async () => {
+    const server = await startStubServer(() => 200);
+    try {
+      const stub = createStubDocker();
+      const adapter = makeAdapter(stub, {
+        hardware: async () => ({
+          devices: [{ index: 0, vendor: "AMD", name: "Radeon RX 7900 XTX", vramTotalBytes: 1024 }],
+        }),
+      });
+      await adapter.start("org/model", {
+        profile: { engine: "vllm-docker", bindPort: server.port, gpuFlags: ["--gpus=all"] },
+      });
+      const run = runCall(stub);
+      expect(run?.args).toContain("vllm/vllm-openai-rocm:latest");
+      expect(run?.args).not.toContain("vllm/vllm-openai:latest");
+      expect(run?.args).toContain("--device=/dev/kfd");
+      expect(run?.args).not.toContain("--gpus=all");
+
+      stub.reset();
+      await adapter.start("org/model", {
+        profile: {
+          engine: "vllm-docker",
+          bindPort: server.port,
+          image: "example/my-vllm:1",
+          gpuFlags: ["--gpus=all"],
+        },
+      });
+      expect(runCall(stub)?.args).toContain("example/my-vllm:1");
+      expect(runCall(stub)?.args).not.toContain("vllm/vllm-openai-rocm:latest");
+    } finally {
+      await server.close();
+    }
+  });
+
+  test("an Intel host launches the XPU image; an Ascend host the vLLM-Ascend image and runtime env", async () => {
+    const server = await startStubServer(() => 200);
+    try {
+      const intelStub = createStubDocker();
+      const intel = makeAdapter(intelStub, {
+        hardware: async () => ({
+          devices: [{ index: 0, name: "Intel Arc A770", vramTotalBytes: 1024 }],
+        }),
+      });
+      await intel.start("org/model", {
+        profile: { engine: "vllm-docker", bindPort: server.port, gpuFlags: ["--gpus=all"] },
+      });
+      expect(runCall(intelStub)?.args).toContain("vllm/vllm-openai-xpu:latest");
+      expect(runCall(intelStub)?.args).toContain("--device=/dev/dri");
+      expect(runCall(intelStub)?.args).not.toContain("--device=/dev/kfd");
+
+      const ascendStub = createStubDocker();
+      const ascend = makeAdapter(ascendStub, {
+        hardware: async () => ({
+          devices: [{ index: 0, vendor: "Huawei", name: "Ascend910B3", vramTotalBytes: 1024 }],
+        }),
+      });
+      await ascend.start("org/model", {
+        profile: { engine: "vllm-docker", bindPort: server.port, gpuFlags: ["--gpus=all"] },
+      });
+      expect(runCall(ascendStub)?.args).toContain("quay.io/ascend/vllm-ascend:latest");
+      expect(runCall(ascendStub)?.args).toContain("ASCEND_VISIBLE_DEVICES=all");
+      expect(runCall(ascendStub)?.args).not.toContain("--gpus=all");
+    } finally {
+      await server.close();
+    }
+  });
+
+  test("pull on an AMD host pulls the ROCm image; detection follows the resolved image", async () => {
+    const stub = createStubDocker();
+    stub.on(stubDockerCommand("image"), (call) =>
+      call.args.includes("vllm/vllm-openai-rocm:latest")
+        ? { stdout: "[{}]" }
+        : { exitCode: 1, stderr: "Error response from daemon: No such image" },
+    );
+    const adapter = makeAdapter(stub, {
+      hardware: async () => ({
+        devices: [{ index: 0, vendor: "AMD", vramTotalBytes: 1024 }],
+      }),
+    });
+    // Only the ROCm image is present: detection reads available on this AMD host, where the
+    // old fixed CUDA presence check would have reported not-installed.
+    expect(await adapter.detect()).toMatchObject({ engine: "vllm-docker", available: true });
+    await adapter.pull({ reference: "org/model" });
+    const pull = stub.calls.find((call) => call.args[0] === "pull");
+    expect(pull?.args).toEqual(["pull", "vllm/vllm-openai-rocm:latest"]);
   });
 });
 
@@ -378,11 +476,17 @@ describe("vllm-docker start", () => {
           return tick;
         },
       });
-      await expect(
-        adapter.start("org/model", {
+      const failure = await adapter
+        .start("org/model", {
           profile: { engine: "vllm-docker", bindPort: server.port },
-        }),
-      ).rejects.toThrow("LOCAL_AI_FAILED");
+        })
+        .catch((error: unknown) => error);
+      expect(failure).toBeInstanceOf(LocalAiError);
+      const localAiFailure = failure as LocalAiError;
+      expect(localAiFailure.code).toBe("LOCAL_AI_FAILED");
+      // The stub container printed no logs: the excerpt still explains the failure honestly
+      // instead of reading as "no engine output was captured".
+      expect(localAiFailure.detail?.join("\n")).toContain("never became healthy");
       expect(server.requests.length).toBeGreaterThan(1);
     } finally {
       await server.close();

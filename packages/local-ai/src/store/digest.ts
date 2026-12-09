@@ -38,7 +38,21 @@ export interface DigestIndex {
 }
 
 /** File extensions that make up a repository model's weight/config fileset. */
-const FILESET_EXTENSIONS = [".safetensors", ".gguf", ".json", ".bin", ".pt", ".pth"];
+export const FILESET_EXTENSIONS = [".safetensors", ".gguf", ".json", ".bin", ".pt", ".pth"];
+
+/**
+ * The fileset digest of one repository directory: sha256 over sorted `basename:sha256:size`
+ * lines. Shared by the store scanner (hashing real files) and reference resolution (hashing the
+ * hub's stated oids/sizes for the same set), so both sides name identical bytes identically.
+ */
+export function filesetDigestForFiles(
+  files: readonly { name: string; digest: string; sizeBytes: number }[],
+): string {
+  const hash = createHash("sha256");
+  const sorted = [...files].sort((a, b) => a.name.localeCompare(b.name));
+  for (const file of sorted) hash.update(`${file.name}:${file.digest}:${file.sizeBytes}\n`);
+  return hash.digest("hex");
+}
 
 /** Directory names a scan never descends into: staging bytes are not indexed as weights. */
 const SKIPPED_DIR_NAMES = [STAGED_DIR_NAME, "manifests"];
@@ -284,10 +298,10 @@ async function addFilesetEntries(
     }
     for (const [directory, group] of byDirectory) {
       if (!group.some((file) => file.path.endsWith(".safetensors"))) continue;
-      const included = group
-        .filter((file) => FILESET_EXTENSIONS.includes(extname(file.path).toLowerCase()))
-        .sort((a, b) => basename(a.path).localeCompare(basename(b.path)));
-      const hash = createHash("sha256");
+      const included = group.filter((file) =>
+        FILESET_EXTENSIONS.includes(extname(file.path).toLowerCase()),
+      );
+      const counted: { name: string; digest: string; sizeBytes: number }[] = [];
       let sizeBytes = 0;
       let complete = true;
       for (const file of included) {
@@ -296,11 +310,11 @@ async function addFilesetEntries(
           complete = false;
           break;
         }
-        hash.update(`${basename(file.path)}:${digest}:${file.sizeBytes}\n`);
+        counted.push({ name: basename(file.path), digest, sizeBytes: file.sizeBytes });
         sizeBytes += file.sizeBytes;
       }
       if (!complete) continue;
-      const filesetDigest = hash.digest("hex");
+      const filesetDigest = filesetDigestForFiles(counted);
       filesetDigests.set(directory, filesetDigest);
       const existing = entriesByKey.get(entryKey(engine, directory, filesetDigest));
       addEntry({
@@ -354,7 +368,7 @@ export async function planImport(
     crossFilesystem: false,
     requiresCopy: false,
   };
-  const entries = index.byDigest.get(request.digest) ?? [];
+  const entries = entriesForDigest(index, request.digest);
   if (entries.length === 0) return notFound;
 
   const refused: ImportPlan = { ...notFound, refused: "format-not-identical" };
@@ -399,6 +413,22 @@ export async function planImport(
     crossFilesystem,
     requiresCopy,
   };
+}
+
+/**
+ * Entries naming one digest. A directory an adapter described under its own digest (e.g. DMR's
+ * manifest digest for its extracted bundle) shadows its fileset entry in `byDigest`; the
+ * fileset digest still names that directory, so a fileset lookup resolves through it.
+ */
+function entriesForDigest(index: DigestIndex, digest: string): DigestEntry[] {
+  const direct = index.byDigest.get(digest) ?? [];
+  if (direct.length > 0 || index.filesetDigests === undefined) return direct;
+  const dirs: string[] = [];
+  for (const [directory, filesetDigest] of index.filesetDigests) {
+    if (filesetDigest === digest) dirs.push(directory);
+  }
+  if (dirs.length === 0) return direct;
+  return [...index.byDigest.values()].flat().filter((entry) => dirs.includes(entry.path));
 }
 
 /**

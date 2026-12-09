@@ -8,6 +8,8 @@ import {
 } from "lucide-react";
 import { toast } from "sonner";
 
+import { notificationCategory } from "contracts/notifications/contract";
+
 import { Toaster } from "@/components/ui/sonner";
 import type { RouterOutputs } from "@/lib/trpc";
 import { cn } from "@/lib/utils";
@@ -55,7 +57,35 @@ export function showNotificationToast(notification: NotificationToastContent, on
   );
 }
 
+/**
+ * Show one ad-hoc card in the notifications toaster (top right), for synchronous local feedback
+ * that belongs with the notification cards rather than the default bottom-right toaster — today
+ * the local-AI surface's blocking failures (locked keys, a refused queue). The synthetic kind
+ * only picks the tile; the caller's title and body are what the card shows, and no server
+ * notification row exists for it.
+ */
+export function showCardNotification(input: {
+  title: string;
+  body: string;
+  tone: "success" | "error";
+}) {
+  const kind = input.tone === "error" ? "local_ai_operation_failed" : "local_ai_operation_finished";
+  showNotificationToast({
+    id: crypto.randomUUID(),
+    kind,
+    category: notificationCategory(kind),
+    title: input.title,
+    body: input.body,
+  });
+}
+
 function NotificationIcon({ notification }: { notification: NotificationToastContent }) {
+  if (notification.kind === "local_ai_operation_failed") {
+    return <OctagonXIcon className="size-[18px] text-destructive" />;
+  }
+  if (notification.kind === "local_ai_operation_finished") {
+    return <CircleCheckIcon className="size-[18px] text-signal-success" />;
+  }
   if (notification.kind === "session_approval") {
     return <ShieldAlertIcon className="size-[18px] text-signal-awaiting" />;
   }

@@ -1,3 +1,5 @@
+import { createHash } from "node:crypto";
+
 import { describe, expect, test } from "bun:test";
 
 import { LocalAiError } from "../errors.js";
@@ -231,6 +233,59 @@ describe("resolveReference (Hugging Face)", () => {
     expect(resolution.trainedMaxContext).toBe(8192);
     expect(resolution.architecture).toBe("Qwen2ForCausalLM");
     expect(resolution.kv).toBeUndefined();
+  });
+
+  test("a safetensors variant carries the fileset digest its local copy would hash to", async () => {
+    const calls: RecordedCall[] = [];
+    const fetchFn = stubFetch((url) => {
+      if (url.includes("/api/models/")) {
+        return jsonResponse({
+          sha: "filesetsha",
+          gated: false,
+          private: false,
+          siblings: [
+            { rfilename: "model.safetensors", size: 10, oid: OID_A },
+            { rfilename: "config.json", size: 2, oid: OID_B },
+            { rfilename: "tokenizer.json", size: 3, oid: "c".repeat(64) },
+            { rfilename: "README.md", size: 99, oid: "d".repeat(64) },
+          ],
+        });
+      }
+      return jsonResponse({ max_position_embeddings: 4096, architectures: ["Qwen2ForCausalLM"] });
+    }, calls);
+
+    const resolution = await resolveReference("hf.co/owner/repo", { fetch: fetchFn });
+    const expected = createHash("sha256")
+      .update(`config.json:${OID_B}:2\n`)
+      .update(`model.safetensors:${OID_A}:10\n`)
+      .update(`tokenizer.json:${"c".repeat(64)}:3\n`)
+      .digest("hex");
+    // README.md is outside the counted extensions, so it cannot perturb the digest.
+    expect(resolution.variants).toEqual([
+      { id: "repo", format: "safetensors", sizeBytes: 10, digest: expected },
+    ]);
+  });
+
+  test("a safetensors set with incomplete file evidence carries no digest", async () => {
+    const calls: RecordedCall[] = [];
+    const fetchFn = stubFetch((url) => {
+      if (url.includes("/api/models/")) {
+        return jsonResponse({
+          sha: "partialsha",
+          gated: false,
+          private: false,
+          siblings: [
+            { rfilename: "model.safetensors", size: 10, oid: OID_A },
+            // config.json without an oid: the counted set is incomplete, so no digest.
+            { rfilename: "config.json", size: 2 },
+          ],
+        });
+      }
+      return jsonResponse({ max_position_embeddings: 4096, architectures: ["Qwen2ForCausalLM"] });
+    }, calls);
+
+    const resolution = await resolveReference("hf.co/owner/repo", { fetch: fetchFn });
+    expect(resolution.variants).toEqual([{ id: "repo", format: "safetensors", sizeBytes: 10 }]);
   });
 
   test("401 without a machine-local token resolves gated/private with no variants", async () => {

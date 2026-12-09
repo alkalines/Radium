@@ -69,8 +69,9 @@ const categories: {
   {
     category: "workers",
     icon: ServerIcon,
-    title: "Worker load",
-    description: "A Worker you own crosses into critical CPU, GPU, memory, VRAM, or disk load.",
+    title: "Worker load & local models",
+    description:
+      "A Worker you own crosses into critical CPU, GPU, memory, VRAM, or disk load, or a local model operation (pull, load, install…) you queued finishes or fails.",
   },
 ];
 

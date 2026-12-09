@@ -18,6 +18,7 @@ import {
   localAiProfileFieldError,
   localAiTuningProfileSchema,
 } from "contracts/local-ai/profiles";
+import { localAiOperationNotificationBody } from "contracts/notifications/contract";
 import { workerIdSchema } from "contracts/worker/chat-tools";
 import { and, asc, desc, eq, inArray, lt } from "drizzle-orm";
 import { localAiCommandStatement, toBase64Url, verify } from "radium-crypto";
@@ -32,6 +33,7 @@ import { activeIdentity } from "platform/e2ee/policy";
 import { invalidate } from "platform/live/invalidations";
 import type { Kv } from "platform/ports/kv";
 import type { Database } from "platform/ports/types";
+import type { NotificationPort } from "platform/trpc/context";
 import { ownedWorkspaceProcedure } from "platform/workspaces/procedures";
 import { notifyWorkers } from "./downlink";
 import { certifiedWorkerKeys } from "./keys";
@@ -135,6 +137,63 @@ async function requireCertifiedWorker(
       code: "PRECONDITION_FAILED",
       message: "This Worker is not paired. Certify it in Settings → Workers first.",
     });
+  }
+}
+
+/**
+ * Lifecycle verbs whose terminal receipt notifies the queuing owner. Quiet kinds (resolve,
+ * preflight, retune, configure, sudo-credential changes) are absent on purpose: their outcomes
+ * already surface in the dialog or row that asked, and notifying them would bury the operations
+ * an owner actually waits on (a pull, a load, an install).
+ */
+const LOCAL_AI_OPERATION_VERBS: Record<string, string | undefined> = {
+  pull: "Pull",
+  load: "Load",
+  unload: "Unload",
+  remove: "Remove",
+  start: "Start",
+  stop: "Stop",
+  install: "Install",
+  uninstall: "Uninstall",
+  relocate: "Relocate",
+};
+
+/**
+ * The normal notification for one terminal local-AI outcome, best-effort through the host-wired
+ * port (announced by job, like Worker-load alerts): fired only on the claimed→terminal transition
+ * the receipt already guards, so a repeated receipt cannot double-notify, and a failed alert can
+ * never fail the receipt itself. The sealed body names verb, Worker, backend hint, and fixed code
+ * — never the model, which the server cannot read from the sealed, erased payload.
+ */
+async function notifyLocalAiOutcome(input: {
+  notifyBestEffort: NotificationPort | null;
+  db: Database;
+  userId: string;
+  workspaceId: string;
+  workerName: string;
+  kind: string;
+  engine: string | null;
+  status: "done" | "failed";
+  errorCode?: string;
+}): Promise<void> {
+  const verb = LOCAL_AI_OPERATION_VERBS[input.kind];
+  if (!input.notifyBestEffort || verb === undefined) return;
+  const finished = input.status === "done";
+  try {
+    await input.notifyBestEffort(input.db, {
+      userId: input.userId,
+      workspaceId: input.workspaceId,
+      kind: finished ? "local_ai_operation_finished" : "local_ai_operation_failed",
+      body: localAiOperationNotificationBody({
+        operation: `${verb} ${finished ? "finished" : "failed"}`,
+        worker: input.workerName,
+        ...(input.engine ? { engine: input.engine } : {}),
+        ...(finished ? {} : { errorCode: input.errorCode ?? "LOCAL_AI_FAILED" }),
+      }),
+      announceByJob: true,
+    });
+  } catch {
+    // Best-effort by contract: the receipt stands whether or not the alert landed.
   }
 }
 
@@ -569,11 +628,28 @@ export const localAiMachineProcedures = {
             eq(localAiCommands.status, "claimed"),
           ),
         )
-        .returning({ id: localAiCommands.id });
+        .returning({
+          id: localAiCommands.id,
+          kind: localAiCommands.kind,
+          engine: localAiCommands.engine,
+          byUserId: localAiCommands.byUserId,
+          workspaceId: localAiCommands.workspaceId,
+        });
       if (updated) {
         await announceLocalAiChange(ctx.kv, {
           id: ctx.worker.workspaceId,
           ownerId: ctx.worker.ownerId,
+        });
+        await notifyLocalAiOutcome({
+          notifyBestEffort: ctx.notifyBestEffort,
+          db: ctx.db,
+          userId: updated.byUserId ?? ctx.worker.ownerId,
+          workspaceId: updated.workspaceId,
+          workerName: ctx.worker.name,
+          kind: updated.kind,
+          engine: updated.engine,
+          status: input.status,
+          errorCode: input.error,
         });
         return;
       }
@@ -599,12 +675,33 @@ export const localAiMachineProcedures = {
       .where(
         and(eq(localAiCommands.workerId, ctx.worker.id), eq(localAiCommands.status, "claimed")),
       )
-      .returning({ id: localAiCommands.id });
+      .returning({
+        id: localAiCommands.id,
+        kind: localAiCommands.kind,
+        engine: localAiCommands.engine,
+        byUserId: localAiCommands.byUserId,
+        workspaceId: localAiCommands.workspaceId,
+      });
     if (failed.length > 0) {
       await announceLocalAiChange(ctx.kv, {
         id: ctx.worker.workspaceId,
         ownerId: ctx.worker.ownerId,
       });
+      // A claimed command whose outcome a restart lost is a failed operation to its owner,
+      // notified exactly once here just as a receipted failure is in `finish`.
+      for (const row of failed) {
+        await notifyLocalAiOutcome({
+          notifyBestEffort: ctx.notifyBestEffort,
+          db: ctx.db,
+          userId: row.byUserId ?? ctx.worker.ownerId,
+          workspaceId: row.workspaceId,
+          workerName: ctx.worker.name,
+          kind: row.kind,
+          engine: row.engine,
+          status: "failed",
+          errorCode: "LOCAL_AI_FAILED",
+        });
+      }
     }
     return { failed: failed.length };
   }),

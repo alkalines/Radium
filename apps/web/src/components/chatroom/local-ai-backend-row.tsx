@@ -17,21 +17,18 @@ import {
   DropdownMenuItem,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
-import {
-  endpointIsLoopback,
-  installHintFor,
-  showInstallFor,
-  type BackendListEntry,
-} from "./local-ai-preflight";
+import { endpointIsLoopback, showInstallFor, type BackendListEntry } from "./local-ai-preflight";
 import { LocalAiMeter } from "./local-ai-meter";
 
 /**
  * One backend in the Backends list: a single quiet status, compact facts, and one overflow
- * menu holding Configure…, Install… (where installable), and Uninstall… (where the backend
+ * menu holding Default loads…, Install… (where installable), and Uninstall… (where the backend
  * can remove its own install). The entry carries the row's own title/status/facts — for a
  * custom-image declaration that is the declaration (label, image, model state), not the
- * shared engine. Models never nest here; this row is only about the backend itself (plus its
- * resident-budget meter where a budget is saved).
+ * shared engine. The row shows facts only, never the long install-hint paragraph: that text
+ * truncated mid-sentence in this narrow pop-up and lives unwrapped in the Install… and
+ * Default loads… pop-ups instead. Models never nest here; this row is only about the backend
+ * itself (plus its resident-budget meter where a budget is saved).
  */
 export function LocalAiBackendRow({
   entry,
@@ -54,9 +51,8 @@ export function LocalAiBackendRow({
   const loadedCount = entry.loadedCount;
   const nonLoopback =
     engineReport.endpoint !== undefined && !endpointIsLoopback(engineReport.endpoint.url);
-  const hint = installHintFor(engineReport.engine, engineReport.available, engineReport.reason);
   const line = entry.detail;
-  const showSecondary = line || nonLoopback || hint;
+  const showSecondary = line || nonLoopback;
 
   return (
     <>
@@ -73,9 +69,6 @@ export function LocalAiBackendRow({
               ) : null}
               {nonLoopback ? (
                 <span className="text-xs">Non-loopback bind (owner opt-in)</span>
-              ) : null}
-              {hint && !engineReport.available ? (
-                <span className="text-xs text-muted-foreground">{hint}</span>
               ) : null}
             </span>
           ) : undefined
@@ -96,7 +89,7 @@ export function LocalAiBackendRow({
           <DropdownMenuContent align="end">
             <DropdownMenuItem onSelect={onConfigure}>
               <SlidersHorizontalIcon />
-              Configure…
+              Default loads…
             </DropdownMenuItem>
             {showInstallFor(engineReport) ? (
               <DropdownMenuItem onSelect={onInstall}>

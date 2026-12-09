@@ -1,7 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { TriangleAlertIcon } from "lucide-react";
-import { toast } from "sonner";
 
 import type { LocalAiCommandPayload, LocalAiPreflight } from "contracts/local-ai/contract";
 import type { LocalAiEngine } from "contracts/local-ai/profiles";
@@ -27,6 +26,7 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { Spinner } from "@/components/ui/spinner";
+import { showCardNotification } from "@/components/notifications/notification-toast";
 import { Tag } from "@/components/harness/group-list";
 import { cn } from "@/lib/utils";
 import { useTRPC } from "@/lib/use-trpc";
@@ -206,7 +206,6 @@ export function LocalAiPullDialog({
       setResolvedReference(trimmedReference);
       setSelectedVariantId(null);
       resetPreflight();
-      toast.success("Resolving…");
     }
     setPendingAction(null);
   }
@@ -391,18 +390,15 @@ export function LocalAiPullDialog({
     }
     setPendingAction(null);
     if (failures === 0) {
-      let message = "Pull queued";
-      if (sourceChoice === "preset") {
-        message = `Pulling ${selectedPreset?.image} on ${selectedWorkerIds.length} Worker(s) — it appears in your models once pulled.`;
-      } else if (selectedWorkerIds.length > 1) {
-        message = `Pull queued on ${selectedWorkerIds.length} Workers`;
-      }
-      toast.success(message);
+      // No queued toast: the pull shows in place on the panel, and its outcome arrives as a
+      // notification when the Worker receipts it.
       onOpenChange(false);
     } else {
-      toast.error(
-        `${failures} of ${selectedWorkerIds.length} pulls could not be queued (see above).`,
-      );
+      showCardNotification({
+        title: "Pull could not be queued everywhere",
+        body: `${failures} of ${selectedWorkerIds.length} pulls could not be queued.`,
+        tone: "error",
+      });
     }
   }
 

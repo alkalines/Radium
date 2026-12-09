@@ -153,6 +153,11 @@ Docker-backed launches SHALL request GPUs through mechanics that match the machi
 - **WHEN** a declaration or profile names its own GPU mechanics (explicit devices or runtime)
 - **THEN** no vendor rewrite or fallback alters them, on either the first attempt or a retry
 
+#### Scenario: vLLM (Docker) resolves the official image for the detected vendor
+
+- **WHEN** the owner installs, pulls, or loads with vLLM (Docker) and the profile names no image, on a Worker whose detected hardware is NVIDIA, AMD, Intel, or Ascend
+- **THEN** the official vLLM image for that vendor is pulled and launched (CUDA, ROCm, XPU, or Ascend respectively), a profile-named image always wins over the resolution, and unknown detection keeps today's CUDA default
+
 ### Requirement: Model lifecycle runs through one engine interface
 
 Each adapter SHALL support the same lifecycle — list, pull/create, inspect, load, unload, remove, start, stop, health — against its engine's own management surface, reporting an operation the engine cannot do natively as unsupported instead of faking it. Engine failures SHALL surface as bounded fixed-code errors, and a failed pull or remove MUST NOT stop or corrupt models already running.
@@ -191,6 +196,11 @@ Each adapter SHALL support the same lifecycle — list, pull/create, inspect, lo
 
 - **WHEN** the Worker reports DMR models after one was loaded through the engine and another was unloaded through it
 - **THEN** the resident model reports loaded and the unloaded model reports unloaded, each still listed by its tag with its on-disk size
+
+#### Scenario: A model needing custom code is refused by DMR and pointed at vLLM
+
+- **WHEN** a safetensors model on Docker Model Runner needs custom code its vLLM backend will not execute without trust-remote-code
+- **THEN** the load fails with the engine's refusal beside its fixed code, no trust-remote-code override is offered for Docker Model Runner (upstream removed it from its runtime-flag allowlist), and the failure guidance names Radium's vLLM (Docker) engine — where the flag passes as an extra launch argument — as the path
 
 ### Requirement: Models declare capabilities; only routed kinds become Gateway models
 
@@ -414,6 +424,11 @@ The package SHALL index local weights by content digest (per file, or per file-s
 - **WHEN** the owner removes a model from one engine while the same digest serves another engine on this machine
 - **THEN** only that engine's reference is dropped and the shared bytes remain until the last reference is removed through Radium
 
+#### Scenario: DMR safetensors weights load on vLLM (Docker) without a second download
+
+- **WHEN** the owner pulls a safetensors repository reference into vLLM (Docker) and identical weights already sit in Docker Model Runner's extracted bundle store on this Worker
+- **THEN** the pull imports them by bind-mounting that bundle directory into the vLLM container — no download and no copied bytes on the same filesystem — the Docker Model Runner copy is untouched, and loading serves the model from the mounted directory
+
 #### Scenario: Cross-filesystem import counts its copy
 
 - **WHEN** the existing copy and the target engine's store root are on different filesystems where linking is impossible
@@ -438,10 +453,15 @@ The resolved reference SHALL expose the model's trained maximum context when its
 - **WHEN** a model was pulled through Radium (capturing its variant size, KV evidence, and trained maximum) or comes from a preset, and the Worker later restarts
 - **THEN** reported state still carries those facts, so the per-model estimate at a chosen context remains computable without re-resolving or re-downloading anything
 
+#### Scenario: A Docker Model Runner context is managed per model
+
+- **WHEN** the owner sets a context length for a safetensors or GGUF model on Docker Model Runner in the load or Default loads dialog, where the dialog sizes the footprint at that context like any other engine's
+- **THEN** the saved profile carries the context, the load configures the runner with that context size before the model starts, and the reported model carries the effective context the runner serves, so registration never advertises the trained maximum in its place
+
 #### Scenario: A context the engine cannot apply is not offered as working
 
 - **WHEN** a model's engine has no load-time context knob
-- **THEN** its configuration does not present a context field as effective, and any estimate shown is labelled with the context the engine will actually serve
+- **THEN** its configuration does not present a context field as effective, and the fit still shows sized at the context the engine actually serves — or at the trained maximum when no served context is reported, labelled with that sizing context — as a banded meter whose wording matches the evidence behind it
 
 ### Requirement: Residency can be automatic without evicting what matters
 
@@ -459,7 +479,7 @@ Owners SHALL be able to set per-model residency (pinned manual, on-demand engine
 
 ### Requirement: The settings surface is model-focused and names backend usability per model
 
-The owner settings surface SHALL list models as primary entries, not nested under per-engine sections, with backends managed from a Backends button beside Pull model. Each model entry SHALL show only backends that can serve that model — present there (with its state, matched by content digest where known), available to pull to, or needing install with the reason named — and SHALL NOT show backends that cannot serve it.
+The settings surface SHALL list models as primary entries, backends behind the Backends button beside Pull model. Each entry SHALL show only backends that can serve it — present with its state, available to pull to, or needing install with the reason named — never one that cannot serve it. Its visible action SHALL be Load…/Unload only, its Load… pop-up opening with an engine selector when several backends can serve the entry; Default loads… and any Register SHALL live in its overflow menu.
 
 #### Scenario: One model, two backends holding it
 
@@ -476,14 +496,78 @@ The owner settings surface SHALL list models as primary entries, not nested unde
 - **WHEN** a backend the model could use is not installed on the Worker
 - **THEN** the entry's chip for it names the missing state (for example not installed, or Docker unavailable), never a bare unavailable marker the owner must decode
 
+#### Scenario: Secondary model actions live in the overflow menu
+
+- **WHEN** the owner views a registerable model entry and opens its overflow menu
+- **THEN** the menu offers Default loads… and Register above the destructive Remove…/Uninstall…, the row itself shows no Register or Configure button, and a model that cannot register shows Default loads… with no Register item
+
+#### Scenario: Same weights on two runners are one entry
+
+- **WHEN** identical weights are present on two backends of one Worker (for example pulled through Docker Model Runner and imported into vLLM (Docker))
+- **THEN** the surface shows one model entry for them, its backend chips name each runner holding them with its state there, and no second entry for the other runner stands beside it
+
+#### Scenario: Loading on another runner needs no manual pull first
+
+- **WHEN** the owner chooses another runner in the load pop-up's engine selector on a model entry that exists on a different backend (present there, or available to a backend that can serve its format)
+- **THEN** the pop-up configures that runner — importing the existing weights locally when they are not yet there — and confirming queues the import and the load in that order, without a separate manual pull step first
+
+#### Scenario: The selector shows the VRAM fit per backend
+
+- **WHEN** the same weights can be served by Docker Model Runner and by vLLM (Docker) and the owner opens the Load… pop-up
+- **THEN** each selector row names its backend's state for these weights and its estimated footprint against this Worker's VRAM (approximate where KV evidence sizes it, a labelled lower bound where it does not), and choosing a row re-sizes the pop-up's fit meter for that backend before anything queues
+
+#### Scenario: A missing backend is named in the selector, not offered
+
+- **WHEN** a backend that can serve the weights is not installed on the Worker
+- **THEN** its selector row is disabled and names the missing reason in words, and no other backend's row changes
+
+#### Scenario: One serving backend needs no selector
+
+- **WHEN** only one backend can serve a model entry's weights
+- **THEN** the Load… pop-up shows no engine selector and configures that backend directly, exactly as a single-backend entry does today
+
+#### Scenario: A sizeless instance still sizes its fit from its sibling
+
+- **WHEN** the chosen backend's instance reports no weights size (a Docker-backed instance listed container-derived by slug after a Worker restart) but a folded sibling serving the same weights reports one
+- **THEN** the pop-up's fit meter sizes from the sibling's facts and draws its VRAM bar for the chosen backend, instead of showing no bar at all
+
+### Requirement: Operation lifecycle is shown in place, outcomes arrive as notifications
+
+Queueing SHALL show in place — the model row's lifecycle state, plus an in-flight operation row only where it carries progress no model row shows — and SHALL NOT toast. Terminal pull/load/unload/remove/start/stop/install/uninstall/relocate outcomes SHALL arrive as notifications; quiet kinds SHALL NOT notify. Failures show on their model row (code, captured engine output, install retry where they apply), never as a separate operation box; a failure with no model row stays as an operation row.
+
+#### Scenario: A queued load shows in place, silently
+
+- **WHEN** the owner confirms a load and the command queues on the Worker
+- **THEN** the model row shows the load starting and no queued confirmation toast appears; the terminal outcome arrives as a notification
+
+#### Scenario: A failed load with engine output stays actionable on the panel
+
+- **WHEN** a load fails and the Worker captured engine output for it
+- **THEN** the model row keeps the failure with its View engine output action (and any install retry where one applies), beside the notification that announces it — never a separate operation box
+
+#### Scenario: A duplicated failure shows once
+
+- **WHEN** a load or start fails for a model that has a row
+- **THEN** the failure's code and any engine output show on that model row and the notification announces the outcome, with no second operation box repeating it
+
+#### Scenario: A container that dies silently still explains itself
+
+- **WHEN** a Docker-backed start fails because the container never became healthy and its logs are empty (killed before printing, or still downloading at the deadline)
+- **THEN** the failure's engine-output excerpt carries an honest fallback line naming that outcome, instead of the generic claim that no engine output was captured
+
 ### Requirement: Backend install and configuration happen in pop-ups
 
-Backends SHALL be managed from a Backends button beside Pull model; each backend row SHALL carry one quiet status and an overflow menu holding Configure…, Install… where installable, and Uninstall… where the backend can remove its own install — for a custom-image declaration row (including a pulled preset) targeting that declaration. Neither pop-up SHALL run anything by itself, and uninstall SHALL run only through its own signed command after confirmation.
+Backends SHALL be managed from a Backends button beside Pull model; each row SHALL carry one status and an overflow menu holding Default loads…, Install… where installable, and Uninstall… where the backend can remove its own install — a declaration row targeting that declaration. Rows SHALL show status and compact facts only, with exact owner steps only inside the pop-ups. Neither pop-up SHALL run anything alone, and uninstall SHALL run only through its own signed command after confirmation.
 
 #### Scenario: Backend defaults saved from the pop-up
 
-- **WHEN** the owner opens Configure… for a backend, sets a store root and resident budget, and confirms
+- **WHEN** the owner opens Default loads… for a backend, sets a store root and resident budget, and confirms
 - **THEN** the engine-level profile is saved and queued as desired configuration exactly as an inline edit saved it before, and the running backend is unchanged until its next restart
+
+#### Scenario: An unavailable backend's steps are not truncated on its row
+
+- **WHEN** a backend is unavailable for a reason carrying exact owner steps (such as enabling Docker Model Runner host access, or a sudo-rejected Docker socket)
+- **THEN** its Backends row names only that reason in its facts line, and the exact steps are readable unwrapped in its Install… or Default loads… pop-up
 
 #### Scenario: Install pop-up explains the remainder before anything runs
 
@@ -497,12 +581,12 @@ Backends SHALL be managed from a Backends button beside Pull model; each backend
 
 ### Requirement: Each custom image declaration is its own backend
 
-Custom-image declarations SHALL appear in the Backends list as individual backend rows — one per declaration, named by its label or id with its image — not as one generic row standing for all of them, and a declaration's Install…/Configure… SHALL target that declaration.
+Custom-image declarations SHALL appear in the Backends list as individual backend rows — one per declaration, named by its label or id with its image — not as one generic row standing for all of them, and a declaration's Install…/Default loads… SHALL target that declaration.
 
 #### Scenario: Each custom image declaration is its own backend row
 
 - **WHEN** a Worker reports several custom-image declarations (a pulled preset, an owner-configured image, and a preset not yet pulled)
-- **THEN** the Backends list shows one row per declaration named by its label or id with its image and state (not pulled for the preset), Install… on a row pulls only that declaration's image, and Configure… opens that declaration's configuration
+- **THEN** the Backends list shows one row per declaration named by its label or id with its image and state (not pulled for the preset), Install… on a row pulls only that declaration's image, and Default loads… opens that declaration's configuration
 
 #### Scenario: A pulled preset's backend row can uninstall the preset
 
@@ -540,7 +624,7 @@ A pulled preset SHALL be deletable end to end: confirming Uninstall… on its ba
 
 ### Requirement: Loading a model is configured and fit-checked before it queues
 
-The Load action SHALL open a load wizard before queueing any load: a Configure step (context bounded by the trained maximum, beyond it only as labelled experimental; KV dtype and GPU distribution where applied; saved settings from the last load reused by default; secondary knobs under collapsed Advanced Options), then a Review step naming the choices and live fit against the selected GPUs. Confirming saves first and queues only on save success.
+The Load action SHALL open a load wizard before queueing any load: a Configure step (context bounded by the trained maximum, beyond it only as labelled experimental; KV dtype and GPU distribution where applied; saved settings prefilled; secondary knobs under Advanced Options), then a Review step naming the choices, the live fit, its VRAM meter, and the estimate breakdown. Both steps SHALL show that meter and breakdown on every engine. Confirming saves first and queues only on save success.
 
 #### Scenario: A bigger context flips the load fit before anything loads
 
@@ -560,12 +644,17 @@ The Load action SHALL open a load wizard before queueing any load: a Configure s
 #### Scenario: Advanced Options start collapsed
 
 - **WHEN** the owner opens the load or configure dialog for a model
-- **THEN** context, KV dtype, distribution, and the fit are visible without expanding anything, and residency and launch-flag knobs appear only after expanding Advanced Options
+- **THEN** the context control where the engine has one, KV dtype and distribution where applied, and the fit meter with its breakdown are visible without expanding anything — including on an engine with no context knob, whose fit sizes at its served or trained-maximum context and says so — and residency and launch-flag knobs appear only after expanding Advanced Options
+
+#### Scenario: Review keeps the VRAM bar for a weights-only estimate
+
+- **WHEN** the owner loads a safetensors or GGUF model on an engine reporting weights but no KV evidence (for example a Docker Model Runner model pulled outside Radium), so the estimate is a weights-only lower bound
+- **THEN** both wizard steps show a banded meter of that lower bound against the selected VRAM labelled as at least that share, the breakdown names it weights-only with the KV size unknown, and the headline's fits, spill, or shortfall wording matches the bar
 
 #### Scenario: Review precedes the load, saved settings prefilled
 
 - **WHEN** the owner opens Load for a model with a saved profile
-- **THEN** the Configure step starts from those saved values, the Review step names them with the fit before anything queues, and going Back preserves the edits
+- **THEN** the Configure step starts from those saved values, the Review step names them with the fit and its VRAM meter before anything queues, and going Back preserves the edits
 
 ### Requirement: Multi-GPU distribution is a validated profile choice with per-device evidence
 

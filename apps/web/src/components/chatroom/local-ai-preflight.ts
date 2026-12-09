@@ -14,6 +14,7 @@ import {
   LOCAL_AI_ENGINES,
   type CustomImageDeclaration,
   type LocalAiEngine,
+  type LocalAiTuningProfile,
 } from "contracts/local-ai/profiles";
 
 import type { RunState } from "../agentic/agent-status";
@@ -315,6 +316,10 @@ export interface FootprintEstimate {
   maxBytes: number | null;
   known: boolean;
   kvBytes?: number;
+  /** Weights term the band sizes from, when the model reports a size. */
+  weightsBytes?: number;
+  /** Context the KV term was sized at; absent in the weights-only band. */
+  contextLength?: number;
 }
 
 /** Bytes per KV element for a cache dtype name; mirrors the Worker's conservative mapping. */
@@ -344,7 +349,12 @@ export function estimateFootprint(input: {
 }): FootprintEstimate {
   if (input.weightsBytes === undefined) return { maxBytes: null, known: false };
   if (input.kv === undefined || input.contextLength === undefined || !(input.contextLength > 0)) {
-    return { minBytes: input.weightsBytes, maxBytes: null, known: false };
+    return {
+      minBytes: input.weightsBytes,
+      maxBytes: null,
+      known: false,
+      weightsBytes: input.weightsBytes,
+    };
   }
   const kvBytes = Math.ceil(
     input.contextLength *
@@ -360,7 +370,32 @@ export function estimateFootprint(input: {
     maxBytes: Math.ceil(minBytes * ESTIMATE_OVERHEAD_MULTIPLIER) + ESTIMATE_FIXED_OVERHEAD_BYTES,
     known: true,
     kvBytes,
+    weightsBytes: input.weightsBytes,
+    contextLength: input.contextLength,
   };
+}
+
+/**
+ * The context a footprint estimate sizes its KV term at, in precedence order: the owner's chosen
+ * context, then the context the engine currently serves, then the trained maximum. Engines with
+ * no context knob (Docker Model Runner, Hipfire) never produce a chosen value, so their estimate
+ * sizes at the served context — or the trained maximum, labelled as such by the breakdown line —
+ * instead of collapsing to a weights-only lower bound whenever KV evidence exists. `undefined`
+ * when no positive context is known at all.
+ */
+export function sizingContextFor(input: {
+  chosenContextLength?: number;
+  servedContextLength?: number;
+  trainedMaxContext?: number;
+}): number | undefined {
+  for (const candidate of [
+    input.chosenContextLength,
+    input.servedContextLength,
+    input.trainedMaxContext,
+  ]) {
+    if (candidate !== undefined && candidate > 0) return candidate;
+  }
+  return undefined;
 }
 
 /** One GPU a Worker report enumerates, behind the aggregate VRAM figure. */
@@ -532,7 +567,7 @@ export function describeLocalAiError(code: string): LocalAiErrorDescription {
       return {
         title: "This engine doesn't support that here",
         detail:
-          "No automated path exists for this step on this backend — it may need GPU hardware this Worker doesn't have. The backend's Install… or Configure… pop-up names any manual step instead.",
+          "No automated path exists for this step on this backend — it may need GPU hardware this Worker doesn't have. The backend's Install… or Default loads… pop-up names any manual step instead.",
       };
     case "LOCAL_AI_VARIANT_MISSING":
       return {
@@ -680,6 +715,268 @@ export function backendChipsFor(
   return chips;
 }
 
+/**
+ * Normalized upstream identity (hub prefixes stripped, slugified) for presentation grouping:
+ * `hf.co/org/repo` and `org/repo` slug alike, while quant tags stay distinct tokens.
+ */
+function upstreamModelSlug(model: LocalAiModelReport): string {
+  const upstream = model.endpoint?.upstreamModelId ?? model.modelId;
+  const stripped = upstream.replace(/^(?:https?:\/\/)?(?:www\.)?(?:hf\.co|huggingface\.co)\//i, "");
+  // A container-derived instance after a Worker restart is addressed by its container slug
+  // (`hf-co-org-repo`), where the hub host survives as slug tokens; strip those too.
+  return slugifyModelId(stripped)
+    .replace(/^www-/, "")
+    .replace(/^hf-co-/, "")
+    .replace(/^huggingface-co-/, "");
+}
+
+/**
+ * Whether two reported sizes are the same size for presentation grouping. Exact equality is
+ * too strict across engines: DMR reports a human-rounded size (`5.5 GiB`) while a bind-mounted
+ * import reports exact hub bytes, and counted file sets differ by a few config/tokenizer files.
+ * A small relative tolerance (2%, floor 2 MiB) absorbs both without admitting a different quant
+ * (which the slug already distinguishes) or a genuinely different revision.
+ */
+function sizesApproximatelyEqual(a: number, b: number): boolean {
+  const diff = Math.abs(a - b);
+  return diff <= Math.max(2 * 1024 * 1024, Math.max(a, b) * 0.02);
+}
+
+/**
+ * Whether two reported instances represent the same weights for presentation grouping (one
+ * entry, several runners). Equal engine-exposed digests prove it outright, as does serving
+ * from the very same directory (a bind-mounted import reports its source bundle as its
+ * `storePath`). Differing digests do not disprove it (DMR reports a manifest digest, a
+ * bind-mounted import a fileset digest), so the fallback is the same normalized upstream
+ * identity at approximately the same reported size (or the same final name segment — DMR's
+ * `ai/<name>` catalog prefix vs the hub org), or with a size unreported on either side under
+ * exact identity (a container-derived instance after a Worker restart carries none). This is a presentation
+ * grouping only, never byte identity: import and sharing decisions stay with the Worker's
+ * digest machinery, and every folded instance keeps its own actions and chips.
+ */
+export function modelsRepresentSameWeights(a: LocalAiModelReport, b: LocalAiModelReport): boolean {
+  if (a.digest !== undefined && b.digest !== undefined && a.digest === b.digest) return true;
+  if (a.storePath !== undefined && a.storePath === b.storePath) return true;
+  const slugA = upstreamModelSlug(a);
+  const slugB = upstreamModelSlug(b);
+  // Exact slug identity groups even with a size unreported; a mere shared final name segment
+  // (DMR's `ai/<name>` catalog tag vs the hub's `<org>/<name>`) groups only at approximately
+  // equal reported sizes, so repo/quant distinctions the slug carries still separate.
+  const exactSlug = slugA === slugB;
+  const basenameSlug = slugA.split("-").at(-1) === slugB.split("-").at(-1);
+  if (!exactSlug && !basenameSlug) return false;
+  if (a.sizeBytes === undefined || b.sizeBytes === undefined) return exactSlug;
+  return sizesApproximatelyEqual(a.sizeBytes, b.sizeBytes);
+}
+
+/**
+ * Fold reported instances into same-weights groups, preserving list order (a group takes its
+ * first member's position; the panel picks the loaded instance, else the first, as primary).
+ * Instances nothing proves same stay separate groups, exactly as they listed before.
+ */
+export function groupModelInstances(models: readonly LocalAiModelReport[]): LocalAiModelReport[][] {
+  const groups: LocalAiModelReport[][] = [];
+  for (const model of models) {
+    const group = groups.find((candidate) =>
+      candidate.some((member) => modelsRepresentSameWeights(member, model)),
+    );
+    if (group) group.push(model);
+    else groups.push([model]);
+  }
+  return groups;
+}
+
+/**
+ * Backend chips for a folded group entry: the primary's chips, with every folded instance
+ * present on its engine with its own state (replacing any available/missing chip for it), so
+ * one entry names each runner holding the weights itself.
+ */
+export function backendChipsForGroup(
+  primary: LocalAiModelReport,
+  instances: readonly LocalAiModelReport[],
+  engines: readonly LocalAiEngineReport[],
+  allModels: readonly LocalAiModelReport[],
+): BackendChip[] {
+  const chips = backendChipsFor(primary, engines, allModels);
+  for (const instance of instances) {
+    if (instance === primary) continue;
+    const present: BackendChip = {
+      engine: instance.engine,
+      label: `${engineDisplayName(instance.engine)} · ${modelStatus(instance.state).label}`,
+      kind: "present",
+    };
+    const index = chips.findIndex((chip) => chip.engine === instance.engine);
+    if (index >= 0) chips[index] = present;
+    else chips.push(present);
+  }
+  return chips;
+}
+
+/** How a backend stands for one entry's Load button menu: holding the weights, importable, or missing. */
+export type EngineLoadCandidateKind = "present" | "import" | "missing";
+
+/**
+ * One entry in a model row's Load-button engine menu (see `engineLoadCandidates`): the backend,
+ * how it stands for these weights, and the instance or pull reference its selection acts on.
+ */
+export interface EngineLoadCandidate {
+  engine: LocalAiEngine;
+  engineReport: LocalAiEngineReport;
+  kind: EngineLoadCandidateKind;
+  /** The instance holding the weights on this backend (present candidates only). */
+  model?: LocalAiModelReport;
+  /** Pull reference for the import-then-load selection (import candidates only). */
+  reference?: string;
+  /** Why the backend is missing, in words (missing candidates only). */
+  reason?: string;
+}
+
+const candidateKindRank: Record<EngineLoadCandidateKind, number> = {
+  present: 0,
+  import: 1,
+  missing: 2,
+};
+
+/**
+ * Every backend a folded entry's Load button can offer, computed from the report alone: the
+ * candidates behind its chips, in menu order (present first, then importable, then missing).
+ * Present candidates carry their instance; available backends that can serve the format carry
+ * the pull reference that imports the existing weights (custom-image excepted — its pull is by
+ * declaration, not by reference — and references with no owner segment omitted, exactly as the
+ * old overflow actions omitted them); missing backends carry their reason so the menu can name
+ * them disabled instead of hiding them. A backend no chip names never appears.
+ */
+export function engineLoadCandidates(
+  primary: LocalAiModelReport,
+  instances: readonly LocalAiModelReport[],
+  engines: readonly LocalAiEngineReport[],
+  allModels: readonly LocalAiModelReport[],
+): EngineLoadCandidate[] {
+  const chips = backendChipsForGroup(primary, instances, engines, allModels);
+  const reference = primary.endpoint?.upstreamModelId ?? primary.modelId;
+  const candidates: EngineLoadCandidate[] = [];
+  for (const chip of chips) {
+    const engineReport = engines.find((entry) => entry.engine === chip.engine);
+    if (!engineReport) continue;
+    if (chip.kind === "present") {
+      const model =
+        instances.find((entry) => entry.engine === chip.engine) ??
+        (primary.digest !== undefined
+          ? allModels.find(
+              (entry) => entry.engine === chip.engine && entry.digest === primary.digest,
+            )
+          : undefined);
+      if (model) candidates.push({ engine: chip.engine, engineReport, kind: "present", model });
+      continue;
+    }
+    if (chip.kind === "missing") {
+      candidates.push({
+        engine: chip.engine,
+        engineReport,
+        kind: "missing",
+        reason: unavailableReasonLabel(engineReport.reason),
+      });
+      continue;
+    }
+    if (chip.engine === "custom-image" || !reference.includes("/")) continue;
+    if (instances.some((entry) => entry.engine === chip.engine)) continue;
+    candidates.push({ engine: chip.engine, engineReport, kind: "import", reference });
+  }
+  return candidates.sort((a, b) => candidateKindRank[a.kind] - candidateKindRank[b.kind]);
+}
+
+/**
+ * One candidate's VRAM fit in selector words: its estimated basis at that backend's
+ * saved/served context against this Worker's total VRAM, `~` where KV evidence sizes it and
+ * `at least` for the weights-only lower bound — the same figures the load dialog's fit meter
+ * shows for that backend, named beside its selector row before it is chosen. `undefined` when
+ * either figure is unknown.
+ */
+export function candidateFitText(
+  model: LocalAiModelReport,
+  engineReport: LocalAiEngineReport,
+  savedProfile: LocalAiTuningProfile | undefined,
+  hardware: LocalAiHardwareFigures | undefined,
+  facts?: EffectiveModelFacts,
+): string | undefined {
+  const endpoint = model.endpoint ?? engineReport.endpoint;
+  const context = sizingContextFor({
+    chosenContextLength: endpoint?.contextLength ?? savedProfile?.contextLength,
+    servedContextLength: model.contextLength,
+    trainedMaxContext: facts?.trainedMaxContext ?? model.trainedMaxContext,
+  });
+  const estimate = estimateFootprint({
+    weightsBytes: facts?.weightsBytes ?? model.sizeBytes,
+    kv: facts?.kv ?? model.kv,
+    contextLength: context,
+    kvCacheDtype: savedProfile?.kvCacheDtype,
+  });
+  const basis = estimate.maxBytes ?? estimate.minBytes;
+  if (basis === undefined || hardware?.vramBytes === undefined) return undefined;
+  const prefix = estimate.known ? "~" : "at least ";
+  return `${prefix}${formatBytes(basis)} of ${formatBytes(hardware.vramBytes)} VRAM`;
+}
+
+/** The estimate facts a load sizes from: weights size, KV evidence, and trained maximum. */
+export interface EffectiveModelFacts {
+  weightsBytes?: number;
+  kv?: EstimateKvEvidence;
+  trainedMaxContext?: number;
+}
+
+/**
+ * The facts a load on one instance sizes its fit from: its own reported facts first, then any
+ * folded sibling serving the same weights. A Docker-backed instance listed container-derived
+ * after a Worker restart reports no size (its persisted facts key by hub reference), while its
+ * Docker Model Runner sibling reports the human size — the fit must draw from the weights the
+ * group demonstrably shares, never collapse to "footprint unknown" for one backend alone.
+ */
+export function effectiveModelFacts(
+  model: LocalAiModelReport,
+  siblings: readonly LocalAiModelReport[],
+): EffectiveModelFacts {
+  const firstKnown = <K extends "sizeBytes" | "kv" | "trainedMaxContext">(
+    key: K,
+  ): LocalAiModelReport[K] | undefined =>
+    model[key] ?? siblings.find((entry) => entry[key] !== undefined)?.[key];
+  return {
+    weightsBytes: firstKnown("sizeBytes"),
+    kv: firstKnown("kv"),
+    trainedMaxContext: firstKnown("trainedMaxContext"),
+  };
+}
+
+/**
+ * Whether an operation row would only repeat what a model row already shows: an in-flight model
+ * whose lifecycle state the row carries (unless the operation carries a pull percentage only it
+ * shows), or any failure for a model that has a row — the row carries that failure's code,
+ * captured engine output, and install retry itself (the panel passes the operation to it), so a
+ * separate operation box would announce the same failure twice beside the notification that
+ * already announced it. A failed operation with no matching model (an engine-wide install, a
+ * pull that never listed a model) is not covered and keeps its row. Succeeded operations are
+ * filtered by the caller before this matters.
+ */
+export function operationCoveredByModelRow(
+  operation: LocalAiOperationReport,
+  models: readonly LocalAiModelReport[],
+): boolean {
+  if (!operation.modelId || !operation.engine) return false;
+  const model = models.find(
+    (entry) => entry.engine === operation.engine && entry.modelId === operation.modelId,
+  );
+  if (!model) return false;
+  if (operation.state === "failed") return true;
+  if (operation.state === "pending" || operation.state === "running") {
+    const inFlight =
+      model.state === "pulling" ||
+      model.state === "starting" ||
+      model.state === "stopping" ||
+      model.state === "removing";
+    return inFlight && operation.progressPercent === undefined;
+  }
+  return false;
+}
+
 /** Whether a backend offers Install…: missing backends, plus Docker-backed image engines. */
 export function showInstallFor(engineReport: LocalAiEngineReport): boolean {
   return (
@@ -731,7 +1028,7 @@ export interface BackendListEntry {
   status: LocalAiStatus;
   /** Declaration id this row targets (custom-image rows only). */
   modelId?: string;
-  /** The full declaration for Configure… (custom rows reported as models only). */
+  /** The full declaration for Default loads… (custom rows reported as models only). */
   declaration?: CustomImageDeclaration;
   /**
    * Whether this row offers Uninstall…: its install exists and Radium can remove it. A
@@ -906,6 +1203,14 @@ export interface LoadFit {
   perGpuBytes?: number;
   /** GPUs the fit spans. */
   gpuCount: number;
+  /** Whether KV evidence sized the estimate; false reads the basis as a lower bound. */
+  known: boolean;
+  /** Weights term behind the basis, when the model reports a size. */
+  weightsBytes?: number;
+  /** KV term behind the basis, when sized. */
+  kvBytes?: number;
+  /** Context the KV term was sized at, when sized. */
+  sizingContextLength?: number;
 }
 
 /**
@@ -929,10 +1234,14 @@ export function loadFit(input: {
   const result: LoadFit = {
     headline: "",
     verdict: "unknown",
-    ...(basis !== undefined ? { basisBytes: basis } : {}),
-    ...(selectedVramBytes !== undefined ? { selectedVramBytes } : {}),
-    ...(perGpuBytes !== undefined ? { perGpuBytes } : {}),
+    basisBytes: basis,
+    selectedVramBytes,
+    perGpuBytes,
     gpuCount,
+    known: estimate.known,
+    weightsBytes: estimate.weightsBytes,
+    kvBytes: estimate.kvBytes,
+    sizingContextLength: estimate.contextLength,
   };
   if (basis === undefined) {
     result.headline = "Footprint unknown for this model at this context";
@@ -968,6 +1277,30 @@ export function loadFit(input: {
       ? `${size}${span} — exceeds the selected VRAM + free RAM by ~${formatBytes(over - freeRamBytes)}`
       : `${size}${span} — exceeds the selected ${formatBytes(selectedVramBytes)} VRAM`;
   return result;
+}
+
+/**
+ * The breakdown line behind a fit, for the quiet text under its meter: the weights and KV terms
+ * at the sizing context when KV evidence sized the estimate, or the weights-only lower bound
+ * named as such. `null` when the model reports no weights to break down.
+ */
+export function fitBreakdownLine(fit: LoadFit): string | null {
+  if (fit.weightsBytes === undefined) return null;
+  if (fit.kvBytes !== undefined && fit.sizingContextLength !== undefined) {
+    return `Weights ${formatBytes(fit.weightsBytes)} + KV ${formatBytes(fit.kvBytes)} at ${formatContextLength(fit.sizingContextLength)} · estimate includes runtime overhead`;
+  }
+  return "Weights only — KV evidence unknown";
+}
+
+/**
+ * The figure a fit meter carries beside its bar: `~X of Y VRAM` for a KV-sized estimate, and
+ * `at least X of Y VRAM` for the weights-only lower bound, so the bar never reads a floor as a
+ * measurement. `null` when either figure is unknown (no bar can be drawn).
+ */
+export function fitMeterValueText(fit: LoadFit): string | null {
+  if (fit.basisBytes === undefined || fit.selectedVramBytes === undefined) return null;
+  const prefix = fit.known ? "~" : "at least ";
+  return `${prefix}${formatBytes(fit.basisBytes)} of ${formatBytes(fit.selectedVramBytes)} VRAM`;
 }
 
 /**
@@ -1058,7 +1391,7 @@ export function installHintFor(
     case "docker-model-runner":
       return "Start Docker, then enable Model Runner host access (Docker Desktop: Settings → General → Enable host access to the Model Runner; Docker Engine: start the model-runner service), then try Install again.";
     case "hipfire":
-      return "Install Hipfire on this machine — its installer downloads the AMD GPU kernels for your card — then try Install again. Or set Run mode to Docker in Configure… to run the published Hipfire image instead.";
+      return "Install Hipfire on this machine — its installer downloads the AMD GPU kernels for your card — then try Install again. Or set Run mode to Docker in Default loads… to run the published Hipfire image instead.";
     case "vllm-docker":
     case "custom-image":
       if (reason === "docker-permission-denied") {
@@ -1070,10 +1403,23 @@ export function installHintFor(
         ? "Install Docker on this machine, then Install again — Radium pulls the engine image for you."
         : "Install pulls the runtime image this engine starts from.";
     case "ollama":
-      return "Install fetches the user-space Ollama binary into this Worker's state directory — no sudo needed. Or set Run mode to Docker in Configure… to run the official Ollama image instead.";
+      return "Install fetches the user-space Ollama binary into this Worker's state directory — no sudo needed. Or set Run mode to Docker in Default loads… to run the official Ollama image instead.";
     default:
       return null;
   }
+}
+
+/**
+ * Guidance for a failure whose captured engine output names the trust-remote-code refusal:
+ * Docker Model Runner removed that override from its runtime-flag allowlist upstream, so no
+ * setting enables it there — the same model on vLLM (Docker) takes `--trust-remote-code` as an
+ * extra launch argument instead. `null` when the excerpt does not name that refusal.
+ */
+export function trustRemoteCodeHint(detail: readonly string[] | undefined): string | null {
+  if (detail === undefined || !detail.some((line) => line.includes("trust_remote_code"))) {
+    return null;
+  }
+  return "This model needs custom code Docker Model Runner refuses to run — it removed the trust-remote-code override upstream, so nothing here can enable it there. Pull the model with vLLM (Docker) instead, then add --trust-remote-code in its Advanced Options extra launch arguments before loading.";
 }
 
 /** Configuration fields a model's engine actually applies; anything else is not offered as working. */
@@ -1094,7 +1440,10 @@ export interface LocalAiConfigFields {
 /** The inline-config field set per engine (mirrors what each adapter consumes at load/start). */
 export const configFieldsFor: Record<LocalAiEngine, LocalAiConfigFields> = {
   "docker-model-runner": {
-    context: false,
+    // DMR configures both of its backends per model (`_configure` context-size: llama.cpp
+    // `--ctx-size` for GGUF, vLLM `--max-model-len` for safetensors), so context is a real
+    // load-time knob there like everywhere else it is offered.
+    context: true,
     kvCacheDtype: false,
     device: false,
     image: false,

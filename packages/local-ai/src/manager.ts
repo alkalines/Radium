@@ -1,3 +1,5 @@
+import { stat } from "node:fs/promises";
+
 import { boundedErrorDetail, LocalAiError, localAiErrorCode } from "./errors.js";
 import {
   computePreflight,
@@ -7,6 +9,7 @@ import {
 } from "./preflight.js";
 import { LOCAL_AI_PRESETS, type ModelPreset } from "./presets.js";
 import { resolveReference as resolveModelReference, selectVariant } from "./reference/resolve.js";
+import { dockerContainerSlug } from "./engines/docker.js";
 import { createEngineAdapters } from "./registry.js";
 import {
   applyResidency,
@@ -14,8 +17,8 @@ import {
   type ResidencyAction,
   type ResidencyDesired,
 } from "./residency.js";
-import { relocateStore } from "./store/roots.js";
-import type { ImportPlan } from "./store/digest.js";
+import { detectStoreRoots, relocateStore } from "./store/roots.js";
+import { indexEngineStores, planImport, type ImportPlan } from "./store/digest.js";
 import type {
   EngineAdapter,
   EngineCapabilityMatrix,
@@ -202,8 +205,22 @@ export class LocalAiManager {
     return lists.flat();
   }
 
+  /**
+   * Estimate-fact identity: the container-slug form of the model id with hub-host tokens
+   * stripped, so facts captured under a pull reference (`owner/repo`, `hf.co/owner/repo`) still
+   * merge into a Docker-backed instance listed container-derived by slug after a Worker restart
+   * (`hf-co-owner-repo`) — the form whose missing size/KV otherwise leaves its reported model
+   * with no footprint basis at all. Quant/variant tokens survive slugification, so distinct
+   * variants never merge.
+   */
   private factsKey(engine: EngineId, modelId: string): string {
-    return `${engine}:${modelId}`;
+    let slug = dockerContainerSlug(modelId);
+    for (;;) {
+      const stripped = slug.replace(/^(?:hf-co|huggingface-co|www|https|http)-/, "");
+      if (stripped === slug) break;
+      slug = stripped;
+    }
+    return `${engine}:${slug}`;
   }
 
   /** Seed in-memory estimate facts from the host store once; failures degrade to session facts. */
@@ -338,11 +355,58 @@ export class LocalAiManager {
   }
 
   /**
+   * Import identical weights already indexed on this machine into the pull's target engine
+   * instead of downloading them again: the digest index plans the import (bind-mount for
+   * vLLM/custom-image, packaging/copy for the store-owning engines) and the target adapter's
+   * native `importLocal` executes it. Any miss — no digest evidence, no located copy, the copy
+   * already in the target engine, an unreadable store — returns `undefined` and the caller
+   * falls back to the ordinary pull, so importing can never fail a pull that downloading
+   * would have completed. An aborted signal is the one failure that propagates.
+   */
+  private async tryLocalImport(
+    req: PullRequest & { clientId?: string; engine: EngineId },
+    variant: ResolvedVariant | null,
+  ): Promise<ModelInfo | undefined> {
+    try {
+      const adapter = this.adapter(req.engine);
+      if (!adapter.importLocal || variant?.digest === undefined) return undefined;
+      const roots = await detectStoreRoots(this.adaptersRecord, req.signal);
+      if (roots.every((root) => root.root === undefined)) return undefined;
+      const index = await indexEngineStores({
+        adapters: this.adaptersRecord,
+        roots,
+        signal: req.signal,
+      });
+      const plan = await planImport(index, {
+        digest: variant.digest,
+        targetEngine: req.engine,
+        sourceFormat: variant.format,
+      });
+      if (!plan.found || plan.sourcePath === undefined || plan.sourceEngine === req.engine) {
+        return undefined;
+      }
+      const stats = await stat(plan.sourcePath).catch(() => undefined);
+      if (stats === undefined) return undefined;
+      return await adapter.importLocal({
+        ...(stats.isDirectory() ? { sourceDir: plan.sourcePath } : { sourceFile: plan.sourcePath }),
+        digest: variant.digest,
+        modelId: req.reference,
+        signal: req.signal,
+      });
+    } catch {
+      if (req.signal?.aborted) throw new LocalAiError("LOCAL_AI_FAILED");
+      return undefined;
+    }
+  }
+
+  /**
    * Pull the chosen variant into an engine. The reference is always resolved first (no
    * weights move during resolution): a named variant the resolution does not offer refuses
    * with `LOCAL_AI_VARIANT_MISSING` before the adapter is touched, and a context beyond the
    * trained maximum without the experimental acknowledgement refuses with
-   * `LOCAL_AI_UNSUPPORTED`. Resolution failures propagate their fixed code.
+   * `LOCAL_AI_UNSUPPORTED`. Identical weights already indexed on this machine are imported
+   * locally first (`tryLocalImport`); only a miss downloads. Resolution failures propagate
+   * their fixed code.
    */
   async pull(req: PullRequest & { clientId?: string; engine: EngineId }): Promise<ModelInfo> {
     return this.track("pull", req.clientId, req.engine, undefined, async (report) => {
@@ -361,14 +425,11 @@ export class LocalAiManager {
           pullRequest.onProgress?.(progress);
         },
       };
-      const model = await this.adapter(req.engine).pull(forwarded);
+      const variant = selectVariant(resolution, req.variant);
+      const imported = await this.tryLocalImport(req, variant);
+      const model = imported ?? (await this.adapter(req.engine).pull(forwarded));
       await this.ensureFactsLoaded();
-      const facts = this.factsFromPull(
-        req.engine,
-        model,
-        resolution,
-        selectVariant(resolution, req.variant),
-      );
+      const facts = this.factsFromPull(req.engine, model, resolution, variant);
       await this.rememberFacts(facts);
       return this.mergeFacts(model);
     });

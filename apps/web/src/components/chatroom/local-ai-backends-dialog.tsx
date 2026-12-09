@@ -65,7 +65,7 @@ function CustomBackendGroup({
 
 /**
  * Backends management pop-up, opened from the Backends button beside Pull model: every
- * Worker's detected backends with their Install…/Configure… actions, kept out of the
+ * Worker's detected backends with their Install…/Default loads… actions, kept out of the
  * model list so models stay the primary surface. Standard engines list flat; the custom
  * family hides under an "available" and an "unavailable" accordion (each only when it has
  * entries), split by whether the Worker reports the custom backend usable. Choosing an
@@ -91,7 +91,7 @@ export function LocalAiBackendsDialog({
           <DialogTitle>Backends</DialogTitle>
           <DialogDescription>
             Inference backends detected on your Workers. Install pulls what needs no privilege;
-            Configure saves engine defaults for future starts and pulls.
+            Default loads saves engine defaults for future loads and pulls.
           </DialogDescription>
         </DialogHeader>
         {workers.length === 0 ? (

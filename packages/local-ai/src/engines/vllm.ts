@@ -1,7 +1,7 @@
 import { basename, dirname, join } from "node:path";
 
 import { resolveDeps } from "../defaults.js";
-import { LocalAiError } from "../errors.js";
+import { boundedErrorDetail, LocalAiError } from "../errors.js";
 import type {
   EngineAdapter,
   EngineDetection,
@@ -15,6 +15,7 @@ import type {
 import {
   boundedLogLines,
   createDockerRunner,
+  detectDockerGpuVendor,
   dockerContainerLogDetail,
   dockerContainerRunning,
   dockerContainerSlug,
@@ -28,19 +29,44 @@ import {
   pollHttpOk,
   reportOperationProgress,
   type DockerContainerInfo,
+  type DockerGpuVendor,
   type DockerRunner,
 } from "./docker.js";
 
 /*
  * Native vLLM Docker adapter (task 1.3): manages the official vLLM image through the host
  * `docker` binary (argv arrays only, via the shared runner). The image reference and GPU
- * flags are profile fields, not constants — the default image applies only when the profile
- * names none. The OpenAI-compatible port publishes on loopback (`127.0.0.1:<port>:8000`)
- * unless a profile explicitly opts into a non-loopback bind.
+ * flags are profile fields, not constants — when the profile names no image, the official
+ * image for the detected GPU vendor resolves dynamically (CUDA, ROCm, XPU, or Ascend; unknown
+ * detection keeps the CUDA default). The OpenAI-compatible port publishes on loopback
+ * (`127.0.0.1:<port>:8000`) unless a profile explicitly opts into a non-loopback bind.
  */
 
 const ENGINE_ID = "vllm-docker" as const;
+/** CUDA build; also the unknown-vendor default, as before vendor resolution existed. */
 const DEFAULT_IMAGE = "vllm/vllm-openai:latest";
+const ROCM_IMAGE = "vllm/vllm-openai-rocm:latest";
+const XPU_IMAGE = "vllm/vllm-openai-xpu:latest";
+/** Ascend's plain tag is its A2-series image; other series override the image in the profile. */
+const ASCEND_IMAGE = "quay.io/ascend/vllm-ascend:latest";
+
+/**
+ * The official vLLM image for one detected GPU vendor: upstream publishes a floating `latest`
+ * per stack (`vllm-openai` CUDA, `vllm-openai-rocm`, `vllm-openai-xpu`, and vLLM-Ascend's Quay
+ * image), so no version is pinned here. Unknown detection keeps the CUDA default.
+ */
+export function vllmImageForVendor(vendor: DockerGpuVendor): string {
+  switch (vendor) {
+    case "amd":
+      return ROCM_IMAGE;
+    case "intel":
+      return XPU_IMAGE;
+    case "ascend":
+      return ASCEND_IMAGE;
+    default:
+      return DEFAULT_IMAGE;
+  }
+}
 const DEFAULT_PORT = 8000;
 const CONTAINER_PORT = 8000;
 const CONTAINER_PREFIX = "radium-vllm-";
@@ -117,6 +143,16 @@ export function createVllmAdapter(deps: LocalAiDeps): EngineAdapter {
     const envRoot = resolved.env?.VLLM_WEIGHTS_DIR?.trim();
     if (envRoot) return envRoot;
     return join(localAiStateDirectory(resolved), "vllm-weights");
+  }
+
+  /**
+   * The runtime image for one operation: the caller's named image when there is one (a profile
+   * image always wins), else the official image for the detected GPU vendor.
+   */
+  async function resolveImage(namedImage?: string): Promise<string> {
+    const named = namedImage?.trim();
+    if (named) return named;
+    return vllmImageForVendor(await detectDockerGpuVendor(resolved));
   }
 
   /**
@@ -292,13 +328,13 @@ export function createVllmAdapter(deps: LocalAiDeps): EngineAdapter {
    * /models/<reference>, while a bare name passes through as a hub reference; with neither,
    * the reference itself is the model argument.
    */
-  function runArgsFor(
+  async function runArgsFor(
     modelId: string,
     port: number,
     profile: Extract<EngineProfile, { engine: "vllm-docker" }> | undefined,
     existing: KnownModel | undefined,
-  ): string[] {
-    const image = profile?.image && profile.image.trim().length > 0 ? profile.image : DEFAULT_IMAGE;
+  ): Promise<string[]> {
+    const image = await resolveImage(profile?.image);
     const reference = existing?.reference ?? modelId;
     const gpuArgs = gpuArgsFor(profile);
     const { mounts, modelArg } = weightsMountFor(reference, profile, existing);
@@ -357,7 +393,7 @@ export function createVllmAdapter(deps: LocalAiDeps): EngineAdapter {
       const present =
         containers.length > 0 ||
         known.size > 0 ||
-        (await dockerImagePresent(runner, DEFAULT_IMAGE, { signal }));
+        (await dockerImagePresent(runner, await resolveImage(), { signal }));
       if (!present) {
         return {
           engine: ENGINE_ID,
@@ -436,10 +472,10 @@ export function createVllmAdapter(deps: LocalAiDeps): EngineAdapter {
     request.onProgress?.({ state: "running" });
     try {
       // vLLM downloads weights from the hub at container start; pull() only ensures the
-      // runtime image is present (the caller's image when named, else the default), then
-      // records the expectation as an unloaded model whose served name is the reference
-      // (its container name derives from the slug).
-      const result = await runner.pullImage(request.image ?? DEFAULT_IMAGE, {
+      // runtime image is present (the caller's image when named, else the detected vendor's
+      // official image), then records the expectation as an unloaded model whose served name
+      // is the reference (its container name derives from the slug).
+      const result = await runner.pullImage(await resolveImage(request.image), {
         signal: request.signal,
       });
       if (result.exitCode !== 0) {
@@ -478,12 +514,15 @@ export function createVllmAdapter(deps: LocalAiDeps): EngineAdapter {
     const existing = known.get(slug);
     reportOperationProgress(options, "running");
     try {
-      const args = runArgsFor(modelId, port, profile, existing);
+      const args = await runArgsFor(modelId, port, profile, existing);
       const result = await runner.runContainer(args, { signal: options?.signal });
       if (result.exitCode !== 0) {
+        const detail = dockerErrorDetail(result);
         throw new LocalAiError(
           dockerFailureCode(result, "LOCAL_AI_FAILED"),
-          dockerErrorDetail(result),
+          detail.length > 0
+            ? detail
+            : [`docker run for ${modelId} failed (exit ${result.exitCode}) and printed no output`],
         );
       }
       const healthy = await pollHttpOk(fetchFn, healthUrls(port), {
@@ -502,11 +541,23 @@ export function createVllmAdapter(deps: LocalAiDeps): EngineAdapter {
         const detail = await dockerContainerLogDetail(runner, containerNameFor(modelId), {
           signal: options?.signal,
         });
-        throw new LocalAiError("LOCAL_AI_FAILED", detail);
+        throw new LocalAiError(
+          "LOCAL_AI_FAILED",
+          detail !== undefined && detail.length > 0
+            ? detail
+            : [
+                `${modelId} container never became healthy and produced no log output (still downloading or starting, or it exited silently)`,
+              ],
+        );
       }
     } catch (error) {
       reportOperationProgress(options, "failed");
-      throw error instanceof LocalAiError ? error : new LocalAiError("LOCAL_AI_FAILED");
+      throw error instanceof LocalAiError
+        ? error
+        : new LocalAiError(
+            "LOCAL_AI_FAILED",
+            boundedErrorDetail([error instanceof Error ? error.message : String(error)]),
+          );
     }
     const entry: KnownModel = known.get(slug) ?? { modelId };
     entry.modelId = modelId;
@@ -652,7 +703,7 @@ export function createVllmAdapter(deps: LocalAiDeps): EngineAdapter {
     inspect,
 
     async install(request) {
-      const image = request.image ?? DEFAULT_IMAGE;
+      const image = await resolveImage(request.image);
       request.onProgress?.({ state: "running" });
       try {
         const availability = await runner.available(request.signal);
@@ -675,7 +726,7 @@ export function createVllmAdapter(deps: LocalAiDeps): EngineAdapter {
     async uninstall(request) {
       // Removes only this engine's runtime image; model weights (bind-mounted dirs, hub cache)
       // are never touched. An image still referenced by a container refuses honestly.
-      const image = request.image ?? DEFAULT_IMAGE;
+      const image = await resolveImage(request.image);
       request.onProgress?.({ state: "running" });
       try {
         const result = await runner.run(["image", "rm", image], { signal: request.signal });

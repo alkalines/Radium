@@ -2,6 +2,7 @@ import { useState, type ReactNode } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   CpuIcon,
+  GlobeIcon,
   MoreHorizontalIcon,
   PlusIcon,
   ServerIcon,
@@ -10,7 +11,6 @@ import {
   TriangleAlertIcon,
   UsersIcon,
 } from "lucide-react";
-import { toast } from "sonner";
 
 import type {
   LocalAiCommandKind,
@@ -27,6 +27,7 @@ import type {
   LocalAiTuningProfile,
 } from "contracts/local-ai/profiles";
 import { isWorkerOnline } from "contracts/worker/presence";
+import { showCardNotification } from "@/components/notifications/notification-toast";
 import { AgentStatus } from "@/components/agentic/agent-status";
 import { EncryptionNotice } from "@/components/auth/encryption-notice";
 import { formatRelativeTime } from "@/components/home/recency";
@@ -45,6 +46,7 @@ import {
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuItem,
+  DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import {
@@ -67,7 +69,7 @@ import { useTRPC } from "@/lib/use-trpc";
 import { signLocalAiCommand } from "./local-ai-crypto";
 import {
   authorForUpstream,
-  backendChipsFor,
+  backendChipsForGroup,
   backendListEntries,
   capabilityLabel,
   concurrencyCue,
@@ -75,16 +77,21 @@ import {
   effectiveContextFor,
   endpointIsLoopback,
   engineDisplayName,
+  engineLoadCandidates,
   estimateFootprint,
   formatBytes,
   formatContextLength,
+  groupModelInstances,
   installHintFor,
   isRegisterable,
   modelSlugFor,
   modelStatus,
+  operationCoveredByModelRow,
   operationStatus,
   providerSlugFor,
   showInstallFor,
+  sizingContextFor,
+  trustRemoteCodeHint,
   vramPressure,
   type BackendChip,
   type LocalAiHardwareFigures,
@@ -120,6 +127,10 @@ type ModelDialogTarget = {
   workerName: string;
   model: LocalAiModelReport;
   engineReport?: LocalAiEngineReport;
+  /** Every folded instance of these weights; present for a group load (engine selector). */
+  group?: readonly LocalAiModelReport[];
+  engines?: readonly LocalAiEngineReport[];
+  allModels?: readonly LocalAiModelReport[];
 };
 
 type UninstallTarget = {
@@ -226,8 +237,13 @@ function sentenceCase(value: string): string {
 /**
  * Settings → Local AI: per-Worker models first, backends behind the header Backends button,
  * from the Worker's bounded reports. Each model row names the backends that can serve it — present there,
- * available to pull to, missing, or not servable; loading opens a fit-checked load dialog and
- * each backend's Install…/Configure… open pop-ups. Commands are signed install/load/unload/
+ * available to pull to, missing, or not servable; loading opens a fit-checked load dialog whose
+ * engine selector (state and VRAM fit per backend) chooses the serving backend when several can
+ * serve the entry, its Review repeats the VRAM meter and estimate breakdown, and a
+ * model's Default loads… and Register actions live in its overflow menu, and each backend's
+ * Install…/Default loads… open pop-ups. Terminal operation outcomes arrive as notifications;
+ * this surface shows lifecycle in place.
+ * Commands are signed install/load/unload/
  * remove; chat-capable OpenAI-compatible endpoints register as ordinary Gateway providers in
  * one click. Nothing registers automatically; drift shown here is a saved profile's context
  * differing from the context the Worker currently reports running.
@@ -298,8 +314,9 @@ export function LocalAiPanel() {
   }
 
   /**
-   * Seals, signs, and queues one command. Signing failures (locked keys, unpaired Worker) toast
-   * here so every caller shares them; successes stay silent for the caller to announce.
+   * Seals, signs, and queues one command. Signing failures (locked keys, unpaired Worker) show
+   * as a notifications card here so every caller shares them; successes stay silent — the panel
+   * shows the work in place and its outcome arrives as a notification.
    */
   const queueCommand: QueueLocalAiCommand = async (workerId, command, options) => {
     if (!workspaceId || pendingAction) return false;
@@ -321,11 +338,14 @@ export function LocalAiPanel() {
       });
       return true;
     } catch (error) {
-      if (error instanceof KeysLockedError) {
-        toast.error("Unlock your keys to queue commands on this Worker.");
-      } else {
-        toast.error(errorMessage(error, "Could not queue the command."));
-      }
+      showCardNotification({
+        title: "Could not queue the command",
+        body:
+          error instanceof KeysLockedError
+            ? "Unlock your keys to queue commands on this Worker."
+            : errorMessage(error, "Could not queue the command."),
+        tone: "error",
+      });
       return false;
     } finally {
       setPendingAction(null);
@@ -403,15 +423,13 @@ export function LocalAiPanel() {
     let kind: LocalAiCommandKind;
     if (loaded) kind = stopMapped ? "stop" : "unload";
     else kind = stopMapped ? "start" : "load";
-    const queued = await queueCommand(
+    // No queued toast: the model row shows the transition in place, and the terminal outcome
+    // arrives as a notification when the Worker receipts it.
+    return queueCommand(
       workerId,
       { kind, engine: model.engine, modelId: model.modelId },
       { engine: model.engine },
     );
-    if (queued) {
-      toast.success(`${loaded ? "Unload" : "Load"} queued for ${model.name ?? model.modelId}.`);
-    }
-    return queued;
   }
 
   async function toggleModelState(
@@ -428,14 +446,13 @@ export function LocalAiPanel() {
    */
   async function uninstallBackend() {
     if (!uninstallTarget || pendingAction) return;
-    const { workerId, engine, workerName, modelId } = uninstallTarget;
+    const { workerId, engine, modelId } = uninstallTarget;
     const queued = await queueCommand(
       workerId,
       { kind: "uninstall", engine, ...(modelId !== undefined ? { modelId } : {}) },
       { engine },
     );
     if (queued) {
-      toast.success(`Uninstall queued for ${workerName}.`);
       setUninstallTarget(null);
     }
   }
@@ -449,7 +466,6 @@ export function LocalAiPanel() {
       { engine: model.engine },
     );
     if (queued) {
-      toast.success(`Remove queued for ${model.name ?? model.modelId}.`);
       setRemoveTarget(null);
     }
   }
@@ -533,15 +549,25 @@ export function LocalAiPanel() {
             values: { API_KEY: "local" },
           });
         } catch (credentialError) {
-          toast.error(
-            `Registered ${displayName}, but its dummy credential could not be created: ${errorMessage(credentialError, "unknown error")}`,
-          );
+          showCardNotification({
+            title: "Registered, credential missing",
+            body: `Registered ${displayName}, but its dummy credential could not be created: ${errorMessage(credentialError, "unknown error")}`,
+            tone: "error",
+          });
           return;
         }
       }
-      toast.success(`Registered ${displayName} as a local provider.`);
+      showCardNotification({
+        title: "Registered",
+        body: `${displayName} is now a local provider.`,
+        tone: "success",
+      });
     } catch (error) {
-      toast.error(errorMessage(error, "Could not register this model."));
+      showCardNotification({
+        title: "Could not register this model",
+        body: errorMessage(error, "Could not register this model."),
+        tone: "error",
+      });
     } finally {
       setRegisteringKey(null);
     }
@@ -703,6 +729,26 @@ export function LocalAiPanel() {
                 image: preset.image,
               })
             }
+            onOpenGroupDialog={(model, group) =>
+              setModelDialogTarget({
+                mode: "load",
+                workerId: row.workerId,
+                workerName:
+                  workers.find((entry) => entry.workerId === row.workerId)?.name ??
+                  row.workerId.slice(0, 8),
+                model,
+                group,
+                engines: row.report?.engines ?? [],
+                allModels: row.report?.models ?? [],
+                ...(row.report?.engines.find((entry) => entry.engine === model.engine)
+                  ? {
+                      engineReport: row.report.engines.find(
+                        (entry) => entry.engine === model.engine,
+                      ),
+                    }
+                  : {}),
+              })
+            }
           />
         ))
       )}
@@ -785,29 +831,27 @@ export function LocalAiPanel() {
           {...(modelDialogTarget.engineReport
             ? { engineReport: modelDialogTarget.engineReport }
             : {})}
+          {...(modelDialogTarget.group ? { group: modelDialogTarget.group } : {})}
+          {...(modelDialogTarget.engines ? { engines: modelDialogTarget.engines } : {})}
+          {...(modelDialogTarget.allModels ? { allModels: modelDialogTarget.allModels } : {})}
           hardware={
             stateRows.find((row) => row.workerId === modelDialogTarget.workerId)?.report?.hardware
           }
-          savedProfile={profileFor(
-            profiles,
-            modelDialogTarget.workerId,
-            modelDialogTarget.model.engine,
-            modelDialogTarget.model.modelId,
-          )}
-          disabled={pendingAction !== null}
-          onSaveConfig={(profile) =>
-            saveConfig(
-              modelDialogTarget.workerId,
-              modelDialogTarget.model.engine,
-              modelDialogTarget.model.modelId,
-              profile,
-            )
+          profileFor={(engine, modelId) =>
+            profileFor(profiles, modelDialogTarget.workerId, engine, modelId)
           }
-          onQueueLoad={() =>
-            queueModelToggle(
+          disabled={pendingAction !== null}
+          onSaveConfig={(engine, modelId, profile) =>
+            saveConfig(modelDialogTarget.workerId, engine, modelId, profile)
+          }
+          onQueueLoad={(loadModel, loadReport) =>
+            queueModelToggle(modelDialogTarget.workerId, loadModel, loadReport)
+          }
+          onQueuePull={(pullReport, reference) =>
+            queueCommand(
               modelDialogTarget.workerId,
-              modelDialogTarget.model,
-              modelDialogTarget.engineReport,
+              { kind: "pull", engine: pullReport.engine, reference },
+              { engine: pullReport.engine },
             )
           }
           onOpenChange={(open) => {
@@ -959,6 +1003,7 @@ function WorkerGroup({
   onRemove,
   onUninstallPreset,
   onInstallBackend,
+  onOpenGroupDialog,
 }: {
   stateRow: LocalAiStateRow;
   worker?: WorkerSummary;
@@ -983,6 +1028,8 @@ function WorkerGroup({
   ) => void;
   /** Opens one backend's install pop-up (from its error notes), optionally for one declaration. */
   onInstallBackend: (engineReport: LocalAiEngineReport, target?: BackendInstallTarget) => void;
+  /** Open the group load pop-up (engine selector inside) for one folded entry. */
+  onOpenGroupDialog: (model: LocalAiModelReport, group: readonly LocalAiModelReport[]) => void;
 }) {
   const workerName = worker?.name ?? stateRow.workerId.slice(0, 8);
   const offline = now > 0 && worker !== undefined && !isWorkerOnline(worker.lastSeenAt, now);
@@ -1097,7 +1144,10 @@ function WorkerGroup({
         </RowBlock>
       ) : null}
       {report.operations
-        // Finished successes leave the surface; running work and unfixed failures stay visible.
+        // Finished successes leave the surface (their outcome arrived as a notification);
+        // failures ride their model row instead of a competing box. What stays: in-flight
+        // work no model row shows, and failures with no model row (see
+        // `operationCoveredByModelRow`).
         .filter((operation) => operation.state !== "succeeded")
         .map((operation) => {
           const opEngineReport = operation.engine
@@ -1117,19 +1167,22 @@ function WorkerGroup({
                       : undefined,
                   )
               : undefined;
+          if (operationCoveredByModelRow(operation, report.models)) return null;
           return (
             <OperationRow
               key={operation.clientId}
               operation={operation}
               hint={
-                operation.engine
-                  ? (sudoHintFor(
+                (operation.engine
+                  ? sudoHintFor(
                       operation.errorCode,
                       operation.engine,
                       opEngineReport?.reason,
                       report.sudoCredentialStored ?? false,
-                    ) ?? undefined)
-                  : undefined
+                    )
+                  : null) ??
+                trustRemoteCodeHint(operation.detail) ??
+                undefined
               }
               onInstall={opInstall}
             />
@@ -1153,11 +1206,36 @@ function WorkerGroup({
       ) : null}
       {sortedModels.length > 0 ? (
         <RowBlock className="py-2">
-          <span className="text-xs text-subtle-foreground">Models · {sortedModels.length}</span>
+          <span className="text-xs text-subtle-foreground">
+            Models · {groupModelInstances(sortedModels).length}
+          </span>
         </RowBlock>
       ) : null}
-      {sortedModels.map((model) => {
+      {groupModelInstances(sortedModels).map((group) => {
+        const [first] = group;
+        if (first === undefined) return null;
+        // One entry per weights: the loaded instance is primary when one is loaded, else the
+        // first listed; folded siblings surface through chips, and several serving backends put
+        // an engine selector inside the load pop-up the button opens.
+        const model = group.find((entry) => entry.state === "loaded") ?? first;
         const engineReport = report.engines.find((entry) => entry.engine === model.engine);
+        const chips = backendChipsForGroup(model, group, report.engines, report.models);
+        const multipleEngines =
+          engineLoadCandidates(model, group, report.engines, report.models).length > 1;
+        // The newest failed operation against any instance of these weights rides this row
+        // (code, engine output, install retry) — never a separate operation box beside the
+        // notification that already announced the outcome.
+        const failedOperation = [...report.operations]
+          .reverse()
+          .find(
+            (operation) =>
+              operation.state === "failed" &&
+              operation.engine !== undefined &&
+              operation.modelId !== undefined &&
+              group.some(
+                (entry) => entry.engine === operation.engine && entry.modelId === operation.modelId,
+              ),
+          );
         const declaration = model.engine === "custom-image" ? model.declaration : undefined;
         const declarationTarget: BackendInstallTarget | undefined = declaration
           ? {
@@ -1183,7 +1261,10 @@ function WorkerGroup({
             registering={registeringKey === `${stateRow.workerId}:${model.engine}:${model.modelId}`}
             sameDigestCount={model.digest ? (digestCounts.get(model.digest) ?? 1) : 1}
             profileDrift={profileDriftFor(profiles, stateRow.workerId, model)}
-            backendChips={backendChipsFor(model, report.engines, report.models)}
+            backendChips={chips}
+            failedOperation={failedOperation}
+            multipleEngines={multipleEngines}
+            onOpenGroupDialog={() => onOpenGroupDialog(model, group)}
             sudoCredentialStored={report.sudoCredentialStored ?? false}
             onToggleLoad={() => onToggleModel(model, engineReport)}
             onInstallBackend={
@@ -1220,11 +1301,11 @@ function estimateBasisFor(
   savedProfile?: LocalAiTuningProfile,
 ): number | undefined {
   const endpoint = model.endpoint ?? engineReport?.endpoint;
-  const context =
-    endpoint?.contextLength ??
-    savedProfile?.contextLength ??
-    model.contextLength ??
-    model.trainedMaxContext;
+  const context = sizingContextFor({
+    chosenContextLength: endpoint?.contextLength ?? savedProfile?.contextLength,
+    servedContextLength: model.contextLength,
+    trainedMaxContext: model.trainedMaxContext,
+  });
   const estimate = estimateFootprint({
     weightsBytes: model.sizeBytes,
     kv: model.kv,
@@ -1292,7 +1373,11 @@ function ErrorNote({
         </span>
       ) : (
         <>
-          <span className="text-xs leading-snug text-muted-foreground">{described.detail}</span>
+          {/* The generic code's text claims no output was captured — false beside the excerpt
+              button when one exists (a fallback line counts), so it yields to the button. */}
+          {code === "LOCAL_AI_FAILED" && hasDetail ? null : (
+            <span className="text-xs leading-snug text-muted-foreground">{described.detail}</span>
+          )}
           {hint ? (
             <span className="text-xs leading-snug text-muted-foreground">
               Do it yourself: {hint}
@@ -1337,6 +1422,9 @@ function ModelRow({
   sameDigestCount,
   profileDrift,
   backendChips,
+  failedOperation,
+  multipleEngines,
+  onOpenGroupDialog,
   sudoCredentialStored,
   onToggleLoad,
   onOpenDialog,
@@ -1355,6 +1443,11 @@ function ModelRow({
   sameDigestCount: number;
   profileDrift: boolean;
   backendChips: BackendChip[];
+  /** The newest failed operation against any instance of these weights, carried on this row. */
+  failedOperation?: LocalAiOperationReport;
+  /** More than one backend can serve this entry: its Load… pop-up carries an engine selector. */
+  multipleEngines?: boolean;
+  onOpenGroupDialog?: () => void;
   /** The Worker reports a stored sudo password (names it in sudo hints when it evidently failed). */
   sudoCredentialStored?: boolean;
   onToggleLoad: () => void;
@@ -1379,6 +1472,9 @@ function ModelRow({
     model.state === "stopping" ||
     model.state === "removing";
   const unloadUnsupported = loaded && engineReport?.unloadSupport === "unsupported";
+  let loadTitle = "Configure and load this model";
+  if (model.state === "failed") loadTitle = "Retry the load with configuration";
+  else if (multipleEngines === true) loadTitle = "Choose an engine and load this model";
   const registerable = isRegisterable(model, engineReport);
   const title = model.name ?? model.modelId;
   const monoParts = [
@@ -1419,28 +1515,47 @@ function ModelRow({
           };
   }
   const loadCue = loaded ? concurrencyCue(model) : null;
+  // The newest failed operation against this entry is the failure to show — its code wins over
+  // any stale model-reported code — with its captured engine output riding the same note.
+  const effectiveErrorCode = failedOperation?.errorCode ?? model.errorCode;
   const hint =
     sudoHintFor(
-      model.errorCode,
-      model.engine,
+      effectiveErrorCode,
+      failedOperation?.engine ?? model.engine,
       engineReport?.reason,
       sudoCredentialStored ?? false,
-    ) ?? undefined;
+    ) ??
+    trustRemoteCodeHint(failedOperation?.detail) ??
+    undefined;
   const errorInstall =
     onInstallBackend &&
     engineReport &&
-    (model.errorCode === "LOCAL_AI_SUDO_REQUIRED" ||
-      model.errorCode === "LOCAL_AI_ENGINE_UNAVAILABLE") &&
+    (failedOperation === undefined || failedOperation.engine === model.engine) &&
+    (effectiveErrorCode === "LOCAL_AI_SUDO_REQUIRED" ||
+      effectiveErrorCode === "LOCAL_AI_ENGINE_UNAVAILABLE") &&
     showInstallFor(engineReport)
       ? onInstallBackend
       : undefined;
+  const failedOperationLabel = failedOperation
+    ? [
+        sentenceCase(failedOperation.kind),
+        failedOperation.modelId,
+        failedOperation.engine ? engineDisplayName(failedOperation.engine) : undefined,
+      ]
+        .filter(Boolean)
+        .join(" · ")
+    : undefined;
 
   return (
     <Row
       title={<span title={title}>{title}</span>}
       tag={capabilityCue ?? undefined}
       description={
-        <span className="flex min-w-0 flex-col gap-1">
+        // `whitespace-normal`: the Row wrapper truncates (nowrap) for one-line descriptions,
+        // but this row's description is stacked prose (chips, cues, the failure note) that
+        // must wrap — otherwise the failure guidance clips mid-sentence at the panel edge.
+        // The mono facts line keeps its own `truncate` below.
+        <span className="flex min-w-0 flex-col gap-1 whitespace-normal">
           <span className="flex flex-wrap items-center gap-1">
             {backendChips.map((chip) => (
               <Tag key={chip.engine} className={cn(chip.kind === "present" && "text-foreground")}>
@@ -1495,14 +1610,20 @@ function ModelRow({
             </span>
           ) : null}
           {nonLoopback ? <span className="text-xs">Non-loopback bind (owner opt-in)</span> : null}
-          {model.errorCode ? (
-            <ErrorNote code={model.errorCode} hint={hint} onInstall={errorInstall} />
+          {effectiveErrorCode ? (
+            <ErrorNote
+              code={effectiveErrorCode}
+              hint={hint}
+              onInstall={errorInstall}
+              detail={failedOperation?.detail}
+              detailTitle={failedOperationLabel}
+            />
           ) : null}
         </span>
       }
     >
       <AgentStatus state={status.state} label={status.label} />
-      {loaded ? (
+      {loaded && multipleEngines !== true ? (
         <Button
           variant="outline"
           size="sm"
@@ -1517,38 +1638,12 @@ function ModelRow({
           variant="outline"
           size="sm"
           disabled={busy || inFlight}
-          title={
-            model.state === "failed"
-              ? "Retry the load with configuration"
-              : "Configure and load this model"
-          }
-          onClick={() => onOpenDialog("load")}
+          title={loadTitle}
+          onClick={() => (multipleEngines === true ? onOpenGroupDialog?.() : onOpenDialog("load"))}
         >
           Load…
         </Button>
       )}
-      {registerable ? (
-        <Button
-          variant="outline"
-          size="sm"
-          disabled={busy || registering}
-          title="Register this endpoint as a Gateway provider (zero pricing)"
-          onClick={onRegister}
-        >
-          {registering ? <Spinner data-icon="inline-start" /> : null}
-          Register
-        </Button>
-      ) : null}
-      <Button
-        variant="ghost"
-        size="sm"
-        disabled={busy}
-        aria-label={`Configure ${title}`}
-        onClick={() => onOpenDialog("configure")}
-      >
-        <SlidersHorizontalIcon data-icon="inline-start" />
-        Configure…
-      </Button>
       <DropdownMenu>
         <DropdownMenuTrigger asChild>
           <Button
@@ -1561,6 +1656,21 @@ function ModelRow({
           </Button>
         </DropdownMenuTrigger>
         <DropdownMenuContent align="end">
+          <DropdownMenuItem disabled={busy} onSelect={() => onOpenDialog("configure")}>
+            <SlidersHorizontalIcon />
+            Default loads…
+          </DropdownMenuItem>
+          {registerable ? (
+            <DropdownMenuItem
+              disabled={busy || registering}
+              title="Register this endpoint as a Gateway provider (zero pricing)"
+              onSelect={onRegister}
+            >
+              {registering ? <Spinner /> : <GlobeIcon />}
+              Register
+            </DropdownMenuItem>
+          ) : null}
+          <DropdownMenuSeparator />
           {onUninstallPreset !== undefined ? (
             <DropdownMenuItem variant="destructive" onSelect={onUninstallPreset}>
               <Trash2Icon />

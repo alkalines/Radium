@@ -12,6 +12,7 @@
  */
 
 import { LocalAiError } from "../errors.js";
+import { FILESET_EXTENSIONS, filesetDigestForFiles } from "../store/digest.js";
 import type { KvEvidence, LocalAiDeps, ResolvedReference, ResolvedVariant } from "../types.js";
 
 /** Lowercase hex sha256, the only digest shape a variant may carry (HF LFS oid). */
@@ -628,11 +629,44 @@ function safetensorsVariant(
     ) ??
     "safetensors";
   const id = basenameOf(repo);
+  const digest = safetensorsFilesetDigest(siblings);
   return {
     id: id === "" ? "safetensors-model" : id,
     format,
     ...(complete ? { sizeBytes: total } : {}),
+    ...(digest !== undefined ? { digest } : {}),
   };
+}
+
+/**
+ * The fileset digest a local copy of this repository set carries (the store scanner's formula
+ * over the same counted extensions), computable from hub evidence alone — every counted
+ * sibling's oid and size must be known and the set flat, or the digest stays unknown rather
+ * than naming a partial set. This is what lets a pull recognize identical weights already on
+ * the machine under another engine.
+ */
+function safetensorsFilesetDigest(siblings: readonly HfSibling[]): string | undefined {
+  const counted: { name: string; digest: string; sizeBytes: number }[] = [];
+  for (const sibling of siblings) {
+    const name = sibling.rfilename.toLowerCase();
+    const extension = name.slice(name.lastIndexOf("."));
+    if (!FILESET_EXTENSIONS.includes(extension)) continue;
+    if (sibling.rfilename.includes("/")) return undefined;
+    if (
+      sibling.oid === undefined ||
+      !DIGEST_PATTERN.test(sibling.oid) ||
+      sibling.sizeBytes === undefined
+    ) {
+      return undefined;
+    }
+    counted.push({
+      name: basenameOf(sibling.rfilename),
+      digest: sibling.oid,
+      sizeBytes: sibling.sizeBytes,
+    });
+  }
+  if (counted.length === 0) return undefined;
+  return filesetDigestForFiles(counted);
 }
 
 /** Map quantization evidence text to a safetensors format key, when the text names one. */
