@@ -370,10 +370,10 @@ describe("footprint estimate", () => {
       "Model Runner host access",
     );
     expect(installHintFor("hipfire", false, "binary-missing")).toContain("Hipfire");
-    // Socket permission denied names the group remedy, never "install Docker".
+    // Socket permission denied calls for Docker access, not another Docker install.
     const dockerHint = installHintFor("vllm-docker", false, "docker-permission-denied");
-    expect(dockerHint).toContain("usermod -aG docker");
-    expect(dockerHint).toContain("restart the Worker");
+    expect(dockerHint).toContain("one-time sudo password to pull the image");
+    expect(dockerHint).toContain("Settings → Workers for ongoing Docker access");
     expect(dockerHint).not.toContain("Install Docker on this machine");
     // With a stored credential that evidently did not work, the hint names it and its fix.
     const storedHint = installHintFor("vllm-docker", false, "docker-permission-denied", true);

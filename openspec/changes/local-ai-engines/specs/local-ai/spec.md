@@ -58,12 +58,12 @@ The Worker SHALL report each supported engine as available with its version, or 
 #### Scenario: Docker present but socket access refused is named as sudo access
 
 - **WHEN** the Docker binary is present on a Worker but the daemon socket refuses the Worker account (permission denied), so the normal-user probe fails
-- **THEN** detection reports that Docker needs sudo/group access — a state distinct from Docker missing or unreachable — the surface names that remedy instead of "Docker unavailable", and a Docker operation refused the same way reports the sudo outcome rather than a generic failure
+- **THEN** detection reports that Docker needs sudo access — a state distinct from Docker missing or unreachable — the surface names that remedy instead of "Docker unavailable", and a Docker operation refused the same way reports the sudo outcome rather than a generic failure
 
-#### Scenario: Install with password fixes Docker group access
+#### Scenario: Install with a one-time password leaves host groups alone
 
-- **WHEN** the owner runs Install with a sudo password for a Docker-backed backend whose socket access was refused
-- **THEN** the Worker adds its own account to the docker group and pulls the runtime image under that same one-command privilege, and the backend reads available once the Worker runs in a fresh login session (group membership does not enter an already-running process), never re-reporting Docker as missing while access is merely refused
+- **WHEN** the owner runs Install with a one-time sudo password for a Docker-backed backend whose socket access was refused
+- **THEN** the Worker uses sudo to access Docker and pull the runtime image for that install without changing host group membership; later operations without usable Docker access still report that Docker needs sudo access
 
 #### Scenario: A succeeded retry clears the failure it fixed
 
@@ -97,7 +97,7 @@ The Worker SHALL hold an owner-stored sudo password only in its own machine-loca
 #### Scenario: Docker access runs through the stored credential when the account is refused
 
 - **WHEN** the Docker daemon socket refuses the Worker account and a sudo credential is stored on that Worker
-- **THEN** Docker-backed detection, listing, pulling, and loading run through sudo and the engine reports available instead of socket-refused, while the same machine with nothing stored still reports that Docker needs sudo/group access
+- **THEN** Docker-backed detection, listing, pulling, and loading run through sudo without changing host group membership, and the engine reports available instead of socket-refused, while the same machine with nothing stored still reports that Docker needs sudo access
 
 #### Scenario: The stored credential is confined to Local AI
 

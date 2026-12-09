@@ -1,4 +1,3 @@
-import { userInfo } from "node:os";
 import { join } from "node:path";
 
 import { resolveDeps } from "../defaults.js";
@@ -542,74 +541,17 @@ export async function installDockerWithPrivileges(
   return false;
 }
 
-/** The account name to grant Docker group access to: injected env first, then the passwd entry. */
-function workerAccountName(
-  env: Record<string, string | undefined> | undefined,
-): string | undefined {
-  const fromEnv = env?.USER?.trim() || env?.LOGNAME?.trim();
-  if (fromEnv) return fromEnv;
-  try {
-    return userInfo().username;
-  } catch {
-    return undefined;
-  }
-}
-
-/**
- * Add the Worker's own account to the `docker` group through the privileged runner, verifying
- * with `id -nG` afterwards. This is the remedy for a Docker whose daemon socket refuses the
- * Worker account: the grant is permanent on the machine, but group membership only enters
- * processes started after it (a fresh login session), so the already-running Worker keeps
- * reporting the access remedy until it restarts — callers must not read `false` here as
- * "try installing Docker". No runner, no resolvable account, or a failed step returns
- * `false` without running anything more.
- */
-export async function grantDockerGroupWithPrivileges(
+/** Run a Docker command with install-scoped sudo when the Worker's socket access is refused. */
+async function runInstallDockerWithPrivileges(
   deps: LocalAiDeps,
-  runPrivileged: PrivilegedRunner | undefined,
-  signal?: AbortSignal,
-): Promise<boolean> {
-  if (runPrivileged === undefined) return false;
-  const resolved = resolveDeps(deps);
-  const user = workerAccountName(resolved.env);
-  if (user === undefined || !/^[A-Za-z0-9._-]+$/.test(user)) return false;
-  const usermod = resolved.which("usermod");
-  if (usermod === null) return false;
-  let granted: ProcessRunResult;
-  try {
-    granted = await runPrivileged(usermod, ["-aG", "docker", user], { signal, timeoutMs: 120_000 });
-  } catch {
-    return false;
-  }
-  if (granted.exitCode !== 0) return false;
-  const id = resolved.which("id");
-  if (id === null) return true;
-  let groups: ProcessRunResult;
-  try {
-    groups = await runPrivileged(id, ["-nG", user], { signal, timeoutMs: 120_000 });
-  } catch {
-    return false;
-  }
-  return groups.exitCode === 0 && groups.stdout.trim().split(/\s+/).includes("docker");
-}
-
-/**
- * Pull one image through the privileged runner (the install-time remedy while the Worker
- * process itself still lacks docker-group access). Returns `undefined` when no runner was
- * supplied or the privileged run itself failed to execute — callers report the sudo outcome
- * for those; a non-zero exit code is returned for the caller to read as a download failure.
- */
-export async function pullDockerImageWithPrivileges(
-  deps: LocalAiDeps,
-  runPrivileged: PrivilegedRunner | undefined,
-  image: string,
-  signal?: AbortSignal,
+  runPrivileged: PrivilegedRunner,
+  args: string[],
+  options: DockerRunOptions,
 ): Promise<ProcessRunResult | undefined> {
-  if (runPrivileged === undefined) return undefined;
   const resolved = resolveDeps(deps);
   const binary = resolved.dockerBinary ?? resolved.which("docker") ?? "docker";
   try {
-    return await runPrivileged(binary, ["pull", image], { signal, timeoutMs: 600_000 });
+    return await runPrivileged(binary, args, options);
   } catch {
     return undefined;
   }
@@ -617,11 +559,9 @@ export async function pullDockerImageWithPrivileges(
 
 /**
  * Make `images` present for a Docker-backed install, branching on how Docker answered:
- * permission-denied socket (grant the docker group, then pull under the same one-command
- * privilege — the running Worker picks the group up only in a fresh login session), Docker
- * otherwise unreachable (install Docker itself through the privileged runner, then pull
- * normally), or Docker reachable (pull normally). Failures surface only as fixed codes: the
- * sudo outcome when no/working privilege is unavailable, download failure otherwise.
+ * permission-denied socket (probe and pull with install-scoped sudo without changing group
+ * membership), Docker otherwise unreachable (install Docker itself through the privileged
+ * runner, then pull normally), or Docker reachable (pull normally).
  */
 export async function ensureDockerImagesForInstall(
   deps: LocalAiDeps,
@@ -632,10 +572,18 @@ export async function ensureDockerImagesForInstall(
   signal?: AbortSignal,
 ): Promise<void> {
   if (!availability.ok && availability.permissionDenied) {
-    const granted = await grantDockerGroupWithPrivileges(deps, runPrivileged, signal);
-    if (!granted) throw new LocalAiError("LOCAL_AI_SUDO_REQUIRED");
+    if (runPrivileged === undefined) throw new LocalAiError("LOCAL_AI_SUDO_REQUIRED");
+    // Prove Docker access before pulling so a rejected password reports a sudo failure.
+    const probe = await runInstallDockerWithPrivileges(deps, runPrivileged, ["version"], {
+      signal,
+      timeoutMs: 120_000,
+    });
+    if (probe?.exitCode !== 0) throw new LocalAiError("LOCAL_AI_SUDO_REQUIRED");
     for (const image of images) {
-      const pulled = await pullDockerImageWithPrivileges(deps, runPrivileged, image, signal);
+      const pulled = await runInstallDockerWithPrivileges(deps, runPrivileged, ["pull", image], {
+        signal,
+        timeoutMs: 600_000,
+      });
       if (pulled === undefined) throw new LocalAiError("LOCAL_AI_SUDO_REQUIRED");
       if (pulled.exitCode !== 0) {
         throw new LocalAiError("LOCAL_AI_DOWNLOAD_FAILED", dockerErrorDetail(pulled));

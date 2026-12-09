@@ -112,7 +112,7 @@
 ## 15. Docker socket permission-denied is sudo access, not missing Docker (amendment)
 
 - [x] 15.1 Detection: the Docker runner distinguishes permission-denied daemon-socket output from missing/unreachable Docker; adapters report the distinct `docker-permission-denied` reason (contracts enum + local types), and Docker operations refused for socket permission surface `LOCAL_AI_SUDO_REQUIRED`
-- [x] 15.2 Install: for Docker-backed backends, a permission-denied install with a supplied password adds the Worker's account to the docker group and pulls the runtime image under the same privileged runner; without a password it reports the sudo outcome and the exact group remedy (surface label + hint updated)
+- [x] 15.2 Install: for Docker-backed backends, use the supplied password for Docker commands only when the socket refuses the Worker; without usable sudo, report the sudo outcome and show how to authorize Docker access
 - [x] 15.3 Verify: local-ai detection/install tests (permission-denied reason, group grant + privileged pull argv, no-password sudo outcome), web label/hint tests, typechecks, targeted lint/format, `openspec validate --all --strict`
 
 ## 16. Clear fixed failures; custom declarations as individual backends (amendment)

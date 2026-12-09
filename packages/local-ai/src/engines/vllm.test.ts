@@ -113,7 +113,7 @@ describe("vllm-docker detection", () => {
 });
 
 describe("vllm-docker install with socket permission denied", () => {
-  test("with a password it grants the docker group and pulls under the same privilege", async () => {
+  test("a one-time password runs only Docker commands and does not grant ongoing access", async () => {
     const stub = createStubDocker();
     stub.on(stubDockerCommand("version"), {
       exitCode: 1,
@@ -123,38 +123,52 @@ describe("vllm-docker install with socket permission denied", () => {
     const privilegedCalls: string[][] = [];
     const runPrivileged: PrivilegedRunner = async (file, args) => {
       privilegedCalls.push([file, ...args]);
-      return file === "id"
-        ? { stdout: "wheel docker\n", stderr: "", exitCode: 0 }
-        : { stdout: "", stderr: "", exitCode: 0 };
+      return { stdout: "", stderr: "", exitCode: 0 };
     };
     const adapter = createVllmAdapter({
       process: stub.process,
-      which: (name) => (["docker", "usermod", "id"].includes(name) ? name : null),
+      which: (name) => name,
       stateDirectory: "/tmp/radium-vllm-test",
       env: { USER: "worker" },
     });
     await expect(adapter.install?.({ runPrivileged })).resolves.toEqual({ status: "installed" });
     expect(privilegedCalls).toEqual([
-      ["usermod", "-aG", "docker", "worker"],
-      ["id", "-nG", "worker"],
+      ["docker", "version"],
       ["docker", "pull", "vllm/vllm-openai:latest"],
     ]);
     // The unprivileged pull path never ran: this account still cannot reach the daemon.
     expect(stub.calls.some((call) => call.args[0] === "pull")).toBe(false);
+    await expect(adapter.detect()).resolves.toMatchObject({
+      available: false,
+      reason: "docker-permission-denied",
+    });
   });
 
-  test("without a password it reports the sudo outcome and grants nothing", async () => {
+  test("without a password it reports the sudo outcome", async () => {
     const stub = createStubDocker();
     stub.on(stubDockerCommand("version"), {
       exitCode: 1,
       stderr:
         'permission denied while trying to connect to the Docker daemon socket at unix:///var/run/docker.sock: Get "http://%2Fvar%2Frun%2Fdocker.sock/v1.47/version": dial unix /var/run/docker.sock: connect: permission denied',
     });
-    const adapter = makeAdapter(stub, {
-      which: (name) => (["docker", "usermod", "id"].includes(name) ? name : null),
-      env: { USER: "worker" },
-    });
+    const adapter = makeAdapter(stub);
     await expect(adapter.install?.({})).rejects.toThrow("LOCAL_AI_SUDO_REQUIRED");
+  });
+
+  test("a rejected password reports the sudo outcome without attempting a pull", async () => {
+    const stub = createStubDocker();
+    stub.on(stubDockerCommand("version"), {
+      exitCode: 1,
+      stderr: "permission denied while trying to connect to the Docker daemon socket",
+    });
+    const privilegedCalls: string[][] = [];
+    const runPrivileged: PrivilegedRunner = async (file, args) => {
+      privilegedCalls.push([file, ...args]);
+      return { stdout: "", stderr: "Sorry, try again.", exitCode: 1 };
+    };
+    const adapter = makeAdapter(stub);
+    await expect(adapter.install?.({ runPrivileged })).rejects.toThrow("LOCAL_AI_SUDO_REQUIRED");
+    expect(privilegedCalls).toEqual([["docker", "version"]]);
   });
 });
 

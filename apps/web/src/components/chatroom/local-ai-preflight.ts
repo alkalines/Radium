@@ -1063,8 +1063,8 @@ export function installHintFor(
     case "custom-image":
       if (reason === "docker-permission-denied") {
         return sudoCredentialStored
-          ? "Docker is installed, but this Worker's account cannot access it without sudo — and the sudo password stored on this Worker did not unlock it, so it may be wrong or expired. Update it in Settings → Workers, or add the account to the docker group (sudo usermod -aG docker <account>) and restart the Worker in a fresh login session."
-          : "Docker is installed, but this Worker's account cannot access it without sudo. Add the account to the docker group (sudo usermod -aG docker <account>), then restart the Worker in a fresh login session so it runs with the new group — or Install with the sudo password and Radium adds it for you.";
+          ? "Docker is installed, but the sudo password stored on this Worker did not unlock it. Update it in Settings → Workers."
+          : "Docker is installed, but this Worker cannot access it. Use a one-time sudo password to pull the image, or store a sudo password in Settings → Workers for ongoing Docker access.";
       }
       return reason === "docker-unavailable"
         ? "Install Docker on this machine, then Install again — Radium pulls the engine image for you."

@@ -661,14 +661,9 @@ describe("built-in presets", () => {
       exitCode: 1,
       stderr: "permission denied while trying to connect to the Docker daemon socket",
     });
-    const runPrivileged: PrivilegedRunner = async (file) =>
-      file === "id"
-        ? { stdout: "wheel docker\n", stderr: "", exitCode: 0 }
-        : { stdout: "", stderr: "", exitCode: 0 };
+    const runPrivileged: PrivilegedRunner = async () => ({ stdout: "", stderr: "", exitCode: 0 });
     const adapter = makeAdapter(stub, {
       customImages: [UNLIMITED_OCR_PRESET],
-      which: (name) => (["docker", "usermod", "id"].includes(name) ? name : null),
-      env: { USER: "worker" },
     });
     await expect(adapter.install?.({ modelId: "unlimited-ocr", runPrivileged })).resolves.toEqual({
       status: "installed",
