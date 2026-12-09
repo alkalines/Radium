@@ -245,7 +245,11 @@ export interface InstallResult {
   status: "installed";
 }
 
-/** What an explicit uninstall operation should remove: the engine's own install, never model weights. */
+/**
+ * What an explicit uninstall operation should remove: the engine's own install. Model weights
+ * stay — with one scoped exception: a built-in preset's uninstall also deletes the weights the
+ * preset downloaded into the shared HF cache it alone mounts (see the custom adapter).
+ */
 export interface UninstallRequest {
   /** Docker image to remove for Docker-backed engines; defaults to the profile/preset/default image. */
   image?: string;
@@ -335,8 +339,10 @@ export interface EngineAdapter {
   install?(request: InstallRequest): Promise<InstallResult>;
   /**
    * Remove this engine's own install (runtime image or user-space binary) without touching
-   * model weights. Optional: an adapter without it reports uninstall as unsupported, as do
-   * engines whose install Radium never owned (system packages, vendor installers).
+   * model weights — except a built-in preset's cached weights, which its own uninstall deletes
+   * (see {@link UninstallRequest}). Optional: an adapter without it reports uninstall as
+   * unsupported, as do engines whose install Radium never owned (system packages, vendor
+   * installers).
    */
   uninstall?(request: UninstallRequest): Promise<UninstallResult>;
   /** Stop every child process this adapter owns. */

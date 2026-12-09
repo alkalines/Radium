@@ -402,7 +402,8 @@ export class LocalAiManager {
   /**
    * Uninstall an engine's own install (runtime image or user-space binary) as a tracked
    * operation. Adapters without an uninstall operation fail `LOCAL_AI_UNSUPPORTED`; model
-   * weights are never touched here.
+   * weights are never touched here, except a built-in preset's own cached weights, which the
+   * custom adapter's uninstall deletes as part of deleting the preset.
    */
   async uninstall(
     engine: EngineId,

@@ -705,10 +705,13 @@ export function installMayNeedSudo(engine: LocalAiEngine, reason: string | undef
 
 /**
  * Whether a backend offers Uninstall…: only backends whose install Radium can remove itself
- * (the vLLM runtime image, Ollama's user-space install). Everything else is owner instructions.
+ * (the vLLM runtime image, Ollama's user-space install) — and, for custom-image, only a row
+ * naming one declaration (`modelId` given), because that adapter's uninstall targets a single
+ * declaration's container and image. Everything else is owner instructions.
  */
-export function showUninstallFor(engineReport: LocalAiEngineReport): boolean {
-  return engineReport.engine === "vllm-docker" || engineReport.engine === "ollama";
+export function showUninstallFor(engineReport: LocalAiEngineReport, modelId?: string): boolean {
+  if (engineReport.engine === "vllm-docker" || engineReport.engine === "ollama") return true;
+  return engineReport.engine === "custom-image" && modelId !== undefined;
 }
 
 /** One row of the Backends list, computed from a report alone. */
@@ -723,6 +726,15 @@ export interface BackendListEntry {
   modelId?: string;
   /** The full declaration for Configure… (custom rows reported as models only). */
   declaration?: CustomImageDeclaration;
+  /**
+   * Whether this row offers Uninstall…: its install exists and Radium can remove it. A
+   * not-yet-pulled preset has nothing installed, so it reads false there.
+   */
+  canUninstall: boolean;
+  /** Whether `modelId` names a built-in preset (its uninstall also deletes cached weights). */
+  isPreset?: boolean;
+  /** Runtime image this row installs/uninstalls, when the row names one. */
+  image?: string;
   loadedCount: number;
 }
 
@@ -751,62 +763,86 @@ export function backendListEntries(report: LocalAiReport | null | undefined): Ba
   if (report === undefined || report === null) return [];
   const entries: BackendListEntry[] = [];
   for (const engineReport of report.engines) {
+    if (engineReport.engine === "custom-image") {
+      entries.push(...customImageEntries(engineReport, report));
+      continue;
+    }
     const loadedCount = report.models.filter(
       (model) => model.engine === engineReport.engine && model.state === "loaded",
     ).length;
-    if (engineReport.engine !== "custom-image") {
-      entries.push({
-        engineReport,
-        title: engineDisplayName(engineReport.engine),
-        detail: engineFactsLine(engineReport),
-        status: engineStatus(engineReport.available),
-        loadedCount,
-      });
-      continue;
-    }
-    const accessNote = engineReport.available
-      ? undefined
-      : unavailableReasonLabel(engineReport.reason);
-    const seen = new Set<string>();
-    for (const model of report.models) {
-      if (model.engine !== "custom-image") continue;
-      const declaration = model.declaration;
-      if (declaration === undefined) continue;
-      seen.add(declaration.id);
-      entries.push({
-        engineReport,
-        title: declaration.label ?? model.name ?? declaration.id,
-        detail: [declaration.image, accessNote].filter(Boolean).join(" · "),
-        status: engineReport.available ? modelStatus(model.state) : engineStatus(false),
-        modelId: declaration.id,
-        declaration,
-        loadedCount: model.state === "loaded" ? 1 : 0,
-      });
-    }
-    for (const preset of report.presets ?? []) {
-      if (seen.has(preset.id)) continue;
-      entries.push({
-        engineReport,
-        title: preset.label ?? preset.id,
-        detail: [preset.image, accessNote].filter(Boolean).join(" · "),
-        status: engineReport.available
-          ? { state: "idle", label: "Not pulled" }
-          : engineStatus(false),
-        modelId: preset.id,
-        loadedCount: 0,
-      });
-    }
-    if (entries.length === 0 || !entries.some((entry) => entry.engineReport === engineReport)) {
-      entries.push({
-        engineReport,
-        title: engineDisplayName(engineReport.engine),
-        detail: engineFactsLine(engineReport),
-        status: engineStatus(engineReport.available),
-        loadedCount,
-      });
-    }
+    entries.push({
+      engineReport,
+      title: engineDisplayName(engineReport.engine),
+      detail: engineFactsLine(engineReport),
+      status: engineStatus(engineReport.available),
+      canUninstall: showUninstallFor(engineReport),
+      loadedCount,
+    });
   }
   return entries;
+}
+
+/**
+ * The custom-image rows for one report: one per reported declaration (model-backed, so
+ * uninstallable), one "Not pulled" row per preset the report does not yet carry as a model
+ * (nothing installed, so not uninstallable), and the generic Custom image row only when the
+ * Worker reports neither.
+ */
+function customImageEntries(
+  engineReport: LocalAiEngineReport,
+  report: LocalAiReport,
+): BackendListEntry[] {
+  const rows: BackendListEntry[] = [];
+  const accessNote = engineReport.available
+    ? undefined
+    : unavailableReasonLabel(engineReport.reason);
+  const presetIds = new Set((report.presets ?? []).map((preset) => preset.id));
+  const seen = new Set<string>();
+  for (const model of report.models) {
+    if (model.engine !== "custom-image") continue;
+    const declaration = model.declaration;
+    if (declaration === undefined) continue;
+    seen.add(declaration.id);
+    rows.push({
+      engineReport,
+      title: declaration.label ?? model.name ?? declaration.id,
+      detail: [declaration.image, accessNote].filter(Boolean).join(" · "),
+      status: engineReport.available ? modelStatus(model.state) : engineStatus(false),
+      modelId: declaration.id,
+      declaration,
+      canUninstall: true,
+      isPreset: presetIds.has(declaration.id),
+      image: declaration.image,
+      loadedCount: model.state === "loaded" ? 1 : 0,
+    });
+  }
+  for (const preset of report.presets ?? []) {
+    if (seen.has(preset.id)) continue;
+    rows.push({
+      engineReport,
+      title: preset.label ?? preset.id,
+      detail: [preset.image, accessNote].filter(Boolean).join(" · "),
+      status: engineReport.available ? { state: "idle", label: "Not pulled" } : engineStatus(false),
+      modelId: preset.id,
+      canUninstall: false,
+      isPreset: true,
+      image: preset.image,
+      loadedCount: 0,
+    });
+  }
+  if (rows.length === 0) {
+    rows.push({
+      engineReport,
+      title: engineDisplayName(engineReport.engine),
+      detail: engineFactsLine(engineReport),
+      status: engineStatus(engineReport.available),
+      canUninstall: showUninstallFor(engineReport),
+      loadedCount: report.models.filter(
+        (model) => model.engine === "custom-image" && model.state === "loaded",
+      ).length,
+    });
+  }
+  return rows;
 }
 
 /** How a loaded model spreads over the owner's selected GPUs. */

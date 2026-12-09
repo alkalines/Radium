@@ -1,4 +1,4 @@
-import { mkdir, readFile } from "node:fs/promises";
+import { mkdir, readFile, rm } from "node:fs/promises";
 import { join } from "node:path";
 
 import { resolveDeps } from "../defaults.js";
@@ -24,6 +24,7 @@ import {
   dockerContainerRunning,
   dockerContainerSlug,
   dockerFailureCode,
+  dockerImageAbsent,
   dockerStatusState,
   ensureDockerImagesForInstall,
   parseServingRequestGauges,
@@ -264,6 +265,21 @@ export function parseCustomImageDeclarations(value: unknown): CustomImageDeclara
   return [...byId.values()];
 }
 
+/**
+ * The Hugging Face hub-cache directory name for an `owner/repo` reference (`models--owner--repo`),
+ * or `undefined` when the reference is not exactly that shape. Segments must start alphanumeric,
+ * so the derived name can never contain a path separator or a traversal segment — preset weight
+ * deletion stays confined to the one cache entry it names.
+ */
+function hfCacheEntryName(reference: string): string | undefined {
+  const parts = reference.split("/");
+  if (parts.length !== 2) return undefined;
+  const [owner, repo] = parts as [string, string];
+  const segment = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
+  if (!segment.test(owner) || !segment.test(repo)) return undefined;
+  return `models--${owner}--${repo}`;
+}
+
 /** Create the custom-image adapter; all host access goes through the injected deps. */
 export function createCustomImageAdapter(deps: LocalAiDeps): EngineAdapter {
   const resolved = resolveDeps(deps);
@@ -301,6 +317,56 @@ export function createCustomImageAdapter(deps: LocalAiDeps): EngineAdapter {
       return undefined;
     }
     return presetLaunchForVendor(preset, await detectDockerGpuVendor(resolved));
+  }
+
+  /**
+   * Stop and delete one declaration's container, tolerating its absence (non-zero stop/rm exits
+   * mean already gone). A missing Docker binary still surfaces as engine-unavailable, exactly as
+   * `remove` has always reported it. Shared by remove (container only) and uninstall (container
+   * first, so the image it references can actually be removed).
+   */
+  async function removeContainerFor(id: string, signal?: AbortSignal): Promise<void> {
+    const name = containerNameFor(id);
+    try {
+      await runner.stopContainer(name, { signal });
+    } catch (error) {
+      if (error instanceof LocalAiError && error.code === "LOCAL_AI_ENGINE_UNAVAILABLE") {
+        throw error;
+      }
+      // Absent container: nothing to stop, removal below still runs.
+    }
+    await runner.removeContainer(name, { signal });
+    started.delete(id);
+  }
+
+  /**
+   * Delete a preset's downloaded weights from the shared HF cache this adapter mounts at start
+   * (`<stateDirectory>/hf-cache`): the `models--owner--repo` hub entry for the preset's
+   * reference, plus its lock entry. Only a declaration still carrying the preset's own image
+   * qualifies — an operator override under the same id keeps its weights wherever its own mounts
+   * put them — and only while no other declaration serves the same reference (shared weights stay,
+   * per the digest-index rule). No state directory means no host cache was ever mounted, so there
+   * is nothing to delete. This is the one scoped exception to "uninstall never touches weights".
+   */
+  async function deletePresetWeights(
+    declaration: CustomImageDeclaration,
+    declarations: readonly CustomImageDeclaration[],
+  ): Promise<void> {
+    const preset = presetById(declaration.id);
+    if (preset === undefined || preset.image !== declaration.image) return;
+    const reference = preset.reference ?? declaration.reference;
+    if (reference === undefined || resolved.stateDirectory === undefined) return;
+    const entry = hfCacheEntryName(reference);
+    if (entry === undefined) return;
+    const shared = declarations.some(
+      (other) => other.id !== declaration.id && other.reference === reference,
+    );
+    if (shared) return;
+    const hub = join(resolved.stateDirectory, "hf-cache", "hub");
+    for (const target of [join(hub, entry), join(hub, ".locks", entry)]) {
+      if (!target.startsWith(`${hub}/`)) continue;
+      await rm(target, { recursive: true, force: true });
+    }
   }
 
   function storeRootInfo(): StoreRootInfo {
@@ -638,23 +704,10 @@ export function createCustomImageAdapter(deps: LocalAiDeps): EngineAdapter {
   }
 
   async function remove(modelId: string, options?: OperationOptions): Promise<void> {
-    const declarations = await loadDeclarations().catch(() => [] as CustomImageDeclaration[]);
-    const declaration = declarations.find((entry) => entry.id === modelId);
-    const name = containerNameFor(declaration?.id ?? modelId);
-    try {
-      await runner.stopContainer(name, { signal: options?.signal });
-    } catch (error) {
-      if (error instanceof LocalAiError && error.code === "LOCAL_AI_ENGINE_UNAVAILABLE") {
-        throw error;
-      }
-      // Absent container: nothing to stop, removal below still runs.
-    }
-    // Non-zero stop/rm exits mean the container was already absent; both are tolerated.
-    await runner.removeContainer(name, { signal: options?.signal });
-    started.delete(modelId);
-    if (declaration) started.delete(declaration.id);
+    await removeContainerFor(modelId, options?.signal);
     // The declaration itself is machine config, not a container: removal stops and deletes
-    // only the container, so the model stays declared (unloaded) for a later start.
+    // only the container, so the model stays declared (unloaded) for a later start. Deleting
+    // the install itself (image, and a preset's cached weights) is `uninstall`, below.
   }
 
   async function health(signal?: AbortSignal): Promise<boolean> {
@@ -760,17 +813,23 @@ export function createCustomImageAdapter(deps: LocalAiDeps): EngineAdapter {
     },
 
     async uninstall(request) {
-      // Removes only the named declaration's runtime image. Engine-wide uninstall (every
-      // declared image) is refused as too broad for one owner click.
+      // Deletes the named declaration's install: its container, its cached preset weights
+      // (presets only — see deletePresetWeights), and its resolved runtime image. Engine-wide
+      // uninstall (every declared image) stays refused as too broad for one owner click, and
+      // the vendor block that refuses start/install never refuses uninstall: removing a
+      // wrong-vendor image is precisely what deletion is for.
       if (request.modelId === undefined) throw new LocalAiError("LOCAL_AI_UNSUPPORTED");
       const declarations = await loadDeclarations();
       const declaration = declarations.find((entry) => entry.id === request.modelId);
       if (!declaration) throw new LocalAiError("LOCAL_AI_FAILED");
-      const image = request.image ?? declaration.image;
+      const launch = await presetLaunchFor(declaration);
+      const image = request.image ?? launch?.image ?? declaration.image;
       request.onProgress?.({ state: "running" });
       try {
+        await removeContainerFor(declaration.id, request.signal);
+        await deletePresetWeights(declaration, declarations);
         const result = await runner.run(["image", "rm", image], { signal: request.signal });
-        if (result.exitCode !== 0) {
+        if (result.exitCode !== 0 && !dockerImageAbsent(result)) {
           throw new LocalAiError(dockerFailureCode(result, "LOCAL_AI_FAILED"));
         }
       } catch (error) {

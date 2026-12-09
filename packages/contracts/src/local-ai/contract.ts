@@ -207,7 +207,10 @@ export const localAiCommandPayloadSchema = z.discriminatedUnion("kind", [
       engine: localAiEngineSchema,
       /** Docker image to remove for Docker-backed engines; defaults to the profile/preset/default image. */
       image: z.string().trim().min(1).max(256).optional(),
-      /** Custom-image declaration (preset) id whose image should be removed. */
+      /**
+       * Custom-image declaration (preset) id to uninstall: its container and image are removed,
+       * and a preset's cached weights with them (see the local-ai-engines change).
+       */
       modelId: modelIdSchema.optional(),
     })
     .strict(),

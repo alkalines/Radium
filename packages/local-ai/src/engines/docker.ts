@@ -285,6 +285,16 @@ export function dockerPermissionDenied(
 }
 
 /**
+ * Whether a failed Docker result says the image simply is not there (`No such image` /
+ * `unable to find image`): for an uninstall the goal is already achieved, so this is a success
+ * outcome, not a failure to report. Read locally from CLI output like the other Docker refusals.
+ */
+export function dockerImageAbsent(result: Pick<DockerRunResult, "stdout" | "stderr">): boolean {
+  const text = `${result.stdout}\n${result.stderr}`.toLowerCase();
+  return text.includes("no such image") || text.includes("unable to find image");
+}
+
+/**
  * The fixed error code for a failed Docker invocation: a socket permission refusal is always
  * the sudo outcome (its remedy is group access, offered from the error itself); anything else
  * keeps the caller's failure code.

@@ -18,6 +18,7 @@ import type {
   LocalAiEngineReport,
   LocalAiModelReport,
   LocalAiOperationReport,
+  LocalAiPreset,
 } from "contracts/local-ai/contract";
 import { cn } from "@/lib/utils";
 import type {
@@ -125,6 +126,14 @@ type UninstallTarget = {
   workerName: string;
   engine: LocalAiEngine;
   engineReport: LocalAiEngineReport;
+  /** Declaration (preset) id to uninstall; absent for an engine-wide uninstall. */
+  modelId?: string;
+  /** Declaration label for the confirmation title (per-declaration uninstalls). */
+  label?: string;
+  /** The declaration is a built-in preset: its uninstall also deletes cached weights. */
+  isPreset?: boolean;
+  /** Runtime image the uninstall removes, when the row names one. */
+  image?: string;
 };
 
 type BackendDialogTarget = {
@@ -374,11 +383,18 @@ export function LocalAiPanel() {
     await queueModelToggle(workerId, model, engineReport);
   }
 
-  /** Queue the signed uninstall for one backend; only its own install is removed, never weights. */
+  /**
+   * Queue the signed uninstall for one backend or declaration; only its own install is removed
+   * (a preset's uninstall, handled Worker-side, also deletes its cached weights).
+   */
   async function uninstallBackend() {
     if (!uninstallTarget || pendingAction) return;
-    const { workerId, engine, workerName } = uninstallTarget;
-    const queued = await queueCommand(workerId, { kind: "uninstall", engine }, { engine });
+    const { workerId, engine, workerName, modelId } = uninstallTarget;
+    const queued = await queueCommand(
+      workerId,
+      { kind: "uninstall", engine, ...(modelId !== undefined ? { modelId } : {}) },
+      { engine },
+    );
     if (queued) {
       toast.success(`Uninstall queued for ${workerName}.`);
       setUninstallTarget(null);
@@ -512,6 +528,17 @@ export function LocalAiPanel() {
     };
   });
 
+  const uninstallName =
+    uninstallTarget?.label ??
+    (uninstallTarget ? engineDisplayName(uninstallTarget.engine) : "this backend");
+  let uninstallDescription =
+    "This removes only the backend's own install on that machine — its runtime image or user-space binary. Model weights stay on the machine, and the backend can be installed again any time.";
+  if (uninstallTarget?.modelId !== undefined) {
+    uninstallDescription = uninstallTarget.isPreset
+      ? `This stops and removes its container, removes the ${uninstallTarget.image ?? "preset"} image, and deletes the weights it downloaded into this Worker's cache on that machine. The preset itself stays available to pull again any time.`
+      : `This stops and removes its container and removes the ${uninstallTarget.image ?? "declaration"} image on that machine. Downloaded weights in the shared cache stay, and the declaration can be installed again any time.`;
+  }
+
   return (
     <>
       <WorkspacePageHeader
@@ -623,6 +650,20 @@ export function LocalAiPanel() {
                 model,
               })
             }
+            onUninstallPreset={(model, engineReport, preset) =>
+              setUninstallTarget({
+                workerId: row.workerId,
+                workerName:
+                  workers.find((entry) => entry.workerId === row.workerId)?.name ??
+                  row.workerId.slice(0, 8),
+                engine: model.engine,
+                engineReport,
+                modelId: model.modelId,
+                label: model.name ?? model.modelId,
+                isPreset: true,
+                image: preset.image,
+              })
+            }
           />
         ))
       )}
@@ -685,6 +726,10 @@ export function LocalAiPanel() {
               workerName,
               engine: entry.engineReport.engine,
               engineReport: entry.engineReport,
+              ...(entry.modelId !== undefined ? { modelId: entry.modelId } : {}),
+              ...(entry.modelId !== undefined ? { label: entry.title } : {}),
+              ...(entry.isPreset ? { isPreset: true } : {}),
+              ...(entry.image !== undefined ? { image: entry.image } : {}),
             });
           }}
           onOpenChange={setBackendsOpen}
@@ -785,15 +830,9 @@ export function LocalAiPanel() {
         <AlertDialogContent>
           <AlertDialogHeader>
             <AlertDialogTitle>
-              Uninstall{" "}
-              {uninstallTarget ? engineDisplayName(uninstallTarget.engine) : "this backend"} on{" "}
-              {uninstallTarget?.workerName}?
+              Uninstall {uninstallName} on {uninstallTarget?.workerName}?
             </AlertDialogTitle>
-            <AlertDialogDescription>
-              This removes only the backend's own install on that machine — its runtime image or
-              user-space binary. Model weights stay on the machine, and the backend can be installed
-              again any time.
-            </AlertDialogDescription>
+            <AlertDialogDescription>{uninstallDescription}</AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>
             <Button
@@ -877,6 +916,7 @@ function WorkerGroup({
   onRegister,
   onOpenModelDialog,
   onRemove,
+  onUninstallPreset,
   onInstallBackend,
 }: {
   stateRow: LocalAiStateRow;
@@ -894,6 +934,12 @@ function WorkerGroup({
     engineReport?: LocalAiEngineReport,
   ) => void;
   onRemove: (model: LocalAiModelReport) => void;
+  /** Opens the uninstall confirmation for a preset-backed model (full deletion, not Remove…). */
+  onUninstallPreset: (
+    model: LocalAiModelReport,
+    engineReport: LocalAiEngineReport,
+    preset: LocalAiPreset,
+  ) => void;
   /** Opens one backend's install pop-up (from its error notes), optionally for one declaration. */
   onInstallBackend: (engineReport: LocalAiEngineReport, target?: BackendInstallTarget) => void;
 }) {
@@ -1078,6 +1124,12 @@ function WorkerGroup({
               label: declaration.label ?? model.name ?? declaration.id,
             }
           : undefined;
+        // A preset-backed model deletes fully (container, image, cached weights), so its row
+        // action is Uninstall… — container-only Remove… would leave the image and resurrect it.
+        const preset =
+          model.engine === "custom-image"
+            ? report.presets?.find((entry) => entry.id === model.modelId)
+            : undefined;
         return (
           <ModelRow
             key={`${model.engine}:${model.modelId}`}
@@ -1099,6 +1151,11 @@ function WorkerGroup({
             onOpenDialog={(mode) => onOpenModelDialog(mode, model, engineReport)}
             onRegister={() => onRegister(model, engineReport)}
             onRemove={() => onRemove(model)}
+            onUninstallPreset={
+              preset && engineReport
+                ? () => onUninstallPreset(model, engineReport, preset)
+                : undefined
+            }
           />
         );
       })}
@@ -1220,6 +1277,7 @@ function ModelRow({
   onOpenDialog,
   onRegister,
   onRemove,
+  onUninstallPreset,
   onInstallBackend,
 }: {
   model: LocalAiModelReport;
@@ -1238,6 +1296,8 @@ function ModelRow({
   onOpenDialog: (mode: "load" | "configure") => void;
   onRegister: () => void;
   onRemove: () => void;
+  /** Full preset deletion (container + image + cached weights); replaces Remove… on presets. */
+  onUninstallPreset?: () => void;
   /** Opens this backend's install pop-up from its error note; absent without a backend report. */
   onInstallBackend?: () => void;
 }) {
@@ -1436,10 +1496,17 @@ function ModelRow({
           </Button>
         </DropdownMenuTrigger>
         <DropdownMenuContent align="end">
-          <DropdownMenuItem variant="destructive" onSelect={onRemove}>
-            <Trash2Icon />
-            Remove…
-          </DropdownMenuItem>
+          {onUninstallPreset !== undefined ? (
+            <DropdownMenuItem variant="destructive" onSelect={onUninstallPreset}>
+              <Trash2Icon />
+              Uninstall…
+            </DropdownMenuItem>
+          ) : (
+            <DropdownMenuItem variant="destructive" onSelect={onRemove}>
+              <Trash2Icon />
+              Remove…
+            </DropdownMenuItem>
+          )}
         </DropdownMenuContent>
       </DropdownMenu>
     </Row>

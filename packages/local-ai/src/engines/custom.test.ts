@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, rm, stat, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
@@ -77,6 +77,30 @@ function declaration(
     endpointKind: "custom",
     ...extra,
   };
+}
+
+/** Run `run` against a fresh temp state directory, removing it after (pass or fail). */
+async function withStateDir(run: (dir: string) => Promise<void>): Promise<void> {
+  const dir = await mkdtemp(join(tmpdir(), "radium-custom-"));
+  try {
+    await run(dir);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+}
+
+/** The Unlimited-OCR weights fixture under a state dir's HF cache, plus an unrelated sibling. */
+async function writePresetWeights(dir: string): Promise<{ entry: string; lock: string }> {
+  const entry = join(dir, "hf-cache", "hub", "models--baidu--Unlimited-OCR");
+  const lock = join(dir, "hf-cache", "hub", ".locks", "models--baidu--Unlimited-OCR");
+  const sibling = join(dir, "hf-cache", "hub", "models--other--thing");
+  await mkdir(join(entry, "snapshots", "abc"), { recursive: true });
+  await writeFile(join(entry, "snapshots", "abc", "model.safetensors"), "weights", "utf8");
+  await mkdir(lock, { recursive: true });
+  await writeFile(join(lock, "lock"), "", "utf8");
+  await mkdir(sibling, { recursive: true });
+  await writeFile(join(sibling, "keep"), "keep", "utf8");
+  return { entry, lock };
 }
 
 function makeAdapter(stub: StubDocker, extra: LocalAiDeps = {}) {
@@ -654,6 +678,117 @@ describe("built-in presets", () => {
       "pull",
       "vllm/vllm-openai:unlimited-ocr",
     ]);
+  });
+});
+
+describe("custom-image uninstall (preset deletion)", () => {
+  test("uninstalling a pulled preset removes its container, image, and cached weights, then unlists it", async () => {
+    await withStateDir(async (dir) => {
+      const { entry, lock } = await writePresetWeights(dir);
+      const stub = createStubDocker();
+      // Image inspection always fails, so listing can only come from the session `pulled` mark —
+      // which uninstall must forget (the existing privileged-pull test proves the mark lists).
+      stub.on(stubDockerArgsInclude("image", "inspect"), {
+        exitCode: 1,
+        stderr: "No such image",
+      });
+      const adapter = makeAdapter(stub, {
+        customImages: presetDeclarations(),
+        stateDirectory: dir,
+      });
+      await expect(adapter.install?.({ modelId: "unlimited-ocr" })).resolves.toEqual({
+        status: "installed",
+      });
+      expect((await adapter.list()).map((model) => model.modelId)).toContain("unlimited-ocr");
+
+      stub.reset();
+      await expect(adapter.uninstall?.({ modelId: "unlimited-ocr" })).resolves.toEqual({
+        status: "uninstalled",
+      });
+      expect(stub.calls.map((call) => call.args)).toEqual([
+        ["stop", "radium-custom-unlimited-ocr"],
+        ["rm", "radium-custom-unlimited-ocr"],
+        ["image", "rm", "vllm/vllm-openai:unlimited-ocr"],
+      ]);
+      await expect(stat(entry)).rejects.toThrow();
+      await expect(stat(lock)).rejects.toThrow();
+      await expect(
+        stat(join(dir, "hf-cache", "hub", "models--other--thing")),
+      ).resolves.toBeDefined();
+
+      stub.on(stubDockerArgsInclude("image", "inspect"), {
+        exitCode: 1,
+        stderr: "No such image",
+      });
+      expect((await adapter.list()).map((model) => model.modelId)).not.toContain("unlimited-ocr");
+    });
+  });
+
+  test("an already-absent image counts as deleted, and engine-wide uninstall stays refused", async () => {
+    const stub = createStubDocker();
+    stub.on(stubDockerArgsInclude("image", "rm"), {
+      exitCode: 1,
+      stderr: "Error response from daemon: No such image: vllm/vllm-openai:unlimited-ocr",
+    });
+    const adapter = makeAdapter(stub, { customImages: presetDeclarations() });
+    await expect(adapter.uninstall?.({})).rejects.toThrow("LOCAL_AI_UNSUPPORTED");
+    await expect(adapter.uninstall?.({ modelId: "unlimited-ocr" })).resolves.toEqual({
+      status: "uninstalled",
+    });
+    expect(stub.calls.map((call) => call.args)).toContainEqual([
+      "image",
+      "rm",
+      "vllm/vllm-openai:unlimited-ocr",
+    ]);
+  });
+
+  test("weights stay while another declaration serves the same reference", async () => {
+    await withStateDir(async (dir) => {
+      const { entry } = await writePresetWeights(dir);
+      const stub = createStubDocker();
+      const copy = { ...UNLIMITED_OCR_PRESET, id: "ocr-copy", image: "example/copy:1" };
+      const adapter = makeAdapter(stub, {
+        customImages: [...presetDeclarations(), copy],
+        stateDirectory: dir,
+      });
+      await expect(adapter.uninstall?.({ modelId: "unlimited-ocr" })).resolves.toEqual({
+        status: "uninstalled",
+      });
+      await expect(stat(entry)).resolves.toBeDefined();
+    });
+  });
+
+  test("an operator override under the preset id keeps the preset weights and removes its own image", async () => {
+    await withStateDir(async (dir) => {
+      const { entry } = await writePresetWeights(dir);
+      const stub = createStubDocker();
+      const adapter = makeAdapter(stub, {
+        customImages: [{ ...UNLIMITED_OCR_PRESET, image: "example/custom-ocr:1" }],
+        stateDirectory: dir,
+      });
+      await expect(adapter.uninstall?.({ modelId: "unlimited-ocr" })).resolves.toEqual({
+        status: "uninstalled",
+      });
+      expect(stub.calls.map((call) => call.args)).toContainEqual([
+        "image",
+        "rm",
+        "example/custom-ocr:1",
+      ]);
+      await expect(stat(entry)).resolves.toBeDefined();
+    });
+  });
+
+  test("an image-removal failure reports the fixed code and leaves the preset listed", async () => {
+    const stub = createStubDocker();
+    stub.on(stubDockerArgsInclude("image", "rm"), {
+      exitCode: 1,
+      stderr: "conflict: unable to remove repository reference (image is being used)",
+    });
+    const adapter = makeAdapter(stub, { customImages: presetDeclarations() });
+    await expect(adapter.uninstall?.({ modelId: "unlimited-ocr" })).rejects.toThrow(
+      "LOCAL_AI_FAILED",
+    );
+    expect((await adapter.list()).map((model) => model.modelId)).toContain("unlimited-ocr");
   });
 });
 

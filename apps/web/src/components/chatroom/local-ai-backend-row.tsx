@@ -21,7 +21,6 @@ import {
   endpointIsLoopback,
   installHintFor,
   showInstallFor,
-  showUninstallFor,
   type BackendListEntry,
 } from "./local-ai-preflight";
 import { LocalAiMeter } from "./local-ai-meter";
@@ -105,7 +104,7 @@ export function LocalAiBackendRow({
                 Install…
               </DropdownMenuItem>
             ) : null}
-            {onUninstall && showUninstallFor(engineReport) ? (
+            {onUninstall && entry.canUninstall ? (
               <DropdownMenuItem variant="destructive" onSelect={onUninstall}>
                 <Trash2Icon />
                 Uninstall…

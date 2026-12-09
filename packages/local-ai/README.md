@@ -12,8 +12,8 @@ and reports through the Worker integration in `packages/worker/src/local-ai/`. T
 schemas live in `packages/contracts/src/local-ai/`; this package deliberately imports no
 server, platform, contracts, or gateway code, only platform-neutral inputs (filesystem paths,
 fetch, child processes) injected via `LocalAiDeps`. The host-local CLI (`bun run cli …`) drives
-the same manager operations — detect, models, presets, install, resolve, preflight, pull,
-start, stop, remove — with bounded JSON output, so an operator or agent already on the machine
+the same manager operations — detect, models, presets, install, uninstall, resolve, preflight,
+pull, start, stop, remove — with bounded JSON output, so an operator or agent already on the machine
 can run a preset end to end without a server; it never prompts for sudo (privileged install
 steps fail `LOCAL_AI_SUDO_REQUIRED` and print instructions instead).
 
@@ -34,6 +34,10 @@ steps fail `LOCAL_AI_SUDO_REQUIRED` and print instructions instead).
 - Adding a model-specific recipe is one entry in `src/presets.ts` (image, argv template with
   `{model}`/`{context}`, GPU flags, health, capabilities, estimate evidence) plus a test that
   renders its launch; machine-local declarations override presets by id.
+- Uninstall deletes an install (runtime image or user-space binary), never model weights — with
+  one exception: a built-in preset's uninstall also deletes the weights it downloaded into the
+  shared HF cache the custom adapter mounts, alongside its container and image, so the preset
+  leaves the catalogue until pulled again.
 - Engine endpoints default to loopback; a non-loopback bind needs an explicit profile opt-in.
 - Operations an engine cannot do natively report `LOCAL_AI_UNSUPPORTED` instead of faking state.
 - Real GPU/ROCm/DMR runs are owner-hardware checks; unit suites use stub HTTP servers and a stub

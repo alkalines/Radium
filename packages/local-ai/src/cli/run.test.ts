@@ -15,6 +15,7 @@ const model: ModelInfo = {
 /** Records calls instead of touching engines; outputs are fixed shapes the CLI prints verbatim. */
 class FakeCliManager implements CliManager {
   installed: { engine: EngineId; req: unknown }[] = [];
+  uninstalled: { engine: EngineId; req: unknown }[] = [];
   started: { engine: EngineId; modelId?: string; opts?: unknown }[] = [];
   closed = false;
 
@@ -27,6 +28,10 @@ class FakeCliManager implements CliManager {
   async install(engine: EngineId, req: { image?: string; modelId?: string }) {
     this.installed.push({ engine, req });
     return { status: "installed" as const };
+  }
+  async uninstall(engine: EngineId, req: { image?: string; modelId?: string }) {
+    this.uninstalled.push({ engine, req });
+    return { status: "uninstalled" as const };
   }
   async resolveReference(reference: string): Promise<ResolvedReference> {
     return {
@@ -111,6 +116,20 @@ describe("local-ai CLI", () => {
       { engine: "custom-image", req: { modelId: "unlimited-ocr" } },
     ]);
     expect(JSON.parse(output.join("\n")) as unknown).toEqual({ status: "installed" });
+  });
+
+  test("uninstall forwards engine and preset model to the manager (the deletion path)", async () => {
+    const { manager, output } = await runCaptured([
+      "uninstall",
+      "--engine",
+      "custom-image",
+      "--model",
+      "unlimited-ocr",
+    ]);
+    expect(manager.uninstalled).toEqual([
+      { engine: "custom-image", req: { modelId: "unlimited-ocr" } },
+    ]);
+    expect(JSON.parse(output.join("\n")) as unknown).toEqual({ status: "uninstalled" });
   });
 
   test("start of a preset passes the model id through without inventing a profile", async () => {

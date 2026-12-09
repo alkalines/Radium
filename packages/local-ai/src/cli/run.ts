@@ -12,6 +12,7 @@ import type {
   OperationProgress,
   PullRequest,
   ResolvedReference,
+  UninstallResult,
 } from "../types.js";
 
 const HELP = `local-ai — host-local engine management (no server required)
@@ -22,6 +23,9 @@ Usage:
   bun run cli presets                                List built-in serving presets as JSON.
   bun run cli install --engine <id> [--image <ref>] [--model <id>]
                                                      Make an engine ready (binary / runtime image).
+  bun run cli uninstall --engine <id> [--model <id>] [--image <ref>]
+                                                     Delete an install (image / user-space binary;
+                                                     a preset's container and cached weights too).
   bun run cli resolve <reference>                    Resolve a model reference without downloading.
   bun run cli preflight <reference> [--variant <id>] [--context <n>]
                                                      Estimate footprint/fit for a reference.
@@ -44,6 +48,10 @@ export interface CliManager {
     engine: EngineId,
     req: { image?: string; modelId?: string; signal?: AbortSignal },
   ): Promise<InstallResult>;
+  uninstall(
+    engine: EngineId,
+    req: { image?: string; modelId?: string; signal?: AbortSignal },
+  ): Promise<UninstallResult>;
   resolveReference(reference: string, clientId?: string): Promise<ResolvedReference>;
   preflight(input: ManagerPreflightInput): Promise<PreflightVerdict>;
   pull(req: PullRequest & { engine: EngineId }): Promise<ModelInfo>;
@@ -156,6 +164,18 @@ export async function runCli(args: string[], manager?: CliManager): Promise<void
         const modelId = flags.get("--model");
         printJson(
           await cliManager.install(engine, {
+            ...(image !== undefined ? { image } : {}),
+            ...(modelId !== undefined ? { modelId } : {}),
+          }),
+        );
+        return;
+      }
+      case "uninstall": {
+        const engine = requireEngine(flags);
+        const image = flags.get("--image");
+        const modelId = flags.get("--model");
+        printJson(
+          await cliManager.uninstall(engine, {
             ...(image !== undefined ? { image } : {}),
             ...(modelId !== undefined ? { modelId } : {}),
           }),

@@ -33,6 +33,7 @@ import {
   operationStatus,
   preflightNeedsPullAnyway,
   providerSlugFor,
+  showUninstallFor,
   slugifyModelId,
   sufficiencyLabel,
   unavailableReasonLabel,
@@ -552,6 +553,10 @@ describe("backend list entries", () => {
       title: "baidu/Unlimited-OCR",
       status: { label: "Unloaded" },
       loadedCount: 0,
+      // A pulled preset can be deleted: its row offers Uninstall… as a preset deletion.
+      canUninstall: true,
+      isPreset: true,
+      image: "vllm/vllm-openai:unlimited-ocr",
     });
     expect(preset?.detail).toContain("vllm/vllm-openai:unlimited-ocr");
     expect(preset?.declaration?.id).toBe("unlimited-ocr");
@@ -560,11 +565,30 @@ describe("backend list entries", () => {
       title: "my-ocr",
       status: { label: "Loaded" },
       loadedCount: 1,
+      canUninstall: true,
+      isPreset: false,
+      image: "localhost/my-ocr:latest",
     });
     expect(configured?.detail).toContain("localhost/my-ocr:latest");
     const future = entries.find((entry) => entry.modelId === "future-preset");
-    expect(future).toMatchObject({ title: "future-preset", status: { label: "Not pulled" } });
+    expect(future).toMatchObject({
+      title: "future-preset",
+      status: { label: "Not pulled" },
+      // Nothing of a not-yet-pulled preset is installed, so no Uninstall… is offered.
+      canUninstall: false,
+      isPreset: true,
+    });
     expect(future?.declaration).toBeUndefined();
+  });
+
+  test("the uninstall gate is per-declaration for custom-image, engine-wide elsewhere", () => {
+    const custom: LocalAiEngineReport = { engine: "custom-image", available: true };
+    expect(showUninstallFor(custom)).toBe(false);
+    expect(showUninstallFor(custom, "unlimited-ocr")).toBe(true);
+    expect(showUninstallFor({ engine: "vllm-docker", available: true })).toBe(true);
+    expect(showUninstallFor({ engine: "ollama", available: true })).toBe(true);
+    expect(showUninstallFor({ engine: "docker-model-runner", available: true })).toBe(false);
+    expect(showUninstallFor({ engine: "hipfire", available: true })).toBe(false);
   });
 
   test("socket permission denied names the access remedy on declaration rows", () => {
@@ -583,6 +607,8 @@ describe("backend list entries", () => {
   test("no declarations or presets keeps the generic Custom image row", () => {
     const entries = backendListEntries(reportWith({}));
     expect(entries.map((entry) => entry.title)).toEqual(["Custom image", "Ollama"]);
+    // The generic row stands for no single declaration, so it offers no uninstall.
+    expect(entries.map((entry) => entry.canUninstall)).toEqual([false, true]);
     expect(backendListEntries(undefined)).toEqual([]);
     expect(backendListEntries(null)).toEqual([]);
   });

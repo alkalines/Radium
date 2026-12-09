@@ -146,7 +146,7 @@ Docker-backed launches SHALL request GPUs through mechanics that match the machi
 #### Scenario: A preset needing another vendor fails before launching
 
 - **WHEN** the owner loads or installs a preset whose recipe needs a GPU vendor this Worker does not have, and the preset carries no variant for the detected vendor
-- **THEN** the operation fails as unsupported without creating a container or pulling the image, instead of launching a container whose engine can never see ausable device on this hardware
+- **THEN** the operation fails as unsupported without creating a container or pulling the image, instead of launching a container whose engine can never see a usable device on this hardware
 
 #### Scenario: Operator-declared GPU flags launch verbatim
 
@@ -198,7 +198,7 @@ Every managed model SHALL declare the capability kinds it can serve (chat comple
 
 ### Requirement: Management commands are owner-authorized, sealed, and single-claim
 
-Local-AI management commands (pull, load, unload, remove, start, stop, retune, configure, relocate, install) SHALL be owner-created signed and sealed payloads the Worker verifies against the paired owner before acting, claimed atomically exactly once and never replayable. Unsigned or stale commands SHALL be refused, and an install command's optional sudo password SHALL be treated as the most sensitive payload field: used in memory for that command only, never stored or reported.
+Local-AI management commands (pull, load, unload, remove, start, stop, retune, configure, relocate, install, uninstall, resolve, preflight, and the sudo-credential kinds) SHALL be owner-created signed and sealed payloads verified by the Worker before acting, claimed atomically exactly once and never replayable. Unsigned or stale commands SHALL be refused, and an install command's optional sudo password SHALL be used in memory for that command only, never stored or reported.
 
 #### Scenario: Member cannot queue a pull
 
@@ -468,7 +468,7 @@ The owner settings surface SHALL list models as primary entries, not nested unde
 
 ### Requirement: Backend install and configuration happen in pop-ups
 
-Backends SHALL be managed from a Backends button beside Pull model; each backend row SHALL carry one quiet status and an overflow menu holding Configure…, Install… where installable, and Uninstall… where the backend can remove its own install. Neither pop-up SHALL run anything by itself, and uninstall SHALL run only through its own signed command after confirmation.
+Backends SHALL be managed from a Backends button beside Pull model; each backend row SHALL carry one quiet status and an overflow menu holding Configure…, Install… where installable, and Uninstall… where the backend can remove its own install — for a custom-image declaration row (including a pulled preset) targeting that declaration. Neither pop-up SHALL run anything by itself, and uninstall SHALL run only through its own signed command after confirmation.
 
 #### Scenario: Backend defaults saved from the pop-up
 
@@ -483,7 +483,7 @@ Backends SHALL be managed from a Backends button beside Pull model; each backend
 #### Scenario: Uninstall removes only the engine's own install
 
 - **WHEN** the owner confirms Uninstall… for a Docker-backed backend
-- **THEN** the Worker's signed uninstall removes that engine's runtime image (or its user-space binary), downloads and removes no model weights, and instructions-only backends report the step unsupported instead of pretending
+- **THEN** the Worker's signed uninstall removes that engine's runtime image (or its user-space binary), downloads and removes no model weights, and instructions-only backends report the step unsupported instead of pretending; for a custom-image declaration the signed uninstall names that declaration and removes its container and image (a preset additionally removes its cached weights — see the preset-deletion requirement below)
 
 ### Requirement: Each custom image declaration is its own backend
 
@@ -493,6 +493,40 @@ Custom-image declarations SHALL appear in the Backends list as individual backen
 
 - **WHEN** a Worker reports several custom-image declarations (a pulled preset, an owner-configured image, and a preset not yet pulled)
 - **THEN** the Backends list shows one row per declaration named by its label or id with its image and state (not pulled for the preset), Install… on a row pulls only that declaration's image, and Configure… opens that declaration's configuration
+
+#### Scenario: A pulled preset's backend row can uninstall the preset
+
+- **WHEN** a preset's image is on the Worker, so its row carries model state rather than "Not pulled"
+- **THEN** the row's overflow menu offers Uninstall… targeting the preset declaration, while a not-yet-pulled preset's row offers no Uninstall… because nothing of it is installed to remove
+
+### Requirement: A pulled preset can be deleted, not just stopped
+
+A pulled preset SHALL be deletable end to end: confirming Uninstall… on its backend row or model row (replacing container-only Remove… there) queues a signed uninstall naming the preset, removing its container, resolved image, and the weights it downloaded into the Worker's shared Hugging Face cache. The model leaves the catalogue and the preset reads "Not pulled" again, recipe untouched; other cache entries, shared weights, and an operator override's weights stay.
+
+#### Scenario: Uninstalling Unlimited-OCR deletes its container, image, and weights
+
+- **WHEN** the owner confirms Uninstall… for the pulled Unlimited-OCR preset on a Worker
+- **THEN** the signed uninstall (engine `custom-image`, the preset's declaration id) stops and removes its `radium-custom-` container if one exists, removes the preset's image (the host's resolved variant image when the preset carries one), and deletes `models--baidu--Unlimited-OCR` (and its lock entry) from the Worker's `hf-cache/hub` under its state directory, and the next report no longer lists the model — the preset is only a pull option again
+
+#### Scenario: Deletion is idempotent and honest about failure
+
+- **WHEN** part of a preset is already gone (no container, or the image was never pulled under this account) or a later step fails (Docker unavailable, the image refusing removal, the cache entry not deletable)
+- **THEN** an already-absent container or image counts as deleted rather than failing the uninstall, while a real failure reports its fixed code with the preset still listed exactly as far as it was actually removed, and re-running the uninstall finishes the remainder
+
+#### Scenario: Shared or overridden weights are not the preset's to delete
+
+- **WHEN** another custom declaration on the same Worker serves the same model reference, or the declaration carrying the preset's id now names a different (operator) image
+- **THEN** uninstall still removes the container and the declared image, but the cached weights stay on the machine for the declaration that still uses them
+
+#### Scenario: The preset model row uninstalls instead of resurrecting
+
+- **WHEN** the owner opens the overflow menu of a pulled preset's model row
+- **THEN** its destructive action is Uninstall… (naming the preset and its image in the confirmation, with the weights consequence stated), never a container-only Remove… after which the model would immediately reappear unloaded because its image is still present
+
+#### Scenario: An on-host agent deletes a preset through the CLI
+
+- **WHEN** an agent on the Worker machine runs the host-local CLI's uninstall for the `custom-image` engine naming the preset
+- **THEN** the same container, image, and cached-weights deletion runs with the invoker's own host privileges and no server involved, and the next Worker report no longer lists the preset model
 
 ### Requirement: Loading a model is configured and fit-checked before it queues
 
