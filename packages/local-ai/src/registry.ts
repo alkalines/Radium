@@ -4,6 +4,7 @@ import { createDmrAdapter } from "./engines/dmr.js";
 import { createHipfireAdapter } from "./engines/hipfire.js";
 import { createOllamaAdapter } from "./engines/ollama.js";
 import { createVllmAdapter } from "./engines/vllm.js";
+import { presetDeclarations } from "./presets.js";
 import type { EngineAdapter, EngineId, LocalAiDeps } from "./types.js";
 
 /**
@@ -13,6 +14,8 @@ import type { EngineAdapter, EngineId, LocalAiDeps } from "./types.js";
  */
 export function createEngineAdapters(deps: LocalAiDeps): Record<EngineId, EngineAdapter> {
   const resolved = resolveDeps(deps);
+  // Built-in presets seed the custom adapter; host-supplied declarations override them by id.
+  resolved.customImages = [...presetDeclarations(), ...(resolved.customImages ?? [])];
   return {
     "docker-model-runner": createDmrAdapter(resolved),
     "vllm-docker": createVllmAdapter(resolved),

@@ -1,0 +1,63 @@
+{
+  "type": "diff",
+  "version": "10",
+  "dialect": "postgres",
+  "id": "02713251-21bb-4238-b4ab-88d5b7647305",
+  "prevIds": [
+    "90ad3aa3-887c-45ae-8ba4-7cdd15ebf77c"
+  ],
+  "footprints": [
+    {
+      "statementType": "alter_check",
+      "statementTarget": [
+        "table",
+        "public",
+        "local_ai_commands"
+      ],
+      "writes": [
+        "s|ck|public.local_ai_commands.local_ai_commands_kind_check"
+      ],
+      "reads": [
+        "n|tbl|public.local_ai_commands",
+        "n|sch|public",
+        "n|col|public.local_ai_commands.kind",
+        "e|col|public.local_ai_commands.kind"
+      ],
+      "sqlHash": "c5ac8e16ad07688f"
+    },
+    {
+      "statementType": "alter_check",
+      "statementTarget": [
+        "table",
+        "public",
+        "local_ai_commands"
+      ],
+      "writes": [
+        "s|ck|public.local_ai_commands.local_ai_commands_error_code_check"
+      ],
+      "reads": [
+        "n|tbl|public.local_ai_commands",
+        "n|sch|public",
+        "n|col|public.local_ai_commands.error_code",
+        "e|col|public.local_ai_commands.error_code"
+      ],
+      "sqlHash": "13b55a5100453e24"
+    }
+  ],
+  "deltas": [
+    {
+      "op": "alter",
+      "key": "checks\u0000[\"public\",\"local_ai_commands\",\"local_ai_commands_kind_check\"]",
+      "set": {
+        "value": "\"kind\" in ('pull', 'load', 'unload', 'remove', 'start', 'stop', 'retune', 'configure', 'relocate', 'install', 'resolve', 'preflight')"
+      }
+    },
+    {
+      "op": "alter",
+      "key": "checks\u0000[\"public\",\"local_ai_commands\",\"local_ai_commands_error_code_check\"]",
+      "set": {
+        "value": "\"error_code\" is null or \"error_code\" in ('LOCAL_AI_UNSIGNED', 'LOCAL_AI_FORBIDDEN', 'LOCAL_AI_EXPIRED', 'LOCAL_AI_REPLAYED', 'LOCAL_AI_FAILED', 'LOCAL_AI_ENGINE_UNAVAILABLE', 'LOCAL_AI_UNSUPPORTED', 'LOCAL_AI_VARIANT_MISSING', 'LOCAL_AI_DOWNLOAD_FAILED', 'LOCAL_AI_DISK_FULL', 'LOCAL_AI_GATED', 'LOCAL_AI_SUDO_REQUIRED')"
+      }
+    }
+  ]
+}

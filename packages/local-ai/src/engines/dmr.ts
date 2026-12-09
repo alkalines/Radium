@@ -12,6 +12,7 @@ import type {
   ModelState,
   StoreRootInfo,
 } from "../types.js";
+import { installDockerWithPrivileges } from "./docker.js";
 import {
   appendBoundedLines,
   arrayOf,
@@ -60,7 +61,54 @@ function dmrCapabilities(record: Record<string, unknown>): {
     if (!capabilities.includes("chat")) capabilities.push("chat");
     known = true;
   }
+  const format = (
+    stringOf(record.format) ??
+    stringOf(recordOf(record.config)?.format) ??
+    ""
+  ).toLowerCase();
+  if (format.includes("diffuser") || format.includes("dduf")) {
+    if (!capabilities.includes("image-generation")) capabilities.push("image-generation");
+    known = true;
+  }
+  if (!known && (format === "gguf" || format === "safetensors")) {
+    // No capability field in the native payload: mirror the Ollama adapter's mapping for the
+    // same engine-reported formats — an embed-named model serves embeddings, other LLM-format
+    // models serve chat — rather than leaving every DMR model unroutable unknown.
+    const fingerprint = [
+      stringOf(record.id) ?? "",
+      ...arrayOf(record.tags).map((tag) => stringOf(tag) ?? ""),
+      stringOf(recordOf(record.config)?.architecture) ?? "",
+    ]
+      .join(" ")
+      .toLowerCase();
+    capabilities.push(fingerprint.includes("embed") ? "embeddings" : "chat");
+    known = true;
+  }
   return { capabilities, known };
+}
+
+const humanSizeUnits: Record<string, number> = {
+  B: 1,
+  KB: 1000,
+  MB: 1000 ** 2,
+  GB: 1000 ** 3,
+  TB: 1000 ** 4,
+  KIB: 1024,
+  MIB: 1024 ** 2,
+  GIB: 1024 ** 3,
+  TIB: 1024 ** 4,
+};
+
+/** Parse DMR's human-readable sizes (`"690.24 MiB"`) to bytes; unparseable text stays unknown. */
+function parseHumanBytes(value: unknown): number | undefined {
+  const text = stringOf(value);
+  if (text === undefined) return undefined;
+  const match = /^([0-9]+(?:\.[0-9]+)?)\s*([A-Za-z]+)$/.exec(text.trim());
+  if (match === null) return undefined;
+  const multiplier = humanSizeUnits[(match[2] ?? "").toUpperCase()];
+  const amount = Number(match[1]);
+  if (multiplier === undefined || !Number.isFinite(amount)) return undefined;
+  return Math.round(amount * multiplier);
 }
 
 /** DMR residency as the engine reports it; anything unrecognized reads as unloaded. */
@@ -90,8 +138,21 @@ function mapDmrModel(entry: unknown): ModelInfo | null {
       state: "unloaded",
     };
   }
-  const modelId =
-    stringOf(record.name) ?? stringOf(record.Name) ?? stringOf(record.id) ?? stringOf(record.model);
+  // The real native payload addresses a model by content (`id: "sha256:…"`) and names it in
+  // `tags`; identity is the first tag, the digest is reported separately, and `config` carries
+  // format/quantization/architecture plus a human-readable size string.
+  const config = recordOf(record.config);
+  const tags = arrayOf(record.tags)
+    .map((tag) => stringOf(tag))
+    .filter((tag): tag is string => tag !== undefined);
+  const rawId = stringOf(record.id) ?? stringOf(record.model);
+  const rawIdIsDigest = rawId?.startsWith("sha256:") ?? false;
+  const namedId =
+    tags[0] ??
+    stringOf(record.name) ??
+    stringOf(record.Name) ??
+    (rawId !== undefined && !rawIdIsDigest ? rawId : undefined);
+  const modelId = namedId ?? rawId;
   if (modelId === undefined) return null;
 
   const declared = dmrCapabilities(record);
@@ -102,16 +163,27 @@ function mapDmrModel(entry: unknown): ModelInfo | null {
     capabilitiesKnown: declared.known,
     state: dmrState(record),
   };
-  const name = stringOf(record.name);
-  if (name !== undefined && name !== modelId) info.name = name;
-  const digest = bareDigest(stringOf(record.digest) ?? stringOf(record.Digest));
+  const name = tags[0] ?? stringOf(record.name);
+  if (name !== undefined) info.name = name;
+  const digest = bareDigest(
+    stringOf(record.digest) ?? stringOf(record.Digest) ?? (rawId !== undefined ? rawId : undefined),
+  );
   if (digest !== undefined) info.digest = digest;
-  const sizeBytes = numberOf(record.size) ?? numberOf(record.sizeBytes) ?? numberOf(record.Size);
+  const sizeBytes =
+    numberOf(record.size) ??
+    numberOf(record.sizeBytes) ??
+    numberOf(record.Size) ??
+    parseHumanBytes(stringOf(record.size)) ??
+    parseHumanBytes(config?.size) ??
+    numberOf(config?.sizeBytes);
   if (sizeBytes !== undefined) info.sizeBytes = sizeBytes;
-  const format = stringOf(record.format);
+  const format = stringOf(record.format) ?? stringOf(config?.format);
   if (format !== undefined) info.format = format;
-  const architecture = stringOf(record.architecture) ?? stringOf(record.arch);
+  const architecture =
+    stringOf(record.architecture) ?? stringOf(record.arch) ?? stringOf(config?.architecture);
   if (architecture !== undefined) info.architecture = architecture;
+  const quantVariant = stringOf(record.quantization) ?? stringOf(config?.quantization);
+  if (quantVariant !== undefined) info.quantVariant = quantVariant;
   return info;
 }
 
@@ -275,6 +347,29 @@ export function createDmrAdapter(deps: LocalAiDeps): EngineAdapter {
     list,
 
     inspect,
+
+    async install(request) {
+      // DMR is part of Docker: the only automatable install step is Docker itself (privileged,
+      // via the injected runner). The model-runner plugin's host TCP audience is a Docker
+      // Desktop/engine setting, so a present Docker with an unreachable service — or a missing
+      // `docker model` plugin — is reported as owner instructions (`LOCAL_AI_UNSUPPORTED`),
+      // never faked into readiness.
+      const detection = await detect(request.signal).catch(() => undefined);
+      if (detection?.available) {
+        request.onProgress?.({ state: "succeeded" });
+        return { status: "installed" as const };
+      }
+      const dockerBinary = resolved.dockerBinary ?? "docker";
+      if (resolved.which(dockerBinary) === null) {
+        const installed = await installDockerWithPrivileges(
+          resolved,
+          request.runPrivileged,
+          request.signal,
+        );
+        if (!installed) throw new LocalAiError("LOCAL_AI_SUDO_REQUIRED");
+      }
+      throw new LocalAiError("LOCAL_AI_UNSUPPORTED");
+    },
 
     async pull(request) {
       assertLoopback();

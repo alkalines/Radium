@@ -5,7 +5,9 @@ import { LocalAiManager } from "./manager.js";
 import type {
   EngineAdapter,
   EngineId,
+  HardwareSnapshot,
   LocalImportRequest,
+  ModelFacts,
   ModelInfo,
   StoreRootInfo,
 } from "./types.js";
@@ -15,12 +17,14 @@ interface FakeOptions {
   listThrows?: boolean;
   storeBytesSequence?: number[];
   importLocalImpl?: (request: LocalImportRequest) => Promise<ModelInfo>;
+  installImpl?: () => Promise<{ status: "installed" }>;
 }
 
 /** A recording adapter stub; engine mechanics are covered by each adapter's own suite. */
 class FakeAdapter implements EngineAdapter {
   readonly id: EngineId;
   pullCalls = 0;
+  installCalls = 0;
   unloadCalls: string[] = [];
   closeCalls = 0;
   importLocal?: EngineAdapter["importLocal"];
@@ -67,6 +71,12 @@ class FakeAdapter implements EngineAdapter {
   async pull(): Promise<ModelInfo> {
     this.pullCalls += 1;
     return this.makeModel();
+  }
+
+  async install(): Promise<{ status: "installed" }> {
+    this.installCalls += 1;
+    if (this.options.installImpl) return this.options.installImpl();
+    throw new LocalAiError("LOCAL_AI_UNSUPPORTED");
   }
 
   async remove(): Promise<void> {}
@@ -122,7 +132,15 @@ function fakeAdapters(subject: FakeAdapter): Record<EngineId, EngineAdapter> {
   return adapters;
 }
 
-function makeManager(subject: FakeAdapter, extra: { fetch?: typeof fetch } = {}): LocalAiManager {
+function makeManager(
+  subject: FakeAdapter,
+  extra: {
+    fetch?: typeof fetch;
+    loadModelFacts?: () => Promise<ModelFacts[]>;
+    saveModelFacts?: (facts: ModelFacts[]) => void;
+    hardware?: () => Promise<HardwareSnapshot | null>;
+  } = {},
+): LocalAiManager {
   return new LocalAiManager({
     adapters: fakeAdapters(subject),
     now: () => 1_700_000_000_000,
@@ -200,6 +218,16 @@ describe("LocalAiManager.pull", () => {
   });
 });
 
+describe("LocalAiManager.uninstall", () => {
+  test("an adapter without uninstall reports unsupported, never a faked removal", async () => {
+    const ollama = new FakeAdapter();
+    const manager = makeManager(ollama);
+    const failure = await manager.uninstall("ollama", {}).catch((error: unknown) => error);
+    expect(failure).toBeInstanceOf(LocalAiError);
+    expect((failure as LocalAiError).code).toBe("LOCAL_AI_UNSUPPORTED");
+  });
+});
+
 describe("LocalAiManager.snapshot", () => {
   test("isolates a broken adapter: other engines' models and its detection still appear", async () => {
     const broken = new FakeAdapter({ listThrows: true });
@@ -227,6 +255,23 @@ describe("LocalAiManager.snapshot", () => {
     expect(snapshot.models.some((model) => model.engine === "ollama")).toBe(false);
     expect(snapshot.engines).toHaveLength(5);
     expect(snapshot.engines.find((entry) => entry.engine === "ollama")?.available).toBe(true);
+  });
+
+  test("detections carry the capability-matrix formats and devices-only hardware survives", async () => {
+    const ollama = new FakeAdapter();
+    const manager = makeManager(ollama, {
+      hardware: async () => ({
+        devices: [{ index: 0, name: "GPU A", vramTotalBytes: 24_000 }],
+      }),
+    });
+
+    const snapshot = await manager.snapshot();
+
+    expect(snapshot.engines.find((entry) => entry.engine === "ollama")?.formats).toEqual(["gguf"]);
+    expect(snapshot.hardware?.devices).toEqual([
+      { index: 0, name: "GPU A", vramTotalBytes: 24_000 },
+    ]);
+    expect(snapshot.presets.map((preset) => preset.id)).toEqual(["unlimited-ocr"]);
   });
 });
 
@@ -309,5 +354,171 @@ describe("LocalAiManager.close", () => {
     await manager.close();
 
     expect(ollama.closeCalls).toBe(1);
+  });
+});
+
+describe("LocalAiManager.install", () => {
+  test("a successful install is a tracked succeeded operation", async () => {
+    const ollama = new FakeAdapter({ installImpl: async () => ({ status: "installed" }) });
+    const manager = makeManager(ollama);
+    await expect(manager.install("ollama", { clientId: "cmd-install" })).resolves.toEqual({
+      status: "installed",
+    });
+    expect(ollama.installCalls).toBe(1);
+    const report = manager.operations().find((op) => op.clientId === "cmd-install");
+    expect(report).toMatchObject({ kind: "install", state: "succeeded", engine: "ollama" });
+  });
+
+  test("a sudo-required install surfaces the fixed code on the operation", async () => {
+    const vllm = new FakeAdapter(
+      {
+        installImpl: async () => {
+          throw new LocalAiError("LOCAL_AI_SUDO_REQUIRED");
+        },
+      },
+      "vllm-docker",
+    );
+    const manager = makeManager(vllm);
+    const failure = await manager
+      .install("vllm-docker", { clientId: "cmd-sudo" })
+      .catch((error: unknown) => error);
+    expect(failure).toBeInstanceOf(LocalAiError);
+    expect((failure as LocalAiError).code).toBe("LOCAL_AI_SUDO_REQUIRED");
+    const report = manager.operations().find((op) => op.clientId === "cmd-sudo");
+    expect(report).toMatchObject({ state: "failed", errorCode: "LOCAL_AI_SUDO_REQUIRED" });
+  });
+
+  test("a succeeded retry clears the failure it fixed; other engines' failures remain", async () => {
+    let attempts = 0;
+    const vllm = new FakeAdapter(
+      {
+        installImpl: async () => {
+          attempts += 1;
+          if (attempts === 1) throw new LocalAiError("LOCAL_AI_SUDO_REQUIRED");
+          return { status: "installed" as const };
+        },
+      },
+      "vllm-docker",
+    );
+    const ollama = new FakeAdapter(
+      {
+        installImpl: async () => {
+          throw new LocalAiError("LOCAL_AI_FAILED");
+        },
+      },
+      "ollama",
+    );
+    const adapters = fakeAdapters(vllm);
+    adapters.ollama = ollama;
+    const manager = new LocalAiManager({ adapters, now: () => 1_700_000_000_000 });
+    await manager.install("vllm-docker", { clientId: "cmd-first" }).catch(() => undefined);
+    await manager.install("ollama", { clientId: "cmd-other" }).catch(() => undefined);
+    expect(manager.operations().find((op) => op.clientId === "cmd-first")).toMatchObject({
+      state: "failed",
+      errorCode: "LOCAL_AI_SUDO_REQUIRED",
+    });
+    await manager.install("vllm-docker", { clientId: "cmd-retry" });
+    // The fixed failure is gone; the retry reads succeeded and the unrelated failure remains.
+    expect(manager.operations().find((op) => op.clientId === "cmd-first")).toBeUndefined();
+    expect(manager.operations().find((op) => op.clientId === "cmd-retry")).toMatchObject({
+      state: "succeeded",
+    });
+    expect(manager.operations().find((op) => op.clientId === "cmd-other")).toMatchObject({
+      state: "failed",
+      errorCode: "LOCAL_AI_FAILED",
+    });
+  });
+
+  test("an adapter without install reports unsupported, never a faked readiness", async () => {
+    const hipfire = new FakeAdapter({}, "hipfire");
+    const mutable = hipfire as { install?: EngineAdapter["install"] };
+    mutable.install = undefined;
+    const manager = makeManager(hipfire);
+    const failure = await manager.install("hipfire", {}).catch((error: unknown) => error);
+    expect((failure as LocalAiError).code).toBe("LOCAL_AI_UNSUPPORTED");
+  });
+});
+
+describe("LocalAiManager model facts and hardware", () => {
+  const hfFetch = async (input: unknown): Promise<Response> => {
+    const url = String(input);
+    if (url.includes("/api/models/")) {
+      return new Response(
+        JSON.stringify({
+          sha: "abc123",
+          gated: false,
+          private: false,
+          siblings: [{ rfilename: "model.gguf", size: 5000 }],
+          config: {
+            max_position_embeddings: 32768,
+            num_hidden_layers: 12,
+            num_key_value_heads: 10,
+            num_attention_heads: 10,
+            hidden_size: 1280,
+          },
+        }),
+        { status: 200, headers: { "content-type": "application/json" } },
+      );
+    }
+    if (url.includes("config.json")) {
+      return new Response(
+        JSON.stringify({
+          max_position_embeddings: 32768,
+          num_hidden_layers: 12,
+          num_key_value_heads: 10,
+          num_attention_heads: 10,
+          hidden_size: 1280,
+        }),
+        { status: 200, headers: { "content-type": "application/json" } },
+      );
+    }
+    return new Response("{}", { status: 200 });
+  };
+
+  test("pull captures resolution facts, persists them, and enriches the returned model", async () => {
+    const ollama = new FakeAdapter();
+    const saved: ModelFacts[] = [];
+    const manager = makeManager(ollama, {
+      fetch: hfFetch as unknown as typeof fetch,
+      saveModelFacts: (facts) => saved.push(...facts),
+    });
+    const model = await manager.pull({ engine: "ollama", reference: "hf.co/owner/repo" });
+    expect(model.trainedMaxContext).toBe(32768);
+    expect(model.kv).toEqual({ layers: 12, kvHeads: 10, headDim: 128 });
+    expect(saved.some((fact) => fact.modelId === "m1" && fact.trainedMaxContext === 32768)).toBe(
+      true,
+    );
+  });
+
+  test("persisted facts merge into a restarted manager's snapshot", async () => {
+    const ollama = new FakeAdapter();
+    const manager = makeManager(ollama, {
+      loadModelFacts: async () => [
+        {
+          engine: "ollama",
+          modelId: "m1",
+          trainedMaxContext: 32768,
+          kv: { layers: 12, kvHeads: 10, headDim: 128 },
+        },
+      ],
+    });
+    const snapshot = await manager.snapshot();
+    const model = snapshot.models.find(
+      (entry) => entry.engine === "ollama" && entry.modelId === "m1",
+    );
+    expect(model?.trainedMaxContext).toBe(32768);
+    expect(model?.kv).toEqual({ layers: 12, kvHeads: 10, headDim: 128 });
+  });
+
+  test("a hardware snapshot rides along; absent hardware stays absent", async () => {
+    const withHardware = makeManager(new FakeAdapter(), {
+      hardware: async () => ({ vramBytes: 24_000, freeRamBytes: 60_000 }),
+    });
+    expect((await withHardware.snapshot()).hardware).toEqual({
+      vramBytes: 24_000,
+      freeRamBytes: 60_000,
+    });
+    const without = makeManager(new FakeAdapter(), { hardware: async () => null });
+    expect((await without.snapshot()).hardware).toBeUndefined();
   });
 });

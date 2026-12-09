@@ -58,6 +58,7 @@ export const LOCAL_AI_UNAVAILABLE_REASONS = [
   "not-installed",
   "binary-missing",
   "docker-unavailable",
+  "docker-permission-denied",
   "service-unreachable",
   "non-loopback-refused",
   "engine-error",
@@ -78,6 +79,7 @@ export const LOCAL_AI_ERROR_CODES = [
   "LOCAL_AI_DOWNLOAD_FAILED",
   "LOCAL_AI_DISK_FULL",
   "LOCAL_AI_GATED",
+  "LOCAL_AI_SUDO_REQUIRED",
 ] as const;
 export const localAiErrorCodeSchema = z.enum(LOCAL_AI_ERROR_CODES);
 export type LocalAiErrorCode = z.infer<typeof localAiErrorCodeSchema>;
@@ -183,6 +185,32 @@ export const localAiCommandPayloadSchema = z.discriminatedUnion("kind", [
       toRoot: storeRootSchema,
     })
     .strict(),
+  z
+    .object({
+      kind: z.literal("install"),
+      engine: localAiEngineSchema,
+      /** Docker image to pull for Docker-backed engines; defaults to the profile/preset/default image. */
+      image: z.string().trim().min(1).max(256).optional(),
+      /** Custom-image declaration (preset) id whose image should be pulled. */
+      modelId: modelIdSchema.optional(),
+      /**
+       * Ephemeral sudo password for privileged install steps: inside the sealed payload, used by
+       * the Worker for this one command only, never stored server-side beyond the sealed box
+       * (erased on claim), never logged or reported.
+       */
+      sudoPassword: z.string().min(1).max(256).optional(),
+    })
+    .strict(),
+  z
+    .object({
+      kind: z.literal("uninstall"),
+      engine: localAiEngineSchema,
+      /** Docker image to remove for Docker-backed engines; defaults to the profile/preset/default image. */
+      image: z.string().trim().min(1).max(256).optional(),
+      /** Custom-image declaration (preset) id whose image should be removed. */
+      modelId: modelIdSchema.optional(),
+    })
+    .strict(),
   z.object({ kind: z.literal("resolve"), reference: referenceSchema }).strict(),
   z
     .object({
@@ -208,6 +236,8 @@ export const LOCAL_AI_COMMAND_KINDS = [
   "retune",
   "configure",
   "relocate",
+  "install",
+  "uninstall",
   "resolve",
   "preflight",
 ] as const satisfies readonly LocalAiCommandPayload["kind"][];
@@ -388,6 +418,8 @@ export const localAiEngineReportSchema = z
     endpoint: localAiEndpointSchema.optional(),
     /** Models currently resident, for budget/eviction visibility. */
     residentCount: z.number().int().nonnegative().optional(),
+    /** Formats this backend can serve (its capability matrix: `gguf`, `safetensors-awq`, …), so the surface can name per-model usability honestly. */
+    formats: z.array(z.string().trim().min(1).max(64)).max(16).optional(),
   })
   .strict();
 export type LocalAiEngineReport = z.infer<typeof localAiEngineReportSchema>;
@@ -409,9 +441,19 @@ export const localAiModelReportSchema = z
     state: localAiModelStateSchema,
     contextLength: z.number().int().min(1).max(10_000_000).optional(),
     trainedMaxContext: z.number().int().min(1).max(10_000_000).optional(),
+    /** KV-cache sizing evidence (from preset, pull resolution, or engine metadata) for footprint estimates. */
+    kv: localAiKvEvidenceSchema.optional(),
     storeRoot: storeRootSchema.optional(),
     storePath: z.string().trim().min(1).max(512).optional(),
     endpoint: localAiEndpointSchema.optional(),
+    /** The declaration that launches this model (custom-image engines), so its config round-trips. */
+    declaration: customImageDeclarationSchema.optional(),
+    /** Requests currently executing, only where the engine reports them (never estimated). */
+    activeRequests: z.number().int().nonnegative().optional(),
+    /** Requests queued behind capacity, only where the engine reports them (never estimated). */
+    waitingRequests: z.number().int().nonnegative().optional(),
+    /** Configured concurrent-request capacity where the serving profile set it. */
+    maxConcurrent: z.number().int().min(1).max(1_000_000).optional(),
     lastUsedAt: z.number().int().nonnegative().optional(),
     errorCode: localAiErrorCodeSchema.optional(),
   })
@@ -448,10 +490,63 @@ export type LocalAiResidencyAction = z.infer<typeof localAiResidencyActionSchema
  * The Worker's bounded latest-state report. Advisory like presence: it never authorizes anything,
  * and the server presents it with its `observedAt` time, marking it stale when the Worker is gone.
  */
+/** GPUs one hardware report may enumerate. */
+export const LOCAL_AI_MAX_GPU_DEVICES = 16;
+
+/** One GPU as the host enumerates it: identity when the vendor probe names it, VRAM when measured. */
+export const localAiGpuDeviceSchema = z
+  .object({
+    index: z.number().int().min(0).max(1024),
+    name: z.string().trim().min(1).max(128).optional(),
+    vendor: z.string().trim().min(1).max(64).optional(),
+    vramTotalBytes: z.number().int().nonnegative().optional(),
+    vramUsedBytes: z.number().int().nonnegative().optional(),
+  })
+  .strict();
+export type LocalAiGpuDevice = z.infer<typeof localAiGpuDeviceSchema>;
+
+/** Machine memory figures a report carries so footprint estimates can name this host's VRAM/RAM. */
+export const localAiHardwareSchema = z
+  .object({
+    /** Total VRAM across usable GPUs, when a GPU snapshot was available. */
+    vramBytes: z.number().int().nonnegative().optional(),
+    /** Currently free RAM, when a memory snapshot was available. */
+    freeRamBytes: z.number().int().nonnegative().optional(),
+    totalRamBytes: z.number().int().nonnegative().optional(),
+    diskFreeBytes: z.number().int().nonnegative().optional(),
+    /** Per-GPU figures behind the aggregate, when the host enumerated devices; absent degrades to the aggregate. */
+    devices: z.array(localAiGpuDeviceSchema).max(LOCAL_AI_MAX_GPU_DEVICES).optional(),
+  })
+  .strict();
+export type LocalAiHardware = z.infer<typeof localAiHardwareSchema>;
+
+/** Presets one report may offer as pull options. */
+export const LOCAL_AI_MAX_PRESETS = 16;
+
+/**
+ * One built-in serving preset offered as a pull option. A preset is not a model: it names the
+ * dedicated image and capabilities the pull flow offers, and the model appears in the catalogue
+ * only once that image is on the machine.
+ */
+export const localAiPresetSchema = z
+  .object({
+    id: z.string().trim().min(1).max(128),
+    label: z.string().trim().min(1).max(256).optional(),
+    description: z.string().trim().min(1).max(512).optional(),
+    image: z.string().trim().min(1).max(256),
+    capabilities: z.array(localAiCapabilitySchema).max(16),
+  })
+  .strict();
+export type LocalAiPreset = z.infer<typeof localAiPresetSchema>;
+
 export const localAiReportSchema = z
   .object({
     workerId: workerIdSchema,
     observedAt: z.number().int().nonnegative(),
+    /** Built-in presets this Worker can pull from, offered in the pull flow — never listed as models until pulled. */
+    presets: z.array(localAiPresetSchema).max(LOCAL_AI_MAX_PRESETS).optional(),
+    /** The machine's memory snapshot at report time; absent when no snapshot was available. */
+    hardware: localAiHardwareSchema.optional(),
     engines: z.array(localAiEngineReportSchema).max(LOCAL_AI_MAX_ENGINES),
     models: z.array(localAiModelReportSchema).max(LOCAL_AI_MAX_MODELS),
     operations: z.array(localAiOperationReportSchema).max(LOCAL_AI_MAX_OPERATIONS),
@@ -489,7 +584,11 @@ export const localAiCommandSummarySchema = z
 export type LocalAiCommandSummary = z.infer<typeof localAiCommandSummarySchema>;
 
 /** Valkey key the Gateway reads for the within-tier loaded preference (advisory only). */
-export function localAiLoadedKey(workspaceId: string, providerSlug: string, modelSlug: string): string {
+export function localAiLoadedKey(
+  workspaceId: string,
+  providerSlug: string,
+  modelSlug: string,
+): string {
   return `routing:${workspaceId}:local-loaded:${providerSlug}/${modelSlug}`;
 }
 

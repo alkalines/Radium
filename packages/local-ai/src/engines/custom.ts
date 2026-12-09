@@ -1,13 +1,15 @@
-import { readFile } from "node:fs/promises";
+import { mkdir, readFile } from "node:fs/promises";
 import { join } from "node:path";
 
 import { resolveDeps } from "../defaults.js";
 import { LocalAiError } from "../errors.js";
+import { LOCAL_AI_PRESETS } from "../presets.js";
 import type {
   CapabilityKind,
   CustomImageDeclaration,
   EngineAdapter,
   EngineDetection,
+  KvEvidence,
   LocalAiDeps,
   LocalImportRequest,
   ModelInfo,
@@ -19,7 +21,10 @@ import {
   boundedLogLines,
   createDockerRunner,
   dockerContainerSlug,
+  dockerFailureCode,
   dockerStatusState,
+  ensureDockerImagesForInstall,
+  parseServingRequestGauges,
   pollHttpOk,
   reportOperationProgress,
   type DockerContainerInfo,
@@ -37,9 +42,13 @@ import {
 
 const ENGINE_ID = "custom-image" as const;
 const CONTAINER_PREFIX = "radium-custom-";
-const HEALTH_TIMEOUT_MS = 30_000;
-const HEALTH_INTERVAL_MS = 100;
+// A cold start may pull the image and download weights inside the container; the health poll
+// budget covers that, at a gentler cadence than a warm-engine probe.
+const HEALTH_TIMEOUT_MS = 600_000;
+const HEALTH_INTERVAL_MS = 500;
 const ENV_NAME_PATTERN = /^[A-Za-z_][A-Za-z0-9_]*$/;
+/** Built-in preset ids: offered as pull options, listed as models only once their image is present. */
+const PRESET_IDS: ReadonlySet<string> = new Set(LOCAL_AI_PRESETS.map((preset) => preset.id));
 
 /** Whether `value` is one of the harmonized capability kinds. */
 function isCapabilityKind(value: unknown): value is CapabilityKind {
@@ -140,7 +149,27 @@ function parseCustomImageDeclaration(entry: unknown): CustomImageDeclaration | n
   if (envNames === undefined) return null;
   const endpointKindRaw: unknown = "endpointKind" in record ? record.endpointKind : "custom";
   if (endpointKindRaw !== "openai-compatible" && endpointKindRaw !== "custom") return null;
-  return {
+  const containerPortRaw = record.containerPort;
+  const containerPort =
+    typeof containerPortRaw === "number" &&
+    Number.isInteger(containerPortRaw) &&
+    containerPortRaw >= 1 &&
+    containerPortRaw <= 65535
+      ? containerPortRaw
+      : undefined;
+  const positiveInt = (value: unknown): number | undefined =>
+    typeof value === "number" && Number.isInteger(value) && value > 0 && value <= 10_000_000
+      ? value
+      : undefined;
+  const kvRecord = recordOfEntry(record.kv);
+  const kvLayers = kvRecord === null ? undefined : positiveInt(kvRecord.layers);
+  const kvHeads = kvRecord === null ? undefined : positiveInt(kvRecord.kvHeads);
+  const kvHeadDim = kvRecord === null ? undefined : positiveInt(kvRecord.headDim);
+  const kv: KvEvidence | undefined =
+    kvLayers !== undefined && kvHeads !== undefined && kvHeadDim !== undefined
+      ? { layers: kvLayers, kvHeads, headDim: kvHeadDim }
+      : undefined;
+  const declaration: CustomImageDeclaration = {
     id,
     image,
     argv,
@@ -150,6 +179,57 @@ function parseCustomImageDeclaration(entry: unknown): CustomImageDeclaration | n
     envNames,
     endpointKind: endpointKindRaw,
   };
+  const label = boundedStringField(record, "label", 256);
+  if (label !== undefined) declaration.label = label;
+  const endpointPath = boundedStringField(record, "endpointPath", 128);
+  if (endpointPath !== undefined) declaration.endpointPath = endpointPath;
+  const metricsPath = boundedStringField(record, "metricsPath", 256);
+  if (metricsPath !== undefined) declaration.metricsPath = metricsPath;
+  if (containerPort !== undefined) declaration.containerPort = containerPort;
+  const gpuFlags = stringArrayField(record, "gpuFlags", 16);
+  if (gpuFlags !== undefined && gpuFlags.length > 0) declaration.gpuFlags = gpuFlags;
+  const mounts = stringArrayField(record, "mounts", 16);
+  if (mounts !== undefined && mounts.length > 0) declaration.mounts = mounts;
+  const reference = boundedStringField(record, "reference", 512);
+  if (reference !== undefined) declaration.reference = reference;
+  const defaultContextLength = positiveInt(record.defaultContextLength);
+  if (defaultContextLength !== undefined) declaration.defaultContextLength = defaultContextLength;
+  const trainedMaxContext = positiveInt(record.trainedMaxContext);
+  if (trainedMaxContext !== undefined) declaration.trainedMaxContext = trainedMaxContext;
+  if (kv !== undefined) declaration.kv = kv;
+  const weightsRaw = record.weightsBytes;
+  if (typeof weightsRaw === "number" && Number.isInteger(weightsRaw) && weightsRaw > 0) {
+    declaration.weightsBytes = weightsRaw;
+  }
+  return declaration;
+}
+
+/**
+ * Render a declaration's argv template: `{model}` becomes the model reference and `{context}`
+ * the effective context (profile first, then the declaration default). An unresolved
+ * `{context}` drops its token and the flag token before it, so `--max-model-len {context}`
+ * never reaches the process half-formed; any other token passes through verbatim.
+ */
+export function renderCustomArgv(
+  declaration: CustomImageDeclaration,
+  options: { contextLength?: number },
+): string[] {
+  const model = declaration.reference ?? declaration.id;
+  const context = options.contextLength ?? declaration.defaultContextLength;
+  const rendered: string[] = [];
+  for (const token of declaration.argv) {
+    if (token === "{context}") {
+      if (context === undefined) {
+        const previous = rendered[rendered.length - 1];
+        if (previous !== undefined && previous.startsWith("--")) rendered.pop();
+        continue;
+      }
+      rendered.push(String(context));
+      continue;
+    }
+    rendered.push(token.replaceAll("{model}", model));
+  }
+  return rendered;
 }
 
 /**
@@ -188,6 +268,10 @@ export function createCustomImageAdapter(deps: LocalAiDeps): EngineAdapter {
   const runner: DockerRunner = createDockerRunner(resolved);
   const fetchFn = resolved.fetch;
   const started = new Set<string>();
+  // Declarations whose images this session pulled successfully. Remembering them lets a
+  // preset list immediately after install even when the image arrived under the install's
+  // one-command privilege and this account still cannot inspect it (socket permission).
+  const pulled = new Set<string>();
   const sessionDeclarations = new Map<string, CustomImageDeclaration>();
   const rawOverride = resolved.endpoints?.[ENGINE_ID];
   const trimmedOverride = rawOverride?.replace(/\/+$/, "");
@@ -264,24 +348,38 @@ export function createCustomImageAdapter(deps: LocalAiDeps): EngineAdapter {
     return urls;
   }
 
-  function infoFor(declaration: CustomImageDeclaration, state: ModelInfo["state"]): ModelInfo {
+  function infoFor(
+    declaration: CustomImageDeclaration,
+    state: ModelInfo["state"],
+    effectiveContextLength?: number,
+  ): ModelInfo {
     const info: ModelInfo = {
       engine: ENGINE_ID,
       modelId: declaration.id,
-      name: declaration.id,
+      name: declaration.label ?? declaration.id,
       capabilities: [...declaration.capabilities],
       capabilitiesKnown: true,
       state,
     };
+    if (declaration.trainedMaxContext !== undefined) {
+      info.trainedMaxContext = declaration.trainedMaxContext;
+    }
+    if (declaration.kv !== undefined) info.kv = { ...declaration.kv };
+    if (declaration.weightsBytes !== undefined) info.sizeBytes = declaration.weightsBytes;
+    info.declaration = { ...declaration };
+    const contextLength = effectiveContextLength ?? declaration.defaultContextLength;
+    if (contextLength !== undefined) info.contextLength = contextLength;
     if (state === "loaded") {
+      const url = `http://127.0.0.1:${declaration.port}${declaration.endpointPath ?? ""}`;
       info.endpoint =
         declaration.endpointKind === "openai-compatible"
           ? {
-              url: `http://127.0.0.1:${declaration.port}`,
+              url,
               kind: declaration.endpointKind,
-              upstreamModelId: declaration.id,
+              upstreamModelId: declaration.reference ?? declaration.id,
+              ...(contextLength !== undefined ? { contextLength } : {}),
             }
-          : { url: `http://127.0.0.1:${declaration.port}`, kind: declaration.endpointKind };
+          : { url, kind: declaration.endpointKind };
     }
     return info;
   }
@@ -296,7 +394,7 @@ export function createCustomImageAdapter(deps: LocalAiDeps): EngineAdapter {
         const detection: EngineDetection = {
           engine: ENGINE_ID,
           available: false,
-          reason: "docker-unavailable",
+          reason: availability.permissionDenied ? "docker-permission-denied" : "docker-unavailable",
           unloadSupport: "stop-mapped",
         };
         const root = storeRootInfo().root;
@@ -322,6 +420,16 @@ export function createCustomImageAdapter(deps: LocalAiDeps): EngineAdapter {
     }
   }
 
+  /** Whether a runtime image is already on this machine (`docker image inspect`); any failure reads absent. */
+  async function imagePresent(image: string, signal?: AbortSignal): Promise<boolean> {
+    try {
+      const result = await runner.run(["image", "inspect", image], { signal });
+      return result.exitCode === 0;
+    } catch {
+      return false;
+    }
+  }
+
   async function list(signal?: AbortSignal): Promise<ModelInfo[]> {
     const declarations = await loadDeclarations();
     let containers: DockerContainerInfo[] = [];
@@ -333,11 +441,46 @@ export function createCustomImageAdapter(deps: LocalAiDeps): EngineAdapter {
       containers = [];
     }
     const byName = new Map(containers.map((container) => [container.name, container]));
-    return declarations.map((declaration) => {
+    // Built-in presets are pull options, not forced models: a preset declaration lists as a
+    // model only once its image is on the machine, this session pulled it, its container
+    // exists, or this session started it. Machine-local declarations always list as before.
+    const visible: CustomImageDeclaration[] = [];
+    for (const declaration of declarations) {
+      if (!PRESET_IDS.has(declaration.id)) {
+        visible.push(declaration);
+      } else if (
+        byName.has(containerNameFor(declaration.id)) ||
+        started.has(declaration.id) ||
+        pulled.has(declaration.id) ||
+        (dockerKnown && (await imagePresent(declaration.image, signal)))
+      ) {
+        visible.push(declaration);
+      }
+    }
+    const infos = visible.map((declaration) => {
       const container = byName.get(containerNameFor(declaration.id));
       if (!container) return infoFor(declaration, dockerKnown ? "unloaded" : "unknown");
       return infoFor(declaration, dockerStatusState(container.status));
     });
+    // Loaded declarations that declare a metrics path (vLLM-family presets) report live
+    // request counts; every failure or absence stays unknown, never a fabricated zero.
+    for (const [index, declaration] of visible.entries()) {
+      const info = infos[index];
+      if (!info || info.state !== "loaded" || !declaration.metricsPath) continue;
+      try {
+        const suffix = `/${declaration.metricsPath.replace(/^\/+/, "")}`;
+        const response = await fetchFn(`http://127.0.0.1:${declaration.port}${suffix}`, {
+          signal: signal ?? AbortSignal.timeout(2_000),
+        });
+        if (!response.ok) continue;
+        const gauges = parseServingRequestGauges(await response.text());
+        if (gauges.active !== undefined) info.activeRequests = gauges.active;
+        if (gauges.waiting !== undefined) info.waitingRequests = gauges.waiting;
+      } catch {
+        // Metrics are advisory load colour; a failed read leaves the counts absent.
+      }
+    }
+    return infos;
   }
 
   async function inspect(modelId: string, signal?: AbortSignal): Promise<ModelInfo | null> {
@@ -369,6 +512,21 @@ export function createCustomImageAdapter(deps: LocalAiDeps): EngineAdapter {
       }
       envArgs.push("-e", `${name}=${value}`);
     }
+    const profileContext =
+      options?.profile?.engine === ENGINE_ID ? options.profile.contextLength : undefined;
+    const effectiveContext = profileContext ?? declaration.defaultContextLength;
+    // A declaration may name its own mounts; the shared HF cache under the state directory keeps
+    // hub weights on the host across container recreations (vLLM-style images download there).
+    const mounts = [...(declaration.mounts ?? [])];
+    if (resolved.stateDirectory) {
+      const cacheDir = join(resolved.stateDirectory, "hf-cache");
+      try {
+        await mkdir(cacheDir, { recursive: true });
+        mounts.push(`${cacheDir}:/root/.cache/huggingface`);
+      } catch {
+        // Cache mount is an optimization; a failed mkdir must not block the start.
+      }
+    }
     reportOperationProgress(options, "running");
     try {
       const result = await runner.runContainer(
@@ -377,14 +535,18 @@ export function createCustomImageAdapter(deps: LocalAiDeps): EngineAdapter {
           "--name",
           containerNameFor(declaration.id),
           "-p",
-          `127.0.0.1:${declaration.port}:${declaration.port}`,
+          `127.0.0.1:${declaration.port}:${declaration.containerPort ?? declaration.port}`,
+          ...(declaration.gpuFlags ?? []),
+          ...mounts.flatMap((mount) => ["-v", mount]),
           ...envArgs,
           declaration.image,
-          ...declaration.argv,
+          ...renderCustomArgv(declaration, { contextLength: effectiveContext }),
         ],
         { signal: options?.signal },
       );
-      if (result.exitCode !== 0) throw new LocalAiError("LOCAL_AI_FAILED");
+      if (result.exitCode !== 0) {
+        throw new LocalAiError(dockerFailureCode(result, "LOCAL_AI_FAILED"));
+      }
       started.add(declaration.id);
       const healthy = await pollHttpOk(fetchFn, healthUrlsFor(declaration), {
         signal: options?.signal,
@@ -398,7 +560,7 @@ export function createCustomImageAdapter(deps: LocalAiDeps): EngineAdapter {
       throw error instanceof LocalAiError ? error : new LocalAiError("LOCAL_AI_FAILED");
     }
     reportOperationProgress(options, "succeeded");
-    return infoFor(declaration, "loaded");
+    return infoFor(declaration, "loaded", effectiveContext);
   }
 
   async function stop(
@@ -509,6 +671,71 @@ export function createCustomImageAdapter(deps: LocalAiDeps): EngineAdapter {
 
     list,
     inspect,
+
+    async install(request) {
+      const declarations = await loadDeclarations();
+      const declaration =
+        request.modelId === undefined
+          ? undefined
+          : declarations.find((entry) => entry.id === request.modelId);
+      if (request.modelId !== undefined && !declaration) {
+        throw new LocalAiError("LOCAL_AI_FAILED");
+      }
+      // No declaration named (the engine-row Install): pull every declared image. A named
+      // declaration — or a caller-supplied image — pulls exactly that one.
+      let images: string[];
+      if (request.image !== undefined) {
+        images = [request.image];
+      } else if (declaration !== undefined) {
+        images = [declaration.image];
+      } else {
+        images = declarations.map((entry) => entry.image);
+      }
+      if (images.length === 0) throw new LocalAiError("LOCAL_AI_FAILED");
+      request.onProgress?.({ state: "running" });
+      try {
+        const availability = await runner.available(request.signal);
+        await ensureDockerImagesForInstall(
+          resolved,
+          runner,
+          availability,
+          images,
+          request.runPrivileged,
+          request.signal,
+        );
+      } catch (error) {
+        request.onProgress?.({ state: "failed" });
+        throw error instanceof LocalAiError ? error : new LocalAiError("LOCAL_AI_DOWNLOAD_FAILED");
+      }
+      for (const entry of declarations) {
+        if (images.includes(entry.image)) pulled.add(entry.id);
+      }
+      request.onProgress?.({ state: "succeeded" });
+      return { status: "installed" as const };
+    },
+
+    async uninstall(request) {
+      // Removes only the named declaration's runtime image. Engine-wide uninstall (every
+      // declared image) is refused as too broad for one owner click.
+      if (request.modelId === undefined) throw new LocalAiError("LOCAL_AI_UNSUPPORTED");
+      const declarations = await loadDeclarations();
+      const declaration = declarations.find((entry) => entry.id === request.modelId);
+      if (!declaration) throw new LocalAiError("LOCAL_AI_FAILED");
+      const image = request.image ?? declaration.image;
+      request.onProgress?.({ state: "running" });
+      try {
+        const result = await runner.run(["image", "rm", image], { signal: request.signal });
+        if (result.exitCode !== 0) {
+          throw new LocalAiError(dockerFailureCode(result, "LOCAL_AI_FAILED"));
+        }
+      } catch (error) {
+        request.onProgress?.({ state: "failed" });
+        throw error instanceof LocalAiError ? error : new LocalAiError("LOCAL_AI_FAILED");
+      }
+      pulled.delete(declaration.id);
+      request.onProgress?.({ state: "succeeded" });
+      return { status: "uninstalled" as const };
+    },
 
     async pull(request: PullRequest): Promise<ModelInfo> {
       // The declaration is the unit of a custom image: there is no per-model pull (docker

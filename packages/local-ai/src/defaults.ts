@@ -4,9 +4,59 @@ import { delimiter, join } from "node:path";
 
 import type { LocalAiDeps, OwnedChild, ProcessRunner } from "./types.js";
 
+/** Byte cap per stream for spawned runners, mirroring the execFile buffer bound below. */
+const MAX_STREAM_BYTES = 4 * 1024 * 1024;
+
+/**
+ * Spawn-based runner for the stdin case (host privileged runners feeding a sudo password):
+ * `execFile` has no stdin option, so write the input ourselves and collect bounded output.
+ * The input text is written to the child's stdin and never logged or retained here.
+ */
+function runWithStdin(
+  file: string,
+  args: string[],
+  stdin: string,
+  options?: { signal?: AbortSignal; timeoutMs?: number; env?: Record<string, string> },
+): Promise<{ stdout: string; stderr: string; exitCode: number }> {
+  const { promise, resolve, reject } = Promise.withResolvers<{
+    stdout: string;
+    stderr: string;
+    exitCode: number;
+  }>();
+  const child = spawn(file, args, {
+    signal: options?.signal,
+    timeout: options?.timeoutMs ?? 120_000,
+    env: options?.env ? { ...process.env, ...options.env } : process.env,
+    stdio: ["pipe", "pipe", "pipe"],
+  });
+  const stdoutChunks: Buffer[] = [];
+  const stderrChunks: Buffer[] = [];
+  let stdoutBytes = 0;
+  let stderrBytes = 0;
+  child.stdout.on("data", (chunk: Buffer) => {
+    stdoutBytes += chunk.length;
+    if (stdoutBytes <= MAX_STREAM_BYTES) stdoutChunks.push(chunk);
+  });
+  child.stderr.on("data", (chunk: Buffer) => {
+    stderrBytes += chunk.length;
+    if (stderrBytes <= MAX_STREAM_BYTES) stderrChunks.push(chunk);
+  });
+  child.on("error", (error) => reject(error));
+  child.on("close", (code) => {
+    resolve({
+      stdout: Buffer.concat(stdoutChunks).toString("utf8"),
+      stderr: Buffer.concat(stderrChunks).toString("utf8"),
+      exitCode: code ?? 1,
+    });
+  });
+  child.stdin.end(stdin);
+  return promise;
+}
+
 /** Default argv-array process runner over `node:child_process`; never a shell string. */
 export const defaultProcessRunner: ProcessRunner = {
   run(file, args, options) {
+    if (options?.stdin !== undefined) return runWithStdin(file, args, options.stdin, options);
     const { promise, resolve, reject } = Promise.withResolvers<{
       stdout: string;
       stderr: string;
@@ -19,7 +69,7 @@ export const defaultProcessRunner: ProcessRunner = {
         signal: options?.signal,
         timeout: options?.timeoutMs ?? 120_000,
         env: options?.env ? { ...process.env, ...options.env } : process.env,
-        maxBuffer: 4 * 1024 * 1024,
+        maxBuffer: MAX_STREAM_BYTES,
       },
       (error, stdout, stderr) => {
         const code = error && typeof error === "object" && "code" in error ? error.code : undefined;

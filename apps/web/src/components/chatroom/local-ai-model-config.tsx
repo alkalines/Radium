@@ -1,0 +1,955 @@
+import { useEffect, useState } from "react";
+import { ChevronDownIcon } from "lucide-react";
+import { toast } from "sonner";
+
+import {
+  isLoopbackHost,
+  localAiProfileFieldError,
+  type CustomImageDeclaration,
+  type LocalAiEngine,
+  type LocalAiResidency,
+  type LocalAiResidentBudget,
+  type LocalAiTuningProfile,
+} from "contracts/local-ai/profiles";
+import { Button } from "@/components/ui/button";
+import { Checkbox } from "@/components/ui/checkbox";
+import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
+import {
+  Field,
+  FieldDescription,
+  FieldGroup,
+  FieldLabel,
+  FieldLegend,
+  FieldSet,
+} from "@/components/ui/field";
+import { Input } from "@/components/ui/input";
+import { RadioGroup, RadioGroupItem } from "@/components/ui/radio-group";
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select";
+import { Slider } from "@/components/ui/slider";
+import { Textarea } from "@/components/ui/textarea";
+import { cn } from "@/lib/utils";
+import { LocalAiMeter } from "./local-ai-meter";
+import {
+  concurrencyCue,
+  configFieldsFor,
+  engineDisplayName,
+  estimateFootprint,
+  formatBytes,
+  formatContextLength,
+  loadFit,
+  type GpuDeviceFigure,
+  type GpuDistributionMethod,
+  type LoadDistribution,
+  type LocalAiHardwareFigures,
+} from "./local-ai-preflight";
+
+/** Parse one optional bounded integer field; blank is unset, anything else must be in range. */
+function parseBoundedInt(
+  input: string,
+  field: string,
+  min: number,
+  max: number,
+): { value: number | undefined; error: string | null } {
+  const trimmed = input.trim();
+  if (!trimmed) return { value: undefined, error: null };
+  const value = Number(trimmed);
+  if (!Number.isInteger(value) || value < min || value > max) {
+    return { value: undefined, error: `Invalid field: ${field}.` };
+  }
+  return { value, error: null };
+}
+
+type ResidencyMode = "" | "manual" | "on_demand";
+
+/**
+ * The form's current draft, reported upward for wizard chrome: the profile it would save
+ * (`null` while a field is invalid), the live fit headline, and the blocking error if any.
+ */
+export interface LocalAiConfigDraft {
+  profile: LocalAiTuningProfile | null;
+  fitHeadline?: string;
+  fitVerdict?: "fits" | "spill" | "shortfall" | "unknown";
+  error: string | null;
+}
+
+/**
+ * Configuration for one model (or, with `scope="engine"`, the engine defaults): only the fields
+ * this engine actually applies, with the footprint estimate recomputed live at the chosen
+ * context and GPU selection. Model scope splits primary load-time choices (context, KV dtype,
+ * distribution, fit) from an Advanced Options collapsible holding the secondary knobs. Saving
+ * stores the desired profile and queues the same signed `retune` command the old tune dialog
+ * used; the profile applies on the next engine (re)start.
+ */
+export function LocalAiModelConfig({
+  scope,
+  engine,
+  workerName,
+  initialProfile,
+  currentContextLength,
+  trainedMaxContext,
+  weightsBytes,
+  kv,
+  declaration,
+  hardware,
+  activeRequests,
+  waitingRequests,
+  maxConcurrent,
+  disabled,
+  submitLabel,
+  successMessage,
+  hideSubmit,
+  submitRef,
+  onDraftChange,
+  onSave,
+  onSaved,
+}: {
+  scope: "model" | "engine";
+  engine: LocalAiEngine;
+  workerName: string;
+  initialProfile?: LocalAiTuningProfile;
+  currentContextLength?: number;
+  trainedMaxContext?: number;
+  weightsBytes?: number;
+  kv?: { layers: number; kvHeads: number; headDim: number };
+  /** Custom-image declaration carried on the model report, round-tripped on save. */
+  declaration?: CustomImageDeclaration;
+  hardware?: LocalAiHardwareFigures;
+  /** Live serving load for this model, where its engine reports it (concurrency cue/pips). */
+  activeRequests?: number;
+  waitingRequests?: number;
+  /** Configured capacity currently in effect, where the profile set it. */
+  maxConcurrent?: number;
+  disabled?: boolean;
+  /** Button label for the save action; load flows pass "Save & load". */
+  submitLabel?: string;
+  /** Toast shown after a successful save; defaults name the saved configuration. */
+  successMessage?: string;
+  /** Hide the built-in submit button (wizard footers submit through `submitRef` instead). */
+  hideSubmit?: boolean;
+  /** Receives the form's save action so external wizard chrome can submit it. */
+  submitRef?: { current: (() => void) | null };
+  /** Reports every draft change upward (wizard Review steps summarize from this). */
+  onDraftChange?: (draft: LocalAiConfigDraft) => void;
+  /** Resolves `null` on success or an error message to show inline. */
+  onSave: (profile: LocalAiTuningProfile) => Promise<string | null>;
+  /** Runs after a successful save (load dialogs queue the load here). */
+  onSaved?: () => void;
+}) {
+  const saved = initialProfile?.engine === engine ? initialProfile : undefined;
+  const fields = configFieldsFor[engine];
+  // A custom declaration without a {context} token never consumes a context choice.
+  const contextApplies =
+    fields.context &&
+    (engine !== "custom-image" ||
+      (declaration?.argv ?? []).some((token) => token.includes("{context}")));
+
+  const initialContext = saved?.contextLength ?? currentContextLength;
+  const [contextInput, setContextInput] = useState(() =>
+    initialContext !== undefined ? String(initialContext) : "",
+  );
+  const [experimental, setExperimental] = useState(false);
+  const [kvCacheDtype, setKvCacheDtype] = useState(saved?.kvCacheDtype ?? "");
+  const [device, setDevice] = useState(saved?.device ?? "");
+  const [image, setImage] = useState(saved?.engine === "vllm-docker" ? (saved.image ?? "") : "");
+  const [gpuFlagsInput, setGpuFlagsInput] = useState(() =>
+    saved?.engine === "vllm-docker" ? (saved.gpuFlags ?? []).join(", ") : "",
+  );
+  const [extraArgsInput, setExtraArgsInput] = useState(() =>
+    saved?.engine === "vllm-docker" ? (saved.extraArgs ?? []).join("\n") : "",
+  );
+  const [maxNumSeqsInput, setMaxNumSeqsInput] = useState(() =>
+    saved?.engine === "vllm-docker" && saved.maxNumSeqs !== undefined
+      ? String(saved.maxNumSeqs)
+      : "",
+  );
+  const [keepAlive, setKeepAlive] = useState(
+    saved?.engine === "ollama" ? (saved.keepAlive ?? "") : "",
+  );
+  const [residencyMode, setResidencyMode] = useState<ResidencyMode>(saved?.residency?.mode ?? "");
+  const [idleTtlInput, setIdleTtlInput] = useState(() =>
+    saved?.residency?.idleTtlSeconds !== undefined ? String(saved.residency.idleTtlSeconds) : "",
+  );
+  const [storeRoot, setStoreRoot] = useState(saved?.storeRoot ?? "");
+  const [bindHost, setBindHost] = useState(saved?.bindHost ?? "");
+  const [bindPortInput, setBindPortInput] = useState(() =>
+    saved?.bindPort !== undefined ? String(saved.bindPort) : "",
+  );
+  const [nonLoopbackOptIn, setNonLoopbackOptIn] = useState(saved?.nonLoopbackOptIn === true);
+  const [maxModelsInput, setMaxModelsInput] = useState(() =>
+    saved?.residentBudget?.maxModels !== undefined ? String(saved.residentBudget.maxModels) : "",
+  );
+  const [saveError, setSaveError] = useState<string | null>(null);
+  const [pending, setPending] = useState(false);
+  const [advancedOpen, setAdvancedOpen] = useState(false);
+
+  // GPU distribution (vLLM): devices the Worker enumerated are selected by checkbox; without
+  // per-device figures the owner names a count by hand and the fit reads the aggregate.
+  const savedVllm = saved?.engine === "vllm-docker" ? saved : undefined;
+  const savedGpuCount = Math.max(
+    savedVllm?.tensorParallelSize ?? 1,
+    savedVllm?.pipelineParallelSize ?? 1,
+    1,
+  );
+  const knownDevices = (hardware?.devices ?? []).filter(
+    (device) => device.vramTotalBytes !== undefined,
+  );
+  const [distributionMethod, setDistributionMethod] = useState<"tensor" | "pipeline">(
+    (savedVllm?.pipelineParallelSize ?? 1) > (savedVllm?.tensorParallelSize ?? 1)
+      ? "pipeline"
+      : "tensor",
+  );
+  const [selectedGpuIndexes, setSelectedGpuIndexes] = useState<number[]>(() =>
+    knownDevices.length === 0
+      ? []
+      : knownDevices.slice(0, Math.min(savedGpuCount, knownDevices.length)).map((d) => d.index),
+  );
+  const [manualGpuCountInput, setManualGpuCountInput] = useState(String(savedGpuCount));
+  const [gpuMemoryUtilization, setGpuMemoryUtilization] = useState<number | undefined>(
+    savedVllm?.gpuMemoryUtilization,
+  );
+
+  const busy = pending || disabled === true;
+  const nonLoopback = bindHost.trim() !== "" && !isLoopbackHost(bindHost);
+  const contextNumber = contextInput.trim() === "" ? null : Number(contextInput);
+  const contextValid =
+    contextNumber !== null && Number.isInteger(contextNumber) && contextNumber >= 1;
+  const beyondTrained =
+    contextApplies &&
+    contextValid &&
+    trainedMaxContext !== undefined &&
+    contextNumber > trainedMaxContext;
+  const estimate = estimateFootprint({
+    weightsBytes,
+    kv,
+    contextLength: contextValid ? contextNumber : undefined,
+    kvCacheDtype: kvCacheDtype.trim() || undefined,
+  });
+  let estimateSuffix = "";
+  if (estimate.kvBytes !== undefined && weightsBytes !== undefined) {
+    estimateSuffix = ` (weights ${formatBytes(weightsBytes)} + KV ${formatBytes(estimate.kvBytes)} at ${formatContextLength(contextValid ? contextNumber : undefined)})`;
+  } else if (estimate.minBytes !== undefined) {
+    estimateSuffix = " (weights only — KV evidence unknown)";
+  }
+  const manualGpuCount = (() => {
+    const parsed = Number(manualGpuCountInput);
+    return Number.isInteger(parsed) && parsed >= 1 && parsed <= 256 ? parsed : 1;
+  })();
+  const gpuCount =
+    knownDevices.length > 0 ? Math.max(1, selectedGpuIndexes.length) : manualGpuCount;
+  const effectiveMethod: GpuDistributionMethod = gpuCount > 1 ? distributionMethod : "single";
+  const distribution: LoadDistribution = {
+    method: effectiveMethod,
+    gpuIndexes: knownDevices.length > 0 ? selectedGpuIndexes : [],
+    ...(knownDevices.length > 0 ? {} : { manualCount: gpuCount }),
+  };
+  const fit = scope === "model" ? loadFit({ estimate, hardware, distribution }) : undefined;
+
+  /** Select a reported GPU for the distribution, keeping at least one selected. */
+  function toggleGpu(index: number, checked: boolean) {
+    setSelectedGpuIndexes((previous) => {
+      const next = checked
+        ? [...previous, index].sort((a, b) => a - b)
+        : previous.filter((entry) => entry !== index);
+      return next.length > 0 ? next : previous;
+    });
+  }
+  const seqsNumber = maxNumSeqsInput.trim() === "" ? null : Number(maxNumSeqsInput);
+  const seqsValid = seqsNumber !== null && Number.isInteger(seqsNumber) && seqsNumber >= 1;
+  const loadCue = concurrencyCue({
+    activeRequests,
+    waitingRequests,
+    maxConcurrent: seqsValid ? seqsNumber : maxConcurrent,
+  });
+  const slotPips = Array.from(
+    { length: Math.min(seqsValid ? seqsNumber : (maxConcurrent ?? 0), 32) },
+    (_, index) => index,
+  );
+
+  function buildProfile(): { profile: LocalAiTuningProfile } | { error: string } {
+    const context = parseBoundedInt(contextInput, "contextLength", 1, 10_000_000);
+    if (context.error) return { error: context.error };
+    const bindPort = parseBoundedInt(bindPortInput, "bindPort", 1, 65_535);
+    if (bindPort.error) return { error: bindPort.error };
+    const idleTtl = parseBoundedInt(idleTtlInput, "residency.idleTtlSeconds", 0, 604_800);
+    if (idleTtl.error) return { error: idleTtl.error };
+    const maxModels = parseBoundedInt(maxModelsInput, "residentBudget.maxModels", 1, 1024);
+    if (maxModels.error) return { error: maxModels.error };
+    const maxNumSeqs = parseBoundedInt(maxNumSeqsInput, "maxNumSeqs", 1, 4096);
+    if (maxNumSeqs.error) return { error: maxNumSeqs.error };
+
+    let residency: LocalAiResidency | undefined;
+    if (residencyMode === "manual") residency = { mode: "manual" };
+    if (residencyMode === "on_demand") {
+      residency =
+        idleTtl.value !== undefined
+          ? { mode: "on_demand", idleTtlSeconds: idleTtl.value }
+          : { mode: "on_demand" };
+    }
+    let residentBudget: LocalAiResidentBudget | undefined;
+    if (scope === "engine" && maxModels.value !== undefined) {
+      residentBudget = { maxModels: maxModels.value };
+    }
+
+    const base = {
+      ...(contextApplies && context.value !== undefined ? { contextLength: context.value } : {}),
+      ...(scope === "engine" && storeRoot.trim() ? { storeRoot: storeRoot.trim() } : {}),
+      ...(scope === "engine" && bindHost.trim() ? { bindHost: bindHost.trim() } : {}),
+      ...(scope === "engine" && bindPort.value !== undefined ? { bindPort: bindPort.value } : {}),
+      ...(scope === "engine" && nonLoopbackOptIn && nonLoopback
+        ? { nonLoopbackOptIn: true as const }
+        : {}),
+      ...(fields.kvCacheDtype && kvCacheDtype.trim() && kvCacheDtype.trim() !== "auto"
+        ? { kvCacheDtype: kvCacheDtype.trim() }
+        : {}),
+      ...(fields.device && device.trim() ? { device: device.trim() } : {}),
+      ...(scope === "model" && residency ? { residency } : {}),
+      ...(residentBudget ? { residentBudget } : {}),
+    };
+
+    switch (engine) {
+      case "vllm-docker": {
+        const gpuFlags = gpuFlagsInput
+          .split(",")
+          .map((flag) => flag.trim())
+          .filter(Boolean);
+        const extraArgs = extraArgsInput
+          .split("\n")
+          .map((line) => line.trim())
+          .filter(Boolean);
+        return {
+          profile: {
+            engine,
+            ...base,
+            ...(fields.image && image.trim() ? { image: image.trim() } : {}),
+            ...(fields.gpuFlags && gpuFlags.length > 0 ? { gpuFlags } : {}),
+            ...(fields.extraArgs && extraArgs.length > 0 ? { extraArgs } : {}),
+            ...(fields.maxNumSeqs && maxNumSeqs.value !== undefined
+              ? { maxNumSeqs: maxNumSeqs.value }
+              : {}),
+            ...(effectiveMethod === "tensor" && gpuCount > 1
+              ? { tensorParallelSize: gpuCount }
+              : {}),
+            ...(effectiveMethod === "pipeline" && gpuCount > 1
+              ? { pipelineParallelSize: gpuCount }
+              : {}),
+            ...(gpuMemoryUtilization !== undefined ? { gpuMemoryUtilization } : {}),
+          },
+        };
+      }
+      case "ollama":
+        return {
+          profile: {
+            engine,
+            ...base,
+            ...(fields.keepAlive && keepAlive.trim() ? { keepAlive: keepAlive.trim() } : {}),
+          },
+        };
+      case "custom-image": {
+        if (!declaration) {
+          return {
+            error: "This custom model carries no declaration to save configuration against.",
+          };
+        }
+        return { profile: { engine, ...base, declaration } };
+      }
+      case "docker-model-runner":
+      case "hipfire":
+        return { profile: { engine, ...base } };
+    }
+  }
+
+  async function save() {
+    if (busy) return;
+    if (beyondTrained && !experimental) {
+      setSaveError("Beyond the trained maximum needs the experimental acknowledgement.");
+      return;
+    }
+    const built = buildProfile();
+    if ("error" in built) {
+      setSaveError(built.error);
+      return;
+    }
+    const fieldError = localAiProfileFieldError(built.profile);
+    if (fieldError) {
+      setSaveError(`Invalid field: ${fieldError}.`);
+      return;
+    }
+    setPending(true);
+    setSaveError(null);
+    try {
+      const error = await onSave(built.profile);
+      if (error) {
+        setSaveError(error);
+        return;
+      }
+      toast.success(
+        successMessage ??
+          (scope === "model"
+            ? "Saved model configuration."
+            : `Saved ${engineDisplayName(engine)} defaults.`),
+      );
+      onSaved?.();
+    } finally {
+      setPending(false);
+    }
+  }
+
+  // Wizard chrome reads the draft and submits through the ref; reporting runs after every
+  // render and the consumer de-duplicates by serialized draft, so this cannot loop.
+  useEffect(() => {
+    if (submitRef) {
+      submitRef.current = () => {
+        void save();
+      };
+    }
+    const built = buildProfile();
+    let draftError: string | null = null;
+    if ("error" in built) {
+      draftError = built.error;
+    } else if (beyondTrained && !experimental) {
+      draftError = "Beyond the trained maximum needs the experimental acknowledgement.";
+    }
+    onDraftChange?.({
+      profile: "error" in built ? null : built.profile,
+      fitHeadline: fit?.headline,
+      fitVerdict: fit?.verdict,
+      error: draftError,
+    });
+  });
+
+  return (
+    <FieldGroup>
+      {scope === "model" && contextApplies ? (
+        <Field>
+          <FieldLabel htmlFor="local-ai-config-context">
+            Context length (tokens{trainingHint(trainedMaxContext)})
+          </FieldLabel>
+          {trainedMaxContext !== undefined && trainedMaxContext > 1024 ? (
+            <input
+              aria-label="Context length slider"
+              type="range"
+              min={1024}
+              max={trainedMaxContext}
+              step={512}
+              value={contextValid ? contextNumber : trainedMaxContext}
+              disabled={busy}
+              onChange={(event) => setContextInput(event.target.value)}
+            />
+          ) : null}
+          <Input
+            id="local-ai-config-context"
+            type="number"
+            min={1}
+            max={10_000_000}
+            inputMode="numeric"
+            className="tabular-nums"
+            placeholder="Engine default"
+            value={contextInput}
+            disabled={busy}
+            onChange={(event) => setContextInput(event.target.value)}
+          />
+          {fit ? (
+            <div className="flex flex-col gap-1.5">
+              <span
+                className={cn(
+                  "text-[13px] tabular-nums",
+                  fit.verdict === "shortfall" && "text-destructive",
+                  fit.verdict === "spill" && "text-signal-awaiting",
+                  fit.verdict === "unknown" && "text-muted-foreground",
+                )}
+              >
+                {fit.headline}
+              </span>
+              {fit.basisBytes !== undefined && fit.selectedVramBytes !== undefined ? (
+                <LocalAiMeter
+                  label="Estimated VRAM at this context"
+                  percent={(fit.basisBytes / fit.selectedVramBytes) * 100}
+                  valueText={`~${formatBytes(fit.basisBytes)} of ${formatBytes(fit.selectedVramBytes)} selected VRAM`}
+                />
+              ) : null}
+              {fit.perGpuBytes !== undefined ? (
+                <span className="text-xs text-muted-foreground tabular-nums">
+                  ≈{formatBytes(fit.perGpuBytes)} per GPU across {fit.gpuCount} GPUs (tensor
+                  parallel estimate)
+                </span>
+              ) : null}
+              {estimateSuffix ? (
+                <span className="text-xs text-muted-foreground tabular-nums">{estimateSuffix}</span>
+              ) : null}
+            </div>
+          ) : null}
+          {beyondTrained ? (
+            <>
+              <Field orientation="horizontal">
+                <Checkbox
+                  id="local-ai-config-experimental"
+                  checked={experimental}
+                  onCheckedChange={(value) => setExperimental(value === true)}
+                />
+                <FieldLabel htmlFor="local-ai-config-experimental" className="font-normal">
+                  Use beyond-trained context (experimental rope scaling)
+                </FieldLabel>
+              </Field>
+            </>
+          ) : null}
+        </Field>
+      ) : null}
+
+      {scope === "model" && fields.kvCacheDtype ? (
+        <Field>
+          <FieldLabel htmlFor="local-ai-config-kv">KV cache dtype</FieldLabel>
+          <Select value={kvCacheDtype || "auto"} onValueChange={setKvCacheDtype}>
+            <SelectTrigger id="local-ai-config-kv">
+              <SelectValue placeholder="Engine default" />
+            </SelectTrigger>
+            <SelectContent>
+              <SelectItem value="auto">Engine default</SelectItem>
+              <SelectItem value="fp16">fp16</SelectItem>
+              <SelectItem value="bf16">bf16</SelectItem>
+              <SelectItem value="fp8">fp8 (half the KV bytes)</SelectItem>
+              <SelectItem value="q8_0">q8_0</SelectItem>
+              <SelectItem value="q4_0">q4_0</SelectItem>
+            </SelectContent>
+          </Select>
+        </Field>
+      ) : null}
+
+      {scope === "model" && engine === "vllm-docker" ? (
+        <Field>
+          <FieldLabel>GPUs</FieldLabel>
+          {knownDevices.length > 0 ? (
+            <div className="flex flex-col gap-1.5">
+              {knownDevices.map((device) => (
+                <Field key={device.index} orientation="horizontal">
+                  <Checkbox
+                    id={`local-ai-config-gpu-${device.index}`}
+                    checked={selectedGpuIndexes.includes(device.index)}
+                    disabled={busy}
+                    onCheckedChange={(value) => toggleGpu(device.index, value === true)}
+                  />
+                  <FieldLabel
+                    htmlFor={`local-ai-config-gpu-${device.index}`}
+                    className="font-normal"
+                  >
+                    {gpuDeviceLabel(device)}{" "}
+                    <span className="text-muted-foreground tabular-nums">
+                      {formatBytes(device.vramTotalBytes)}
+                      {device.vramUsedBytes !== undefined
+                        ? ` · ${formatBytes(device.vramUsedBytes)} used`
+                        : ""}
+                    </span>
+                  </FieldLabel>
+                </Field>
+              ))}
+            </div>
+          ) : (
+            <>
+              <Input
+                id="local-ai-config-gpu-count"
+                type="number"
+                min={1}
+                max={256}
+                inputMode="numeric"
+                className="tabular-nums"
+                value={manualGpuCountInput}
+                disabled={busy}
+                onChange={(event) => setManualGpuCountInput(event.target.value)}
+              />
+              <FieldDescription>
+                This Worker reports aggregate VRAM only
+                {hardware?.vramBytes !== undefined ? ` (${formatBytes(hardware.vramBytes)})` : ""} —
+                per-GPU names and sizes are unknown, so the count is yours to set.
+              </FieldDescription>
+            </>
+          )}
+          {gpuCount > 1 ? (
+            <RadioGroup
+              value={distributionMethod}
+              onValueChange={(value) =>
+                setDistributionMethod(value === "pipeline" ? "pipeline" : "tensor")
+              }
+              disabled={busy}
+            >
+              <div className="flex items-start gap-3">
+                <RadioGroupItem id="local-ai-config-dist-tensor" value="tensor" className="mt-1" />
+                <label htmlFor="local-ai-config-dist-tensor" className="flex min-w-0 flex-col">
+                  <span className="text-sm font-medium">Tensor parallel</span>
+                  <span className="text-xs text-muted-foreground">
+                    Splits each layer across the selected GPUs; the estimate above divides evenly.
+                  </span>
+                </label>
+              </div>
+              <div className="flex items-start gap-3">
+                <RadioGroupItem
+                  id="local-ai-config-dist-pipeline"
+                  value="pipeline"
+                  className="mt-1"
+                />
+                <label htmlFor="local-ai-config-dist-pipeline" className="flex min-w-0 flex-col">
+                  <span className="text-sm font-medium">Pipeline parallel</span>
+                  <span className="text-xs text-muted-foreground">
+                    Runs layers in sequence across the selected GPUs; the split is uneven.
+                  </span>
+                </label>
+              </div>
+            </RadioGroup>
+          ) : null}
+        </Field>
+      ) : null}
+
+      {scope === "model" && engine !== "vllm-docker" && knownDevices.length > 1 ? (
+        <p className="text-xs text-muted-foreground">
+          This engine manages GPU placement itself — distribution choices apply to vLLM (Docker).
+        </p>
+      ) : null}
+
+      {scope === "model" ? (
+        <Collapsible open={advancedOpen} onOpenChange={setAdvancedOpen}>
+          <CollapsibleTrigger asChild>
+            <Button
+              variant="ghost"
+              size="sm"
+              className="-ml-2 self-start"
+              aria-expanded={advancedOpen}
+            >
+              <ChevronDownIcon
+                data-icon="inline-start"
+                className={cn(
+                  "transition-transform motion-reduce:transition-none",
+                  advancedOpen && "rotate-180",
+                )}
+              />
+              Advanced Options
+            </Button>
+          </CollapsibleTrigger>
+          <CollapsibleContent>
+            <FieldGroup>
+              {engine === "vllm-docker" ? (
+                <Field>
+                  <FieldLabel>GPU memory utilization</FieldLabel>
+                  <div className="flex items-center gap-3">
+                    <Slider
+                      aria-label="GPU memory utilization"
+                      min={0.05}
+                      max={1}
+                      step={0.05}
+                      value={[gpuMemoryUtilization ?? 0.9]}
+                      disabled={busy}
+                      onValueChange={(values) => setGpuMemoryUtilization(values[0] ?? 0.9)}
+                      className="min-w-0 flex-1"
+                    />
+                    <span className="w-16 shrink-0 text-sm tabular-nums">
+                      {gpuMemoryUtilization !== undefined
+                        ? `${Math.round(gpuMemoryUtilization * 100)}%`
+                        : "Default"}
+                    </span>
+                  </div>
+                  <FieldDescription>
+                    Share of each selected GPU's memory the engine may use. The engine default
+                    applies until you move the slider.
+                  </FieldDescription>
+                  {gpuMemoryUtilization !== undefined ? (
+                    <div>
+                      <Button
+                        variant="ghost"
+                        size="sm"
+                        disabled={busy}
+                        onClick={() => setGpuMemoryUtilization(undefined)}
+                      >
+                        Use engine default
+                      </Button>
+                    </div>
+                  ) : null}
+                </Field>
+              ) : null}
+
+              {fields.device ? (
+                <Field>
+                  <FieldLabel htmlFor="local-ai-config-device">Device</FieldLabel>
+                  <Input
+                    id="local-ai-config-device"
+                    className="font-mono"
+                    placeholder="Engine default"
+                    value={device}
+                    disabled={busy}
+                    onChange={(event) => setDevice(event.target.value)}
+                  />
+                </Field>
+              ) : null}
+
+              {scope === "model" && fields.image ? (
+                <Field>
+                  <FieldLabel htmlFor="local-ai-config-image">Image</FieldLabel>
+                  <Input
+                    id="local-ai-config-image"
+                    className="font-mono"
+                    placeholder="Engine default"
+                    value={image}
+                    disabled={busy}
+                    onChange={(event) => setImage(event.target.value)}
+                  />
+                </Field>
+              ) : null}
+
+              {scope === "model" && fields.gpuFlags ? (
+                <Field>
+                  <FieldLabel htmlFor="local-ai-config-gpu-flags">
+                    GPU flags (comma-separated)
+                  </FieldLabel>
+                  <Input
+                    id="local-ai-config-gpu-flags"
+                    className="font-mono"
+                    placeholder="--gpus=all"
+                    value={gpuFlagsInput}
+                    disabled={busy}
+                    onChange={(event) => setGpuFlagsInput(event.target.value)}
+                  />
+                </Field>
+              ) : null}
+
+              {scope === "model" && fields.extraArgs ? (
+                <Field>
+                  <FieldLabel htmlFor="local-ai-config-extra-args">
+                    Extra launch arguments (one per line)
+                  </FieldLabel>
+                  <Textarea
+                    id="local-ai-config-extra-args"
+                    rows={2}
+                    className="font-mono"
+                    placeholder="--trust-remote-code"
+                    value={extraArgsInput}
+                    disabled={busy}
+                    onChange={(event) => setExtraArgsInput(event.target.value)}
+                  />
+                </Field>
+              ) : null}
+
+              {scope === "model" && fields.maxNumSeqs ? (
+                <Field>
+                  <FieldLabel htmlFor="local-ai-config-max-seqs">
+                    Concurrent requests (subagents at once)
+                  </FieldLabel>
+                  <div className="flex items-center gap-3">
+                    <input
+                      aria-label="Concurrent requests slider"
+                      type="range"
+                      min={1}
+                      max={256}
+                      step={1}
+                      className="min-w-0 flex-1"
+                      value={seqsValid ? Math.min(seqsNumber, 256) : 256}
+                      disabled={busy}
+                      onChange={(event) => setMaxNumSeqsInput(event.target.value)}
+                    />
+                    <Input
+                      id="local-ai-config-max-seqs"
+                      type="number"
+                      min={1}
+                      max={4096}
+                      inputMode="numeric"
+                      className="w-24 shrink-0 tabular-nums"
+                      placeholder="Engine default"
+                      value={maxNumSeqsInput}
+                      disabled={busy}
+                      onChange={(event) => setMaxNumSeqsInput(event.target.value)}
+                    />
+                  </div>
+                  <FieldDescription>
+                    Up to this many subagents run on the model at once; any extra wait inside the
+                    engine instead of failing. Raising it can grow the KV cache the estimate above
+                    assumes.
+                  </FieldDescription>
+                  {seqsValid || activeRequests !== undefined ? (
+                    <div className="flex flex-col gap-1.5">
+                      <div className="flex flex-wrap items-center gap-1" aria-hidden="true">
+                        {slotPips.map((slot) => (
+                          <span
+                            key={slot}
+                            className={cn(
+                              "size-1.5 rounded-full",
+                              slot < (activeRequests ?? 0)
+                                ? "bg-signal-running"
+                                : "bg-muted-foreground/30",
+                            )}
+                          />
+                        ))}
+                        {seqsValid && seqsNumber > 32 ? (
+                          <span className="text-xs text-muted-foreground tabular-nums">
+                            +{seqsNumber - 32} more slots
+                          </span>
+                        ) : null}
+                      </div>
+                      {loadCue ? (
+                        <span
+                          className={cn(
+                            "text-xs tabular-nums",
+                            loadCue.tone === "critical" && "text-destructive",
+                            loadCue.tone === "elevated" && "text-signal-awaiting",
+                            loadCue.tone === "normal" && "text-muted-foreground",
+                          )}
+                        >
+                          {loadCue.text}
+                        </span>
+                      ) : null}
+                    </div>
+                  ) : null}
+                </Field>
+              ) : null}
+
+              {scope === "model" && fields.keepAlive ? (
+                <Field>
+                  <FieldLabel htmlFor="local-ai-config-keep-alive">Keep alive</FieldLabel>
+                  <Input
+                    id="local-ai-config-keep-alive"
+                    className="font-mono"
+                    placeholder="Engine default"
+                    value={keepAlive}
+                    disabled={busy}
+                    onChange={(event) => setKeepAlive(event.target.value)}
+                  />
+                </Field>
+              ) : null}
+
+              {scope === "model" ? (
+                <FieldSet>
+                  <FieldLegend>Residency</FieldLegend>
+                  <Field>
+                    <FieldLabel htmlFor="local-ai-config-residency">Mode</FieldLabel>
+                    <Select
+                      value={residencyMode}
+                      onValueChange={(value) => setResidencyMode(value as ResidencyMode)}
+                    >
+                      <SelectTrigger id="local-ai-config-residency">
+                        <SelectValue placeholder="Engine default" />
+                      </SelectTrigger>
+                      <SelectContent>
+                        <SelectItem value="manual">Manual (pinned)</SelectItem>
+                        <SelectItem value="on_demand">On-demand</SelectItem>
+                      </SelectContent>
+                    </Select>
+                  </Field>
+                  <Field>
+                    <FieldLabel htmlFor="local-ai-config-idle-ttl">Idle TTL (seconds)</FieldLabel>
+                    <Input
+                      id="local-ai-config-idle-ttl"
+                      type="number"
+                      min={0}
+                      max={604_800}
+                      inputMode="numeric"
+                      className="tabular-nums"
+                      value={idleTtlInput}
+                      disabled={busy || residencyMode !== "on_demand"}
+                      onChange={(event) => setIdleTtlInput(event.target.value)}
+                    />
+                  </Field>
+                </FieldSet>
+              ) : null}
+            </FieldGroup>
+          </CollapsibleContent>
+        </Collapsible>
+      ) : null}
+
+      {scope === "engine" ? (
+        <>
+          <Field>
+            <FieldLabel htmlFor="local-ai-defaults-store-root">Store root</FieldLabel>
+            <Input
+              id="local-ai-defaults-store-root"
+              className="font-mono"
+              placeholder="Engine default"
+              value={storeRoot}
+              disabled={busy}
+              onChange={(event) => setStoreRoot(event.target.value)}
+            />
+            <FieldDescription>Governs future pulls on {workerName}.</FieldDescription>
+          </Field>
+          <Field>
+            <FieldLabel htmlFor="local-ai-defaults-bind-host">Bind host</FieldLabel>
+            <Input
+              id="local-ai-defaults-bind-host"
+              className="font-mono"
+              placeholder="127.0.0.1"
+              value={bindHost}
+              disabled={busy}
+              onChange={(event) => setBindHost(event.target.value)}
+            />
+          </Field>
+          {nonLoopback ? (
+            <Field orientation="horizontal">
+              <Checkbox
+                id="local-ai-defaults-non-loopback"
+                checked={nonLoopbackOptIn}
+                onCheckedChange={(value) => setNonLoopbackOptIn(value === true)}
+              />
+              <FieldLabel htmlFor="local-ai-defaults-non-loopback" className="font-normal">
+                Bind beyond loopback (owner opt-in; local engine APIs are usually unauthenticated)
+              </FieldLabel>
+            </Field>
+          ) : null}
+          <Field>
+            <FieldLabel htmlFor="local-ai-defaults-bind-port">Bind port</FieldLabel>
+            <Input
+              id="local-ai-defaults-bind-port"
+              type="number"
+              min={1}
+              max={65_535}
+              inputMode="numeric"
+              className="tabular-nums"
+              value={bindPortInput}
+              disabled={busy}
+              onChange={(event) => setBindPortInput(event.target.value)}
+            />
+          </Field>
+          <Field>
+            <FieldLabel htmlFor="local-ai-defaults-max-models">Max resident models</FieldLabel>
+            <Input
+              id="local-ai-defaults-max-models"
+              type="number"
+              min={1}
+              max={1024}
+              inputMode="numeric"
+              className="tabular-nums"
+              value={maxModelsInput}
+              disabled={busy}
+              onChange={(event) => setMaxModelsInput(event.target.value)}
+            />
+            <FieldDescription>
+              Per-engine resident budget; idle non-pinned models are evicted first.
+            </FieldDescription>
+          </Field>
+        </>
+      ) : null}
+
+      {saveError ? (
+        <p role="alert" className="text-sm text-destructive">
+          {saveError}
+        </p>
+      ) : null}
+      {hideSubmit ? null : (
+        <div className="flex justify-end gap-2">
+          <Button disabled={busy || (beyondTrained && !experimental)} onClick={() => void save()}>
+            {submitLabel ?? "Save configuration"}
+          </Button>
+        </div>
+      )}
+    </FieldGroup>
+  );
+}
+
+/** Checkbox label for one reported GPU: its marketing name when known, else its index. */
+function gpuDeviceLabel(device: GpuDeviceFigure): string {
+  if (device.name) return `${device.name} (GPU ${device.index})`;
+  return device.vendor ? `${device.vendor} GPU ${device.index}` : `GPU ${device.index}`;
+}
+
+function trainingHint(trainedMaxContext: number | undefined): string {
+  return trainedMaxContext !== undefined
+    ? `, trained max ${formatContextLength(trainedMaxContext)}`
+    : "";
+}

@@ -1,0 +1,168 @@
+import { useState } from "react";
+import { toast } from "sonner";
+
+import type { LocalAiEngine } from "contracts/local-ai/profiles";
+import type { LocalAiEngineReport } from "contracts/local-ai/contract";
+import { AgentStatus } from "@/components/agentic/agent-status";
+import { Button } from "@/components/ui/button";
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog";
+import { Field, FieldDescription, FieldLabel } from "@/components/ui/field";
+import { Input } from "@/components/ui/input";
+import { useKeyStatus } from "@/lib/crypto/use-key-status";
+import { KeysLockedError } from "@/lib/crypto/key-manager";
+import type { QueueLocalAiCommand } from "./local-ai-pull-dialog";
+import {
+  engineDisplayName,
+  engineStatus,
+  installHintFor,
+  installMayNeedSudo,
+  unavailableReasonLabel,
+} from "./local-ai-preflight";
+
+/**
+ * Explicit install for one engine on one Worker: pulls what needs no privilege (a user-space
+ * Ollama binary, Docker images) and, only when the owner types a sudo password here, runs the
+ * privileged install steps with it. The password rides inside the same sealed, owner-signed
+ * command as every local-AI command — the server stores only opaque bytes until the Worker
+ * claims and erases them — and it is cleared from this form as soon as the command is queued.
+ * Leaving it empty installs everything unprivileged and reports the rest as instructions.
+ */
+export function LocalAiInstallDialog({
+  workerId,
+  workerName,
+  engine,
+  modelId,
+  installLabel,
+  engineReport,
+  queueCommand,
+  onOpenChange,
+}: {
+  workerId: string;
+  workerName: string;
+  engine: LocalAiEngine;
+  /** Custom-image declaration to pull for; absent pulls every declared image. */
+  modelId?: string;
+  /** Declaration label for a per-declaration install title. */
+  installLabel?: string;
+  /** The backend's latest reported facts, shown before anything queues. */
+  engineReport?: LocalAiEngineReport;
+  queueCommand: QueueLocalAiCommand;
+  onOpenChange: (open: boolean) => void;
+}) {
+  const [password, setPassword] = useState("");
+  const [pending, setPending] = useState(false);
+  const keyStatus = useKeyStatus();
+  const keysLocked = keyStatus.state === "locked" || keyStatus.state === "no-keys";
+  // Offer the password only where a privileged step can actually run; collecting one for a
+  // user-space or instructions-only install would never be used.
+  const mayNeedSudo = engineReport === undefined || installMayNeedSudo(engine, engineReport.reason);
+
+  async function install() {
+    if (pending) return;
+    setPending(true);
+    // Whitespace-only counts as none; a real password passes through untrimmed.
+    const secret = password.trim() === "" ? "" : password;
+    // Clear the form field immediately; the sealed payload below is the only copy from here on.
+    setPassword("");
+    try {
+      const queued = await queueCommand(
+        workerId,
+        {
+          kind: "install",
+          engine,
+          ...(modelId !== undefined ? { modelId } : {}),
+          ...(secret !== "" ? { sudoPassword: secret } : {}),
+        },
+        { engine },
+      );
+      if (queued) {
+        toast.success(`Install queued for ${engineDisplayName(engine)} on ${workerName}.`);
+        onOpenChange(false);
+      }
+    } catch (error) {
+      if (error instanceof KeysLockedError) {
+        toast.error("Unlock your keys to queue commands on this Worker.");
+      } else {
+        toast.error(error instanceof Error ? error.message : "Could not queue the install.");
+      }
+    } finally {
+      setPending(false);
+    }
+  }
+
+  return (
+    <Dialog open onOpenChange={onOpenChange}>
+      <DialogContent className="sm:max-w-md">
+        <DialogHeader>
+          <DialogTitle>Install {installLabel ?? engineDisplayName(engine)}</DialogTitle>
+          <DialogDescription>
+            On {workerName}: downloads the engine binary or runtime image — never model weights. Two
+            ways to handle steps that need sudo: run the listed steps yourself on that machine
+            (nothing privileged runs), or enter the password here and this Worker runs them once.
+          </DialogDescription>
+        </DialogHeader>
+        {engineReport ? (
+          <div className="flex flex-col gap-1">
+            <span className="flex items-center gap-2">
+              <AgentStatus
+                state={engineStatus(engineReport.available).state}
+                label={
+                  engineReport.available ? "Available" : unavailableReasonLabel(engineReport.reason)
+                }
+              />
+              {engineReport.version ? (
+                <span className="font-mono text-[13px] text-muted-foreground">
+                  {engineReport.version}
+                </span>
+              ) : null}
+            </span>
+            {installHintFor(engineReport.engine, engineReport.available, engineReport.reason) ? (
+              <span className="text-xs text-muted-foreground">
+                {installHintFor(engineReport.engine, engineReport.available, engineReport.reason)}
+              </span>
+            ) : null}
+          </div>
+        ) : null}
+        {mayNeedSudo ? (
+          <Field>
+            <FieldLabel htmlFor="local-ai-install-sudo">Sudo password (optional)</FieldLabel>
+            <Input
+              id="local-ai-install-sudo"
+              type="password"
+              autoComplete="off"
+              placeholder="Leave empty for unprivileged steps only"
+              value={password}
+              disabled={pending}
+              onChange={(event) => setPassword(event.target.value)}
+            />
+            <FieldDescription>
+              Sent sealed to this Worker with this one install command, used only for its privileged
+              steps, then gone — never stored, logged, or reused by a later install. Without one,
+              Radium does everything it can without sudo and leaves you the exact remaining steps.
+            </FieldDescription>
+          </Field>
+        ) : (
+          <p className="text-sm text-muted-foreground">
+            No password needed here — this install runs without privilege (or is set up by hand from
+            the steps above), so Radium never asks for one.
+          </p>
+        )}
+        <DialogFooter>
+          <Button variant="outline" disabled={pending} onClick={() => onOpenChange(false)}>
+            Cancel
+          </Button>
+          <Button disabled={pending || keysLocked} onClick={() => void install()}>
+            Install
+          </Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+  );
+}

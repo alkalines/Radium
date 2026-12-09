@@ -16,8 +16,11 @@ import {
   boundedLogLines,
   createDockerRunner,
   dockerContainerSlug,
+  dockerFailureCode,
   dockerStatusState,
+  ensureDockerImagesForInstall,
   localAiStateDirectory,
+  parseServingRequestGauges,
   pollHttpOk,
   reportOperationProgress,
   type DockerContainerInfo,
@@ -37,8 +40,9 @@ const DEFAULT_IMAGE = "vllm/vllm-openai:latest";
 const DEFAULT_PORT = 8000;
 const CONTAINER_PORT = 8000;
 const CONTAINER_PREFIX = "radium-vllm-";
-const HEALTH_TIMEOUT_MS = 30_000;
-const HEALTH_INTERVAL_MS = 100;
+// A cold start pulls the runtime image and downloads weights inside the container first.
+const HEALTH_TIMEOUT_MS = 600_000;
+const HEALTH_INTERVAL_MS = 500;
 
 /** Session memory of models this adapter pulled/imported/started, keyed by container slug. */
 interface KnownModel {
@@ -52,6 +56,8 @@ interface KnownModel {
   storePath?: string;
   digest?: string;
   contextLength?: number;
+  /** Configured concurrent-sequence capacity from the profile that started this model. */
+  maxNumSeqs?: number;
 }
 
 /** The bind mounts and `--model` argument one start resolves its weights source to. */
@@ -125,6 +131,33 @@ export function createVllmAdapter(deps: LocalAiDeps): EngineAdapter {
     return [`http://127.0.0.1:${port}/health`, `http://127.0.0.1:${port}/v1/models`];
   }
 
+  /** The `/metrics` URL for the published server (an override replaces the base, as in health). */
+  function metricsUrl(): string {
+    if (endpointOverride) {
+      if (endpointOverride.endsWith("/v1")) {
+        return `${endpointOverride.slice(0, -"/v1".length)}/metrics`;
+      }
+      return `${endpointOverride}/metrics`;
+    }
+    return `http://127.0.0.1:${overridePort ?? DEFAULT_PORT}/metrics`;
+  }
+
+  /**
+   * Best-effort live request counts from the server's Prometheus gauges. Any failure (no metrics
+   * route, `--disable-log-stats`, timeout) reads as unknown — counts stay absent, never zero.
+   */
+  async function fetchServingGauges(signal?: AbortSignal) {
+    try {
+      const response = await fetchFn(metricsUrl(), {
+        signal: signal ?? AbortSignal.timeout(2_000),
+      });
+      if (!response.ok) return undefined;
+      return parseServingRequestGauges(await response.text());
+    } catch {
+      return undefined;
+    }
+  }
+
   function infoForKnown(entry: KnownModel): ModelInfo {
     const info: ModelInfo = {
       engine: ENGINE_ID,
@@ -137,6 +170,7 @@ export function createVllmAdapter(deps: LocalAiDeps): EngineAdapter {
     if (storePath !== undefined) info.storePath = storePath;
     if (entry.digest !== undefined) info.digest = entry.digest;
     if (entry.contextLength !== undefined) info.contextLength = entry.contextLength;
+    if (entry.maxNumSeqs !== undefined) info.maxConcurrent = entry.maxNumSeqs;
     return info;
   }
 
@@ -153,6 +187,7 @@ export function createVllmAdapter(deps: LocalAiDeps): EngineAdapter {
       state,
     };
     if (entry?.contextLength !== undefined) info.contextLength = entry.contextLength;
+    if (entry?.maxNumSeqs !== undefined) info.maxConcurrent = entry.maxNumSeqs;
     const storePath = entry?.weightsDir ?? entry?.storePath;
     if (storePath !== undefined) info.storePath = storePath;
     if (entry?.digest !== undefined) info.digest = entry.digest;
@@ -167,12 +202,18 @@ export function createVllmAdapter(deps: LocalAiDeps): EngineAdapter {
     return info;
   }
 
-  /** GPU argv for a profile: verbatim gpuFlags when set, else `--gpus=all` for device "all". */
+  /**
+   * GPU argv for a profile: verbatim gpuFlags when set, else `--gpus=all` for device "all" or
+   * whenever a saved distribution spans GPUs (tensor/pipeline parallel sizes above one), so a
+   * multi-GPU launch never starts with only the first device visible.
+   */
   function gpuArgsFor(
     profile: Extract<EngineProfile, { engine: "vllm-docker" }> | undefined,
   ): string[] {
     if (profile?.gpuFlags && profile.gpuFlags.length > 0) return [...profile.gpuFlags];
-    if (profile?.device === "all") return ["--gpus=all"];
+    const spansGpus =
+      (profile?.tensorParallelSize ?? 1) > 1 || (profile?.pipelineParallelSize ?? 1) > 1;
+    if (profile?.device === "all" || spansGpus) return ["--gpus=all"];
     return [];
   }
 
@@ -238,7 +279,9 @@ export function createVllmAdapter(deps: LocalAiDeps): EngineAdapter {
    * (arguments after `docker run`; the runner prepends `run`). GPU flags are appended
    * verbatim, each profile entry as ONE argv token (use the `=` form, e.g. `--gpus=all`, or
    * separate entries `--gpus`, `all` — never a shell string); with no gpuFlags, device "all"
-   * adds `--gpus=all`, and anything else adds nothing (CPU-visible by default). Weights
+   * or a tensor/pipeline parallel size above one adds `--gpus=all`, and anything else adds
+   * nothing (CPU-visible by default). Saved distribution fields append their vLLM launch flags
+   * after the managed serving flags. Weights
    * source, in priority order: an imported weights dir mounts read-only at /weights and
    * serves from there; else a profile storeRoot mounts at /models and a path-like reference
    * (contains a separator, e.g. `org/model` as laid out under the store root) serves from
@@ -276,6 +319,19 @@ export function createVllmAdapter(deps: LocalAiDeps): EngineAdapter {
     if (profile?.maxNumSeqs !== undefined) {
       args.push("--max-num-seqs", String(profile.maxNumSeqs));
     }
+    // Distribution and memory-fraction flags: appended only when the saved profile sets them,
+    // so an unset distribution launches exactly as the single-GPU default did before.
+    if (profile?.tensorParallelSize !== undefined) {
+      args.push("--tensor-parallel-size", String(profile.tensorParallelSize));
+    }
+    if (profile?.pipelineParallelSize !== undefined) {
+      args.push("--pipeline-parallel-size", String(profile.pipelineParallelSize));
+    }
+    if (profile?.gpuMemoryUtilization !== undefined) {
+      args.push("--gpu-memory-utilization", String(profile.gpuMemoryUtilization));
+    }
+    // Recipe-specific flags (remote code, logits processors, ...) come last so they win.
+    if (profile?.extraArgs) args.push(...profile.extraArgs);
     return args;
   }
 
@@ -286,7 +342,7 @@ export function createVllmAdapter(deps: LocalAiDeps): EngineAdapter {
         return {
           engine: ENGINE_ID,
           available: false,
-          reason: "docker-unavailable",
+          reason: availability.permissionDenied ? "docker-permission-denied" : "docker-unavailable",
           unloadSupport: "stop-mapped",
           storeRoot: weightsRoot(),
         };
@@ -327,6 +383,17 @@ export function createVllmAdapter(deps: LocalAiDeps): EngineAdapter {
     for (const [slug, entry] of known) {
       if (!seen.has(slug)) models.push(infoForKnown(entry));
     }
+    // One published server serves our containers, so one metrics read fills every loaded model.
+    const loaded = models.filter((model) => model.state === "loaded");
+    if (loaded.length > 0) {
+      const gauges = await fetchServingGauges(signal);
+      if (gauges !== undefined) {
+        for (const model of loaded) {
+          if (gauges.active !== undefined) model.activeRequests = gauges.active;
+          if (gauges.waiting !== undefined) model.waitingRequests = gauges.waiting;
+        }
+      }
+    }
     return models;
   }
 
@@ -349,10 +416,15 @@ export function createVllmAdapter(deps: LocalAiDeps): EngineAdapter {
     request.onProgress?.({ state: "running" });
     try {
       // vLLM downloads weights from the hub at container start; pull() only ensures the
-      // runtime image is present, then records the expectation as an unloaded model whose
-      // served name is the reference (its container name derives from the slug).
-      const result = await runner.pullImage(DEFAULT_IMAGE, { signal: request.signal });
-      if (result.exitCode !== 0) throw new LocalAiError("LOCAL_AI_DOWNLOAD_FAILED");
+      // runtime image is present (the caller's image when named, else the default), then
+      // records the expectation as an unloaded model whose served name is the reference
+      // (its container name derives from the slug).
+      const result = await runner.pullImage(request.image ?? DEFAULT_IMAGE, {
+        signal: request.signal,
+      });
+      if (result.exitCode !== 0) {
+        throw new LocalAiError(dockerFailureCode(result, "LOCAL_AI_DOWNLOAD_FAILED"));
+      }
     } catch (error) {
       request.onProgress?.({ state: "failed" });
       throw error instanceof LocalAiError ? error : new LocalAiError("LOCAL_AI_DOWNLOAD_FAILED");
@@ -385,7 +457,9 @@ export function createVllmAdapter(deps: LocalAiDeps): EngineAdapter {
     try {
       const args = runArgsFor(modelId, port, profile, existing);
       const result = await runner.runContainer(args, { signal: options?.signal });
-      if (result.exitCode !== 0) throw new LocalAiError("LOCAL_AI_FAILED");
+      if (result.exitCode !== 0) {
+        throw new LocalAiError(dockerFailureCode(result, "LOCAL_AI_FAILED"));
+      }
       const healthy = await pollHttpOk(fetchFn, healthUrls(port), {
         signal: options?.signal,
         now: resolved.now,
@@ -400,6 +474,7 @@ export function createVllmAdapter(deps: LocalAiDeps): EngineAdapter {
     const entry: KnownModel = known.get(slug) ?? { modelId };
     entry.modelId = modelId;
     if (profile?.contextLength !== undefined) entry.contextLength = profile.contextLength;
+    entry.maxNumSeqs = profile?.maxNumSeqs;
     known.set(slug, entry);
     started.add(slug);
     reportOperationProgress(options, "succeeded");
@@ -538,6 +613,46 @@ export function createVllmAdapter(deps: LocalAiDeps): EngineAdapter {
 
     list,
     inspect,
+
+    async install(request) {
+      const image = request.image ?? DEFAULT_IMAGE;
+      request.onProgress?.({ state: "running" });
+      try {
+        const availability = await runner.available(request.signal);
+        await ensureDockerImagesForInstall(
+          resolved,
+          runner,
+          availability,
+          [image],
+          request.runPrivileged,
+          request.signal,
+        );
+      } catch (error) {
+        request.onProgress?.({ state: "failed" });
+        throw error instanceof LocalAiError ? error : new LocalAiError("LOCAL_AI_DOWNLOAD_FAILED");
+      }
+      request.onProgress?.({ state: "succeeded" });
+      return { status: "installed" as const };
+    },
+
+    async uninstall(request) {
+      // Removes only this engine's runtime image; model weights (bind-mounted dirs, hub cache)
+      // are never touched. An image still referenced by a container refuses honestly.
+      const image = request.image ?? DEFAULT_IMAGE;
+      request.onProgress?.({ state: "running" });
+      try {
+        const result = await runner.run(["image", "rm", image], { signal: request.signal });
+        if (result.exitCode !== 0) {
+          throw new LocalAiError(dockerFailureCode(result, "LOCAL_AI_FAILED"));
+        }
+      } catch (error) {
+        request.onProgress?.({ state: "failed" });
+        throw error instanceof LocalAiError ? error : new LocalAiError("LOCAL_AI_FAILED");
+      }
+      request.onProgress?.({ state: "succeeded" });
+      return { status: "uninstalled" as const };
+    },
+
     pull,
     remove,
 

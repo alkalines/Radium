@@ -10,7 +10,8 @@ export type LocalAiErrorCode =
   | "LOCAL_AI_VARIANT_MISSING"
   | "LOCAL_AI_DOWNLOAD_FAILED"
   | "LOCAL_AI_DISK_FULL"
-  | "LOCAL_AI_GATED";
+  | "LOCAL_AI_GATED"
+  | "LOCAL_AI_SUDO_REQUIRED";
 
 /** An engine failure carrying only its fixed code, so reports can never leak engine free text. */
 export class LocalAiError extends Error {

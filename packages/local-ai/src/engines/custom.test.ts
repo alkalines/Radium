@@ -5,9 +5,20 @@ import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-import type { CustomImageDeclaration, LocalAiDeps } from "../types.js";
-import { createCustomImageAdapter, parseCustomImageDeclarations } from "./custom.js";
-import { createStubDocker, stubDockerCommand, type StubDocker } from "./stub-docker.js";
+import { presetDeclarations, UNLIMITED_OCR_PRESET } from "../presets.js";
+import { createEngineAdapters } from "../registry.js";
+import type { CustomImageDeclaration, LocalAiDeps, PrivilegedRunner } from "../types.js";
+import {
+  createCustomImageAdapter,
+  parseCustomImageDeclarations,
+  renderCustomArgv,
+} from "./custom.js";
+import {
+  createStubDocker,
+  stubDockerArgsInclude,
+  stubDockerCommand,
+  type StubDocker,
+} from "./stub-docker.js";
 
 const SECRET = "s3cr3t-host-value";
 
@@ -157,6 +168,21 @@ describe("custom-image detection", () => {
     });
   });
 
+  test("docker present but socket refuses this account reports docker-permission-denied", async () => {
+    const stub = createStubDocker();
+    stub.on(stubDockerCommand("version"), {
+      exitCode: 1,
+      stderr:
+        'permission denied while trying to connect to the Docker daemon socket at unix:///var/run/docker.sock: Get "http://%2Fvar%2Frun%2Fdocker.sock/v1.47/version": dial unix /var/run/docker.sock: connect: permission denied',
+    });
+    const adapter = makeAdapter(stub, { customImages: [declaration(9202)] });
+    await expect(adapter.detect()).resolves.toMatchObject({
+      engine: "custom-image",
+      available: false,
+      reason: "docker-permission-denied",
+    });
+  });
+
   test("docker present reports available with version and the state store root", async () => {
     const stub = createStubDocker();
     const adapter = makeAdapter(stub, {
@@ -179,6 +205,40 @@ describe("custom-image detection", () => {
       root: "/tmp/radium-custom-test",
       relocatable: true,
     });
+  });
+});
+
+describe("custom-image preset listing", () => {
+  test("a preset whose image is absent is not listed until the image is present", async () => {
+    const stub = createStubDocker();
+    stub.on(
+      (call) => call.args[0] === "image",
+      () => ({ stdout: "", stderr: "No such image", exitCode: 1 }),
+    );
+    const adapter = makeAdapter(stub, { customImages: presetDeclarations() });
+    const absent = await adapter.list();
+    expect(absent.some((model) => model.modelId === "unlimited-ocr")).toBe(false);
+    expect(stub.calls.some((call) => call.args[0] === "image")).toBe(true);
+
+    const presentStub = createStubDocker();
+    const presentAdapter = makeAdapter(presentStub, { customImages: presetDeclarations() });
+    const present = await presentAdapter.list();
+    expect(present.find((model) => model.modelId === "unlimited-ocr")).toMatchObject({
+      engine: "custom-image",
+      state: "unloaded",
+      capabilities: ["ocr"],
+    });
+  });
+
+  test("a machine-local declaration always lists even when its image is absent", async () => {
+    const stub = createStubDocker();
+    stub.on(
+      (call) => call.args[0] === "image",
+      () => ({ stdout: "", stderr: "No such image", exitCode: 1 }),
+    );
+    const adapter = makeAdapter(stub, { customImages: [declaration(9300)] });
+    const models = await adapter.list();
+    expect(models.some((model) => model.modelId === "ocr-local")).toBe(true);
   });
 });
 
@@ -385,5 +445,126 @@ describe("custom-image machine-local declarations file", () => {
     } finally {
       await rm(dir, { recursive: true, force: true });
     }
+  });
+});
+
+describe("built-in presets", () => {
+  test("Unlimited-OCR argv renders model, required flags, and profile context", () => {
+    const argv = renderCustomArgv(UNLIMITED_OCR_PRESET, { contextLength: 8192 });
+    expect(argv).toEqual([
+      "baidu/Unlimited-OCR",
+      "--trust-remote-code",
+      "--logits_processors",
+      "vllm.model_executor.models.unlimited_ocr:NGramPerReqLogitsProcessor",
+      "--no-enable-prefix-caching",
+      "--mm-processor-cache-gb",
+      "0",
+      "--max-model-len",
+      "8192",
+    ]);
+    expect(UNLIMITED_OCR_PRESET.capabilities).toEqual(["ocr"]);
+    expect(UNLIMITED_OCR_PRESET.trainedMaxContext).toBe(32768);
+    expect(UNLIMITED_OCR_PRESET.kv).toEqual({ layers: 12, kvHeads: 10, headDim: 128 });
+  });
+
+  test("an unresolved context drops --max-model-len instead of rendering a dangling flag", () => {
+    const declaration: CustomImageDeclaration = {
+      ...UNLIMITED_OCR_PRESET,
+      defaultContextLength: undefined,
+    };
+    const argv = renderCustomArgv(declaration, {});
+    expect(argv).not.toContain("--max-model-len");
+    expect(argv).not.toContain("{context}");
+  });
+
+  test("starting the preset publishes its container port with GPU flags and reports OCR facts", async () => {
+    const server = await startStubServer((path) => (path === "/health" ? 200 : 404));
+    try {
+      const stub = createStubDocker();
+      const adapter = makeAdapter(stub, {
+        customImages: [{ ...UNLIMITED_OCR_PRESET, port: server.port, envNames: [] }],
+      });
+      const info = await adapter.start("unlimited-ocr", {
+        profile: {
+          engine: "custom-image",
+          declaration: { ...UNLIMITED_OCR_PRESET, port: server.port, envNames: [] },
+          contextLength: 16384,
+        },
+      });
+      const run = stub.calls.find((call) => call.args[0] === "run");
+      expect(run?.args).toContain("--gpus=all");
+      expect(run?.args).toContain(`127.0.0.1:${server.port}:8000`);
+      expect(run?.args).toContain("vllm/vllm-openai:unlimited-ocr");
+      expect(run?.args?.slice(-2)).toEqual(["--max-model-len", "16384"]);
+      expect(info).toMatchObject({
+        modelId: "unlimited-ocr",
+        name: "baidu/Unlimited-OCR",
+        capabilities: ["ocr"],
+        trainedMaxContext: 32768,
+        state: "loaded",
+      });
+      expect(info?.endpoint?.url).toBe(`http://127.0.0.1:${server.port}/v1`);
+      expect(info?.endpoint?.upstreamModelId).toBe("baidu/Unlimited-OCR");
+    } finally {
+      await server.close();
+    }
+  });
+
+  test("a privileged preset install lists the preset at once, despite failing image inspection", async () => {
+    const stub = createStubDocker();
+    stub.on(stubDockerCommand("version"), {
+      exitCode: 1,
+      stderr:
+        "permission denied while trying to connect to the Docker daemon socket at unix:///var/run/docker.sock: dial unix /var/run/docker.sock: connect: permission denied",
+    });
+    stub.on(stubDockerArgsInclude("image", "inspect"), {
+      exitCode: 1,
+      stderr: "permission denied while trying to connect to the Docker daemon socket",
+    });
+    const runPrivileged: PrivilegedRunner = async (file) =>
+      file === "id"
+        ? { stdout: "wheel docker\n", stderr: "", exitCode: 0 }
+        : { stdout: "", stderr: "", exitCode: 0 };
+    const adapter = makeAdapter(stub, {
+      customImages: [UNLIMITED_OCR_PRESET],
+      which: (name) => (["docker", "usermod", "id"].includes(name) ? name : null),
+      env: { USER: "worker" },
+    });
+    await expect(adapter.install?.({ modelId: "unlimited-ocr", runPrivileged })).resolves.toEqual({
+      status: "installed",
+    });
+    const models = await adapter.list();
+    expect(models.find((model) => model.modelId === "unlimited-ocr")).toMatchObject({
+      name: "baidu/Unlimited-OCR",
+      state: "unloaded",
+    });
+  });
+
+  test("install pulls exactly the preset image", async () => {
+    const stub = createStubDocker();
+    const adapter = makeAdapter(stub, { customImages: [UNLIMITED_OCR_PRESET] });
+    await expect(adapter.install?.({ modelId: "unlimited-ocr" })).resolves.toEqual({
+      status: "installed",
+    });
+    expect(stub.calls.map((call) => call.args)).toContainEqual([
+      "pull",
+      "vllm/vllm-openai:unlimited-ocr",
+    ]);
+  });
+});
+
+describe("preset registry wiring", () => {
+  test("createEngineAdapters seeds the custom adapter with built-in presets", async () => {
+    const stub = createStubDocker();
+    const adapters = createEngineAdapters({ process: stub.process, which: stub.which, env: {} });
+    const models = await adapters["custom-image"].list();
+    expect(models.map((model) => model.modelId)).toContain("unlimited-ocr");
+    const preset = models.find((model) => model.modelId === "unlimited-ocr");
+    expect(preset).toMatchObject({
+      name: "baidu/Unlimited-OCR",
+      capabilities: ["ocr"],
+      trainedMaxContext: 32768,
+    });
+    await adapters["custom-image"].close();
   });
 });

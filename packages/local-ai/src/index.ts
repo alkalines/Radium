@@ -28,6 +28,16 @@ export {
   type PreflightVerdict,
 } from "./preflight.js";
 export { createEngineAdapters } from "./registry.js";
+export { renderCustomArgv } from "./engines/custom.js";
+export { parseServingRequestGauges, type ServingRequestGauges } from "./engines/docker.js";
+export { defaultProcessRunner } from "./defaults.js";
+export {
+  LOCAL_AI_PRESETS,
+  presetById,
+  presetDeclarations,
+  UNLIMITED_OCR_PRESET,
+  type ModelPreset,
+} from "./presets.js";
 export {
   parseReference,
   resolveReference,
@@ -69,15 +79,23 @@ export type {
   EngineEndpoint,
   EngineId,
   EngineProfile,
+  HardwareDevice,
   HardwareSnapshot,
+  InstallRequest,
+  InstallResult,
+  UninstallRequest,
+  UninstallResult,
   KvEvidence,
   LocalAiDeps,
   LocalImportRequest,
+  ModelFacts,
   ModelInfo,
   ModelState,
   OperationOptions,
   OperationProgress,
   OwnedChild,
+  PrivilegedRunner,
+  ProcessRunResult,
   ProcessRunner,
   PullRequest,
   RelocateRequest,

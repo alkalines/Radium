@@ -21,6 +21,7 @@ export type UnavailableReason =
   | "not-installed"
   | "binary-missing"
   | "docker-unavailable"
+  | "docker-permission-denied"
   | "service-unreachable"
   | "non-loopback-refused"
   | "engine-error";
@@ -63,6 +64,8 @@ export interface EngineDetection {
   unloadSupport?: UnloadSupport;
   endpoint?: EngineEndpoint;
   residentCount?: number;
+  /** Formats this engine can serve (its capability matrix); the manager fills it from `capabilityMatrix()`. */
+  formats?: string[];
 }
 
 /** One managed model as its engine observes it on this machine. */
@@ -81,9 +84,19 @@ export interface ModelInfo {
   state: ModelState;
   contextLength?: number;
   trainedMaxContext?: number;
+  /** KV-cache sizing evidence (preset, pull resolution, or engine metadata) for footprint estimates. */
+  kv?: KvEvidence;
   storeRoot?: string;
   storePath?: string;
   endpoint?: EngineEndpoint;
+  /** The launch declaration for custom-image models, carried so configuration can round-trip it. */
+  declaration?: CustomImageDeclaration;
+  /** Requests currently executing, only where the engine reports them (never estimated). */
+  activeRequests?: number;
+  /** Requests queued behind capacity, only where the engine reports them (never estimated). */
+  waitingRequests?: number;
+  /** Configured concurrent-request capacity (for example vLLM `maxNumSeqs`), where the profile set it. */
+  maxConcurrent?: number;
   lastUsedAt?: number;
 }
 
@@ -116,14 +129,35 @@ export interface BaseProfile {
 /** An operator's custom-image declaration, machine-local; secret values never travel with it. */
 export interface CustomImageDeclaration {
   id: string;
+  /** Human display name (a preset's model reference); falls back to the id when absent. */
+  label?: string;
   image: string;
   argv: string[];
+  /** Published loopback port on the host. */
   port: number;
+  /** Port inside the container; defaults to `port`. */
+  containerPort?: number;
+  /** Extra `docker run` flags before the image (for example `--gpus=all`), one token each. */
+  gpuFlags?: string[];
+  /** Bind mounts (`host:container:mode`) added to the launch, in order. */
+  mounts?: string[];
   healthPath: string;
+  /** Prometheus-style metrics path for request-load gauges (vLLM-family images), when exposed. */
+  metricsPath?: string;
   capabilities: CapabilityKind[];
   /** Environment variable names whose values the host supplies; values are never carried. */
   envNames: string[];
   endpointKind: EndpointKind;
+  /** Path appended to the published loopback URL for the endpoint descriptor (for example `/v1`). */
+  endpointPath?: string;
+  /** Model reference substituted for `{model}` argv tokens; defaults to `id`. */
+  reference?: string;
+  /** Context substituted for `{context}` argv tokens when no profile context is set. */
+  defaultContextLength?: number;
+  /** Estimate evidence carried by code presets so VRAM estimates need no resolution round-trip. */
+  trainedMaxContext?: number;
+  kv?: KvEvidence;
+  weightsBytes?: number;
 }
 
 /** User-owned tuning profile, discriminated by engine; re-validated by the Worker before launch. */
@@ -133,7 +167,15 @@ export type EngineProfile =
       engine: "vllm-docker";
       image?: string;
       gpuFlags?: string[];
+      /** Extra launch arguments appended after the managed flags, one token each. */
+      extraArgs?: string[];
       maxNumSeqs?: number;
+      /** GPUs across which the model spreads under tensor parallelism; unset is single-GPU. */
+      tensorParallelSize?: number;
+      /** GPUs across which layers spread under pipeline parallelism; unset is single-GPU. */
+      pipelineParallelSize?: number;
+      /** Fraction (0–1) of each selected GPU's memory the engine may use; unset is the engine default. */
+      gpuMemoryUtilization?: number;
     })
   | (BaseProfile & { engine: "ollama"; keepAlive?: string })
   | (BaseProfile & { engine: "hipfire" })
@@ -158,11 +200,79 @@ export interface PullRequest {
   /** Engine-native tag, Hugging Face reference, or resolved reference name. */
   reference: string;
   variant?: string;
+  /** Runtime image to ensure for Docker-backed engines; defaults to the profile/preset/default. */
+  image?: string;
   contextLength?: number;
   experimentalContext?: boolean;
   storeRoot?: string;
   signal?: AbortSignal;
   onProgress?: (progress: OperationProgress) => void;
+}
+
+/** Captured result of one process invocation (argv arrays only, never a shell string). */
+export interface ProcessRunResult {
+  stdout: string;
+  stderr: string;
+  exitCode: number;
+}
+
+/**
+ * Run one argv-array command with privilege (sudo) for a single install command. The host
+ * implementation feeds the owner's password on the process's stdin; the password itself never
+ * appears in this package's types, argv, logs, or results. Absent means no password was supplied:
+ * privileged steps then report `LOCAL_AI_SUDO_REQUIRED` instead of running.
+ */
+export type PrivilegedRunner = (
+  file: string,
+  args: string[],
+  options?: { signal?: AbortSignal; timeoutMs?: number },
+) => Promise<ProcessRunResult>;
+
+/** What an explicit install operation should make ready, without downloading model weights. */
+export interface InstallRequest {
+  /** Docker image to pull for Docker-backed engines; defaults to profile/preset/default image. */
+  image?: string;
+  /** Custom-image declaration (preset) id whose image should be pulled. */
+  modelId?: string;
+  /** Privileged runner carrying the command's ephemeral sudo authorization, when supplied. */
+  runPrivileged?: PrivilegedRunner;
+  signal?: AbortSignal;
+  onProgress?: (progress: OperationProgress) => void;
+}
+
+/** Outcome of an install when it completes without throwing a fixed code. */
+export interface InstallResult {
+  status: "installed";
+}
+
+/** What an explicit uninstall operation should remove: the engine's own install, never model weights. */
+export interface UninstallRequest {
+  /** Docker image to remove for Docker-backed engines; defaults to the profile/preset/default image. */
+  image?: string;
+  /** Custom-image declaration (preset) id whose image should be removed. */
+  modelId?: string;
+  signal?: AbortSignal;
+  onProgress?: (progress: OperationProgress) => void;
+}
+
+/** Outcome of an uninstall when it completes without throwing a fixed code. */
+export interface UninstallResult {
+  status: "uninstalled";
+}
+
+/**
+ * Persisted per-model estimate facts: the resolution/preset evidence a footprint estimate needs
+ * after the pull that captured it, keyed by (engine, modelId) on the machine.
+ */
+export interface ModelFacts {
+  engine: EngineId;
+  modelId: string;
+  sizeBytes?: number;
+  format?: string;
+  architecture?: string;
+  quantVariant?: string;
+  trainedMaxContext?: number;
+  kv?: KvEvidence;
 }
 
 /** Create a model in this engine from weights already on the machine (no download). */
@@ -216,6 +326,19 @@ export interface EngineAdapter {
   importLocal?(request: LocalImportRequest): Promise<ModelInfo>;
   /** Relocate this engine's store natively where it can; otherwise the core store module moves files. */
   relocateStore?(request: RelocateRequest): Promise<void>;
+  /**
+   * Make this engine ready to use (binary present, runtime image pulled) without downloading
+   * model weights. Optional: an adapter without it reports install as unsupported. Privileged
+   * steps run only through `request.runPrivileged`; without it they fail `LOCAL_AI_SUDO_REQUIRED`
+   * and steps no automation can perform fail `LOCAL_AI_UNSUPPORTED` (owner instructions).
+   */
+  install?(request: InstallRequest): Promise<InstallResult>;
+  /**
+   * Remove this engine's own install (runtime image or user-space binary) without touching
+   * model weights. Optional: an adapter without it reports uninstall as unsupported, as do
+   * engines whose install Radium never owned (system packages, vendor installers).
+   */
+  uninstall?(request: UninstallRequest): Promise<UninstallResult>;
   /** Stop every child process this adapter owns. */
   close(): Promise<void>;
 }
@@ -273,6 +396,15 @@ export interface ResolvedReference {
   variants: ResolvedVariant[];
 }
 
+/** One GPU as the host enumerates it: identity when a vendor probe names it, VRAM when measured. */
+export interface HardwareDevice {
+  index: number;
+  name?: string;
+  vendor?: string;
+  vramTotalBytes?: number;
+  vramUsedBytes?: number;
+}
+
 /** Machine memory facts for preflight; absence degrades verdicts to unknown hardware. */
 export interface HardwareSnapshot {
   vramBytes?: number;
@@ -280,6 +412,8 @@ export interface HardwareSnapshot {
   totalRamBytes?: number;
   /** Free bytes by store root when known; the preflight also stats the target root directly. */
   diskFreeBytes?: number;
+  /** Per-GPU figures behind the aggregate, when the host enumerated devices. */
+  devices?: HardwareDevice[];
 }
 
 /** Injectable process runner: argv arrays only, never shell strings. */
@@ -287,8 +421,14 @@ export interface ProcessRunner {
   run(
     file: string,
     args: string[],
-    options?: { signal?: AbortSignal; timeoutMs?: number; env?: Record<string, string> },
-  ): Promise<{ stdout: string; stderr: string; exitCode: number }>;
+    options?: {
+      signal?: AbortSignal;
+      timeoutMs?: number;
+      env?: Record<string, string>;
+      /** Extra stdin text fed to the child (used only by host privileged runners, never logged). */
+      stdin?: string;
+    },
+  ): Promise<ProcessRunResult>;
 }
 
 /** Owned child process handle for engine daemons/serve commands. */
@@ -317,7 +457,13 @@ export interface LocalAiDeps {
   /** Base-URL overrides per engine (tests point these at stub servers). */
   endpoints?: Partial<Record<EngineId, string>>;
   dockerBinary?: string;
+  /** Explicit Ollama binary path (state-directory user install wins over PATH when present). */
+  ollamaBinary?: string;
   hipfireBinary?: string;
+  /** Load persisted per-model estimate facts (Worker config); merged into snapshots when present. */
+  loadModelFacts?: () => ModelFacts[] | Promise<ModelFacts[]>;
+  /** Persist per-model estimate facts captured at pull time (Worker config). */
+  saveModelFacts?: (facts: ModelFacts[]) => void | Promise<void>;
   /** Machine-local custom-image declarations (plus any in `stateDirectory`). */
   customImages?: CustomImageDeclaration[];
   /** Machine-metrics snapshot when available; `null` degrades preflight hardware to unknown. */

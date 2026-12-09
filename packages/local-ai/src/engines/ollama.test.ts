@@ -1,5 +1,8 @@
 import { afterEach, describe, expect, test } from "bun:test";
+import { mkdtemp, rm } from "node:fs/promises";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 
 import { LocalAiError } from "../errors.js";
 import type { OperationProgress, OwnedChild } from "../types.js";
@@ -263,5 +266,67 @@ describe("ollama adapter", () => {
     expect(detection.available).toBe(true);
     expect(detection.version).toBe("0.9.2");
     expect(detection.reason).toBeUndefined();
+  });
+});
+
+describe("ollama install", () => {
+  test("a present binary needs no download", async () => {
+    let fetchCalls = 0;
+    const adapter = createOllamaAdapter({
+      which: (name) => (name.includes("ollama") ? "/usr/bin/ollama" : null),
+      fetch: (async () => {
+        fetchCalls += 1;
+        throw new Error("must not be called");
+      }) as unknown as typeof fetch,
+      process: { run: async () => ({ stdout: "", stderr: "", exitCode: 0 }) },
+    });
+    await expect(adapter.install?.({})).resolves.toEqual({ status: "installed" });
+    expect(fetchCalls).toBe(0);
+  });
+
+  test("a missing binary is fetched as the user-space tarball into the state directory", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "radium-ollama-install-"));
+    let installed = false;
+    const fetchedUrls: string[] = [];
+    const tarCalls: string[][] = [];
+    try {
+      const adapter = createOllamaAdapter({
+        stateDirectory: dir,
+        which: (name) => {
+          if (name.includes("ollama") && installed) return join(dir, "ollama", "bin", "ollama");
+          if (name === "tar") return "/bin/tar";
+          return null;
+        },
+        fetch: (async (input: unknown) => {
+          fetchedUrls.push(String(input));
+          return new Response(new Uint8Array([1, 2, 3]), { status: 200 });
+        }) as unknown as typeof fetch,
+        process: {
+          run: async (_file: string, args: string[]) => {
+            tarCalls.push(args);
+            installed = true;
+            return { stdout: "", stderr: "", exitCode: 0 };
+          },
+        },
+      });
+      await expect(adapter.install?.({})).resolves.toEqual({ status: "installed" });
+      expect(fetchedUrls).toHaveLength(1);
+      expect(fetchedUrls[0]).toContain("ollama.com/download/ollama-linux-");
+      expect(tarCalls).toHaveLength(1);
+      expect(tarCalls[0]?.[0]).toBe("-xzf");
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("a missing binary without tar is unsupported instructions, not a guessed download", async () => {
+    const adapter = createOllamaAdapter({
+      which: () => null,
+      fetch: (async () => new Response("", { status: 200 })) as unknown as typeof fetch,
+      process: { run: async () => ({ stdout: "", stderr: "", exitCode: 0 }) },
+    });
+    const failure = await adapter.install?.({}).catch((error: unknown) => error);
+    expect(failure).toBeInstanceOf(LocalAiError);
+    expect((failure as LocalAiError).code).toBe("LOCAL_AI_UNSUPPORTED");
   });
 });

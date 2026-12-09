@@ -6,6 +6,7 @@ import {
   createDockerRunner,
   dockerContainerSlug,
   dockerStatusState,
+  parseServingRequestGauges,
   pollHttpOk,
 } from "./docker.js";
 import { createStubDocker, stubDockerArgsInclude, stubDockerCommand } from "./stub-docker.js";
@@ -60,6 +61,26 @@ describe("docker runner", () => {
     const runner = createDockerRunner({ process: stub.process, which: stub.which });
     await expect(runner.available()).resolves.toEqual({ ok: true, version: "27.0.0" });
     expect(stub.calls[0]?.args).toEqual(["version"]);
+  });
+
+  test("a socket permission refusal reports permissionDenied; an unreachable daemon does not", async () => {
+    const denied = createStubDocker();
+    denied.on(stubDockerCommand("version"), {
+      exitCode: 1,
+      stderr:
+        'permission denied while trying to connect to the Docker daemon socket at unix:///var/run/docker.sock: Get "http://%2Fvar%2Frun%2Fdocker.sock/v1.47/version": dial unix /var/run/docker.sock: connect: permission denied',
+    });
+    const deniedRunner = createDockerRunner({ process: denied.process, which: denied.which });
+    await expect(deniedRunner.available()).resolves.toEqual({ ok: false, permissionDenied: true });
+
+    const down = createStubDocker();
+    down.on(stubDockerCommand("version"), {
+      exitCode: 1,
+      stderr:
+        "Cannot connect to the Docker daemon at unix:///var/run/docker.sock. Is the docker daemon running?",
+    });
+    const downRunner = createDockerRunner({ process: down.process, which: down.which });
+    await expect(downRunner.available()).resolves.toEqual({ ok: false });
   });
 
   test("which returning null makes the runner unavailable, never a shell fallback", async () => {
@@ -162,5 +183,34 @@ describe("pollHttpOk", () => {
       { timeoutMs: 5_000, intervalMs: 1 },
     );
     expect(healthy).toBe(true);
+  });
+});
+
+describe("parseServingRequestGauges", () => {
+  test("sums colon-spelled series across engine cores and ignores comments/other metrics", () => {
+    const text = [
+      "# HELP vllm:num_requests_running Number of requests in model execution batches.",
+      "# TYPE vllm:num_requests_running gauge",
+      'vllm:num_requests_running{model_name="org/model",engine="0"} 3.0',
+      'vllm:num_requests_running{model_name="org/model",engine="1"} 2.0',
+      'vllm:num_requests_waiting{model_name="org/model",engine="0"} 1.0',
+      'vllm:generation_tokens_total{model_name="org/model"} 999.0',
+      "http_requests_total 42",
+    ].join("\n");
+    expect(parseServingRequestGauges(text)).toEqual({ active: 5, waiting: 1 });
+  });
+
+  test("accepts underscore spelling and label-less series", () => {
+    expect(
+      parseServingRequestGauges("vllm_num_requests_running 4\nvllm_num_requests_waiting 0"),
+    ).toEqual({
+      active: 4,
+      waiting: 0,
+    });
+  });
+
+  test("absent gauges stay absent, never zero-filled", () => {
+    expect(parseServingRequestGauges("# no metrics here\n")).toEqual({});
+    expect(parseServingRequestGauges("")).toEqual({});
   });
 });

@@ -1,8 +1,10 @@
+import { mkdir, rm, unlink, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { basename, join } from "node:path";
 
 import { resolveDeps } from "../defaults.js";
 import { LocalAiError } from "../errors.js";
+import { localAiStateDirectory } from "./docker.js";
 import type {
   EngineAdapter,
   EngineDetection,
@@ -132,6 +134,22 @@ export function createOllamaAdapter(deps: LocalAiDeps): EngineAdapter {
     );
   }
 
+  /**
+   * The binary this adapter runs: an explicit dep, else the user-space install under the state
+   * directory, else PATH. PATH-with-separator resolution in `which` doubles as an existence
+   * check for the state-directory candidate.
+   */
+  function binaryPath(): string | null {
+    if (resolved.ollamaBinary) {
+      const explicit = resolved.which(resolved.ollamaBinary);
+      if (explicit !== null) return explicit;
+    }
+    const stateBinary = join(localAiStateDirectory(resolved), "ollama", "bin", "ollama");
+    const installed = resolved.which(stateBinary);
+    if (installed !== null) return installed;
+    return resolved.which("ollama");
+  }
+
   function availableDetection(version: string | undefined): EngineDetection {
     const detection: EngineDetection = {
       engine: ENGINE_ID,
@@ -165,7 +183,7 @@ export function createOllamaAdapter(deps: LocalAiDeps): EngineAdapter {
         : undefined;
       return availableDetection(version);
     }
-    const binary = resolved.which("ollama");
+    const binary = binaryPath();
     if (binary !== null) {
       let version: string | undefined;
       try {
@@ -238,6 +256,17 @@ export function createOllamaAdapter(deps: LocalAiDeps): EngineAdapter {
       if (family !== undefined) merged.architecture = family;
       const quantVariant = stringOf(details?.quantization_level);
       if (quantVariant !== undefined) merged.quantVariant = quantVariant;
+      // GGUF show payloads carry the trained context as `<arch>.context_length` in model_info.
+      const modelInfo = recordOf(shownRecord?.model_info);
+      if (modelInfo !== null) {
+        let trainedMax: number | undefined;
+        for (const [key, value] of Object.entries(modelInfo)) {
+          if (key.endsWith(".context_length") && typeof value === "number" && value > 0) {
+            trainedMax = trainedMax === undefined ? value : Math.max(trainedMax, value);
+          }
+        }
+        if (trainedMax !== undefined) merged.trainedMaxContext = Math.trunc(trainedMax);
+      }
       return merged;
     }
     return mapOllamaEntry(
@@ -264,11 +293,21 @@ export function createOllamaAdapter(deps: LocalAiDeps): EngineAdapter {
   async function generateWithKeepAlive(
     modelId: string,
     keepAlive: string | number,
-    options?: { signal?: AbortSignal },
+    options?: { signal?: AbortSignal; contextLength?: number },
   ): Promise<ModelInfo> {
     await postOrThrow(
       "/api/generate",
-      { model: modelId, prompt: "", stream: false, keep_alive: keepAlive },
+      {
+        model: modelId,
+        prompt: "",
+        stream: false,
+        keep_alive: keepAlive,
+        // The profile's context is effective at load: Ollama sizes the loaded model from
+        // `options.num_ctx` on the request that loads it.
+        ...(options?.contextLength !== undefined
+          ? { options: { num_ctx: options.contextLength } }
+          : {}),
+      },
       options?.signal,
     );
     const loaded = keepAlive !== 0;
@@ -284,9 +323,14 @@ export function createOllamaAdapter(deps: LocalAiDeps): EngineAdapter {
     return profile?.engine === ENGINE_ID ? (profile.keepAlive ?? "5m") : "5m";
   }
 
+  function profileContext(options?: { profile?: EngineProfile }): number | undefined {
+    const profile = options?.profile;
+    return profile?.engine === ENGINE_ID ? profile.contextLength : undefined;
+  }
+
   async function ensureServing(): Promise<void> {
     if (await health()) return;
-    const binary = resolved.which("ollama");
+    const binary = binaryPath();
     if (binary === null) throw new LocalAiError("LOCAL_AI_ENGINE_UNAVAILABLE");
     if (ownedChild === undefined) {
       const child = resolved.spawnOwned(binary, ["serve"]);
@@ -311,6 +355,68 @@ export function createOllamaAdapter(deps: LocalAiDeps): EngineAdapter {
     list,
 
     inspect,
+
+    async install(request) {
+      // User-space install needs no privilege: fetch the official Linux tarball into the state
+      // directory and unpack it there. Other platforms/architectures are owner instructions
+      // (`LOCAL_AI_UNSUPPORTED`), never a guessed download.
+      if (binaryPath() !== null) {
+        request.onProgress?.({ state: "succeeded" });
+        return { status: "installed" as const };
+      }
+      const archByNodeArch: Record<string, string> = { x64: "amd64", arm64: "arm64" };
+      const arch = process.platform === "linux" ? archByNodeArch[process.arch] : undefined;
+      if (arch === undefined) throw new LocalAiError("LOCAL_AI_UNSUPPORTED");
+      const tarBinary = resolved.which("tar");
+      if (tarBinary === null) throw new LocalAiError("LOCAL_AI_UNSUPPORTED");
+      request.onProgress?.({ state: "running" });
+      const dir = join(localAiStateDirectory(resolved), "ollama");
+      const archive = join(dir, `ollama-linux-${arch}.tgz`);
+      try {
+        await mkdir(dir, { recursive: true });
+        let response: Response;
+        try {
+          response = await fetchFn(`https://ollama.com/download/ollama-linux-${arch}.tgz`, {
+            signal: request.signal,
+          });
+        } catch {
+          throw new LocalAiError("LOCAL_AI_DOWNLOAD_FAILED");
+        }
+        if (!response.ok) throw new LocalAiError("LOCAL_AI_DOWNLOAD_FAILED");
+        await writeFile(archive, new Uint8Array(await response.arrayBuffer()));
+        const result = await resolved.process.run(tarBinary, ["-xzf", archive, "-C", dir], {
+          signal: request.signal,
+        });
+        if (result.exitCode !== 0) throw new LocalAiError("LOCAL_AI_FAILED");
+        if (binaryPath() === null) throw new LocalAiError("LOCAL_AI_FAILED");
+      } catch (error) {
+        request.onProgress?.({ state: "failed" });
+        throw error instanceof LocalAiError ? error : new LocalAiError("LOCAL_AI_FAILED");
+      } finally {
+        await unlink(archive).catch(() => undefined);
+      }
+      request.onProgress?.({ state: "succeeded" });
+      return { status: "installed" as const };
+    },
+
+    async uninstall(request) {
+      // Removes only the user-space install under the state directory. A system/PATH Ollama
+      // is the owner's own install, never Radium's to remove: unsupported, honestly.
+      const dir = join(localAiStateDirectory(resolved), "ollama");
+      const stateBinary = join(dir, "bin", "ollama");
+      if (resolved.which(stateBinary) === null) {
+        throw new LocalAiError("LOCAL_AI_UNSUPPORTED");
+      }
+      request.onProgress?.({ state: "running" });
+      try {
+        await rm(dir, { recursive: true, force: true });
+      } catch (error) {
+        request.onProgress?.({ state: "failed" });
+        throw error instanceof LocalAiError ? error : new LocalAiError("LOCAL_AI_FAILED");
+      }
+      request.onProgress?.({ state: "succeeded" });
+      return { status: "uninstalled" as const };
+    },
 
     async pull(request) {
       assertLoopback();
@@ -386,7 +492,10 @@ export function createOllamaAdapter(deps: LocalAiDeps): EngineAdapter {
 
     load(modelId, options) {
       assertLoopback(options?.profile);
-      return generateWithKeepAlive(modelId, profileKeepAlive(options), options);
+      return generateWithKeepAlive(modelId, profileKeepAlive(options), {
+        ...options,
+        contextLength: profileContext(options),
+      });
     },
 
     unload(modelId, options) {
@@ -397,7 +506,10 @@ export function createOllamaAdapter(deps: LocalAiDeps): EngineAdapter {
     async start(modelId, options) {
       assertLoopback(options?.profile);
       if (modelId !== undefined) {
-        return generateWithKeepAlive(modelId, profileKeepAlive(options), options);
+        return generateWithKeepAlive(modelId, profileKeepAlive(options), {
+          ...options,
+          contextLength: profileContext(options),
+        });
       }
       await ensureServing();
       return null;

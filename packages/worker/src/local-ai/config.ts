@@ -10,7 +10,13 @@ import {
   type LocalAiEngine,
   type LocalAiTuningProfile,
 } from "contracts/local-ai/profiles";
-import type { EngineId, ResidencyDesired, ResidencyPolicy, ResidentBudget } from "local-ai";
+import type {
+  EngineId,
+  ModelFacts,
+  ResidencyDesired,
+  ResidencyPolicy,
+  ResidentBudget,
+} from "local-ai";
 import { z } from "zod";
 
 import { ensurePrivateDirectory, syncDirectory } from "../auth/private-files.js";
@@ -39,6 +45,26 @@ const engineStoreRootEntrySchema = z
   })
   .strict();
 
+const modelFactsEntrySchema = z
+  .object({
+    engine: localAiEngineSchema,
+    modelId: z.string().trim().min(1).max(256),
+    sizeBytes: z.number().int().nonnegative().optional(),
+    format: z.string().trim().min(1).max(64).optional(),
+    architecture: z.string().trim().min(1).max(128).optional(),
+    quantVariant: z.string().trim().min(1).max(128).optional(),
+    trainedMaxContext: z.number().int().min(1).max(10_000_000).optional(),
+    kv: z
+      .object({
+        layers: z.number().int().min(1).max(100_000),
+        kvHeads: z.number().int().min(1).max(100_000),
+        headDim: z.number().int().min(1).max(100_000),
+      })
+      .strict()
+      .optional(),
+  })
+  .strict();
+
 const localAiConfigFileSchema = z
   .object({
     profiles: z
@@ -53,6 +79,8 @@ const localAiConfigFileSchema = z
       .max(1024),
     customImages: z.array(customImageDeclarationSchema).max(256),
     engineStoreRoots: z.array(engineStoreRootEntrySchema).max(32),
+    // Optional so config files written before estimate facts existed still load their profiles.
+    modelFacts: z.array(modelFactsEntrySchema).max(512).default([]),
   })
   .strict();
 
@@ -78,25 +106,27 @@ export class LocalAiConfig {
     private storedProfiles: StoredLocalAiProfile[],
     private storedCustomImages: CustomImageDeclaration[],
     private readonly storeRoots: Map<LocalAiEngine, string>,
+    private storedFacts: ModelFacts[],
   ) {}
 
   /** Load the configuration from `stateDirectory`, or start empty when absent or invalid. */
   static async open(stateDirectory?: string): Promise<LocalAiConfig> {
-    if (!stateDirectory) return new LocalAiConfig(undefined, [], [], new Map());
+    if (!stateDirectory) return new LocalAiConfig(undefined, [], [], new Map(), []);
     try {
       const path = join(stateDirectory, LOCAL_AI_CONFIG_FILE);
       const info = await lstat(path);
       if (!info.isFile() || info.isSymbolicLink() || info.size > MAX_BYTES) {
-        return new LocalAiConfig(stateDirectory, [], [], new Map());
+        return new LocalAiConfig(stateDirectory, [], [], new Map(), []);
       }
       const raw = await readFile(path);
-      if (raw.byteLength > MAX_BYTES) return new LocalAiConfig(stateDirectory, [], [], new Map());
+      if (raw.byteLength > MAX_BYTES)
+        return new LocalAiConfig(stateDirectory, [], [], new Map(), []);
       const parsed = localAiConfigFileSchema.safeParse(JSON.parse(raw.toString("utf8")));
-      if (!parsed.success) return new LocalAiConfig(stateDirectory, [], [], new Map());
+      if (!parsed.success) return new LocalAiConfig(stateDirectory, [], [], new Map(), []);
       return LocalAiConfig.fromFile(stateDirectory, parsed.data);
     } catch {
       // Missing directory/file and every parse failure degrade to empty desired configuration.
-      return new LocalAiConfig(stateDirectory, [], [], new Map());
+      return new LocalAiConfig(stateDirectory, [], [], new Map(), []);
     }
   }
 
@@ -106,7 +136,24 @@ export class LocalAiConfig {
       file.profiles.map((entry) => ({ profile: entry.profile, modelId: entry.modelId })),
       file.customImages,
       new Map(file.engineStoreRoots.map((entry) => [entry.engine, entry.storeRoot])),
+      file.modelFacts.map((entry) => ({ ...entry })),
     );
+  }
+
+  /** Stored per-model estimate facts (copies), merged into reports across restarts. */
+  modelFacts(): ModelFacts[] {
+    return this.storedFacts.map((fact) => ({ ...fact }));
+  }
+
+  /** Merge estimate facts captured at pull time (invalid entries are dropped, never stored). */
+  async saveModelFacts(facts: readonly ModelFacts[]): Promise<void> {
+    const byKey = new Map(this.storedFacts.map((fact) => [`${fact.engine}:${fact.modelId}`, fact]));
+    for (const fact of facts) {
+      const parsed = modelFactsEntrySchema.safeParse(fact);
+      if (parsed.success) byKey.set(`${parsed.data.engine}:${parsed.data.modelId}`, parsed.data);
+    }
+    this.storedFacts = [...byKey.values()].slice(-512);
+    await this.persist();
   }
 
   /** Stored profiles (copies): exact-model entries and engine-level (`modelId` absent) entries. */
@@ -222,6 +269,7 @@ export class LocalAiConfig {
         engine,
         storeRoot,
       })),
+      modelFacts: this.storedFacts,
     };
   }
 

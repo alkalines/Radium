@@ -1,4 +1,4 @@
-import { Fragment, useState, type ReactNode } from "react";
+import { useState, type ReactNode } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   CpuIcon,
@@ -7,6 +7,8 @@ import {
   ServerIcon,
   SlidersHorizontalIcon,
   Trash2Icon,
+  TriangleAlertIcon,
+  UsersIcon,
 } from "lucide-react";
 import { toast } from "sonner";
 
@@ -17,7 +19,12 @@ import type {
   LocalAiModelReport,
   LocalAiOperationReport,
 } from "contracts/local-ai/contract";
-import type { LocalAiEngine } from "contracts/local-ai/profiles";
+import { cn } from "@/lib/utils";
+import type {
+  CustomImageDeclaration,
+  LocalAiEngine,
+  LocalAiTuningProfile,
+} from "contracts/local-ai/profiles";
 import { isWorkerOnline } from "contracts/worker/presence";
 import { AgentStatus } from "@/components/agentic/agent-status";
 import { EncryptionNotice } from "@/components/auth/encryption-notice";
@@ -37,7 +44,6 @@ import {
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuItem,
-  DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import {
@@ -60,37 +66,96 @@ import { useTRPC } from "@/lib/use-trpc";
 import { signLocalAiCommand } from "./local-ai-crypto";
 import {
   authorForUpstream,
+  backendChipsFor,
+  backendListEntries,
   capabilityLabel,
+  concurrencyCue,
+  describeLocalAiError,
   effectiveContextFor,
   endpointIsLoopback,
   engineDisplayName,
-  engineStatus,
+  estimateFootprint,
   formatBytes,
   formatContextLength,
+  installHintFor,
   isRegisterable,
   modelSlugFor,
   modelStatus,
   operationStatus,
   providerSlugFor,
-  type LocalAiStatus,
+  showInstallFor,
+  vramPressure,
+  type BackendChip,
+  type LocalAiHardwareFigures,
 } from "./local-ai-preflight";
+import { LocalAiBackendDialog } from "./local-ai-backend-dialog";
+import { LocalAiBackendsDialog } from "./local-ai-backends-dialog";
+import { LocalAiInstallDialog } from "./local-ai-install-dialog";
+import { LocalAiLoadDialog } from "./local-ai-load-dialog";
+import { LocalAiMeter } from "./local-ai-meter";
 import { LocalAiPullDialog, type QueueLocalAiCommand } from "./local-ai-pull-dialog";
-import { LocalAiTuneDialog } from "./local-ai-tune-dialog";
 
 type WorkerSummary = RouterOutputs["workers"]["list"][number];
 type LocalAiStateRow = RouterOutputs["workers"]["localAi"]["state"][number];
 type LocalAiProfileRow = RouterOutputs["workers"]["localAi"]["profiles"][number];
-type LocalAiCommandSummary = RouterOutputs["workers"]["localAi"]["commands"][number];
 
-type TuneTarget = {
+type InstallTarget = {
   workerId: string;
   workerName: string;
   engine: LocalAiEngine;
   modelId?: string;
-  modelName?: string;
-  profile?: LocalAiProfileRow["profile"];
-  currentContextLength?: number;
+  /** Declaration label for a per-declaration install title. */
+  label?: string;
+  engineReport?: LocalAiEngineReport;
 };
+
+/** Declaration target for an install pop-up opened from a model/operation error note. */
+type BackendInstallTarget = { modelId: string; label: string };
+
+type ModelDialogTarget = {
+  mode: "load" | "configure";
+  workerId: string;
+  workerName: string;
+  model: LocalAiModelReport;
+  engineReport?: LocalAiEngineReport;
+};
+
+type UninstallTarget = {
+  workerId: string;
+  workerName: string;
+  engine: LocalAiEngine;
+  engineReport: LocalAiEngineReport;
+};
+
+type BackendDialogTarget = {
+  workerId: string;
+  workerName: string;
+  engineReport: LocalAiEngineReport;
+  /** Declaration this configure pop-up edits (custom-image rows only). */
+  declaration?: CustomImageDeclaration;
+  modelId?: string;
+  label?: string;
+};
+
+/** The saved profile for one (worker, engine, model), falling back to the engine-level profile. */
+function profileFor(
+  profiles: readonly LocalAiProfileRow[],
+  workerId: string,
+  engine: LocalAiEngine,
+  modelId?: string,
+): LocalAiProfileRow["profile"] | undefined {
+  return (
+    profiles.find(
+      (row) =>
+        row.workerId === workerId && row.engine === engine && row.modelId === (modelId ?? null),
+    )?.profile ??
+    (modelId !== undefined
+      ? profiles.find(
+          (row) => row.workerId === workerId && row.engine === engine && row.modelId === null,
+        )?.profile
+      : undefined)
+  );
+}
 
 type RemoveTarget = {
   workerId: string;
@@ -130,31 +195,18 @@ function reportedLabel(observedAt: number | null, now: number, stale: boolean): 
   return stale ? `Last reported ${when}` : `Reported ${when}`;
 }
 
-/** Command-row status as a RunState, mapped once here beside the other local-AI mappings. */
-function commandSummaryStatus(status: LocalAiCommandSummary["status"]): LocalAiStatus {
-  switch (status) {
-    case "pending":
-      return { state: "queued", label: "Queued" };
-    case "claimed":
-      return { state: "executing", label: "Running" };
-    case "done":
-      return { state: "succeeded", label: "Done" };
-    case "failed":
-      return { state: "failed", label: "Failed" };
-  }
-}
-
 function sentenceCase(value: string): string {
   return value.length > 0 ? `${value[0]?.toUpperCase() ?? ""}${value.slice(1)}` : value;
 }
 
 /**
- * Settings → Local AI: per-Worker engine availability and model catalogue from the Worker's
- * bounded reports, with signed load/unload/remove/tune commands and one-click registration of
- * chat-capable OpenAI-compatible endpoints as ordinary Gateway providers (explicit zero
- * pricing, dummy mandatory credential). Nothing registers automatically. Drift shown here is
- * the simplified honest check: a saved profile's context differing from the context the Worker
- * currently reports running.
+ * Settings → Local AI: per-Worker models first, backends behind the header Backends button,
+ * from the Worker's bounded reports. Each model row names the backends that can serve it — present there,
+ * available to pull to, missing, or not servable; loading opens a fit-checked load dialog and
+ * each backend's Install…/Configure… open pop-ups. Commands are signed install/load/unload/
+ * remove; chat-capable OpenAI-compatible endpoints register as ordinary Gateway providers in
+ * one click. Nothing registers automatically; drift shown here is a saved profile's context
+ * differing from the context the Worker currently reports running.
  */
 export function LocalAiPanel() {
   const { workspaceId, workspace } = useWorkspace();
@@ -173,12 +225,6 @@ export function LocalAiPanel() {
   const profilesQuery = useQuery(
     trpc.workers.localAi.profiles.queryOptions(ownerInput, { enabled: canManage }),
   );
-  const commandsQuery = useQuery(
-    trpc.workers.localAi.commands.queryOptions(
-      { workspace: workspaceId ?? "", limit: 50 },
-      { enabled: canManage },
-    ),
-  );
   const workersQuery = useQuery(trpc.workers.list.queryOptions(ownerInput, { enabled: canManage }));
   const credentialsQuery = useQuery(
     trpc.gateway.credentials.list.queryOptions(ownerInput, { enabled: canManage }),
@@ -189,6 +235,11 @@ export function LocalAiPanel() {
       onSuccess: () => queryClient.invalidateQueries(trpc.workers.localAi.pathFilter()),
     }),
   );
+  const saveProfileMutation = useMutation(
+    trpc.workers.localAi.saveProfile.mutationOptions({
+      onSuccess: () => queryClient.invalidateQueries(trpc.workers.localAi.pathFilter()),
+    }),
+  );
   const importProvider = useMutation(trpc.gateway.providers.import.mutationOptions(gatewayRefresh));
   const createCredential = useMutation(
     trpc.gateway.credentials.create.mutationOptions(gatewayRefresh),
@@ -196,10 +247,14 @@ export function LocalAiPanel() {
 
   const now = useWorkerPresenceClock();
   const [pullOpen, setPullOpen] = useState(false);
-  const [tuneTarget, setTuneTarget] = useState<TuneTarget | null>(null);
+  const [installTarget, setInstallTarget] = useState<InstallTarget | null>(null);
   const [removeTarget, setRemoveTarget] = useState<RemoveTarget | null>(null);
   const [pendingAction, setPendingAction] = useState<string | null>(null);
   const [registeringKey, setRegisteringKey] = useState<string | null>(null);
+  const [modelDialogTarget, setModelDialogTarget] = useState<ModelDialogTarget | null>(null);
+  const [backendDialogTarget, setBackendDialogTarget] = useState<BackendDialogTarget | null>(null);
+  const [backendsOpen, setBackendsOpen] = useState(false);
+  const [uninstallTarget, setUninstallTarget] = useState<UninstallTarget | null>(null);
 
   const workers = workersQuery.data ?? [];
   const onlineWorkers = workers.filter(
@@ -253,12 +308,46 @@ export function LocalAiPanel() {
     }
   };
 
-  async function toggleModelState(
+  /**
+   * Save a desired profile (model-scoped or engine defaults) and queue its signed retune,
+   * exactly as the removed tune dialog did. Resolves an inline error message or `null`.
+   */
+  const saveConfig = async (
+    workerId: string,
+    engine: LocalAiEngine,
+    modelId: string | undefined,
+    profile: LocalAiTuningProfile,
+  ): Promise<string | null> => {
+    if (!workspaceId) return "Open a workspace to save configuration.";
+    try {
+      await saveProfileMutation.mutateAsync({
+        workspace: workspaceId,
+        workerId,
+        engine,
+        ...(modelId ? { modelId } : {}),
+        profile,
+      });
+    } catch (error) {
+      return errorMessage(error, "Could not save the configuration.");
+    }
+    const queued = await queueCommand(
+      workerId,
+      { kind: "retune", profile, ...(modelId ? { modelId } : {}) },
+      { engine },
+    );
+    return queued ? null : "Saved, but queuing the retune command failed (see above).";
+  };
+
+  /**
+   * Queue the load/start (or unload/stop) for one model instance; resolves acceptance. The
+   * load dialog calls this after its save succeeds, the row's Unload button calls it directly.
+   */
+  async function queueModelToggle(
     workerId: string,
     model: LocalAiModelReport,
     engineReport?: LocalAiEngineReport,
-  ) {
-    if (pendingAction) return;
+  ): Promise<boolean> {
+    if (pendingAction) return false;
     const loaded = model.state === "loaded";
     const stopMapped = engineReport?.unloadSupport === "stop-mapped";
     let kind: LocalAiCommandKind;
@@ -271,6 +360,26 @@ export function LocalAiPanel() {
     );
     if (queued) {
       toast.success(`${loaded ? "Unload" : "Load"} queued for ${model.name ?? model.modelId}.`);
+    }
+    return queued;
+  }
+
+  async function toggleModelState(
+    workerId: string,
+    model: LocalAiModelReport,
+    engineReport?: LocalAiEngineReport,
+  ) {
+    await queueModelToggle(workerId, model, engineReport);
+  }
+
+  /** Queue the signed uninstall for one backend; only its own install is removed, never weights. */
+  async function uninstallBackend() {
+    if (!uninstallTarget || pendingAction) return;
+    const { workerId, engine, workerName } = uninstallTarget;
+    const queued = await queueCommand(workerId, { kind: "uninstall", engine }, { engine });
+    if (queued) {
+      toast.success(`Uninstall queued for ${workerName}.`);
+      setUninstallTarget(null);
     }
   }
 
@@ -381,29 +490,54 @@ export function LocalAiPanel() {
     }
   }
 
-  function profileFor(workerId: string, engine: LocalAiEngine, modelId?: string) {
-    return profiles.find(
-      (row) =>
-        row.workerId === workerId && row.engine === engine && row.modelId === (modelId ?? null),
-    );
-  }
+  const backendsByWorker = stateRows.map((row) => {
+    const workerEntry = workers.find((entry) => entry.workerId === row.workerId);
+    const offline =
+      now > 0 && workerEntry !== undefined && !isWorkerOnline(workerEntry.lastSeenAt, now);
+    return {
+      workerId: row.workerId,
+      workerName: workerEntry?.name ?? row.workerId.slice(0, 8),
+      stale: row.stale,
+      backends: backendListEntries(row.report).map((entry) => ({
+        ...entry,
+        actionsDisabled: row.stale || offline || pendingAction !== null,
+        // The resident-budget meter is engine-scoped; per-declaration rows do not repeat it.
+        defaultsProfile:
+          entry.modelId === undefined
+            ? profileFor(profiles, row.workerId, entry.engineReport.engine)
+            : undefined,
+      })),
+    };
+  });
 
   return (
     <>
       <WorkspacePageHeader
         title="Local AI"
-        description="Engines and models on your Workers. Pulling never registers a model; Gateway registration is explicit."
+        description="Engines and models on your Workers. Install pulls what needs no sudo; pulling never registers a model."
         action={
-          <Button
-            variant="outline"
-            size="sm"
-            disabled={!canManage || onlineWorkers.length === 0}
-            title={onlineWorkers.length === 0 ? "No online Worker" : undefined}
-            onClick={() => setPullOpen(true)}
-          >
-            <PlusIcon data-icon="inline-start" />
-            Pull model
-          </Button>
+          <span className="flex items-center gap-2">
+            <Button
+              variant="outline"
+              size="sm"
+              disabled={!canManage || stateRows.length === 0}
+              title={stateRows.length === 0 ? "No Workers report backends yet" : undefined}
+              onClick={() => setBackendsOpen(true)}
+            >
+              <CpuIcon data-icon="inline-start" />
+              Backends
+            </Button>
+            <Button
+              variant="outline"
+              size="sm"
+              disabled={!canManage || onlineWorkers.length === 0}
+              title={onlineWorkers.length === 0 ? "No online Worker" : undefined}
+              onClick={() => setPullOpen(true)}
+            >
+              <PlusIcon data-icon="inline-start" />
+              Pull model
+            </Button>
+          </span>
         }
       />
       {canManage ? <UnlockNotice /> : null}
@@ -456,29 +590,26 @@ export function LocalAiPanel() {
                 engineReport,
               )
             }
-            onTuneModel={(model) =>
-              setTuneTarget({
-                workerId: row.workerId,
-                workerName:
-                  workers.find((entry) => entry.workerId === row.workerId)?.name ??
-                  row.workerId.slice(0, 8),
-                engine: model.engine,
-                modelId: model.modelId,
-                modelName: model.name,
-                profile:
-                  profileFor(row.workerId, model.engine, model.modelId)?.profile ??
-                  profileFor(row.workerId, model.engine)?.profile,
-                currentContextLength: model.contextLength,
-              })
-            }
-            onTuneEngine={(engineReport) =>
-              setTuneTarget({
+            onInstallBackend={(engineReport, target) =>
+              setInstallTarget({
                 workerId: row.workerId,
                 workerName:
                   workers.find((entry) => entry.workerId === row.workerId)?.name ??
                   row.workerId.slice(0, 8),
                 engine: engineReport.engine,
-                profile: profileFor(row.workerId, engineReport.engine)?.profile,
+                engineReport,
+                ...(target ? { modelId: target.modelId, label: target.label } : {}),
+              })
+            }
+            onOpenModelDialog={(mode, model, engineReport) =>
+              setModelDialogTarget({
+                mode,
+                workerId: row.workerId,
+                workerName:
+                  workers.find((entry) => entry.workerId === row.workerId)?.name ??
+                  row.workerId.slice(0, 8),
+                model,
+                ...(engineReport ? { engineReport } : {}),
               })
             }
             onRemove={(model) =>
@@ -494,8 +625,6 @@ export function LocalAiPanel() {
         ))
       )}
 
-      <RecentCommands commands={commandsQuery.data} />
-
       {pullOpen ? (
         <LocalAiPullDialog
           workspaceId={workspaceId}
@@ -505,24 +634,180 @@ export function LocalAiPanel() {
         />
       ) : null}
 
-      {tuneTarget ? (
-        <LocalAiTuneDialog
-          workspaceId={workspaceId}
-          workerId={tuneTarget.workerId}
-          workerName={tuneTarget.workerName}
-          engine={tuneTarget.engine}
-          {...(tuneTarget.modelId ? { modelId: tuneTarget.modelId } : {})}
-          {...(tuneTarget.modelName ? { modelName: tuneTarget.modelName } : {})}
-          {...(tuneTarget.profile ? { initialProfile: tuneTarget.profile } : {})}
-          {...(tuneTarget.currentContextLength !== undefined
-            ? { currentContextLength: tuneTarget.currentContextLength }
-            : {})}
+      {installTarget ? (
+        <LocalAiInstallDialog
+          workerId={installTarget.workerId}
+          workerName={installTarget.workerName}
+          engine={installTarget.engine}
+          {...(installTarget.modelId ? { modelId: installTarget.modelId } : {})}
+          {...(installTarget.label ? { installLabel: installTarget.label } : {})}
+          {...(installTarget.engineReport ? { engineReport: installTarget.engineReport } : {})}
           queueCommand={queueCommand}
           onOpenChange={(open) => {
-            if (!open) setTuneTarget(null);
+            if (!open) setInstallTarget(null);
           }}
         />
       ) : null}
+
+      {backendsOpen ? (
+        <LocalAiBackendsDialog
+          workers={backendsByWorker}
+          onInstall={(workerId, workerName, entry) => {
+            setBackendsOpen(false);
+            setInstallTarget({
+              workerId,
+              workerName,
+              engine: entry.engineReport.engine,
+              engineReport: entry.engineReport,
+              ...(entry.modelId ? { modelId: entry.modelId, label: entry.title } : {}),
+            });
+          }}
+          onConfigure={(workerId, workerName, entry) => {
+            setBackendsOpen(false);
+            setBackendDialogTarget({
+              workerId,
+              workerName,
+              engineReport: entry.engineReport,
+              ...(entry.declaration ? { declaration: entry.declaration } : {}),
+              ...(entry.modelId ? { modelId: entry.modelId, label: entry.title } : {}),
+            });
+          }}
+          onUninstall={(workerId, workerName, entry) => {
+            setBackendsOpen(false);
+            setUninstallTarget({
+              workerId,
+              workerName,
+              engine: entry.engineReport.engine,
+              engineReport: entry.engineReport,
+            });
+          }}
+          onOpenChange={setBackendsOpen}
+        />
+      ) : null}
+
+      {modelDialogTarget ? (
+        <LocalAiLoadDialog
+          mode={modelDialogTarget.mode}
+          workerName={modelDialogTarget.workerName}
+          model={modelDialogTarget.model}
+          {...(modelDialogTarget.engineReport
+            ? { engineReport: modelDialogTarget.engineReport }
+            : {})}
+          hardware={
+            stateRows.find((row) => row.workerId === modelDialogTarget.workerId)?.report?.hardware
+          }
+          savedProfile={profileFor(
+            profiles,
+            modelDialogTarget.workerId,
+            modelDialogTarget.model.engine,
+            modelDialogTarget.model.modelId,
+          )}
+          disabled={pendingAction !== null}
+          onSaveConfig={(profile) =>
+            saveConfig(
+              modelDialogTarget.workerId,
+              modelDialogTarget.model.engine,
+              modelDialogTarget.model.modelId,
+              profile,
+            )
+          }
+          onQueueLoad={() =>
+            queueModelToggle(
+              modelDialogTarget.workerId,
+              modelDialogTarget.model,
+              modelDialogTarget.engineReport,
+            )
+          }
+          onOpenChange={(open) => {
+            if (!open) setModelDialogTarget(null);
+          }}
+        />
+      ) : null}
+
+      {backendDialogTarget ? (
+        <LocalAiBackendDialog
+          workerName={backendDialogTarget.workerName}
+          {...(backendDialogTarget.label ? { titleLabel: backendDialogTarget.label } : {})}
+          engineReport={backendDialogTarget.engineReport}
+          defaultsProfile={profileFor(
+            profiles,
+            backendDialogTarget.workerId,
+            backendDialogTarget.engineReport.engine,
+          )}
+          defaultsDeclaration={
+            backendDialogTarget.declaration ??
+            stateRows
+              .find((row) => row.workerId === backendDialogTarget.workerId)
+              ?.report?.models.find(
+                (model) =>
+                  model.engine === backendDialogTarget.engineReport.engine && model.declaration,
+              )?.declaration
+          }
+          disabled={pendingAction !== null}
+          showInstall={showInstallFor(backendDialogTarget.engineReport)}
+          onSaveDefaults={(profile) =>
+            saveConfig(
+              backendDialogTarget.workerId,
+              backendDialogTarget.engineReport.engine,
+              undefined,
+              profile,
+            )
+          }
+          onInstall={() => {
+            setBackendDialogTarget(null);
+            setInstallTarget({
+              workerId: backendDialogTarget.workerId,
+              workerName: backendDialogTarget.workerName,
+              engine: backendDialogTarget.engineReport.engine,
+              engineReport: backendDialogTarget.engineReport,
+              ...(backendDialogTarget.modelId ? { modelId: backendDialogTarget.modelId } : {}),
+              ...(backendDialogTarget.label ? { label: backendDialogTarget.label } : {}),
+            });
+          }}
+          onOpenChange={(open) => {
+            if (!open) setBackendDialogTarget(null);
+          }}
+        />
+      ) : null}
+
+      <AlertDialog
+        open={uninstallTarget !== null}
+        onOpenChange={(open) => {
+          if (!open && !pendingAction) setUninstallTarget(null);
+        }}
+      >
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>
+              Uninstall{" "}
+              {uninstallTarget ? engineDisplayName(uninstallTarget.engine) : "this backend"} on{" "}
+              {uninstallTarget?.workerName}?
+            </AlertDialogTitle>
+            <AlertDialogDescription>
+              This removes only the backend's own install on that machine — its runtime image or
+              user-space binary. Model weights stay on the machine, and the backend can be installed
+              again any time.
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <Button
+              variant="outline"
+              disabled={pendingAction !== null}
+              onClick={() => setUninstallTarget(null)}
+            >
+              Cancel
+            </Button>
+            <Button
+              variant="destructive"
+              disabled={pendingAction !== null}
+              onClick={() => void uninstallBackend()}
+            >
+              {pendingAction !== null ? <Spinner data-icon="inline-start" /> : null}
+              Uninstall
+            </Button>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
 
       <AlertDialog
         open={removeTarget !== null}
@@ -584,9 +869,9 @@ function WorkerGroup({
   registeringKey,
   onToggleModel,
   onRegister,
-  onTuneModel,
-  onTuneEngine,
+  onOpenModelDialog,
   onRemove,
+  onInstallBackend,
 }: {
   stateRow: LocalAiStateRow;
   worker?: WorkerSummary;
@@ -597,17 +882,39 @@ function WorkerGroup({
   registeringKey: string | null;
   onToggleModel: (model: LocalAiModelReport, engineReport?: LocalAiEngineReport) => void;
   onRegister: (model: LocalAiModelReport, engineReport?: LocalAiEngineReport) => void;
-  onTuneModel: (model: LocalAiModelReport) => void;
-  onTuneEngine: (engineReport: LocalAiEngineReport) => void;
+  onOpenModelDialog: (
+    mode: "load" | "configure",
+    model: LocalAiModelReport,
+    engineReport?: LocalAiEngineReport,
+  ) => void;
   onRemove: (model: LocalAiModelReport) => void;
+  /** Opens one backend's install pop-up (from its error notes), optionally for one declaration. */
+  onInstallBackend: (engineReport: LocalAiEngineReport, target?: BackendInstallTarget) => void;
 }) {
   const workerName = worker?.name ?? stateRow.workerId.slice(0, 8);
   const offline = now > 0 && worker !== undefined && !isWorkerOnline(worker.lastSeenAt, now);
   const actionsDisabled = stateRow.stale || offline;
   const report = stateRow.report;
+  const hardware: LocalAiHardwareFigures | undefined = report?.hardware;
+  const gpuCountLabel =
+    hardware?.devices !== undefined && hardware.devices.length > 1
+      ? `${hardware.devices.length} GPUs · `
+      : "";
+  const hardwareLabel =
+    hardware?.vramBytes !== undefined || hardware?.totalRamBytes !== undefined
+      ? `${gpuCountLabel}${[
+          hardware.vramBytes !== undefined ? `${formatBytes(hardware.vramBytes)} VRAM` : undefined,
+          hardware.totalRamBytes !== undefined
+            ? `${formatBytes(hardware.totalRamBytes)} RAM`
+            : undefined,
+        ]
+          .filter(Boolean)
+          .join(" · ")}`
+      : null;
   const description = (
     <span className="flex flex-wrap items-center gap-2">
       <span>{reportedLabel(stateRow.observedAt, now, stateRow.stale)}</span>
+      {hardwareLabel ? <span className="tabular-nums">GPU {hardwareLabel}</span> : null}
       {stateRow.stale ? <Tag>Stale</Tag> : null}
       {offline ? <Tag>Offline</Tag> : null}
     </span>
@@ -623,19 +930,114 @@ function WorkerGroup({
     );
   }
 
-  const renderedModelIds = new Set<string>();
-  for (const engineReport of report.engines) {
-    for (const model of report.models) {
-      if (model.engine === engineReport.engine) renderedModelIds.add(model.modelId);
+  // Models are the primary list: flat and name-sorted (same-name instances from different
+  // backends sit together, loaded first), with backends reduced to the strip above them.
+  const sortedModels = [...report.models].sort((a, b) => {
+    const byName = (a.name ?? a.modelId).localeCompare(b.name ?? b.modelId);
+    if (byName !== 0) return byName;
+    const aLoaded = a.state === "loaded" ? 0 : 1;
+    const bLoaded = b.state === "loaded" ? 0 : 1;
+    if (aLoaded !== bLoaded) return aLoaded - bLoaded;
+    return a.engine.localeCompare(b.engine);
+  });
+
+  const loadedModels = report.models.filter((model) => model.state === "loaded");
+  const pressure = vramPressure(
+    loadedModels.map((model) =>
+      estimateBasisFor(
+        model,
+        report.engines.find((entry) => entry.engine === model.engine),
+        profileFor(profiles, stateRow.workerId, model.engine, model.modelId),
+      ),
+    ),
+    hardware?.vramBytes,
+  );
+  const vramTotal = hardware?.vramBytes;
+
+  let pressureCue: ReactNode = null;
+  if (pressure && vramTotal !== undefined) {
+    const overBy = pressure.estimatedBytes - vramTotal;
+    const freeRam = hardware?.freeRamBytes;
+    if (pressure.band === "critical" && overBy > 0) {
+      pressureCue =
+        freeRam !== undefined && pressure.estimatedBytes <= vramTotal + freeRam ? (
+          <span className="flex items-center gap-1 text-xs text-signal-awaiting">
+            <TriangleAlertIcon className="size-3.5 shrink-0" />
+            Over VRAM by {formatBytes(overBy)} — the excess spills to system RAM, so subagents on
+            this machine will slow down.
+          </span>
+        ) : (
+          <span className="flex items-center gap-1 text-xs text-destructive">
+            <TriangleAlertIcon className="size-3.5 shrink-0" />
+            Loaded models exceed VRAM
+            {freeRam !== undefined ? ` + free RAM by ${formatBytes(overBy - freeRam)}` : ""} —
+            unload a model or lower a context before loading more.
+          </span>
+        );
+    } else if (pressure.band === "elevated") {
+      pressureCue = (
+        <span className="flex items-center gap-1 text-xs text-signal-awaiting">
+          <TriangleAlertIcon className="size-3.5 shrink-0" />
+          Close to full — the next load may spill to RAM or fail.
+        </span>
+      );
     }
   }
-  const orphanModels = report.models.filter((model) => !renderedModelIds.has(model.modelId));
 
   return (
     <GroupList title={workerName} description={description}>
-      {report.operations.map((operation) => (
-        <OperationRow key={operation.clientId} operation={operation} />
-      ))}
+      {pressure && vramTotal !== undefined ? (
+        <RowBlock className="flex flex-col gap-1.5">
+          <LocalAiMeter
+            label="VRAM reserved by loaded models"
+            percent={pressure.percent}
+            stale={stateRow.stale}
+            valueText={`~${formatBytes(pressure.estimatedBytes)} of ${formatBytes(vramTotal)}`}
+          />
+          {pressureCue}
+          {pressure.unknownLoaded > 0 ? (
+            <span className="text-xs text-muted-foreground">
+              Plus {pressure.unknownLoaded} {pressure.unknownLoaded === 1 ? "model" : "models"}{" "}
+              loaded with unknown footprint.
+            </span>
+          ) : null}
+        </RowBlock>
+      ) : null}
+      {report.operations
+        // Finished successes leave the surface; running work and unfixed failures stay visible.
+        .filter((operation) => operation.state !== "succeeded")
+        .map((operation) => {
+          const opEngineReport = operation.engine
+            ? report.engines.find((entry) => entry.engine === operation.engine)
+            : undefined;
+          const opInstall =
+            opEngineReport &&
+            operation.engine &&
+            (operation.errorCode === "LOCAL_AI_SUDO_REQUIRED" ||
+              operation.errorCode === "LOCAL_AI_ENGINE_UNAVAILABLE") &&
+            showInstallFor(opEngineReport)
+              ? () =>
+                  onInstallBackend(
+                    opEngineReport,
+                    operation.engine === "custom-image" && operation.modelId
+                      ? { modelId: operation.modelId, label: operation.modelId }
+                      : undefined,
+                  )
+              : undefined;
+          return (
+            <OperationRow
+              key={operation.clientId}
+              operation={operation}
+              hint={
+                operation.engine
+                  ? (sudoHintFor(operation.errorCode, operation.engine, opEngineReport?.reason) ??
+                    undefined)
+                  : undefined
+              }
+              onInstall={opInstall}
+            />
+          );
+        })}
       {report.engines.length === 0 ? (
         <RowBlock>
           <Empty>
@@ -643,66 +1045,84 @@ function WorkerGroup({
               <EmptyMedia variant="icon">
                 <CpuIcon />
               </EmptyMedia>
-              <EmptyTitle>No engines detected</EmptyTitle>
+              <EmptyTitle>No backends detected</EmptyTitle>
               <EmptyDescription>
-                Install Docker Model Runner, Ollama, vLLM, or Hipfire on this Worker. Radium does
-                not install engines.
+                No local engines answered on this Worker. Install Docker/Ollama on the machine
+                itself; the backends appear here once the Worker reports them.
               </EmptyDescription>
             </EmptyHeader>
           </Empty>
         </RowBlock>
       ) : null}
-      {report.engines.map((engineReport) => (
-        <Fragment key={engineReport.engine}>
-          <EngineRow
+      {sortedModels.length > 0 ? (
+        <RowBlock className="py-2">
+          <span className="text-xs text-subtle-foreground">Models · {sortedModels.length}</span>
+        </RowBlock>
+      ) : null}
+      {sortedModels.map((model) => {
+        const engineReport = report.engines.find((entry) => entry.engine === model.engine);
+        const declaration = model.engine === "custom-image" ? model.declaration : undefined;
+        const declarationTarget: BackendInstallTarget | undefined = declaration
+          ? {
+              modelId: declaration.id,
+              label: declaration.label ?? model.name ?? declaration.id,
+            }
+          : undefined;
+        return (
+          <ModelRow
+            key={`${model.engine}:${model.modelId}`}
+            model={model}
             engineReport={engineReport}
-            actionsDisabled={actionsDisabled || pendingAction !== null}
-            onTune={() => onTuneEngine(engineReport)}
+            hardware={hardware}
+            savedProfile={profileFor(profiles, stateRow.workerId, model.engine, model.modelId)}
+            actionsDisabled={actionsDisabled}
+            pending={pendingAction !== null}
+            registering={registeringKey === `${stateRow.workerId}:${model.engine}:${model.modelId}`}
+            sameDigestCount={model.digest ? (digestCounts.get(model.digest) ?? 1) : 1}
+            profileDrift={profileDriftFor(profiles, stateRow.workerId, model)}
+            backendChips={backendChipsFor(model, report.engines, report.models)}
+            onToggleLoad={() => onToggleModel(model, engineReport)}
+            onInstallBackend={
+              engineReport ? () => onInstallBackend(engineReport, declarationTarget) : undefined
+            }
+            onOpenDialog={(mode) => onOpenModelDialog(mode, model, engineReport)}
+            onRegister={() => onRegister(model, engineReport)}
+            onRemove={() => onRemove(model)}
           />
-          {report.models
-            .filter((model) => model.engine === engineReport.engine)
-            .map((model) => (
-              <ModelRow
-                key={model.modelId}
-                model={model}
-                engineReport={engineReport}
-                actionsDisabled={actionsDisabled}
-                pending={pendingAction !== null}
-                registering={
-                  registeringKey === `${stateRow.workerId}:${model.engine}:${model.modelId}`
-                }
-                sameDigestCount={model.digest ? (digestCounts.get(model.digest) ?? 1) : 1}
-                profileDrift={profileDriftFor(profiles, stateRow.workerId, model)}
-                onToggleLoad={() => onToggleModel(model, engineReport)}
-                onRegister={() => onRegister(model, engineReport)}
-                onRetune={() => onTuneModel(model)}
-                onRemove={() => onRemove(model)}
-              />
-            ))}
-          {report.models.some((model) => model.engine === engineReport.engine) ? null : (
-            <RowBlock className="pl-7 text-sm text-muted-foreground">
-              No models on this engine yet.
-            </RowBlock>
-          )}
-        </Fragment>
-      ))}
-      {orphanModels.map((model) => (
-        <ModelRow
-          key={model.modelId}
-          model={model}
-          actionsDisabled={actionsDisabled}
-          pending={pendingAction !== null}
-          registering={registeringKey === `${stateRow.workerId}:${model.engine}:${model.modelId}`}
-          sameDigestCount={model.digest ? (digestCounts.get(model.digest) ?? 1) : 1}
-          profileDrift={profileDriftFor(profiles, stateRow.workerId, model)}
-          onToggleLoad={() => onToggleModel(model)}
-          onRegister={() => onRegister(model)}
-          onRetune={() => onTuneModel(model)}
-          onRemove={() => onRemove(model)}
-        />
-      ))}
+        );
+      })}
+      {sortedModels.length === 0 && report.engines.length > 0 ? (
+        <RowBlock className="text-sm text-muted-foreground">
+          No models on this Worker yet — pull one to get started.
+        </RowBlock>
+      ) : null}
     </GroupList>
   );
+}
+
+/**
+ * One model's estimated footprint basis (bytes) at its effective context — the max band when KV
+ * evidence sizes it, else the weights-only lower bound; `undefined` when unsized. Shared by the
+ * worker VRAM-pressure meter and each row's fit meter so both read the same arithmetic.
+ */
+function estimateBasisFor(
+  model: LocalAiModelReport,
+  engineReport?: LocalAiEngineReport,
+  savedProfile?: LocalAiTuningProfile,
+): number | undefined {
+  const endpoint = model.endpoint ?? engineReport?.endpoint;
+  const context =
+    endpoint?.contextLength ??
+    savedProfile?.contextLength ??
+    model.contextLength ??
+    model.trainedMaxContext;
+  const estimate = estimateFootprint({
+    weightsBytes: model.sizeBytes,
+    kv: model.kv,
+    contextLength: context,
+    kvCacheDtype: savedProfile?.kvCacheDtype,
+  });
+  return estimate.maxBytes ?? estimate.minBytes;
 }
 
 /** Saved profile context differs from the context the Worker reports running. */
@@ -718,91 +1138,91 @@ function profileDriftFor(
   return saved !== undefined && model.contextLength !== undefined && saved !== model.contextLength;
 }
 
-function EngineRow({
-  engineReport,
-  actionsDisabled,
-  onTune,
+/**
+ * A fixed error code as a sentence with a next step; the raw code stays secondary. When the
+ * failure is fixable from its own pop-up (`onInstall` given — a sudo-required or unavailable
+ * installable backend), the note shrinks to title plus that button: the description and exact
+ * steps live inside the install pop-up it opens. Without a pop-up the detail stays inline,
+ * with any backend hint appended.
+ */
+function ErrorNote({
+  code,
+  hint,
+  onInstall,
 }: {
-  engineReport: LocalAiEngineReport;
-  actionsDisabled: boolean;
-  onTune: () => void;
+  code: string;
+  hint?: string;
+  onInstall?: () => void;
 }) {
-  const status = engineStatus(engineReport.available);
-  const endpoint = engineReport.endpoint;
-  const nonLoopback = endpoint !== undefined && !endpointIsLoopback(endpoint.url);
-  const parts = [
-    engineReport.version,
-    engineReport.storeRoot,
-    engineReport.storeBytes !== undefined ? formatBytes(engineReport.storeBytes) : undefined,
-    engineReport.reason ? `reason: ${engineReport.reason}` : undefined,
-  ].filter(Boolean);
-  const line = parts.join(" · ");
-
+  const described = describeLocalAiError(code);
   return (
-    <Row
-      icon={CpuIcon}
-      title={engineDisplayName(engineReport.engine)}
-      tag={engineReport.available ? "Available" : "Unavailable"}
-      description={
-        line || nonLoopback ? (
-          <span className="flex min-w-0 flex-col gap-0.5">
-            {line ? (
-              <span className="truncate font-mono text-[13px] tabular-nums" title={line}>
-                {line}
-              </span>
-            ) : null}
-            {nonLoopback ? <span className="text-xs">Non-loopback bind (owner opt-in)</span> : null}
-          </span>
-        ) : undefined
-      }
-    >
-      <AgentStatus state={status.state} label={status.label} />
-      <DropdownMenu>
-        <DropdownMenuTrigger asChild>
-          <Button
-            variant="ghost"
-            size="icon-sm"
-            disabled={actionsDisabled}
-            aria-label={`${engineDisplayName(engineReport.engine)} actions`}
-          >
-            <MoreHorizontalIcon />
+    <span className="flex min-w-0 flex-col gap-0.5">
+      <span className="text-[13px] leading-snug font-medium text-destructive">
+        {described.title}
+      </span>
+      {onInstall ? (
+        <span>
+          <Button variant="outline" size="xs" onClick={onInstall}>
+            {code === "LOCAL_AI_SUDO_REQUIRED" ? "Install with password…" : "Install…"}
           </Button>
-        </DropdownMenuTrigger>
-        <DropdownMenuContent align="end">
-          <DropdownMenuItem onSelect={onTune}>
-            <SlidersHorizontalIcon />
-            Tune engine…
-          </DropdownMenuItem>
-        </DropdownMenuContent>
-      </DropdownMenu>
-    </Row>
+        </span>
+      ) : (
+        <>
+          <span className="text-xs leading-snug text-muted-foreground">{described.detail}</span>
+          {hint ? (
+            <span className="text-xs leading-snug text-muted-foreground">
+              Do it yourself: {hint}
+            </span>
+          ) : null}
+        </>
+      )}
+      <span className="font-mono text-[11px] text-subtle-foreground">{code}</span>
+    </span>
   );
+}
+
+/** Exact owner steps for a sudo-required failure on one backend, or `null` for other codes. */
+function sudoHintFor(
+  code: string | undefined,
+  engine: LocalAiEngine,
+  reason: string | undefined,
+): string | null {
+  return code === "LOCAL_AI_SUDO_REQUIRED" ? installHintFor(engine, false, reason) : null;
 }
 
 function ModelRow({
   model,
   engineReport,
+  hardware,
+  savedProfile,
   actionsDisabled,
   pending,
   registering,
   sameDigestCount,
   profileDrift,
+  backendChips,
   onToggleLoad,
+  onOpenDialog,
   onRegister,
-  onRetune,
   onRemove,
+  onInstallBackend,
 }: {
   model: LocalAiModelReport;
   engineReport?: LocalAiEngineReport;
+  hardware?: LocalAiHardwareFigures;
+  savedProfile?: LocalAiProfileRow["profile"];
   actionsDisabled: boolean;
   pending: boolean;
   registering: boolean;
   sameDigestCount: number;
   profileDrift: boolean;
+  backendChips: BackendChip[];
   onToggleLoad: () => void;
+  onOpenDialog: (mode: "load" | "configure") => void;
   onRegister: () => void;
-  onRetune: () => void;
   onRemove: () => void;
+  /** Opens this backend's install pop-up from its error note; absent without a backend report. */
+  onInstallBackend?: () => void;
 }) {
   const status = modelStatus(model.state);
   const endpoint = model.endpoint ?? engineReport?.endpoint;
@@ -818,33 +1238,67 @@ function ModelRow({
     model.state === "removing";
   const unloadUnsupported = loaded && engineReport?.unloadSupport === "unsupported";
   const registerable = isRegisterable(model, engineReport);
+  const title = model.name ?? model.modelId;
   const monoParts = [
-    upstreamModelId,
+    upstreamModelId !== title ? upstreamModelId : undefined,
     model.format,
-    model.architecture,
     model.quantVariant,
-    formatBytes(model.sizeBytes),
-    model.storePath ?? model.storeRoot,
-    `ctx ${formatContextLength(effectiveRaw)}`,
+    model.sizeBytes !== undefined ? formatBytes(model.sizeBytes) : undefined,
+    effectiveRaw !== undefined ? `ctx ${formatContextLength(effectiveRaw)}` : undefined,
   ].filter(Boolean);
   const monoLine = monoParts.join(" · ");
-  const title = model.name ?? model.modelId;
+  // One capability cue, only when the model is not plain chat — the row stays quiet otherwise.
+  let capabilityCue: string | null = null;
+  if (!model.capabilitiesKnown) {
+    capabilityCue = "Unknown capability";
+  } else if (model.capabilities.length === 0) {
+    capabilityCue = "Catalogue only";
+  } else if (!(model.capabilities.includes("chat") && model.capabilities.length === 1)) {
+    const labels = model.capabilities.map(capabilityLabel).join(" · ");
+    capabilityCue = model.capabilities.includes("chat") ? labels : `${labels} · Catalogue only`;
+  }
+  const basis = estimateBasisFor(model, engineReport, savedProfile);
+  const modelVram = hardware?.vramBytes;
+  const fitPercent =
+    basis !== undefined && modelVram !== undefined && modelVram > 0
+      ? (basis / modelVram) * 100
+      : undefined;
+  let spillCue: { text: string; tone: "elevated" | "critical" } | null = null;
+  if (basis !== undefined && modelVram !== undefined && basis > modelVram) {
+    spillCue =
+      hardware?.freeRamBytes !== undefined && basis <= modelVram + hardware.freeRamBytes
+        ? {
+            text: `~${formatBytes(basis - modelVram)} would spill from VRAM to system RAM`,
+            tone: "elevated",
+          }
+        : {
+            text: `Estimated footprint exceeds VRAM${hardware?.freeRamBytes !== undefined ? " + free RAM" : ""}`,
+            tone: "critical",
+          };
+  }
+  const loadCue = loaded ? concurrencyCue(model) : null;
+  const hint = sudoHintFor(model.errorCode, model.engine, engineReport?.reason) ?? undefined;
+  const errorInstall =
+    onInstallBackend &&
+    engineReport &&
+    (model.errorCode === "LOCAL_AI_SUDO_REQUIRED" ||
+      model.errorCode === "LOCAL_AI_ENGINE_UNAVAILABLE") &&
+    showInstallFor(engineReport)
+      ? onInstallBackend
+      : undefined;
 
   return (
     <Row
-      className="pl-7"
       title={<span title={title}>{title}</span>}
+      tag={capabilityCue ?? undefined}
       description={
         <span className="flex min-w-0 flex-col gap-1">
           <span className="flex flex-wrap items-center gap-1">
-            {model.capabilitiesKnown ? (
-              model.capabilities.map((capability) => (
-                <Tag key={capability}>{capabilityLabel(capability)}</Tag>
-              ))
-            ) : (
-              <Tag>Unknown capability</Tag>
-            )}
-            {model.capabilities.includes("chat") ? null : <Tag>Catalogue only</Tag>}
+            {backendChips.map((chip) => (
+              <Tag key={chip.engine} className={cn(chip.kind === "present" && "text-foreground")}>
+                {chip.label}
+              </Tag>
+            ))}
             {profileDrift ? <Tag>Profile differs</Tag> : null}
             {sameDigestCount > 1 ? (
               <span className="text-xs text-muted-foreground">
@@ -852,26 +1306,79 @@ function ModelRow({
               </span>
             ) : null}
           </span>
-          <span className="truncate font-mono text-[13px] tabular-nums" title={monoLine}>
-            {monoLine}
-          </span>
+          {monoLine ? (
+            <span className="truncate font-mono text-[13px] tabular-nums" title={monoLine}>
+              {monoLine}
+            </span>
+          ) : null}
+          {loaded && fitPercent !== undefined && basis !== undefined && modelVram !== undefined ? (
+            <span className="block max-w-56 pt-0.5">
+              <LocalAiMeter
+                thin
+                percent={fitPercent}
+                label={`${title} VRAM share`}
+                valueText={`~${formatBytes(basis)} of ${formatBytes(modelVram)} VRAM`}
+                stale={actionsDisabled}
+              />
+            </span>
+          ) : null}
+          {spillCue ? (
+            <span
+              className={cn(
+                "flex items-center gap-1 text-xs",
+                spillCue.tone === "critical" ? "text-destructive" : "text-signal-awaiting",
+              )}
+            >
+              <TriangleAlertIcon className="size-3.5 shrink-0" />
+              {spillCue.text}
+            </span>
+          ) : null}
+          {loadCue ? (
+            <span
+              className={cn(
+                "flex items-center gap-1 text-xs tabular-nums",
+                loadCue.tone === "critical" && "text-destructive",
+                loadCue.tone === "elevated" && "text-signal-awaiting",
+                loadCue.tone === "normal" && "text-muted-foreground",
+              )}
+            >
+              <UsersIcon className="size-3.5 shrink-0" />
+              {loadCue.text}
+            </span>
+          ) : null}
           {nonLoopback ? <span className="text-xs">Non-loopback bind (owner opt-in)</span> : null}
           {model.errorCode ? (
-            <span className="font-mono text-[13px] text-destructive">{model.errorCode}</span>
+            <ErrorNote code={model.errorCode} hint={hint} onInstall={errorInstall} />
           ) : null}
         </span>
       }
     >
       <AgentStatus state={status.state} label={status.label} />
-      <Button
-        variant="outline"
-        size="sm"
-        disabled={busy || inFlight || unloadUnsupported}
-        title={unloadUnsupported ? "Unload unsupported on this engine" : undefined}
-        onClick={onToggleLoad}
-      >
-        {loaded ? "Unload" : "Load"}
-      </Button>
+      {loaded ? (
+        <Button
+          variant="outline"
+          size="sm"
+          disabled={busy || unloadUnsupported}
+          title={unloadUnsupported ? "Unload unsupported on this backend" : undefined}
+          onClick={onToggleLoad}
+        >
+          Unload
+        </Button>
+      ) : (
+        <Button
+          variant="outline"
+          size="sm"
+          disabled={busy || inFlight}
+          title={
+            model.state === "failed"
+              ? "Retry the load with configuration"
+              : "Configure and load this model"
+          }
+          onClick={() => onOpenDialog("load")}
+        >
+          Load…
+        </Button>
+      )}
       {registerable ? (
         <Button
           variant="outline"
@@ -884,6 +1391,16 @@ function ModelRow({
           Register
         </Button>
       ) : null}
+      <Button
+        variant="ghost"
+        size="sm"
+        disabled={busy}
+        aria-label={`Configure ${title}`}
+        onClick={() => onOpenDialog("configure")}
+      >
+        <SlidersHorizontalIcon data-icon="inline-start" />
+        Configure…
+      </Button>
       <DropdownMenu>
         <DropdownMenuTrigger asChild>
           <Button
@@ -896,11 +1413,6 @@ function ModelRow({
           </Button>
         </DropdownMenuTrigger>
         <DropdownMenuContent align="end">
-          <DropdownMenuItem onSelect={onRetune}>
-            <SlidersHorizontalIcon />
-            Retune…
-          </DropdownMenuItem>
-          <DropdownMenuSeparator />
           <DropdownMenuItem variant="destructive" onSelect={onRemove}>
             <Trash2Icon />
             Remove…
@@ -912,7 +1424,15 @@ function ModelRow({
 }
 
 /** One reported long-running operation: status dot plus progress when the Worker sizes it. */
-function OperationRow({ operation }: { operation: LocalAiOperationReport }) {
+function OperationRow({
+  operation,
+  hint,
+  onInstall,
+}: {
+  operation: LocalAiOperationReport;
+  hint?: string;
+  onInstall?: () => void;
+}) {
   const status = operationStatus(operation);
   const label = [
     sentenceCase(operation.kind),
@@ -945,55 +1465,11 @@ function OperationRow({ operation }: { operation: LocalAiOperationReport }) {
         </span>
         {progress}
         {operation.errorCode ? (
-          <span className="font-mono text-[13px] text-destructive">{operation.errorCode}</span>
+          <span className="min-w-0 max-w-72">
+            <ErrorNote code={operation.errorCode} hint={hint} onInstall={onInstall} />
+          </span>
         ) : null}
       </div>
     </RowBlock>
-  );
-}
-
-/** Recent queued commands for this workspace, newest first; payloads never leave the server. */
-function RecentCommands({ commands }: { commands: readonly LocalAiCommandSummary[] | undefined }) {
-  if (commands === undefined) {
-    return (
-      <GroupList title="Recent commands">
-        <RowBlock>
-          <Skeleton className="h-8" />
-        </RowBlock>
-      </GroupList>
-    );
-  }
-  if (commands.length === 0) return null;
-  return (
-    <GroupList title="Recent commands">
-      {commands.map((command) => {
-        const status = commandSummaryStatus(command.status);
-        const when = new Intl.DateTimeFormat(undefined, {
-          dateStyle: "medium",
-          timeStyle: "short",
-        }).format(new Date(command.createdAt));
-        const line = [
-          command.engine ? engineDisplayName(command.engine) : undefined,
-          command.clientId.slice(0, 8),
-          when,
-        ]
-          .filter(Boolean)
-          .join(" · ");
-        return (
-          <Row
-            key={command.id}
-            title={sentenceCase(command.kind)}
-            tag={command.errorCode ?? undefined}
-            description={
-              <span className="truncate font-mono text-[13px] tabular-nums" title={line}>
-                {line}
-              </span>
-            }
-          >
-            <AgentStatus state={status.state} label={status.label} />
-          </Row>
-        );
-      })}
-    </GroupList>
   );
 }

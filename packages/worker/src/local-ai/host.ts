@@ -1,18 +1,24 @@
 import {
   LocalAiError,
+  defaultProcessRunner,
   localAiErrorCode,
   selectVariant,
   type EngineId,
   type EngineProfile,
+  type InstallRequest,
+  type InstallResult,
   type LocalAiSnapshot,
   type ManagerPreflightInput,
   type ModelInfo,
   type OperationProgress,
   type PreflightVerdict,
+  type PrivilegedRunner,
   type PullRequest,
   type RelocateRequest,
   type ResolvedReference,
   type ResidencyDesired,
+  type UninstallRequest,
+  type UninstallResult,
 } from "local-ai";
 import type { ManagerOperationOptions } from "local-ai/manager";
 import type { BaseProfile } from "local-ai/types";
@@ -53,6 +59,11 @@ export interface LocalAiManagerLike {
     modelId?: string,
     opts?: ManagerOperationOptions,
   ): Promise<ModelInfo | null>;
+  install(engine: EngineId, req: InstallRequest & { clientId?: string }): Promise<InstallResult>;
+  uninstall(
+    engine: EngineId,
+    req: UninstallRequest & { clientId?: string },
+  ): Promise<UninstallResult>;
   resolveReference(reference: string, clientId?: string): Promise<ResolvedReference>;
   preflight(input: ManagerPreflightInput): Promise<PreflightVerdict>;
   relocate(req: RelocateRequest & { clientId?: string }): Promise<void>;
@@ -101,7 +112,11 @@ function toManagerProfile(profile: LocalAiTuningProfile): EngineProfile {
         engine: profile.engine,
         image: profile.image,
         gpuFlags: profile.gpuFlags ? [...profile.gpuFlags] : undefined,
+        extraArgs: profile.extraArgs ? [...profile.extraArgs] : undefined,
         maxNumSeqs: profile.maxNumSeqs,
+        tensorParallelSize: profile.tensorParallelSize,
+        pipelineParallelSize: profile.pipelineParallelSize,
+        gpuMemoryUtilization: profile.gpuMemoryUtilization,
       };
     case "ollama":
       return { ...base, engine: profile.engine, keepAlive: profile.keepAlive };
@@ -114,11 +129,28 @@ function toManagerProfile(profile: LocalAiTuningProfile): EngineProfile {
           argv: [...profile.declaration.argv],
           capabilities: [...profile.declaration.capabilities],
           envNames: [...profile.declaration.envNames],
+          gpuFlags: profile.declaration.gpuFlags ? [...profile.declaration.gpuFlags] : undefined,
+          mounts: profile.declaration.mounts ? [...profile.declaration.mounts] : undefined,
         },
       };
     default:
       return { ...base, engine: profile.engine };
   }
+}
+
+/**
+ * The privileged runner for one install command: `sudo -S` with the owner's password fed on
+ * stdin (never argv, where any local process could read it, and never logged). The password
+ * lives only in this closure for the duration of the command; adapters receive fixed-code
+ * results and never see the value.
+ */
+function sudoRunner(password: string): PrivilegedRunner {
+  return (file, args, options) =>
+    defaultProcessRunner.run("sudo", ["-S", "-p", "", "--", file, ...args], {
+      signal: options?.signal,
+      timeoutMs: options?.timeoutMs ?? 600_000,
+      stdin: `${password}\n`,
+    });
 }
 
 /**
@@ -311,15 +343,59 @@ export class LocalAiHost {
   ): Promise<void> {
     switch (payload.kind) {
       case "pull": {
-        const storeRoot =
-          payload.storeRoot ?? (await this.config()).engineStoreRoot(payload.engine);
+        const config = await this.config();
+        const storeRoot = payload.storeRoot ?? config.engineStoreRoot(payload.engine);
+        const storedProfile = config.profileFor(payload.engine, payload.reference);
+        const image = storedProfile?.engine === "vllm-docker" ? storedProfile.image : undefined;
         await this.manager.pull({
           engine: payload.engine,
           reference: payload.reference,
           variant: payload.variant,
+          ...(image !== undefined ? { image } : {}),
           contextLength: payload.contextLength,
           experimentalContext: payload.experimentalContext,
           ...(storeRoot !== undefined ? { storeRoot } : {}),
+          clientId: context.clientId,
+          signal: context.signal,
+          onProgress: context.onProgress,
+        });
+        return;
+      }
+      case "install": {
+        const config = await this.config();
+        const storedProfile = config.profileFor(payload.engine, payload.modelId ?? undefined);
+        const profileImage =
+          storedProfile?.engine === "vllm-docker" ? storedProfile.image : undefined;
+        const image = payload.image ?? profileImage;
+        // The password exists only inside this branch (and the runner closure below): it is
+        // never logged, persisted, or included in any result the manager can observe. It is
+        // deleted from the verified payload as soon as the runner exists, leaving the closure
+        // as the single holder, released when this command ends — a later install asks again.
+        let runPrivileged: PrivilegedRunner | undefined;
+        {
+          const password = payload.sudoPassword;
+          if (password !== undefined) runPrivileged = sudoRunner(password);
+        }
+        Reflect.deleteProperty(payload, "sudoPassword");
+        await this.manager.install(payload.engine, {
+          ...(image !== undefined ? { image } : {}),
+          ...(payload.modelId !== undefined ? { modelId: payload.modelId } : {}),
+          ...(runPrivileged !== undefined ? { runPrivileged } : {}),
+          clientId: context.clientId,
+          signal: context.signal,
+          onProgress: context.onProgress,
+        });
+        return;
+      }
+      case "uninstall": {
+        const config = await this.config();
+        const storedProfile = config.profileFor(payload.engine, payload.modelId ?? undefined);
+        const profileImage =
+          storedProfile?.engine === "vllm-docker" ? storedProfile.image : undefined;
+        const image = payload.image ?? profileImage;
+        await this.manager.uninstall(payload.engine, {
+          ...(image !== undefined ? { image } : {}),
+          ...(payload.modelId !== undefined ? { modelId: payload.modelId } : {}),
           clientId: context.clientId,
           signal: context.signal,
           onProgress: context.onProgress,

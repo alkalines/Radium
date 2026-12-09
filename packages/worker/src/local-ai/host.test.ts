@@ -54,6 +54,7 @@ class FakeManager implements LocalAiManagerLike {
   removes: { engine: EngineId; modelId: string; opts?: ManagerOperationOptions }[] = [];
   starts: { engine: EngineId; modelId?: string; opts?: ManagerOperationOptions }[] = [];
   stops: { engine: EngineId; modelId?: string; opts?: ManagerOperationOptions }[] = [];
+  installs: { engine: EngineId; req: unknown }[] = [];
   relocates: (RelocateRequest & { clientId?: string })[] = [];
   resolveCalls: { reference: string; clientId?: string }[] = [];
   preflights: ManagerPreflightInput[] = [];
@@ -64,6 +65,7 @@ class FakeManager implements LocalAiManagerLike {
   snapshotData: LocalAiSnapshot = {
     engines: [{ engine: "ollama", available: true, storeRoot: "/models/ollama" }],
     models: [],
+    presets: [],
     operations: [],
     actions: [],
     resolutions: [],
@@ -119,6 +121,17 @@ class FakeManager implements LocalAiManagerLike {
   ): Promise<ModelInfo | null> {
     this.stops.push({ engine, modelId, opts });
     return modelId ? modelInfo(engine, modelId) : null;
+  }
+  async install(engine: EngineId, req: { modelId?: string }): Promise<{ status: "installed" }> {
+    this.installs.push({ engine, req });
+    return { status: "installed" };
+  }
+  async uninstall(
+    engine: EngineId,
+    req: { modelId?: string; image?: string },
+  ): Promise<{ status: "uninstalled" }> {
+    this.installs.push({ engine, req });
+    return { status: "uninstalled" };
   }
   async resolveReference(reference: string, clientId?: string): Promise<ResolvedReference> {
     this.resolveCalls.push({ reference, clientId });
@@ -543,5 +556,43 @@ describe("LocalAiConfig", () => {
       await readFile(join(directory, "custom-images.json"), "utf8"),
     );
     expect(mirrored).toMatchObject([{ id: "ocr-1" }]);
+  });
+
+  it("install carries an ephemeral sudo runner and never exposes the password", async () => {
+    const { env, transport, manager, host } = await setup();
+    await start(transport, host);
+    const secret = "correct-horse-battery-staple";
+    const claim = await signedClaim(env, {
+      kind: "install",
+      engine: "vllm-docker",
+      image: "vllm/vllm-openai:unlimited-ocr",
+      sudoPassword: secret,
+    });
+    transport.add(claim);
+    await until(() => transport.receipts.has(claim.commandId));
+    expect(transport.receipts.get(claim.commandId)?.status).toBe("done");
+    expect(manager.installs).toHaveLength(1);
+    expect(manager.installs[0]?.engine).toBe("vllm-docker");
+    const req = manager.installs[0]?.req as {
+      image?: string;
+      runPrivileged?: unknown;
+    };
+    expect(req.image).toBe("vllm/vllm-openai:unlimited-ocr");
+    expect(typeof req.runPrivileged).toBe("function");
+    // The recorded manager request (and every report/receipt) contains no password text.
+    expect(JSON.stringify(manager.installs)).not.toContain(secret);
+    expect(JSON.stringify(transport.reports)).not.toContain(secret);
+    expect(JSON.stringify([...transport.receipts.values()])).not.toContain(secret);
+  });
+
+  it("install without a password gets no privileged runner", async () => {
+    const { env, transport, manager, host } = await setup();
+    await start(transport, host);
+    const claim = await signedClaim(env, { kind: "install", engine: "ollama" });
+    transport.add(claim);
+    await until(() => transport.receipts.has(claim.commandId));
+    expect(transport.receipts.get(claim.commandId)?.status).toBe("done");
+    const req = manager.installs[0]?.req as { runPrivileged?: unknown };
+    expect(req.runPrivileged).toBeUndefined();
   });
 });

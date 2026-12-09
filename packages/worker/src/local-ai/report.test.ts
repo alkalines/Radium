@@ -43,6 +43,7 @@ function snapshot(overrides: Partial<LocalAiSnapshot> = {}): LocalAiSnapshot {
       },
     ],
     models: [model(0)],
+    presets: [],
     operations: [
       {
         clientId: "client-1",
@@ -151,5 +152,134 @@ describe("buildLocalAiReport", () => {
 
   it("returns null when the report as a whole cannot parse", () => {
     expect(buildLocalAiReport("", snapshot(), 1)).toBeNull();
+  });
+});
+
+describe("buildLocalAiReport amendment fields", () => {
+  it("carries hardware figures, model KV facts, and a custom declaration onto the wire", () => {
+    const customModel: ModelInfo = {
+      engine: "custom-image",
+      modelId: "unlimited-ocr",
+      name: "baidu/Unlimited-OCR",
+      capabilities: ["ocr"],
+      capabilitiesKnown: true,
+      state: "loaded",
+      trainedMaxContext: 32768,
+      kv: { layers: 12, kvHeads: 10, headDim: 128 },
+      activeRequests: 3,
+      waitingRequests: 1,
+      maxConcurrent: 8,
+      declaration: {
+        id: "unlimited-ocr",
+        label: "baidu/Unlimited-OCR",
+        image: "vllm/vllm-openai:unlimited-ocr",
+        argv: ["{model}", "--max-model-len", "{context}"],
+        port: 8010,
+        containerPort: 8000,
+        gpuFlags: ["--gpus=all"],
+        mounts: [],
+        healthPath: "/health",
+        capabilities: ["ocr"],
+        envNames: [],
+        endpointKind: "openai-compatible",
+        endpointPath: "/v1",
+        reference: "baidu/Unlimited-OCR",
+        kv: { layers: 12, kvHeads: 10, headDim: 128 },
+      },
+    };
+    const report = buildLocalAiReport(
+      "worker-1",
+      snapshot({
+        models: [customModel],
+        hardware: { vramBytes: 24_000, freeRamBytes: 60_000, totalRamBytes: 64_000 },
+      }),
+      1234,
+    );
+    expect(report?.hardware).toEqual({
+      vramBytes: 24_000,
+      freeRamBytes: 60_000,
+      totalRamBytes: 64_000,
+    });
+    expect(report?.models[0]).toMatchObject({
+      modelId: "unlimited-ocr",
+      trainedMaxContext: 32768,
+      kv: { layers: 12, kvHeads: 10, headDim: 128 },
+      activeRequests: 3,
+      waitingRequests: 1,
+      maxConcurrent: 8,
+      declaration: {
+        id: "unlimited-ocr",
+        image: "vllm/vllm-openai:unlimited-ocr",
+        containerPort: 8000,
+        gpuFlags: ["--gpus=all"],
+        endpointKind: "openai-compatible",
+      },
+    });
+    expect(localAiReportSchema.safeParse(report).success).toBe(true);
+  });
+
+  it("omits hardware when no figure is known", () => {
+    const report = buildLocalAiReport("worker-1", snapshot({ hardware: {} }), 1234);
+    expect(report?.hardware).toBeUndefined();
+  });
+
+  it("carries per-device figures and engine formats through the bounded report", () => {
+    const report = buildLocalAiReport(
+      "worker-1",
+      snapshot({
+        hardware: {
+          vramBytes: 48_000,
+          devices: [
+            {
+              index: 0,
+              name: "GPU A",
+              vendor: "NVIDIA",
+              vramTotalBytes: 24_000,
+              vramUsedBytes: 100,
+            },
+            { index: 1, vramTotalBytes: 24_000 },
+          ],
+        },
+      }),
+      1234,
+    );
+    expect(report?.hardware?.devices).toEqual([
+      { index: 0, name: "GPU A", vendor: "NVIDIA", vramTotalBytes: 24_000, vramUsedBytes: 100 },
+      { index: 1, vramTotalBytes: 24_000 },
+    ]);
+    expect(localAiReportSchema.safeParse(report).success).toBe(true);
+  });
+
+  it("carries presets as pull options with their image and capabilities", () => {
+    const report = buildLocalAiReport(
+      "worker-1",
+      snapshot({
+        presets: [
+          {
+            id: "unlimited-ocr",
+            label: "baidu/Unlimited-OCR",
+            description: "OCR on a dedicated image",
+            image: "vllm/vllm-openai:unlimited-ocr",
+            argv: [],
+            port: 8010,
+            healthPath: "/health",
+            capabilities: ["ocr"],
+            envNames: [],
+            endpointKind: "openai-compatible",
+          },
+        ],
+      }),
+      1234,
+    );
+    expect(report?.presets).toEqual([
+      {
+        id: "unlimited-ocr",
+        label: "baidu/Unlimited-OCR",
+        description: "OCR on a dedicated image",
+        image: "vllm/vllm-openai:unlimited-ocr",
+        capabilities: ["ocr"],
+      },
+    ]);
+    expect(localAiReportSchema.safeParse(report).success).toBe(true);
   });
 });

@@ -54,6 +54,9 @@ function engineReport(engine: EngineDetection) {
     ...(engine.unloadSupport !== undefined ? { unloadSupport: engine.unloadSupport } : {}),
     ...(engine.endpoint !== undefined ? { endpoint: endpointReport(engine.endpoint) } : {}),
     ...(engine.residentCount !== undefined ? { residentCount: engine.residentCount } : {}),
+    ...(engine.formats !== undefined && engine.formats.length > 0
+      ? { formats: engine.formats.slice(0, 16) }
+      : {}),
   };
 }
 
@@ -74,9 +77,41 @@ function modelReport(model: ModelInfo) {
     ...(model.trainedMaxContext !== undefined
       ? { trainedMaxContext: model.trainedMaxContext }
       : {}),
+    ...(model.kv !== undefined ? { kv: model.kv } : {}),
     ...(model.storeRoot !== undefined ? { storeRoot: model.storeRoot } : {}),
     ...(model.storePath !== undefined ? { storePath: model.storePath } : {}),
     ...(model.endpoint !== undefined ? { endpoint: endpointReport(model.endpoint) } : {}),
+    ...(model.activeRequests !== undefined ? { activeRequests: model.activeRequests } : {}),
+    ...(model.waitingRequests !== undefined ? { waitingRequests: model.waitingRequests } : {}),
+    ...(model.maxConcurrent !== undefined ? { maxConcurrent: model.maxConcurrent } : {}),
+    ...(model.declaration !== undefined
+      ? {
+          declaration: {
+            id: model.declaration.id,
+            ...(model.declaration.label !== undefined ? { label: model.declaration.label } : {}),
+            image: model.declaration.image,
+            argv: model.declaration.argv,
+            port: model.declaration.port,
+            ...(model.declaration.containerPort !== undefined
+              ? { containerPort: model.declaration.containerPort }
+              : {}),
+            ...(model.declaration.gpuFlags !== undefined
+              ? { gpuFlags: model.declaration.gpuFlags }
+              : {}),
+            ...(model.declaration.mounts !== undefined ? { mounts: model.declaration.mounts } : {}),
+            healthPath: model.declaration.healthPath,
+            capabilities: model.declaration.capabilities,
+            envNames: model.declaration.envNames,
+            endpointKind: model.declaration.endpointKind,
+            ...(model.declaration.endpointPath !== undefined
+              ? { endpointPath: model.declaration.endpointPath }
+              : {}),
+            ...(model.declaration.metricsPath !== undefined
+              ? { metricsPath: model.declaration.metricsPath }
+              : {}),
+          },
+        }
+      : {}),
     ...(model.lastUsedAt !== undefined ? { lastUsedAt: model.lastUsedAt } : {}),
   };
 }
@@ -194,9 +229,55 @@ export function buildLocalAiReport(
   snapshot: LocalAiSnapshot,
   observedAt: number,
 ): LocalAiReport | null {
+  const hardware = snapshot.hardware;
   const report = {
     workerId,
     observedAt,
+    ...(snapshot.presets !== undefined && snapshot.presets.length > 0
+      ? {
+          presets: snapshot.presets.slice(0, 16).map((preset) => ({
+            id: preset.id,
+            ...(preset.label !== undefined ? { label: preset.label } : {}),
+            ...(preset.description !== undefined ? { description: preset.description } : {}),
+            image: preset.image,
+            capabilities: [...preset.capabilities],
+          })),
+        }
+      : {}),
+    ...(hardware !== undefined &&
+    (hardware.vramBytes !== undefined ||
+      hardware.freeRamBytes !== undefined ||
+      hardware.totalRamBytes !== undefined ||
+      hardware.diskFreeBytes !== undefined ||
+      (hardware.devices !== undefined && hardware.devices.length > 0))
+      ? {
+          hardware: {
+            ...(hardware.vramBytes !== undefined ? { vramBytes: hardware.vramBytes } : {}),
+            ...(hardware.freeRamBytes !== undefined ? { freeRamBytes: hardware.freeRamBytes } : {}),
+            ...(hardware.totalRamBytes !== undefined
+              ? { totalRamBytes: hardware.totalRamBytes }
+              : {}),
+            ...(hardware.diskFreeBytes !== undefined
+              ? { diskFreeBytes: hardware.diskFreeBytes }
+              : {}),
+            ...(hardware.devices !== undefined && hardware.devices.length > 0
+              ? {
+                  devices: hardware.devices.slice(0, 16).map((device) => ({
+                    index: device.index,
+                    ...(device.name !== undefined ? { name: device.name } : {}),
+                    ...(device.vendor !== undefined ? { vendor: device.vendor } : {}),
+                    ...(device.vramTotalBytes !== undefined
+                      ? { vramTotalBytes: device.vramTotalBytes }
+                      : {}),
+                    ...(device.vramUsedBytes !== undefined
+                      ? { vramUsedBytes: device.vramUsedBytes }
+                      : {}),
+                  })),
+                }
+              : {}),
+          },
+        }
+      : {}),
     engines: boundedEntries(
       snapshot.engines.map(engineReport),
       localAiEngineReportSchema,

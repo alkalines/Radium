@@ -71,7 +71,7 @@ export const localAiCommands = pgTable(
     index("local_ai_commands_status_finished_at_idx").on(table.status, table.finishedAt),
     check(
       "local_ai_commands_kind_check",
-      sql`${table.kind} in ('pull', 'load', 'unload', 'remove', 'start', 'stop', 'retune', 'configure', 'relocate', 'resolve', 'preflight')`,
+      sql`${table.kind} in ('pull', 'load', 'unload', 'remove', 'start', 'stop', 'retune', 'configure', 'relocate', 'install', 'uninstall', 'resolve', 'preflight')`,
     ),
     check(
       "local_ai_commands_engine_check",
@@ -83,7 +83,7 @@ export const localAiCommands = pgTable(
     ),
     check(
       "local_ai_commands_error_code_check",
-      sql`${table.errorCode} is null or ${table.errorCode} in ('LOCAL_AI_UNSIGNED', 'LOCAL_AI_FORBIDDEN', 'LOCAL_AI_EXPIRED', 'LOCAL_AI_REPLAYED', 'LOCAL_AI_FAILED', 'LOCAL_AI_ENGINE_UNAVAILABLE', 'LOCAL_AI_UNSUPPORTED', 'LOCAL_AI_VARIANT_MISSING', 'LOCAL_AI_DOWNLOAD_FAILED', 'LOCAL_AI_DISK_FULL', 'LOCAL_AI_GATED')`,
+      sql`${table.errorCode} is null or ${table.errorCode} in ('LOCAL_AI_UNSIGNED', 'LOCAL_AI_FORBIDDEN', 'LOCAL_AI_EXPIRED', 'LOCAL_AI_REPLAYED', 'LOCAL_AI_FAILED', 'LOCAL_AI_ENGINE_UNAVAILABLE', 'LOCAL_AI_UNSUPPORTED', 'LOCAL_AI_VARIANT_MISSING', 'LOCAL_AI_DOWNLOAD_FAILED', 'LOCAL_AI_DISK_FULL', 'LOCAL_AI_GATED', 'LOCAL_AI_SUDO_REQUIRED')`,
     ),
     // The sealed payload exists exactly while the command waits for its Worker.
     check(

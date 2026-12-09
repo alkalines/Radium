@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 
-import type { LocalAiDeps } from "../types.js";
+import type { LocalAiDeps, PrivilegedRunner } from "../types.js";
 import { createVllmAdapter } from "./vllm.js";
 import { createStubDocker, stubDockerCommand, type StubDocker } from "./stub-docker.js";
 
@@ -71,6 +71,22 @@ describe("vllm-docker detection", () => {
     expect(stub.calls).toHaveLength(0);
   });
 
+  test("docker present but socket refuses this account reports docker-permission-denied", async () => {
+    const stub = createStubDocker();
+    stub.on(stubDockerCommand("version"), {
+      exitCode: 1,
+      stderr:
+        'permission denied while trying to connect to the Docker daemon socket at unix:///var/run/docker.sock: Get "http://%2Fvar%2Frun%2Fdocker.sock/v1.47/version": dial unix /var/run/docker.sock: connect: permission denied',
+    });
+    const adapter = makeAdapter(stub);
+    const detection = await adapter.detect();
+    expect(detection).toMatchObject({
+      engine: "vllm-docker",
+      available: false,
+      reason: "docker-permission-denied",
+    });
+  });
+
   test("docker present reports its version; capability matrix is safetensors-only", async () => {
     const stub = createStubDocker();
     const adapter = makeAdapter(stub);
@@ -93,6 +109,52 @@ describe("vllm-docker detection", () => {
     const stub = createStubDocker();
     const adapter = makeAdapter(stub, { env: { VLLM_WEIGHTS_DIR: "/data/weights" } });
     expect((await adapter.storeRoot()).root).toBe("/data/weights");
+  });
+});
+
+describe("vllm-docker install with socket permission denied", () => {
+  test("with a password it grants the docker group and pulls under the same privilege", async () => {
+    const stub = createStubDocker();
+    stub.on(stubDockerCommand("version"), {
+      exitCode: 1,
+      stderr:
+        'permission denied while trying to connect to the Docker daemon socket at unix:///var/run/docker.sock: Get "http://%2Fvar%2Frun%2Fdocker.sock/v1.47/version": dial unix /var/run/docker.sock: connect: permission denied',
+    });
+    const privilegedCalls: string[][] = [];
+    const runPrivileged: PrivilegedRunner = async (file, args) => {
+      privilegedCalls.push([file, ...args]);
+      return file === "id"
+        ? { stdout: "wheel docker\n", stderr: "", exitCode: 0 }
+        : { stdout: "", stderr: "", exitCode: 0 };
+    };
+    const adapter = createVllmAdapter({
+      process: stub.process,
+      which: (name) => (["docker", "usermod", "id"].includes(name) ? name : null),
+      stateDirectory: "/tmp/radium-vllm-test",
+      env: { USER: "worker" },
+    });
+    await expect(adapter.install?.({ runPrivileged })).resolves.toEqual({ status: "installed" });
+    expect(privilegedCalls).toEqual([
+      ["usermod", "-aG", "docker", "worker"],
+      ["id", "-nG", "worker"],
+      ["docker", "pull", "vllm/vllm-openai:latest"],
+    ]);
+    // The unprivileged pull path never ran: this account still cannot reach the daemon.
+    expect(stub.calls.some((call) => call.args[0] === "pull")).toBe(false);
+  });
+
+  test("without a password it reports the sudo outcome and grants nothing", async () => {
+    const stub = createStubDocker();
+    stub.on(stubDockerCommand("version"), {
+      exitCode: 1,
+      stderr:
+        'permission denied while trying to connect to the Docker daemon socket at unix:///var/run/docker.sock: Get "http://%2Fvar%2Frun%2Fdocker.sock/v1.47/version": dial unix /var/run/docker.sock: connect: permission denied',
+    });
+    const adapter = makeAdapter(stub, {
+      which: (name) => (["docker", "usermod", "id"].includes(name) ? name : null),
+      env: { USER: "worker" },
+    });
+    await expect(adapter.install?.({})).rejects.toThrow("LOCAL_AI_SUDO_REQUIRED");
   });
 });
 
@@ -187,6 +249,56 @@ describe("vllm-docker start", () => {
     }
   });
 
+  test("tensor parallel and memory utilization append their flags and expose all GPUs", async () => {
+    const server = await startStubServer(() => 200);
+    try {
+      const stub = createStubDocker();
+      const adapter = makeAdapter(stub);
+      await adapter.start("org/model", {
+        profile: {
+          engine: "vllm-docker",
+          bindPort: server.port,
+          tensorParallelSize: 2,
+          gpuMemoryUtilization: 0.85,
+        },
+      });
+      const args = runCall(stub)?.args ?? [];
+      expect(args).toContain("--gpus=all");
+      expect(args[args.indexOf("--tensor-parallel-size") + 1]).toBe("2");
+      expect(args[args.indexOf("--gpu-memory-utilization") + 1]).toBe("0.85");
+      expect(args).not.toContain("--pipeline-parallel-size");
+    } finally {
+      await server.close();
+    }
+  });
+
+  test("pipeline parallel appends its flag; unset distribution adds neither", async () => {
+    const server = await startStubServer(() => 200);
+    try {
+      const stub = createStubDocker();
+      const adapter = makeAdapter(stub);
+      await adapter.start("org/model", {
+        profile: { engine: "vllm-docker", bindPort: server.port, pipelineParallelSize: 4 },
+      });
+      const piped = runCall(stub)?.args ?? [];
+      expect(piped).toContain("--gpus=all");
+      expect(piped[piped.indexOf("--pipeline-parallel-size") + 1]).toBe("4");
+      expect(piped).not.toContain("--tensor-parallel-size");
+
+      const plainStub = createStubDocker();
+      const plain = makeAdapter(plainStub);
+      await plain.start("org/model", {
+        profile: { engine: "vllm-docker", bindPort: server.port },
+      });
+      const plainArgs = runCall(plainStub)?.args ?? [];
+      expect(plainArgs).not.toContain("--tensor-parallel-size");
+      expect(plainArgs).not.toContain("--pipeline-parallel-size");
+      expect(plainArgs).not.toContain("--gpu-memory-utilization");
+    } finally {
+      await server.close();
+    }
+  });
+
   test("no GPU flag by default, and a storeRoot mounts at /models with a path-like model arg", async () => {
     const server = await startStubServer(() => 200);
     try {
@@ -206,6 +318,25 @@ describe("vllm-docker start", () => {
     }
   });
 
+  test("uninstall removes only the runtime image", async () => {
+    const stub = createStubDocker();
+    const adapter = makeAdapter(stub);
+    if (!adapter.uninstall) throw new Error("vLLM adapter must support uninstall");
+    const uninstall = adapter.uninstall;
+    const result = await uninstall({ image: "custom/vllm:rocm" });
+    expect(result).toEqual({ status: "uninstalled" });
+    expect(stub.calls.map((call) => call.args)).toContainEqual(["image", "rm", "custom/vllm:rocm"]);
+    const fallbackStub = createStubDocker();
+    const fallback = makeAdapter(fallbackStub);
+    if (!fallback.uninstall) throw new Error("vLLM adapter must support uninstall");
+    await fallback.uninstall({});
+    expect(fallbackStub.calls.map((call) => call.args)).toContainEqual([
+      "image",
+      "rm",
+      "vllm/vllm-openai:latest",
+    ]);
+  });
+
   test("unhealthy start fails with the fixed code (clock-jumped deadline keeps it fast)", async () => {
     const server = await startStubServer(() => 503);
     try {
@@ -213,7 +344,8 @@ describe("vllm-docker start", () => {
       let tick = 0;
       const adapter = makeAdapter(stub, {
         now: () => {
-          tick += 10_000;
+          // Jump past the cold-start health budget in a couple of polls, not real minutes.
+          tick += 300_000;
           return tick;
         },
       });
@@ -349,6 +481,79 @@ describe("vllm-docker importLocal", () => {
       const args = runCall(stub)?.args ?? [];
       expect(args).toContain("/data/models/org-model:/weights:ro");
       expect(args[args.indexOf("--model") + 1]).toBe("/weights");
+    } finally {
+      await server.close();
+    }
+  });
+});
+
+describe("vllm serving load", () => {
+  test("a loaded model reports running/waiting gauges and its configured capacity", async () => {
+    const server = createServer((request, response) => {
+      const path = request.url ?? "/";
+      if (path === "/metrics") {
+        response.statusCode = 200;
+        response.end(
+          [
+            'vllm:num_requests_running{model_name="org/model",engine="0"} 3.0',
+            'vllm:num_requests_waiting{model_name="org/model",engine="0"} 2.0',
+            "# HELP vllm:num_requests_running ignored comment",
+          ].join("\n"),
+        );
+        return;
+      }
+      response.statusCode = path === "/health" ? 200 : 503;
+      response.end("stub");
+    });
+    const listening = Promise.withResolvers<void>();
+    server.once("error", listening.reject);
+    server.listen(0, "127.0.0.1", () => listening.resolve());
+    await listening.promise;
+    const address = server.address();
+    if (address === null || typeof address === "string") throw new Error("stub server has no port");
+    const port = (address as AddressInfo).port;
+    try {
+      const stub = createStubDocker();
+      stub.on(stubDockerCommand("ps"), {
+        stdout: "radium-vllm-org-model Up 2 minutes\n",
+      });
+      const adapter = makeAdapter(stub, {
+        endpoints: { "vllm-docker": `http://127.0.0.1:${port}` },
+      });
+      await adapter.start("org/model", {
+        profile: { engine: "vllm-docker", bindPort: port, maxNumSeqs: 8 },
+      });
+      const models = await adapter.list();
+      const model = models.find((entry) => entry.modelId === "org/model");
+      expect(model).toMatchObject({
+        state: "loaded",
+        activeRequests: 3,
+        waitingRequests: 2,
+        maxConcurrent: 8,
+      });
+    } finally {
+      const closed = Promise.withResolvers<void>();
+      server.close(() => closed.resolve());
+      await closed.promise;
+    }
+  });
+
+  test("without a metrics route the counts stay absent", async () => {
+    const server = await startStubServer(() => 503);
+    try {
+      const stub = createStubDocker();
+      stub.on(stubDockerCommand("ps"), {
+        stdout: "radium-vllm-org-model Up 2 minutes\n",
+      });
+      const adapter = makeAdapter(stub, {
+        endpoints: { "vllm-docker": server.url },
+      });
+      const models = await adapter.list();
+      // No session-known entry: the container slug is the id (see the list suite).
+      const model = models.find((entry) => entry.modelId === "org-model");
+      expect(model?.state).toBe("loaded");
+      expect(model?.activeRequests).toBeUndefined();
+      expect(model?.waitingRequests).toBeUndefined();
     } finally {
       await server.close();
     }

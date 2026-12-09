@@ -62,12 +62,19 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
     return;
   }
   if (req.method === "GET" && url === "/models") {
+    // The real native payload shape: content-digest id, human tag, human-readable config size.
     sendJson(res, 200, [
       {
-        name: "ai/qwen2.5-coder",
-        digest: `sha256:${"a".repeat(64)}`,
-        size: 12345,
-        capabilities: ["chat"],
+        id: `sha256:${"a".repeat(64)}`,
+        tags: ["ai/qwen2.5-coder"],
+        created: 1745698622,
+        config: {
+          format: "gguf",
+          quantization: "Q4_K_M",
+          parameters: "7B",
+          architecture: "llama",
+          size: "12.3 KiB",
+        },
       },
       { id: "embed/model", sizeBytes: 999 },
     ]);
@@ -79,10 +86,15 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
   }
   if (req.method === "GET" && url === "/models/ai/qwen2.5-coder") {
     sendJson(res, 200, {
-      name: "ai/qwen2.5-coder",
-      digest: `sha256:${"a".repeat(64)}`,
-      size: 12345,
-      capabilities: ["chat"],
+      id: `sha256:${"a".repeat(64)}`,
+      tags: ["ai/qwen2.5-coder"],
+      created: 1745698622,
+      config: {
+        format: "gguf",
+        quantization: "Q4_K_M",
+        architecture: "llama",
+        size: "12.3 KiB",
+      },
     });
     return;
   }
@@ -113,9 +125,14 @@ describe("docker model runner adapter", () => {
     const adapter = createDmrAdapter({ endpoints: { "docker-model-runner": base } });
     const models = await adapter.list();
     expect(models).toHaveLength(2);
+    // Identity is the tag, not the sha256 id DMR addresses the content by.
     expect(models[0]?.modelId).toBe("ai/qwen2.5-coder");
+    expect(models[0]?.name).toBe("ai/qwen2.5-coder");
     expect(models[0]?.digest).toBe("a".repeat(64));
-    expect(models[0]?.sizeBytes).toBe(12345);
+    expect(models[0]?.sizeBytes).toBe(12_595);
+    expect(models[0]?.format).toBe("gguf");
+    expect(models[0]?.architecture).toBe("llama");
+    expect(models[0]?.quantVariant).toBe("Q4_K_M");
     expect(models[0]?.capabilities).toEqual(["chat"]);
     expect(models[0]?.capabilitiesKnown).toBe(true);
     expect(models[0]?.state).toBe("unloaded");

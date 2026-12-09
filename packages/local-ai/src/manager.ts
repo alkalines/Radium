@@ -5,6 +5,7 @@ import {
   type PreflightInput,
   type PreflightVerdict,
 } from "./preflight.js";
+import { LOCAL_AI_PRESETS, type ModelPreset } from "./presets.js";
 import { resolveReference as resolveModelReference, selectVariant } from "./reference/resolve.js";
 import { createEngineAdapters } from "./registry.js";
 import {
@@ -20,14 +21,21 @@ import type {
   EngineCapabilityMatrix,
   EngineDetection,
   EngineId,
+  HardwareSnapshot,
+  InstallRequest,
+  InstallResult,
+  UninstallRequest,
+  UninstallResult,
   LocalAiDeps,
   LocalImportRequest,
+  ModelFacts,
   ModelInfo,
   OperationOptions,
   OperationProgress,
   PullRequest,
   RelocateRequest,
   ResolvedReference,
+  ResolvedVariant,
 } from "./types.js";
 
 /**
@@ -42,6 +50,8 @@ import type {
 /** Operation kinds a report can carry. */
 export type LocalAiOperationKind =
   | "pull"
+  | "install"
+  | "uninstall"
   | "load"
   | "unload"
   | "remove"
@@ -74,6 +84,10 @@ export interface ResidencyActionRecord {
 export interface LocalAiSnapshot {
   engines: EngineDetection[];
   models: ModelInfo[];
+  /** Built-in serving presets offered as pull options; never listed as models until pulled. */
+  presets: ModelPreset[];
+  /** Machine memory snapshot when the deps hardware seam produced one; absent stays unknown. */
+  hardware?: HardwareSnapshot;
   operations: OperationReport[];
   actions: ResidencyActionRecord[];
   resolutions: (ResolvedReference & { clientId?: string })[];
@@ -121,6 +135,8 @@ export class LocalAiManager {
   private readonly actionRecords: ResidencyActionRecord[] = [];
   private readonly recentResolutions: (ResolvedReference & { clientId?: string })[] = [];
   private readonly recentPreflights: (PreflightVerdict & { clientId?: string })[] = [];
+  private readonly factsByKey = new Map<string, ModelFacts>();
+  private factsLoaded = false;
   private desiredResidency: ResidencyDesired | undefined;
   private operationCounter = 0;
   private closePromise: Promise<void> | undefined;
@@ -143,7 +159,17 @@ export class LocalAiManager {
     for (const [key, adapter] of Object.entries(this.adaptersRecord)) {
       if (!adapter) continue;
       try {
-        detections.push(await adapter.detect(signal));
+        const detection = await adapter.detect(signal);
+        // The capability matrix rides along so reports can name which formats each backend
+        // serves; a matrix failure only loses that list, never the detection itself.
+        if (detection.formats === undefined) {
+          try {
+            detection.formats = [...adapter.capabilityMatrix().formats];
+          } catch {
+            // Formats stay unknown for this engine; the surface then reads availability only.
+          }
+        }
+        detections.push(detection);
       } catch {
         detections.push({ engine: key as EngineId, available: false, reason: "engine-error" });
       }
@@ -173,6 +199,73 @@ export class LocalAiManager {
     return lists.flat();
   }
 
+  private factsKey(engine: EngineId, modelId: string): string {
+    return `${engine}:${modelId}`;
+  }
+
+  /** Seed in-memory estimate facts from the host store once; failures degrade to session facts. */
+  private async ensureFactsLoaded(): Promise<void> {
+    if (this.factsLoaded) return;
+    this.factsLoaded = true;
+    if (!this.deps.loadModelFacts) return;
+    try {
+      for (const fact of await this.deps.loadModelFacts()) {
+        this.factsByKey.set(this.factsKey(fact.engine, fact.modelId), fact);
+      }
+    } catch {
+      // A broken facts store must never break reporting; estimates fall back to engine metadata.
+    }
+  }
+
+  /** Fill a model's missing estimate fields from persisted facts (adapter values win). */
+  private mergeFacts(model: ModelInfo): ModelInfo {
+    const facts = this.factsByKey.get(this.factsKey(model.engine, model.modelId));
+    if (!facts) return model;
+    return {
+      ...model,
+      sizeBytes: model.sizeBytes ?? facts.sizeBytes,
+      format: model.format ?? facts.format,
+      architecture: model.architecture ?? facts.architecture,
+      quantVariant: model.quantVariant ?? facts.quantVariant,
+      trainedMaxContext: model.trainedMaxContext ?? facts.trainedMaxContext,
+      kv: model.kv ?? (facts.kv !== undefined ? { ...facts.kv } : undefined),
+    };
+  }
+
+  /** Record estimate facts for a model and persist the full set through the host seam. */
+  private async rememberFacts(facts: ModelFacts): Promise<void> {
+    this.factsByKey.set(this.factsKey(facts.engine, facts.modelId), facts);
+    if (!this.deps.saveModelFacts) return;
+    try {
+      await this.deps.saveModelFacts([...this.factsByKey.values()]);
+    } catch {
+      // Persistence is best-effort for the estimate; the pull itself already succeeded.
+    }
+  }
+
+  /** Facts captured from a resolution at pull time, keyed by the engine-native model id. */
+  private factsFromPull(
+    engine: EngineId,
+    model: ModelInfo,
+    resolution: ResolvedReference,
+    variant: ResolvedVariant | null,
+  ): ModelFacts {
+    const facts: ModelFacts = { engine, modelId: model.modelId };
+    const sizeBytes = model.sizeBytes ?? variant?.sizeBytes;
+    if (sizeBytes !== undefined) facts.sizeBytes = sizeBytes;
+    const format = model.format ?? variant?.format ?? resolution.format;
+    if (format !== undefined) facts.format = format;
+    const architecture = model.architecture ?? resolution.architecture;
+    if (architecture !== undefined) facts.architecture = architecture;
+    const quantVariant = model.quantVariant ?? variant?.label;
+    if (quantVariant !== undefined) facts.quantVariant = quantVariant;
+    const trainedMaxContext = model.trainedMaxContext ?? resolution.trainedMaxContext;
+    if (trainedMaxContext !== undefined) facts.trainedMaxContext = trainedMaxContext;
+    const kv = model.kv ?? resolution.kv;
+    if (kv !== undefined) facts.kv = { ...kv };
+    return facts;
+  }
+
   /**
    * A read-only snapshot: detections, merged models, operation reports, recorded automatic
    * actions, and the bounded recent resolutions/preflights. When `opts.residency` is supplied
@@ -188,13 +281,25 @@ export class LocalAiManager {
       this.setResidencyDesired(opts.residency);
       await this.reconcile(opts.signal).catch(() => undefined);
     }
-    const [engines, models] = await Promise.all([
+    await this.ensureFactsLoaded();
+    const [engines, listed, hardware] = await Promise.all([
       this.detectAll(opts?.signal),
       this.listModels(undefined, opts?.signal),
+      this.deps.hardware ? this.deps.hardware().catch(() => null) : Promise.resolve(null),
     ]);
+    const models = listed.map((model) => this.mergeFacts(model));
+    const hasHardware =
+      hardware !== null &&
+      (hardware.vramBytes !== undefined ||
+        hardware.freeRamBytes !== undefined ||
+        hardware.totalRamBytes !== undefined ||
+        hardware.diskFreeBytes !== undefined ||
+        (hardware.devices !== undefined && hardware.devices.length > 0));
     return {
       engines,
       models,
+      presets: [...LOCAL_AI_PRESETS],
+      ...(hasHardware ? { hardware: hardware ?? undefined } : {}),
       operations: this.operations(),
       actions: this.actionRecords.map((record) => ({ ...record })),
       resolutions: this.recentResolutions.map((resolution) => ({ ...resolution })),
@@ -253,7 +358,40 @@ export class LocalAiManager {
           pullRequest.onProgress?.(progress);
         },
       };
-      return this.adapter(req.engine).pull(forwarded);
+      const model = await this.adapter(req.engine).pull(forwarded);
+      await this.ensureFactsLoaded();
+      const facts = this.factsFromPull(
+        req.engine,
+        model,
+        resolution,
+        selectVariant(resolution, req.variant),
+      );
+      await this.rememberFacts(facts);
+      return this.mergeFacts(model);
+    });
+  }
+
+  /**
+   * Install an engine (binary present / runtime image pulled) as a tracked operation. Adapters
+   * without an install operation, and steps that need instructions instead, fail with their
+   * fixed code (`LOCAL_AI_UNSUPPORTED` / `LOCAL_AI_SUDO_REQUIRED`) after any unprivileged
+   * progress — the outcome is reported state, never a faked readiness.
+   */
+  async install(
+    engine: EngineId,
+    req: InstallRequest & { clientId?: string },
+  ): Promise<InstallResult> {
+    return this.track("install", req.clientId, engine, req.modelId, async (report) => {
+      const adapter = this.adapter(engine);
+      if (!adapter.install) throw new LocalAiError("LOCAL_AI_UNSUPPORTED");
+      const { clientId: _clientId, ...request } = req;
+      return adapter.install({
+        ...request,
+        onProgress: (progress) => {
+          this.applyProgress(report, progress);
+          request.onProgress?.(progress);
+        },
+      });
     });
   }
 
@@ -261,6 +399,29 @@ export class LocalAiManager {
    * Load a model, reconciling residency budgets first so an evictable idle model frees its
    * place (recorded as evicted); the explicit load itself is recorded as `loaded`/`on-demand`.
    */
+  /**
+   * Uninstall an engine's own install (runtime image or user-space binary) as a tracked
+   * operation. Adapters without an uninstall operation fail `LOCAL_AI_UNSUPPORTED`; model
+   * weights are never touched here.
+   */
+  async uninstall(
+    engine: EngineId,
+    req: UninstallRequest & { clientId?: string },
+  ): Promise<UninstallResult> {
+    return this.track("uninstall", req.clientId, engine, req.modelId, async (report) => {
+      const adapter = this.adapter(engine);
+      if (!adapter.uninstall) throw new LocalAiError("LOCAL_AI_UNSUPPORTED");
+      const { clientId: _clientId, ...request } = req;
+      return adapter.uninstall({
+        ...request,
+        onProgress: (progress) => {
+          this.applyProgress(report, progress);
+          request.onProgress?.(progress);
+        },
+      });
+    });
+  }
+
   async load(
     engine: EngineId,
     modelId: string,
@@ -492,6 +653,25 @@ export class LocalAiManager {
     }
   }
 
+  /**
+   * Delete earlier failed reports this success supersedes: the same kind and target retried to
+   * success, or — for an engine-wide success with no model target (an install) — that engine's
+   * sudo/unavailable failures, which the fix in hand has just remedied. Unrelated failures on
+   * other targets stay, so a fixed issue leaves the surface without hiding a different one.
+   */
+  private clearSupersededFailures(succeeded: OperationReport): void {
+    if (succeeded.engine === undefined) return;
+    for (const [id, op] of this.operationReports) {
+      if (op === succeeded || op.state !== "failed" || op.engine !== succeeded.engine) continue;
+      const sameTarget = op.kind === succeeded.kind && op.modelId === succeeded.modelId;
+      const engineFix =
+        succeeded.modelId === undefined &&
+        (op.errorCode === "LOCAL_AI_SUDO_REQUIRED" ||
+          op.errorCode === "LOCAL_AI_ENGINE_UNAVAILABLE");
+      if (sameTarget || engineFix) this.operationReports.delete(id);
+    }
+  }
+
   /** Prune the oldest finished reports beyond the bound; running reports are never pruned. */
   private pruneOperations(): void {
     const finished = [...this.operationReports.entries()].filter(
@@ -533,6 +713,7 @@ export class LocalAiManager {
       ) {
         report.modelId = result.modelId;
       }
+      this.clearSupersededFailures(report);
       this.pruneOperations();
       return result;
     } catch (error) {

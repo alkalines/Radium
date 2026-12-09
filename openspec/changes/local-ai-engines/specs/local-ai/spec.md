@@ -6,9 +6,9 @@ Managed local inference engines on Worker machines: the standalone engine packag
 
 ## ADDED Requirements
 
-### Requirement: Engines are detected and reported, never installed implicitly
+### Requirement: Engines are detected and reported; installation is explicit, never implicit
 
-The Worker SHALL report each supported local engine (Docker Model Runner, native vLLM via Docker, Ollama, Hipfire, custom images) as available with its version, or unavailable with a fixed reason code, based only on what is already present on the machine. Detection, reporting, and management commands MUST NOT install an engine, Docker, GPU drivers, or a runtime the owner has not chosen, and one unavailable engine MUST NOT affect the reported state of the others.
+The Worker SHALL report each supported engine as available with its version, or unavailable with a fixed reason, based only on what is present, plus whether an install command can ready it, it needs privilege, or it needs owner instructions. Detection, reporting, pulls, and starts MUST NOT install anything; installation happens only through an explicit owner install command.
 
 #### Scenario: Engine missing on the machine
 
@@ -20,6 +20,66 @@ The Worker SHALL report each supported local engine (Docker Model Runner, native
 - **WHEN** state reporting runs on a machine with no local engines at all
 - **THEN** no engine, image, or model is downloaded and the report simply shows every engine unavailable
 
+#### Scenario: Install completes the unprivileged steps
+
+- **WHEN** the owner queues an install for a Docker-backed engine whose image is not present, or for Ollama on a machine with no binary
+- **THEN** the Worker pulls the engine image or installs the user-space binary under its own state directory, reports the engine ready on its next report, and downloads no model weights
+
+#### Scenario: A privileged step without a password becomes instructions
+
+- **WHEN** an install step needs privilege (for example a missing Docker binary) and the owner supplied no sudo password
+- **THEN** the Worker completes every unprivileged step, reports the privileged remainder as exact owner instructions, and installs nothing privileged
+
+#### Scenario: A supplied sudo password is ephemeral
+
+- **WHEN** the owner supplies a sudo password with an install command
+- **THEN** it travels sealed to that Worker for that one command, is used only to authorize that install's privileged steps, and is never stored on the server, persisted on the Worker, logged, placed in a process argument list, or echoed in any report or error
+
+#### Scenario: Instructions-only engines are never faked
+
+- **WHEN** an engine's remaining setup is enabling Docker Model Runner's host audience or running Hipfire's installer
+- **THEN** install reports those exact owner steps and does not claim the engine became ready
+
+#### Scenario: A later privileged install asks again
+
+- **WHEN** a later install on the same Worker needs a privileged step
+- **THEN** no earlier password is reused or remembered: the owner supplies one again for that command, or the privileged steps are skipped and reported as instructions
+
+#### Scenario: The password is offered only where a privileged step can run
+
+- **WHEN** the owner opens Install… for a backend whose install runs unprivileged (a user-space binary) or is instructions-only
+- **THEN** no password field is offered, and the pop-up says so plainly instead of collecting a password that would never be used
+
+#### Scenario: A wrong password fails honestly and is not retried
+
+- **WHEN** the owner supplies a password that is wrong, expired, or for an account that may not use sudo
+- **THEN** the install stops without installing privileged steps, reports the sudo outcome describing that possibility, retains nothing to retry with, and the owner may re-run with a corrected password or follow the listed steps himself
+
+#### Scenario: Docker present but socket access refused is named as sudo access
+
+- **WHEN** the Docker binary is present on a Worker but the daemon socket refuses the Worker account (permission denied), so the normal-user probe fails
+- **THEN** detection reports that Docker needs sudo/group access — a state distinct from Docker missing or unreachable — the surface names that remedy instead of "Docker unavailable", and a Docker operation refused the same way reports the sudo outcome rather than a generic failure
+
+#### Scenario: Install with password fixes Docker group access
+
+- **WHEN** the owner runs Install with a sudo password for a Docker-backed backend whose socket access was refused
+- **THEN** the Worker adds its own account to the docker group and pulls the runtime image under that same one-command privilege, and the backend reads available once the Worker runs in a fresh login session (group membership does not enter an already-running process), never re-reporting Docker as missing while access is merely refused
+
+#### Scenario: A succeeded retry clears the failure it fixed
+
+- **WHEN** an operation fails (for example an install that needed sudo) and a later operation on the same target succeeds, or an engine-wide install succeeds after access failures on that engine
+- **THEN** the earlier failure leaves the reported operations, so the owner's surface no longer shows an issue that was fixed; unrelated failures on other targets remain
+
+#### Scenario: A finished success leaves the surface
+
+- **WHEN** an operation finishes successfully
+- **THEN** its row leaves the owner's surface (running operations stay visible while they run, and failures stay until a retry fixes them), so a completed "Done" is not left standing where the result it produced belongs
+
+#### Scenario: A sudo refusal shows the exact steps where it failed
+
+- **WHEN** an install finishes needing sudo and no password was supplied
+- **THEN** the failure on the owner's surface describes the sudo outcome in words and shows that backend's exact remaining owner steps inline, not only after re-opening the install pop-up
+
 ### Requirement: Model lifecycle runs through one engine interface
 
 Each adapter SHALL support the same lifecycle — list, pull/create, inspect, load, unload, remove, start, stop, health — against its engine's own management surface, reporting an operation the engine cannot do natively as unsupported instead of faking it. Engine failures SHALL surface as bounded fixed-code errors, and a failed pull or remove MUST NOT stop or corrupt models already running.
@@ -28,6 +88,11 @@ Each adapter SHALL support the same lifecycle — list, pull/create, inspect, lo
 
 - **WHEN** the owner queues a pull of a model on a Worker whose DMR adapter is available
 - **THEN** the Worker creates the model through DMR's native management endpoint and reports the model once DMR lists it, without the server speaking to DMR
+
+#### Scenario: A DMR model is named by its tag, never its digest
+
+- **WHEN** Docker Model Runner lists a model whose native record carries a content digest as its id and a human tag beside it (for example `ai/smollm2:360M-F16`)
+- **THEN** the reported model is identified and displayed by that tag with the digest reported separately as its digest, and load/unload/remove address the model by the tag
 
 #### Scenario: Failed pull leaves running models alone
 
@@ -60,7 +125,7 @@ Every managed model SHALL declare the capability kinds it can serve (chat comple
 
 ### Requirement: Management commands are owner-authorized, sealed, and single-claim
 
-Local-AI management commands (pull, load, unload, remove, start, stop, retune, configure, relocate) SHALL be owner-created signed and sealed payloads the Worker verifies against the paired owner before acting, claimed atomically exactly once and never replayable. Unsigned or stale commands SHALL be refused.
+Local-AI management commands (pull, load, unload, remove, start, stop, retune, configure, relocate, install) SHALL be owner-created signed and sealed payloads the Worker verifies against the paired owner before acting, claimed atomically exactly once and never replayable. Unsigned or stale commands SHALL be refused, and an install command's optional sudo password SHALL be treated as the most sensitive payload field: used in memory for that command only, never stored or reported.
 
 #### Scenario: Member cannot queue a pull
 
@@ -93,7 +158,7 @@ Pulls and engine starts SHALL run as asynchronous commands whose progress is obs
 
 ### Requirement: Tuning is user-owned, validated, and visible when effective
 
-Each engine/model SHALL accept a tuning profile validated against that engine's schema before it is stored, applied on the next engine (re)start, and reported back as effective values. Out-of-schema values SHALL be refused, and drift from the desired profile SHALL be visible in reported state.
+Each engine/model SHALL accept a tuning profile validated against its engine's schema before storage, applied on the next (re)start, and reported back as effective values; out-of-schema values SHALL be refused and drift SHALL be visible. The owner surface edits profiles in pop-up dialogs, offering only fields the engine applies, with the footprint estimate recomputed live.
 
 #### Scenario: Invalid tuning refused with the field named
 
@@ -104,6 +169,11 @@ Each engine/model SHALL accept a tuning profile validated against that engine's 
 
 - **WHEN** an engine serves a model under a default tuning profile
 - **THEN** its endpoint binds to loopback on the Worker host only, and a non-loopback bind appears in reported state only after an explicit owner opt-in
+
+#### Scenario: Only applicable fields are offered, with a live estimate
+
+- **WHEN** the owner edits configuration for a pulled model whose facts (weights size, KV evidence, trained maximum) and machine VRAM are known, and raises its context length
+- **THEN** the surface shows only knobs its engine applies, bounds the context at the trained maximum (beyond it, only as labelled experimental), and recomputes the estimated footprint at the new context before anything is saved or restarted
 
 ### Requirement: Custom images declare their own contract
 
@@ -118,6 +188,39 @@ An operator MAY register a custom engine image by declaring on the machine its i
 
 - **WHEN** a custom image declaration names secret environment variables
 - **THEN** the values are read from the machine's own configuration, and no secret value appears in any report or server record
+
+### Requirement: Known serving recipes are presets in code, managed like any engine
+
+The package SHALL carry a registry of known serving recipes (image, launch arguments, GPU flags, health, capabilities, default context, estimate evidence). A preset SHALL be offered as a pull option in the pull flow and SHALL NOT be listed as a model before its image is on the machine; once pulled it starts through the normal manager path. Adding one needs only a registry entry and test; machine-local declarations override presets by id.
+
+#### Scenario: Unlimited-OCR runs from its preset, not a hand-typed form
+
+- **WHEN** an owner or host agent starts the Unlimited-OCR preset on a Worker with Docker and a GPU
+- **THEN** the declared dedicated vLLM image launches `baidu/Unlimited-OCR` with its required logits-processor and remote-code flags and the profile's context as `--max-model-len`, health-checks on its declared path, and reports the model under its OCR capability
+
+#### Scenario: A preset is a pull option, not a forced model
+
+- **WHEN** a Worker reports state before a preset's image has ever been pulled
+- **THEN** no model entry lists the preset, the pull flow offers it as an option naming its image and capabilities, choosing it pulls exactly the preset's image, and the model appears in the catalogue only once that image is present
+
+#### Scenario: A pulled preset appears without re-proving image presence
+
+- **WHEN** Install pulls a preset's image — including under the one-command privilege while the Worker's own account still cannot inspect images — and reports success
+- **THEN** the preset lists as a model in the same session's reports (unloaded unless its container runs), without the listing depending on a normal-user image check that the privileged pull just bypassed
+
+### Requirement: The host-local CLI manages engines without a server
+
+The standalone package SHALL expose the manager's operations as a host-local CLI printing bounded results, usable on that machine with no Radium server. It SHALL NOT accept server credentials or prompt for a sudo password, and anything it starts SHALL appear identically in the Worker report afterwards.
+
+#### Scenario: An on-host agent runs a preset end to end
+
+- **WHEN** an agent on the Worker machine installs a preset's image through the CLI and starts the preset
+- **THEN** the engine container serves on loopback and the next Worker report lists the model loaded under its declared capabilities, ready for the owner to register or not
+
+#### Scenario: CLI output carries no secrets
+
+- **WHEN** the CLI starts a custom image whose declaration names secret environment variables
+- **THEN** no secret value appears in its output, errors, or any file it writes
 
 ### Requirement: Quantization variant is a pull-time choice with visible trade-offs
 
@@ -190,6 +293,25 @@ Each engine SHALL report its effective model store root and bytes used. The owne
 - **WHEN** a pull is interrupted mid-download
 - **THEN** partial bytes stay in a staging/incomplete area under the store root, are never listed as a runnable model, and a retry resumes or restarts per the engine's own mechanism
 
+### Requirement: Serving load and concurrency capacity are visible without fabrication
+
+Where an engine reports in-flight and waiting request counts, reported state SHALL carry them per model; where it does not, counts SHALL be absent rather than estimated or zero-filled. The settings surface SHALL show estimated VRAM pressure (loaded models against machine VRAM), configured concurrency capacity, and resident-budget pressure as banded meters paired with text labels.
+
+#### Scenario: Subagents queue visibly on one loaded model
+
+- **WHEN** several subagents send requests to one loaded vLLM-family model and some are running while others wait for a slot
+- **THEN** the model shows its running and waiting counts, waiting renders as an attention cue in words and colour, and its configured concurrency capacity is visible beside them
+
+#### Scenario: Loaded models press on VRAM together
+
+- **WHEN** the sum of loaded models' estimated footprints approaches or exceeds the machine's VRAM
+- **THEN** the Worker surface shows that pressure as an elevated or critical meter with the spill/shortfall named in text, before another load is attempted
+
+#### Scenario: An engine without load reporting shows no counts
+
+- **WHEN** a loaded model runs on an engine that exposes no request counts
+- **THEN** its row shows capacity and footprint cues only, with no running/waiting numbers presented as measured
+
 ### Requirement: Identical weights are imported locally, never re-downloaded
 
 The package SHALL index local weights by content digest (per file, or per file-set for repository directories) across the engine stores it can read. When a pull's chosen variant digest already exists on the machine under another engine, the pull SHALL import from that local copy instead of downloading, and preflight SHALL state the import source and the added bytes at the target engine. Same name with a different digest SHALL NOT be treated as the same weights.
@@ -228,6 +350,16 @@ The resolved reference SHALL expose the model's trained maximum context when its
 - **WHEN** the owner chooses a context above the model's trained maximum from its metadata
 - **THEN** the choice is accepted only as a labelled experimental extension, and the warning travels with the profile
 
+#### Scenario: Estimate facts survive a Worker restart
+
+- **WHEN** a model was pulled through Radium (capturing its variant size, KV evidence, and trained maximum) or comes from a preset, and the Worker later restarts
+- **THEN** reported state still carries those facts, so the per-model estimate at a chosen context remains computable without re-resolving or re-downloading anything
+
+#### Scenario: A context the engine cannot apply is not offered as working
+
+- **WHEN** a model's engine has no load-time context knob
+- **THEN** its configuration does not present a context field as effective, and any estimate shown is labelled with the context the engine will actually serve
+
 ### Requirement: Residency can be automatic without evicting what matters
 
 Owners SHALL be able to set per-model residency (pinned manual, on-demand engine-native loading, idle TTL unload) and a per-engine resident budget evicting least-recently-used idle non-pinned models. Automatic actions SHALL use engine-native mechanisms where they exist, never evict pinned/serving models, and report why where no safe mechanism exists.
@@ -241,6 +373,139 @@ Owners SHALL be able to set per-model residency (pinned manual, on-demand engine
 
 - **WHEN** loading a desired model would exceed the engine's resident budget and an idle, non-pinned model holds the space
 - **THEN** that model is unloaded first and reported as evicted; a pinned model is skipped even if it is the least recently used
+
+### Requirement: The settings surface is model-focused and names backend usability per model
+
+The owner settings surface SHALL list models as primary entries, not nested under per-engine sections, with backends managed from a Backends button beside Pull model. Each model entry SHALL show only backends that can serve that model — present there (with its state, matched by content digest where known), available to pull to, or needing install with the reason named — and SHALL NOT show backends that cannot serve it.
+
+#### Scenario: One model, two backends holding it
+
+- **WHEN** the same content digest is present on Ollama (loaded) and Docker Model Runner (unloaded) on one Worker
+- **THEN** the model entry shows both backends with their own states, and loading or unloading still addresses the backend the owner picked
+
+#### Scenario: A backend that cannot serve the format is not shown
+
+- **WHEN** a model entry is for a safetensors-AWQ model and a detected backend's format list does not include that format
+- **THEN** that backend has no chip on the entry at all, while a backend whose matrix includes it reads as available to pull to
+
+#### Scenario: A missing backend is not presented as usable
+
+- **WHEN** a backend the model could use is not installed on the Worker
+- **THEN** the entry's chip for it names the missing state (for example not installed, or Docker unavailable), never a bare unavailable marker the owner must decode
+
+### Requirement: Backend install and configuration happen in pop-ups
+
+Backends SHALL be managed from a Backends button beside Pull model; each backend row SHALL carry one quiet status and an overflow menu holding Configure…, Install… where installable, and Uninstall… where the backend can remove its own install. Neither pop-up SHALL run anything by itself, and uninstall SHALL run only through its own signed command after confirmation.
+
+#### Scenario: Backend defaults saved from the pop-up
+
+- **WHEN** the owner opens Configure… for a backend, sets a store root and resident budget, and confirms
+- **THEN** the engine-level profile is saved and queued as desired configuration exactly as an inline edit saved it before, and the running backend is unchanged until its next restart
+
+#### Scenario: Install pop-up explains the remainder before anything runs
+
+- **WHEN** the owner opens Install… for a backend whose remaining setup is an owner step (such as enabling Docker Model Runner host access)
+- **THEN** the pop-up names that exact step before any command is queued, and queueing the install still installs nothing privileged implicitly
+
+#### Scenario: Uninstall removes only the engine's own install
+
+- **WHEN** the owner confirms Uninstall… for a Docker-backed backend
+- **THEN** the Worker's signed uninstall removes that engine's runtime image (or its user-space binary), downloads and removes no model weights, and instructions-only backends report the step unsupported instead of pretending
+
+### Requirement: Each custom image declaration is its own backend
+
+Custom-image declarations SHALL appear in the Backends list as individual backend rows — one per declaration, named by its label or id with its image — not as one generic row standing for all of them, and a declaration's Install…/Configure… SHALL target that declaration.
+
+#### Scenario: Each custom image declaration is its own backend row
+
+- **WHEN** a Worker reports several custom-image declarations (a pulled preset, an owner-configured image, and a preset not yet pulled)
+- **THEN** the Backends list shows one row per declaration named by its label or id with its image and state (not pulled for the preset), Install… on a row pulls only that declaration's image, and Configure… opens that declaration's configuration
+
+### Requirement: Loading a model is configured and fit-checked before it queues
+
+The Load action SHALL open a load wizard before queueing any load: a Configure step (context bounded by the trained maximum, beyond it only as labelled experimental; KV dtype and GPU distribution where applied; saved settings from the last load reused by default; secondary knobs under collapsed Advanced Options), then a Review step naming the choices and live fit against the selected GPUs. Confirming saves first and queues only on save success.
+
+#### Scenario: A bigger context flips the load fit before anything loads
+
+- **WHEN** the owner raises the context in the load dialog until the estimate exceeds the selected GPU's VRAM
+- **THEN** the dialog names the spill or shortfall at that context before Load is confirmed, and no load has queued yet
+
+#### Scenario: Distribution across two GPUs makes a model fit
+
+- **WHEN** a model's estimate exceeds one reported GPU's VRAM but fits two GPUs under tensor parallelism
+- **THEN** selecting both GPUs with tensor parallel shows the combined fit and the estimated per-GPU share, and confirming loads with that distribution in the saved profile
+
+#### Scenario: A failed save queues no load
+
+- **WHEN** saving the load dialog's profile is refused (for example an invalid field the engine schema rejects)
+- **THEN** the refusal is shown in the dialog naming the field, and no load command follows it
+
+#### Scenario: Advanced Options start collapsed
+
+- **WHEN** the owner opens the load or configure dialog for a model
+- **THEN** context, KV dtype, distribution, and the fit are visible without expanding anything, and residency and launch-flag knobs appear only after expanding Advanced Options
+
+#### Scenario: Review precedes the load, saved settings prefilled
+
+- **WHEN** the owner opens Load for a model with a saved profile
+- **THEN** the Configure step starts from those saved values, the Review step names them with the fit before anything queues, and going Back preserves the edits
+
+### Requirement: Multi-GPU distribution is a validated profile choice with per-device evidence
+
+Worker reports SHALL carry bounded per-GPU device figures beside aggregate VRAM, degrading to aggregate or unknown when devices cannot be enumerated. The vLLM profile SHALL accept validated tensor-parallel size, pipeline-parallel size, and GPU-memory utilization, passed as launch flags; unset launches single-GPU as before. Fit uses the selected devices' summed VRAM, tensor shares labelled estimates, pipeline splits labelled uneven.
+
+#### Scenario: Tensor parallel size reaches the launch
+
+- **WHEN** a vLLM model is started with a saved tensor-parallel size of 2 on a two-GPU Worker
+- **THEN** the container launch carries the tensor-parallel flag for 2 and exposes both GPUs, and the reported endpoint still names the model's effective context
+
+#### Scenario: No devices enumerated, no invented split
+
+- **WHEN** a Worker reports aggregate VRAM but no per-device figures
+- **THEN** the load dialog offers a manual GPU count without per-device names or bars, and its fit text says the per-GPU figures are unknown
+
+### Requirement: Failures are described in plain language, with the code secondary
+
+Every fixed local-AI error code the surface shows SHALL carry a plain-language title saying what happened and a next step, with the raw code secondary. The generic failure code SHALL say the Worker returned no more specific reason, that engine output stays on the machine, and name a retry or inspection step. Unavailable-backend reasons SHALL likewise be shown in words, never as raw enum values alone.
+
+#### Scenario: The generic failure code is a sentence, not a token
+
+- **WHEN** a model or operation fails with the generic local-AI failure code
+- **THEN** the surface shows what that means (the engine failed without a more specific reason from the Worker, whose output stays on that machine) and the next step, with the raw code secondary
+
+#### Scenario: Disk-full and gated failures name their remedy
+
+- **WHEN** a pull fails for disk space, or a resolution needs a gated repository's access
+- **THEN** the surface says to free space on the Worker (or choose another store root), respectively to provide the machine-local Hugging Face credential on that Worker — in words, before any raw code
+
+#### Scenario: A sudo failure carries its install action
+
+- **WHEN** a model or operation fails needing sudo on a backend that can be installed
+- **THEN** the error shows its title and an Install-with-password button, and the description and exact steps live inside the install pop-up that button opens — not as a paragraph the owner must hunt past
+
+### Requirement: Pulling a model is a wizard
+
+The pull flow SHALL be a wizard: a Model step first asking preset or custom model, expanding the chosen path inline (preset options, or a reference with its resolution); a Configure step (variant, context, backend, store root — or the preset's facts); a Workers step near the end selecting one or more online Workers; and a Review step. Confirming SHALL queue the pull — or the preset image's pull — to every selected Worker, with per-Worker preflight verdicts shown first for custom pulls.
+
+#### Scenario: Review shows the verdict before a byte downloads
+
+- **WHEN** the owner reaches Review with a resolved variant and context whose verdict is insufficient for a selected Worker
+- **THEN** that Worker's verdict and the pull-anyway confirmation are shown there, and no pull has queued yet
+
+#### Scenario: The Model step asks preset or custom first
+
+- **WHEN** the owner opens the pull wizard
+- **THEN** two options are offered unexpanded — use a preset, or pull a custom model — and choosing one expands only its path (preset options, or the reference field with resolution)
+
+#### Scenario: A preset is chosen in the Model step
+
+- **WHEN** the owner picks a preset in the expanded preset path and confirms at Review
+- **THEN** that preset image's pull queues to every selected Worker and the preset model appears in the catalogue only once the image is present
+
+#### Scenario: Several Workers pull the same model
+
+- **WHEN** the owner selects two Workers in the Workers step and confirms at Review
+- **THEN** the pull queues to both Workers, each with its own preflight verdict shown at Review, and resolution previewed against the first selected Worker
 
 ### Requirement: Reported state is bounded, fresh-dated, and stops on revocation
 

@@ -48,7 +48,12 @@ const boundedString = (max: number) => z.string().trim().min(1).max(max);
 export const localAiResidencySchema = z
   .object({
     mode: z.enum(["manual", "on_demand"]),
-    idleTtlSeconds: z.number().int().min(0).max(7 * 24 * 60 * 60).optional(),
+    idleTtlSeconds: z
+      .number()
+      .int()
+      .min(0)
+      .max(7 * 24 * 60 * 60)
+      .optional(),
   })
   .strict();
 export type LocalAiResidency = z.infer<typeof localAiResidencySchema>;
@@ -83,15 +88,27 @@ export const customImageDeclarationSchema = z
   .object({
     /** Operator-chosen identifier for this declaration on the machine. */
     id: boundedString(128),
+    /** Human display name (a preset's model reference); falls back to the id when absent. */
+    label: boundedString(256).optional(),
     image: boundedString(256),
     argv: z.array(boundedString(256)).max(64),
     /** Loopback port the declared command publishes its endpoint on. */
     port: z.number().int().min(1).max(65535),
+    /** Port inside the container the command listens on; defaults to the published port. */
+    containerPort: z.number().int().min(1).max(65535).optional(),
+    /** Extra `docker run` flags before the image (for example `--gpus=all`), one token each. */
+    gpuFlags: z.array(boundedString(128)).max(16).optional(),
+    /** Bind mounts (`host:container:mode`) added to the launch, in order. */
+    mounts: z.array(boundedString(512)).max(16).optional(),
     healthPath: boundedString(256),
+    /** Prometheus `/metrics`-style path for request-load gauges, when the image exposes them. */
+    metricsPath: boundedString(256).optional(),
     capabilities: z.array(localAiCapabilitySchema).min(1).max(16),
     /** Environment variable names whose values the host supplies; values are never carried. */
     envNames: z.array(boundedString(128)).max(32).default([]),
     endpointKind: z.enum(["openai-compatible", "custom"]).default("custom"),
+    /** Path appended to the published loopback URL (for example `/v1` for vLLM-shaped servers). */
+    endpointPath: boundedString(128).optional(),
   })
   .strict();
 export type CustomImageDeclaration = z.infer<typeof customImageDeclarationSchema>;
@@ -109,7 +126,15 @@ export const localAiTuningProfileSchema = z.discriminatedUnion("engine", [
       ...profileFields(),
       image: boundedString(256).optional(),
       gpuFlags: z.array(boundedString(128)).max(16).optional(),
+      /** Extra launch arguments appended after the managed flags (one token each, for example `--trust-remote-code`). */
+      extraArgs: z.array(boundedString(256)).max(32).optional(),
       maxNumSeqs: z.number().int().min(1).max(4096).optional(),
+      /** GPUs the model spreads across under tensor parallelism (`--tensor-parallel-size`); unset is single-GPU. */
+      tensorParallelSize: z.number().int().min(1).max(256).optional(),
+      /** GPUs the model spreads layers across under pipeline parallelism (`--pipeline-parallel-size`); unset is single-GPU. */
+      pipelineParallelSize: z.number().int().min(1).max(256).optional(),
+      /** Fraction of each selected GPU's memory the engine may use (`--gpu-memory-utilization`, 0–1); unset is the engine default. */
+      gpuMemoryUtilization: z.number().min(0.01).max(1).optional(),
     })
     .strict(),
   z

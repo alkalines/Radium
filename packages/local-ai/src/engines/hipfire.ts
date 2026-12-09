@@ -316,6 +316,17 @@ export function createHipfireAdapter(deps: LocalAiDeps): EngineAdapter {
 
     inspect,
 
+    async install(request) {
+      // Hipfire's installer downloads ROCm kernels for the host GPU; that vendor step stays an
+      // owner decision with exact instructions, never an automated download. A present binary
+      // needs no install at all.
+      if (binaryPath() !== null) {
+        request.onProgress?.({ state: "succeeded" });
+        return { status: "installed" as const };
+      }
+      throw new LocalAiError("LOCAL_AI_UNSUPPORTED");
+    },
+
     async pull(request) {
       assertLoopback();
       request.onProgress?.({ state: "running" });

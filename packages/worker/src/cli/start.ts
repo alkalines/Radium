@@ -26,10 +26,13 @@ import {
   startLocalUsageSync,
   type LocalUsageSync,
 } from "../usage/local-usage.js";
-import { LocalAiManager } from "local-ai";
+import { LocalAiManager, type HardwareDevice } from "local-ai";
+import type { MachineMetricGpu } from "contracts/worker/metrics";
 import { LocalAiConfig } from "../local-ai/config.js";
 import { LocalAiHost } from "../local-ai/host.js";
 import { serverLocalAiTransport } from "../local-ai/transport.js";
+import { createGpuCollector } from "../metrics/gpu.js";
+import { createMemoryCollector } from "../metrics/memory.js";
 import { resolveMachineMetricsIntervalMs } from "../metrics/config.js";
 import { startMachineMetrics, type MachineMetricsSampler } from "../metrics/sampler.js";
 import { serverMachineMetricsTransport } from "../metrics/transport.js";
@@ -52,6 +55,29 @@ const DISCONNECT_GUIDANCE: Record<WorkerControlDisconnectReason, string> = {
 
 const UNPAIRED_GUIDANCE =
   "This Worker is not paired, so it cannot verify who sends its commands. Create a pairing code in Chatroom → Workers and run `radium-worker pair`, then start again.";
+
+/**
+ * Per-device GPU figures for the local-AI hardware snapshot: the metrics collector's devices
+ * with a measured total, bounded to the report cap. Devices without one are dropped rather
+ * than reported at zero, so a missing probe degrades to the aggregate, never to fake devices.
+ */
+function hardwareDevices(gpu: MachineMetricGpu | undefined): HardwareDevice[] | undefined {
+  if (gpu?.available !== true) return undefined;
+  const devices = gpu.devices.flatMap((device) =>
+    device.vramTotalBytes === undefined
+      ? []
+      : [
+          {
+            index: device.index,
+            ...(device.model !== undefined ? { name: device.model } : {}),
+            ...(device.vendor !== undefined ? { vendor: device.vendor } : {}),
+            vramTotalBytes: device.vramTotalBytes,
+            ...(device.vramUsedBytes !== undefined ? { vramUsedBytes: device.vramUsedBytes } : {}),
+          },
+        ],
+  );
+  return devices.length > 0 ? devices.slice(0, 16) : undefined;
+}
 
 /** Recover local enrollment, then serve sealed tasks over the authenticated outbound connection. */
 export async function startWorker(options: CliOptions): Promise<void> {
@@ -178,12 +204,18 @@ export async function startWorker(options: CliOptions): Promise<void> {
     localUsage = startLocalUsageSync(serverLocalUsageTransport(client));
     localUsage.setAvailable(previousStatusKey === "connected");
     console.info("Worker ACP host and local usage sync enabled.");
+    // Shared GPU/memory collectors: the metrics sampler reports them on its cadence, and the
+    // local-AI manager reads the same probes on demand so preflight/footer estimates know this
+    // machine's VRAM/RAM instead of permanently degrading to unknown hardware.
+    const gpuCollector = createGpuCollector();
+    const memoryCollector = createMemoryCollector();
     // Machine-metrics sampling is advisory and emit-only: a sampler that cannot start (or a bad
     // cadence value, which the resolver never throws on) must never take tasks or ACP down.
     try {
       machineMetrics = startMachineMetrics(serverMachineMetricsTransport(client), {
         workerId: trust.workerId,
         intervalMs: resolveMachineMetricsIntervalMs(process.env),
+        collectors: { gpu: gpuCollector, memory: memoryCollector },
       });
       machineMetrics.setAvailable(previousStatusKey === "connected");
       console.info("Worker machine metrics sampling enabled.");
@@ -201,6 +233,53 @@ export async function startWorker(options: CliOptions): Promise<void> {
         stateDirectory: options.stateDirectory,
         customImages: localAiConfig.customImages,
         env: process.env,
+        loadModelFacts: () => localAiConfig.modelFacts(),
+        saveModelFacts: (facts) => localAiConfig.saveModelFacts(facts),
+        hardware: async () => {
+          const controller = new AbortController();
+          const timer = setTimeout(() => controller.abort(), 3_000);
+          try {
+            const [gpuResult, memoryResult] = await Promise.allSettled([
+              gpuCollector(controller.signal),
+              memoryCollector(),
+            ]);
+            const gpu = gpuResult.status === "fulfilled" ? gpuResult.value : undefined;
+            const memory = memoryResult.status === "fulfilled" ? memoryResult.value : undefined;
+            const vramBytes =
+              gpu?.available === true
+                ? gpu.devices.reduce((sum, device) => sum + (device.vramTotalBytes ?? 0), 0)
+                : undefined;
+            const freeRamBytes =
+              memory?.available === true
+                ? (memory.availableBytes ??
+                  (memory.totalBytes !== undefined && memory.usedBytes !== undefined
+                    ? Math.max(0, memory.totalBytes - memory.usedBytes)
+                    : undefined))
+                : undefined;
+            const totalRamBytes = memory?.available === true ? memory.totalBytes : undefined;
+            // Per-device figures behind the aggregate, so a load dialog can name and select the
+            // machine's GPUs instead of only their summed VRAM.
+            const boundedDevices = hardwareDevices(gpu);
+            if (
+              vramBytes === undefined &&
+              freeRamBytes === undefined &&
+              totalRamBytes === undefined &&
+              (boundedDevices === undefined || boundedDevices.length === 0)
+            ) {
+              return null;
+            }
+            return {
+              ...(vramBytes !== undefined && vramBytes > 0 ? { vramBytes } : {}),
+              ...(freeRamBytes !== undefined ? { freeRamBytes } : {}),
+              ...(totalRamBytes !== undefined ? { totalRamBytes } : {}),
+              ...(boundedDevices !== undefined && boundedDevices.length > 0
+                ? { devices: boundedDevices }
+                : {}),
+            };
+          } finally {
+            clearTimeout(timer);
+          }
+        },
       });
       localAi = new LocalAiHost(serverLocalAiTransport(client, control), trust, manager, {
         stateDirectory: options.stateDirectory,
