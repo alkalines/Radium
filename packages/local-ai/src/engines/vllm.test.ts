@@ -105,6 +105,21 @@ describe("vllm-docker detection", () => {
     });
   });
 
+  test("docker present but image not pulled and no container reports not-installed", async () => {
+    const stub = createStubDocker();
+    stub.on(stubDockerCommand("image"), {
+      stdout: "",
+      stderr: "Error response from daemon: No such image: vllm/vllm-openai:latest",
+      exitCode: 1,
+    });
+    const adapter = makeAdapter(stub);
+    expect(await adapter.detect()).toMatchObject({
+      engine: "vllm-docker",
+      available: false,
+      reason: "not-installed",
+    });
+  });
+
   test("VLLM_WEIGHTS_DIR env overrides the weights root", async () => {
     const stub = createStubDocker();
     const adapter = makeAdapter(stub, { env: { VLLM_WEIGHTS_DIR: "/data/weights" } });

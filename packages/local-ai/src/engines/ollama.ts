@@ -10,6 +10,7 @@ import {
   detectDockerGpuVendor,
   dockerFailureCode,
   dockerImageAbsent,
+  dockerImagePresent,
   ensureDockerImagesForInstall,
   localAiStateDirectory,
 } from "./docker.js";
@@ -51,8 +52,8 @@ import {
  * a bare host[:port], normalized to that default port when bare). Like DMR it is unauthenticated
  * and loopback-only unless a profile opts in. Detection choice (documented per task): the
  * engine reports available when the service answers OR when the `ollama` binary is present
- * (version then comes from `ollama --version`); neither means "not-installed" unless Docker
- * itself answers, in which case the official-image Docker mode below can run it. Detection
+ * (version then comes from `ollama --version`); neither means "not-installed" unless the
+ * Docker-mode container or its official image is already on this machine. Detection
  * never spawns anything — `start()` is the only path that launches an owned `ollama serve`
  * child, and then only when the binary exists and nothing is listening. A profile may instead
  * select Docker mode (`runMode: "docker"`): one Radium-managed loopback-published container
@@ -224,10 +225,17 @@ export function createOllamaAdapter(deps: LocalAiDeps): EngineAdapter {
       }
       return availableDetection(version);
     }
-    // No service and no binary: Docker alone can still run Ollama (Docker mode), so a
-    // Docker-capable machine reads available instead of not-installed.
+    // No service and no binary: Docker mode counts only when Ollama is actually here —
+    // its container exists or its image is pulled. Docker alone is installable, not
+    // available, and the row then offers Install… like any not-installed engine.
     const docker = await runner.available(signal).catch(() => ({ ok: false }));
-    if (docker.ok) return availableDetection(undefined);
+    if (
+      docker.ok &&
+      ((await containerExists(signal)) ||
+        (await dockerImagePresent(runner, await dockerImage(), { signal })))
+    ) {
+      return availableDetection(undefined);
+    }
     return {
       engine: ENGINE_ID,
       available: false,

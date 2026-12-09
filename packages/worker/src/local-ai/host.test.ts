@@ -655,6 +655,30 @@ describe("LocalAiConfig", () => {
     expect(JSON.stringify([...transport.receipts.values()])).not.toContain(secret);
   });
 
+  it("install carries the pop-up's run mode over any stored profile", async () => {
+    const directory = await mkdtemp(join(tmpdir(), "radium-local-ai-"));
+    directories.push(directory);
+    const { env, transport, manager, host } = await setup(directory);
+    await start(transport, host);
+    const retune = await signedClaim(env, {
+      kind: "retune",
+      profile: { engine: "ollama", runMode: "binary" },
+    });
+    transport.add(retune);
+    await until(() => transport.receipts.has(retune.commandId));
+    expect(transport.receipts.get(retune.commandId)?.status).toBe("done");
+
+    const claim = await signedClaim(env, {
+      kind: "install",
+      engine: "ollama",
+      runMode: "docker",
+    });
+    transport.add(claim);
+    await until(() => transport.receipts.has(claim.commandId));
+    expect(transport.receipts.get(claim.commandId)?.status).toBe("done");
+    expect(manager.installs[0]?.req).toMatchObject({ runMode: "docker" });
+  });
+
   it("install without a password gets no privileged runner", async () => {
     const { env, transport, manager, host } = await setup();
     await start(transport, host);

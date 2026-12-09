@@ -208,6 +208,12 @@ export const localAiCommandPayloadSchema = z.discriminatedUnion("kind", [
       engine: localAiEngineSchema,
       /** Docker image to pull for Docker-backed engines; defaults to the profile/preset/default image. */
       image: z.string().trim().min(1).max(256).optional(),
+      /**
+       * Run mode chosen in the install pop-up (Ollama/Hipfire): `docker` pulls the engine
+       * image instead of the binary install. Wins over the stored profile for this install;
+       * the pop-up also saves it as the profile defaults when the owner changes it.
+       */
+      runMode: z.enum(["binary", "docker"]).optional(),
       /** Custom-image declaration (preset) id whose image should be pulled. */
       modelId: modelIdSchema.optional(),
       /**

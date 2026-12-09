@@ -15,6 +15,13 @@ import {
 } from "@/components/ui/dialog";
 import { Field, FieldDescription, FieldLabel } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select";
 import { useKeyStatus } from "@/lib/crypto/use-key-status";
 import { KeysLockedError } from "@/lib/crypto/key-manager";
 import type { QueueLocalAiCommand } from "./local-ai-pull-dialog";
@@ -61,17 +68,25 @@ export function LocalAiInstallDialog({
   engineReport?: LocalAiEngineReport;
   /** The Worker reports a sudo password stored on it: installs use that instead of asking. */
   storedSudoPassword?: boolean;
+  /**
+   * Persist a changed run-mode choice as the engine's saved defaults before installing, so
+   * later loads/uninstalls follow the same mode. Resolves an error message or `null`.
+   */
+  onSaveRunMode?: (mode: "binary" | "docker") => Promise<string | null>;
   queueCommand: QueueLocalAiCommand;
   onOpenChange: (open: boolean) => void;
 }) {
   const [password, setPassword] = useState("");
+  const asksRunMode = engine === "ollama" || engine === "hipfire";
+  const [selectedMode, setSelectedMode] = useState<"binary" | "docker">(runMode ?? "binary");
   const [pending, setPending] = useState(false);
   const keyStatus = useKeyStatus();
   const keysLocked = keyStatus.state === "locked" || keyStatus.state === "no-keys";
   // Offer the password only where a privileged step can actually run; collecting one for a
   // user-space or instructions-only install would never be used.
   const mayNeedSudo =
-    engineReport === undefined || installMayNeedSudo(engine, engineReport.reason, runMode);
+    engineReport === undefined ||
+    installMayNeedSudo(engine, engineReport.reason, asksRunMode ? selectedMode : runMode);
   const hint = engineReport
     ? installHintFor(
         engineReport.engine,
@@ -80,20 +95,38 @@ export function LocalAiInstallDialog({
         storedSudoPassword ?? false,
       )
     : null;
+  let modeDescription =
+    "Pulls the official engine image on that Worker; models live in the container's volume (or your configured store root).";
+  if (selectedMode === "binary") {
+    modeDescription =
+      engine === "ollama"
+        ? "Installs the user-space Ollama binary on that Worker — no sudo needed."
+        : "Hipfire's own installer stays yours to run on that machine; Install then reports the exact steps.";
+  }
 
   async function install() {
     if (pending) return;
     setPending(true);
     // Whitespace-only counts as none; a real password passes through untrimmed.
     const secret = password.trim() === "" ? "" : password;
-    // Clear the form field immediately; the sealed payload below is the only copy from here on.
-    setPassword("");
     try {
+      // A changed run-mode choice becomes the saved default first, so later loads and
+      // uninstalls follow the mode this install set up; a refusal to save stops the install.
+      if (asksRunMode && selectedMode !== (runMode ?? "binary") && onSaveRunMode) {
+        const saveError = await onSaveRunMode(selectedMode);
+        if (saveError !== null) {
+          toast.error(saveError);
+          return;
+        }
+      }
+      // Clear the form field immediately; the sealed payload below is the only copy from here on.
+      setPassword("");
       const queued = await queueCommand(
         workerId,
         {
           kind: "install",
           engine,
+          ...(asksRunMode ? { runMode: selectedMode } : {}),
           ...(modelId !== undefined ? { modelId } : {}),
           ...(secret !== "" ? { sudoPassword: secret } : {}),
         },
@@ -143,6 +176,24 @@ export function LocalAiInstallDialog({
             </span>
             {hint ? <span className="text-xs text-muted-foreground">{hint}</span> : null}
           </div>
+        ) : null}
+        {asksRunMode ? (
+          <Field>
+            <FieldLabel htmlFor="local-ai-install-run-mode">Run mode</FieldLabel>
+            <Select
+              value={selectedMode}
+              onValueChange={(value) => setSelectedMode(value as "binary" | "docker")}
+            >
+              <SelectTrigger id="local-ai-install-run-mode" disabled={pending}>
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="binary">Host binary</SelectItem>
+                <SelectItem value="docker">Docker</SelectItem>
+              </SelectContent>
+            </Select>
+            <FieldDescription>{modeDescription}</FieldDescription>
+          </Field>
         ) : null}
         {mayNeedSudo && storedSudoPassword ? (
           <p className="text-sm text-muted-foreground">

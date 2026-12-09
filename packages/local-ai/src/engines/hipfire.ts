@@ -19,6 +19,7 @@ import {
   createDockerRunner,
   dockerFailureCode,
   dockerImageAbsent,
+  dockerImagePresent,
   ensureDockerImagesForInstall,
 } from "./docker.js";
 import {
@@ -273,9 +274,17 @@ export function createHipfireAdapter(deps: LocalAiDeps): EngineAdapter {
       }
       return availableDetection(version);
     }
-    // No daemon and no binary: Docker alone can still run Hipfire (Docker mode).
+    // No daemon and no binary: Docker mode counts only when Hipfire is actually here —
+    // its container exists or its image is pulled. Docker alone is installable, not
+    // available, and the row then offers Install… like any not-installed engine.
     const docker = await runner.available(signal).catch(() => ({ ok: false }));
-    if (docker.ok) return availableDetection(undefined);
+    if (
+      docker.ok &&
+      ((await containerExists(signal)) ||
+        (await dockerImagePresent(runner, DOCKER_DEFAULT_IMAGE, { signal })))
+    ) {
+      return availableDetection(undefined);
+    }
     return {
       engine: ENGINE_ID,
       available: false,

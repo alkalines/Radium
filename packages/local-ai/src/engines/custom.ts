@@ -23,6 +23,7 @@ import {
   detectDockerGpuVendor,
   dockerContainerLogDetail,
   dockerContainerRunning,
+  dockerImagePresent,
   dockerContainerSlug,
   dockerErrorDetail,
   dockerFailureCode,
@@ -509,16 +510,6 @@ export function createCustomImageAdapter(deps: LocalAiDeps): EngineAdapter {
     }
   }
 
-  /** Whether a runtime image is already on this machine (`docker image inspect`); any failure reads absent. */
-  async function imagePresent(image: string, signal?: AbortSignal): Promise<boolean> {
-    try {
-      const result = await runner.run(["image", "inspect", image], { signal });
-      return result.exitCode === 0;
-    } catch {
-      return false;
-    }
-  }
-
   async function list(signal?: AbortSignal): Promise<ModelInfo[]> {
     const declarations = await loadDeclarations();
     let containers: DockerContainerInfo[] = [];
@@ -541,7 +532,7 @@ export function createCustomImageAdapter(deps: LocalAiDeps): EngineAdapter {
         byName.has(containerNameFor(declaration.id)) ||
         started.has(declaration.id) ||
         pulled.has(declaration.id) ||
-        (dockerKnown && (await imagePresent(declaration.image, signal)))
+        (dockerKnown && (await dockerImagePresent(runner, declaration.image, { signal })))
       ) {
         visible.push(declaration);
       }

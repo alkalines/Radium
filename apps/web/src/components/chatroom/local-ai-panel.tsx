@@ -363,6 +363,32 @@ export function LocalAiPanel() {
   };
 
   /**
+   * Persist the install pop-up's run-mode choice as the engine defaults (merged onto the
+   * saved profile), so the install that follows — and every later load/uninstall — runs the
+   * mode the owner just picked.
+   */
+  const saveRunModeForInstall = async (mode: "binary" | "docker"): Promise<string | null> => {
+    if (!installTarget) return "No install target.";
+    const saved = profileFor(
+      profiles,
+      installTarget.workerId,
+      installTarget.engine,
+      installTarget.modelId,
+    );
+    let profile: LocalAiTuningProfile;
+    if (saved?.engine === "ollama" || saved?.engine === "hipfire") {
+      profile = { ...saved, runMode: mode };
+    } else if (installTarget.engine === "ollama") {
+      profile = { engine: "ollama", runMode: mode };
+    } else if (installTarget.engine === "hipfire") {
+      profile = { engine: "hipfire", runMode: mode };
+    } else {
+      return "Run mode applies to Ollama and Hipfire only.";
+    }
+    return saveConfig(installTarget.workerId, installTarget.engine, installTarget.modelId, profile);
+  };
+
+  /**
    * Queue the load/start (or unload/stop) for one model instance; resolves acceptance. The
    * load dialog calls this after its save succeeds, the row's Unload button calls it directly.
    */
@@ -696,6 +722,7 @@ export function LocalAiPanel() {
           workerName={installTarget.workerName}
           engine={installTarget.engine}
           {...runModeForInstall(profiles, installTarget)}
+          onSaveRunMode={saveRunModeForInstall}
           {...(installTarget.modelId ? { modelId: installTarget.modelId } : {})}
           {...(installTarget.label ? { installLabel: installTarget.label } : {})}
           {...(installTarget.engineReport ? { engineReport: installTarget.engineReport } : {})}

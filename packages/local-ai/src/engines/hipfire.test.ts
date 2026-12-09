@@ -205,6 +205,31 @@ describe("hipfire adapter", () => {
     await expect(adapter.install?.({})).rejects.toThrow("LOCAL_AI_UNSUPPORTED");
   });
 
+  test("detect reports available from a pulled Docker image alone, unavailable without one", async () => {
+    const presentStub = createStubDocker();
+    const present = createHipfireAdapter({
+      fetch: unreachableFetch,
+      process: presentStub.process,
+      which: presentStub.which,
+    });
+    expect((await present.detect()).available).toBe(true);
+
+    const absentStub = createStubDocker();
+    absentStub.on(stubDockerCommand("image"), {
+      stdout: "",
+      stderr: "No such image: ghcr.io/warpfront/hipfire:latest",
+      exitCode: 1,
+    });
+    const absent = createHipfireAdapter({
+      fetch: unreachableFetch,
+      process: absentStub.process,
+      which: absentStub.which,
+    });
+    const detection = await absent.detect();
+    expect(detection.available).toBe(false);
+    expect(detection.reason).toBe("binary-missing");
+  });
+
   test("detect reports binary-missing when neither daemon nor binary exists", async () => {
     const adapter = createHipfireAdapter({
       fetch: unreachableFetch,

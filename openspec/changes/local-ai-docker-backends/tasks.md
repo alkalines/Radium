@@ -10,6 +10,7 @@
 - [x] 2.1 Docker serving: `radium-ollama` container recipe (image by vendor with profile override, loopback publish, volume vs store-root bind, generic GPU token through the shared runner) behind ensure-serving for start/load; container stop for engine stop
 - [x] 2.2 Detection fallback: Docker-reachable reports Ollama available when neither service nor binary exists
 - [x] 2.3 Install/uninstall in Docker mode pull/remove image (and container) through the shared install helper; binary mode unchanged; named-volume store reports engine-managed
+- [x] 2.4 Presence-based detection for vLLM, Ollama, and Hipfire (owner-reported false available): available only with service/binary/container/pulled image; Docker alone reads not-installed with Install offered
 
 ## 3. Hipfire Docker mode (`packages/local-ai`)
 
@@ -27,6 +28,7 @@
 - [x] 5.1 Add the shadcn Accordion component (`bunx shadcn add accordion`, imports rewritten to `@/lib/utils` per repo rule)
 - [x] 5.2 Backends dialog: partition custom entries by backend availability and render each non-empty group under its accordion inside the Worker group; standard rows unchanged
 - [x] 5.3 Configure forms offer run mode (and Docker image override) for Ollama/Hipfire in engine and model scopes; install hints and sudo gating account for Docker mode
+- [x] 5.4 Install pop-up asks Docker-or-Binary for Ollama/Hipfire (defaulting to the saved mode): the choice rides the sealed install payload and, when changed, is saved as the engine defaults first
 
 ## 6. Tests and verification
 

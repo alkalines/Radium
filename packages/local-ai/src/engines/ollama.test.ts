@@ -356,7 +356,7 @@ describe("ollama install", () => {
     }
   });
 
-  test("docker mode install pulls the official image; detection falls back to Docker alone", async () => {
+  test("docker mode install pulls the official image; detection needs the image actually pulled", async () => {
     const base = await startStub();
     served = false;
     try {
@@ -371,6 +371,30 @@ describe("ollama install", () => {
       await adapter.install?.({ runMode: "docker" });
       const pull = stub.calls.find((call) => call.args[0] === "pull");
       expect(pull?.args).toEqual(["pull", "ollama/ollama"]);
+    } finally {
+      served = true;
+      await stopStub();
+    }
+  });
+
+  test("docker present but image not pulled and no container reports not-installed", async () => {
+    const base = await startStub();
+    served = false;
+    try {
+      const stub = createStubDocker();
+      stub.on(stubDockerCommand("image"), {
+        stdout: "",
+        stderr: "No such image: ollama/ollama",
+        exitCode: 1,
+      });
+      const adapter = createOllamaAdapter({
+        endpoints: { ollama: base },
+        process: stub.process,
+        which: stub.which,
+      });
+      const detection = await adapter.detect();
+      expect(detection.available).toBe(false);
+      expect(detection.reason).toBe("not-installed");
     } finally {
       served = true;
       await stopStub();

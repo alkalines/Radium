@@ -19,6 +19,7 @@ import {
   dockerContainerRunning,
   dockerContainerSlug,
   dockerErrorDetail,
+  dockerImagePresent,
   dockerFailureCode,
   dockerStatusState,
   ensureDockerImagesForInstall,
@@ -346,6 +347,22 @@ export function createVllmAdapter(deps: LocalAiDeps): EngineAdapter {
           engine: ENGINE_ID,
           available: false,
           reason: availability.permissionDenied ? "docker-permission-denied" : "docker-unavailable",
+          unloadSupport: "stop-mapped",
+          storeRoot: weightsRoot(),
+        };
+      }
+      // Available means the engine is actually here — image pulled, container present, or a
+      // model this session pulled/started — not merely that Docker could pull it on Install.
+      const containers = await runner.listContainers(CONTAINER_PREFIX, { signal }).catch(() => []);
+      const present =
+        containers.length > 0 ||
+        known.size > 0 ||
+        (await dockerImagePresent(runner, DEFAULT_IMAGE, { signal }));
+      if (!present) {
+        return {
+          engine: ENGINE_ID,
+          available: false,
+          reason: "not-installed",
           unloadSupport: "stop-mapped",
           storeRoot: weightsRoot(),
         };

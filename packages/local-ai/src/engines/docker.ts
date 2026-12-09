@@ -121,6 +121,24 @@ export function dockerContainerSlug(value: string): string {
  * deadline stays the backstop, and a transient Docker hiccup must not abort a slow start —
  * only an explicit non-running state (`exited`, `created`, `dead`) stops the poll.
  */
+/**
+ * Whether a runtime image is already on this machine (`docker image inspect`); any failure
+ * reads absent. Detection uses this so "available" means the engine is actually here, not
+ * merely that Docker could pull it.
+ */
+export async function dockerImagePresent(
+  runner: DockerRunner,
+  image: string,
+  options?: DockerRunOptions,
+): Promise<boolean> {
+  try {
+    const result = await runner.run(["image", "inspect", image], options);
+    return result.exitCode === 0;
+  } catch {
+    return false;
+  }
+}
+
 export async function dockerContainerRunning(
   runner: DockerRunner,
   name: string,

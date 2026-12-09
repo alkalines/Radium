@@ -25,10 +25,15 @@ Each local-AI backend SHALL be runnable on a Worker through Docker, with Ollama 
 - **WHEN** an Ollama or Hipfire profile carries no run mode
 - **THEN** the engine behaves exactly as before: external service or host binary detection, owned serve child on start, user-space Ollama install, instructions-only Hipfire install
 
-#### Scenario: Docker alone makes a binary engine runnable
+#### Scenario: Docker present but nothing pulled reads unavailable, not available
 
-- **WHEN** a Worker has Docker but no Ollama binary, no running Ollama service, and no Hipfire binary
-- **THEN** both engines still report available (runnable via their Docker images) instead of not-installed, and Install pulls the image in Docker mode
+- **WHEN** a Worker has Docker but no Ollama/Hipfire/vLLM image pulled, no such container, no binary, and no running service
+- **THEN** each of those engines reports unavailable (not installed) with Install… offered to pull its image, never available on Docker's say-so alone
+
+#### Scenario: Install asks Docker or Binary
+
+- **WHEN** the owner opens Install… for Ollama or Hipfire
+- **THEN** the pop-up asks Docker or Binary (defaulting to the saved run mode), the chosen mode installs, and a changed choice is saved as the engine default first so later loads and uninstalls follow it
 
 #### Scenario: Stopping a Docker-mode engine stops its container, never its models
 

@@ -433,9 +433,10 @@ export class LocalAiHost {
       case "install": {
         const config = await this.config();
         const storedProfile = config.profileFor(payload.engine, payload.modelId ?? undefined);
-        // Ollama/Hipfire read their run mode from the stored profile (the sealed payload
-        // stays mode-blind); the adapter installs the image in Docker mode, binary otherwise.
-        const { image: profileImage, runMode } = storedDockerFields(storedProfile);
+        // The pop-up's chosen run mode rides the sealed payload and wins for this install;
+        // absent, the stored profile's mode applies (binary by default).
+        const { image: profileImage, runMode: storedRunMode } = storedDockerFields(storedProfile);
+        const runMode = payload.runMode ?? storedRunMode;
         const image = payload.image ?? profileImage;
         // Privilege precedence: this command's own one-time password, else the stored credential,
         // else no runner (the adapter reports instructions). Whichever password is used exists
