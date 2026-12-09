@@ -457,6 +457,12 @@ export interface LocalAiDeps {
   /** Base-URL overrides per engine (tests point these at stub servers). */
   endpoints?: Partial<Record<EngineId, string>>;
   dockerBinary?: string;
+  /**
+   * Host-injected privileged runner for Docker access elevation: when the daemon socket refuses
+   * this account, Docker invocations retry once through it (the Worker host backs it with the
+   * owner's stored sudo credential). Absent in the host-local CLI, which never elevates.
+   */
+  runPrivileged?: PrivilegedRunner;
   /** Explicit Ollama binary path (state-directory user install wins over PATH when present). */
   ollamaBinary?: string;
   hipfireBinary?: string;

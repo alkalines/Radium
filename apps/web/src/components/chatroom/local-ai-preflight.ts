@@ -532,7 +532,7 @@ export function describeLocalAiError(code: string): LocalAiErrorDescription {
       return {
         title: "This engine doesn't support that here",
         detail:
-          "No automated path exists for this step on this backend. The backend's Install… or Configure… pop-up names the manual step instead.",
+          "No automated path exists for this step on this backend — it may need GPU hardware this Worker doesn't have. The backend's Install… or Configure… pop-up names any manual step instead.",
       };
     case "LOCAL_AI_VARIANT_MISSING":
       return {
@@ -966,12 +966,15 @@ export function evidenceLabel(line: string): string | null {
 
 /**
  * Exact owner instructions for an engine that is not ready, shown beside its Install button.
- * `null` when the engine is available or install can simply proceed.
+ * `null` when the engine is available or install can simply proceed. When a sudo credential is
+ * stored on the Worker yet Docker access is still refused, the stored password is named as the
+ * likely thing that stopped working, with its fix living in Settings → Workers.
  */
 export function installHintFor(
   engine: LocalAiEngine,
   available: boolean,
   reason: string | undefined,
+  sudoCredentialStored = false,
 ): string | null {
   if (available) {
     return engine === "vllm-docker" || engine === "custom-image"
@@ -986,7 +989,9 @@ export function installHintFor(
     case "vllm-docker":
     case "custom-image":
       if (reason === "docker-permission-denied") {
-        return "Docker is installed, but this Worker's account cannot access it without sudo. Add the account to the docker group (sudo usermod -aG docker <account>), then restart the Worker in a fresh login session so it runs with the new group — or Install with the sudo password and Radium adds it for you.";
+        return sudoCredentialStored
+          ? "Docker is installed, but this Worker's account cannot access it without sudo — and the sudo password stored on this Worker did not unlock it, so it may be wrong or expired. Update it in Settings → Workers, or add the account to the docker group (sudo usermod -aG docker <account>) and restart the Worker in a fresh login session."
+          : "Docker is installed, but this Worker's account cannot access it without sudo. Add the account to the docker group (sudo usermod -aG docker <account>), then restart the Worker in a fresh login session so it runs with the new group — or Install with the sudo password and Radium adds it for you.";
       }
       return reason === "docker-unavailable"
         ? "Install Docker on this machine, then Install again — Radium pulls the engine image for you."

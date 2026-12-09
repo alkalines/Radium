@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { exportJWK, generateKeyPair } from "jose";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
+  bindWorkerSudoCredentialStore,
   configuredWorkerCredentialStoreMode,
   createWorkerCredentialStore,
   type KeyringEntryFactory,
@@ -41,6 +42,41 @@ beforeEach(() => {
 });
 
 describe("Worker credential persistence", () => {
+  it("stores, replaces, and clears the sudo password in the protected file", async () => {
+    const directory = await newStateDirectory();
+    const sudo = bindWorkerSudoCredentialStore(
+      createWorkerCredentialStore(directory, { mode: "file" }),
+      requestId,
+    );
+    await expect(sudo.load()).resolves.toBeNull();
+
+    await sudo.save("pw-one");
+    await expect(sudo.load()).resolves.toBe("pw-one");
+    const info = await lstat(join(directory, `.worker-credential-${requestId}.sudo.json`));
+    expect(Number(info.mode) & 0o777).toBe(0o600);
+
+    // Replacing is the owner's normal rotation; identity entries stay write-once.
+    await sudo.save("pw-two");
+    await expect(sudo.load()).resolves.toBe("pw-two");
+
+    await sudo.clear();
+    await expect(sudo.load()).resolves.toBeNull();
+    await sudo.clear();
+  });
+
+  it("forgetting the Worker state removes the stored sudo password", async () => {
+    const directory = await newStateDirectory();
+    const pending = await createPendingState(directory, makeSetup());
+    const sudo = bindWorkerSudoCredentialStore(
+      createWorkerCredentialStore(directory, { mode: "file" }),
+      pending.requestId,
+    );
+    await sudo.save("pw-to-forget");
+
+    await forgetWorkerState(directory);
+    await expect(sudo.load()).resolves.toBeNull();
+  });
+
   it("does not create a missing state directory when reading or forgetting state", async () => {
     const directory = await newStateDirectory();
 

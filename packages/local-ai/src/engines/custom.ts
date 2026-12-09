@@ -3,7 +3,7 @@ import { join } from "node:path";
 
 import { resolveDeps } from "../defaults.js";
 import { LocalAiError } from "../errors.js";
-import { LOCAL_AI_PRESETS } from "../presets.js";
+import { LOCAL_AI_PRESETS, presetById, presetLaunchForVendor } from "../presets.js";
 import type {
   CapabilityKind,
   CustomImageDeclaration,
@@ -20,6 +20,8 @@ import type {
 import {
   boundedLogLines,
   createDockerRunner,
+  detectDockerGpuVendor,
+  dockerContainerRunning,
   dockerContainerSlug,
   dockerFailureCode,
   dockerStatusState,
@@ -282,6 +284,25 @@ export function createCustomImageAdapter(deps: LocalAiDeps): EngineAdapter {
     return `${CONTAINER_PREFIX}${dockerContainerSlug(id)}`;
   }
 
+  /**
+   * Resolve a declaration against its preset recipe on this host's detected GPU vendor. Only
+   * a declaration still carrying the preset's own image (an operator override under the same
+   * id is their recipe and launches verbatim) resolves through the registry: a per-vendor
+   * variant wins when present, a known mismatch with no variant reports `blocked` so the
+   * caller fails unsupported before any container or pull exists.
+   */
+  async function presetLaunchFor(declaration: CustomImageDeclaration) {
+    const preset = presetById(declaration.id);
+    if (
+      preset === undefined ||
+      preset.image !== declaration.image ||
+      (preset.gpuVendor === undefined && preset.vendorVariants === undefined)
+    ) {
+      return undefined;
+    }
+    return presetLaunchForVendor(preset, await detectDockerGpuVendor(resolved));
+  }
+
   function storeRootInfo(): StoreRootInfo {
     const info: StoreRootInfo = { engine: ENGINE_ID, relocatable: true };
     if (resolved.stateDirectory) info.root = resolved.stateDirectory;
@@ -529,6 +550,8 @@ export function createCustomImageAdapter(deps: LocalAiDeps): EngineAdapter {
     }
     reportOperationProgress(options, "running");
     try {
+      const launch = await presetLaunchFor(declaration);
+      if (launch?.blocked) throw new LocalAiError("LOCAL_AI_UNSUPPORTED");
       const result = await runner.runContainer(
         [
           "-d",
@@ -536,10 +559,10 @@ export function createCustomImageAdapter(deps: LocalAiDeps): EngineAdapter {
           containerNameFor(declaration.id),
           "-p",
           `127.0.0.1:${declaration.port}:${declaration.containerPort ?? declaration.port}`,
-          ...(declaration.gpuFlags ?? []),
+          ...(launch?.gpuFlags ?? declaration.gpuFlags ?? []),
           ...mounts.flatMap((mount) => ["-v", mount]),
           ...envArgs,
-          declaration.image,
+          launch?.image ?? declaration.image,
           ...renderCustomArgv(declaration, { contextLength: effectiveContext }),
         ],
         { signal: options?.signal },
@@ -553,6 +576,12 @@ export function createCustomImageAdapter(deps: LocalAiDeps): EngineAdapter {
         now: resolved.now,
         timeoutMs: HEALTH_TIMEOUT_MS,
         intervalMs: HEALTH_INTERVAL_MS,
+        // A container that died at startup (bad flags, instant crash) fails the load at once
+        // instead of leaving the surface on "starting" for the whole health deadline.
+        stillRunning: () =>
+          dockerContainerRunning(runner, containerNameFor(declaration.id), {
+            signal: options?.signal,
+          }),
       });
       if (!healthy) throw new LocalAiError("LOCAL_AI_FAILED");
     } catch (error) {
@@ -681,17 +710,35 @@ export function createCustomImageAdapter(deps: LocalAiDeps): EngineAdapter {
       if (request.modelId !== undefined && !declaration) {
         throw new LocalAiError("LOCAL_AI_FAILED");
       }
-      // No declaration named (the engine-row Install): pull every declared image. A named
-      // declaration — or a caller-supplied image — pulls exactly that one.
+      // No declaration named (the engine-row Install): pull every declared image that this
+      // host can run. A named declaration — or a caller-supplied image — pulls exactly that
+      // one; a preset whose vendor this host lacks (with no variant for it) is unsupported
+      // here, named or not, so its image is never pulled onto the wrong-vendor machine.
       let images: string[];
+      let launchedIds: string[] = [];
       if (request.image !== undefined) {
         images = [request.image];
+        launchedIds = declarations
+          .filter((entry) => entry.image === request.image)
+          .map((entry) => entry.id);
       } else if (declaration !== undefined) {
-        images = [declaration.image];
+        const launch = await presetLaunchFor(declaration);
+        if (launch?.blocked) throw new LocalAiError("LOCAL_AI_UNSUPPORTED");
+        images = [launch?.image ?? declaration.image];
+        launchedIds = [declaration.id];
       } else {
-        images = declarations.map((entry) => entry.image);
+        images = [];
+        for (const entry of declarations) {
+          const launch = await presetLaunchFor(entry);
+          if (launch?.blocked) continue;
+          images.push(launch?.image ?? entry.image);
+          launchedIds.push(entry.id);
+        }
       }
-      if (images.length === 0) throw new LocalAiError("LOCAL_AI_FAILED");
+      if (images.length === 0) {
+        if (declarations.length === 0) throw new LocalAiError("LOCAL_AI_FAILED");
+        throw new LocalAiError("LOCAL_AI_UNSUPPORTED");
+      }
       request.onProgress?.({ state: "running" });
       try {
         const availability = await runner.available(request.signal);
@@ -707,9 +754,7 @@ export function createCustomImageAdapter(deps: LocalAiDeps): EngineAdapter {
         request.onProgress?.({ state: "failed" });
         throw error instanceof LocalAiError ? error : new LocalAiError("LOCAL_AI_DOWNLOAD_FAILED");
       }
-      for (const entry of declarations) {
-        if (images.includes(entry.image)) pulled.add(entry.id);
-      }
+      for (const id of launchedIds) pulled.add(id);
       request.onProgress?.({ state: "succeeded" });
       return { status: "installed" as const };
     },

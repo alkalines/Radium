@@ -14,6 +14,7 @@ import {
   configuredWorkerCredentialStoreMode,
   createWorkerCredentialStore,
   e2eeCredentialAccount,
+  sudoCredentialAccount,
   type KeyringEntryFactory,
   type WorkerCredentialStore,
   type WorkerCredentialStoreMode,
@@ -377,6 +378,7 @@ export async function forgetWorkerState(
   for (const keyId of keyIds) {
     await credentialStore.delete(e2eeCredentialAccount(parsed.requestId, keyId));
   }
+  await credentialStore.delete(sudoCredentialAccount(parsed.requestId));
   await credentialStore.delete(parsed.requestId);
   await wipeAndUnlinkPrivateFile(path, info, MAX_STATE_BYTES, "Worker state");
   await deleteTrustMarks(stateDirectory);

@@ -194,9 +194,9 @@ export const localAiCommandPayloadSchema = z.discriminatedUnion("kind", [
       /** Custom-image declaration (preset) id whose image should be pulled. */
       modelId: modelIdSchema.optional(),
       /**
-       * Ephemeral sudo password for privileged install steps: inside the sealed payload, used by
-       * the Worker for this one command only, never stored server-side beyond the sealed box
-       * (erased on claim), never logged or reported.
+       * One-time sudo password for this install's privileged steps: inside the sealed payload,
+       * used by the Worker for this one command only, never stored anywhere (erased on claim),
+       * never logged or reported. When absent, the Worker may use its stored credential instead.
        */
       sudoPassword: z.string().min(1).max(256).optional(),
     })
@@ -209,6 +209,24 @@ export const localAiCommandPayloadSchema = z.discriminatedUnion("kind", [
       image: z.string().trim().min(1).max(256).optional(),
       /** Custom-image declaration (preset) id whose image should be removed. */
       modelId: modelIdSchema.optional(),
+    })
+    .strict(),
+  z
+    .object({
+      kind: z.literal("set-sudo-credential"),
+      /**
+       * Sudo password to store in this Worker's own machine-local credential storage (the same
+       * store that holds its identity key): inside the sealed payload like every command, erased
+       * on claim, never held in plaintext by the server, never logged or reported. Local AI later
+       * uses it only for its own privileged installs and Docker access on that machine.
+       */
+      sudoPassword: z.string().min(1).max(256),
+    })
+    .strict(),
+  z
+    .object({
+      kind: z.literal("clear-sudo-credential"),
+      /** Removes the stored sudo credential from this Worker's machine-local credential storage. */
     })
     .strict(),
   z.object({ kind: z.literal("resolve"), reference: referenceSchema }).strict(),
@@ -238,6 +256,8 @@ export const LOCAL_AI_COMMAND_KINDS = [
   "relocate",
   "install",
   "uninstall",
+  "set-sudo-credential",
+  "clear-sudo-credential",
   "resolve",
   "preflight",
 ] as const satisfies readonly LocalAiCommandPayload["kind"][];
@@ -547,6 +567,8 @@ export const localAiReportSchema = z
     presets: z.array(localAiPresetSchema).max(LOCAL_AI_MAX_PRESETS).optional(),
     /** The machine's memory snapshot at report time; absent when no snapshot was available. */
     hardware: localAiHardwareSchema.optional(),
+    /** Whether this Worker holds an owner-stored sudo credential locally; presence only, never a value. */
+    sudoCredentialStored: z.boolean().optional(),
     engines: z.array(localAiEngineReportSchema).max(LOCAL_AI_MAX_ENGINES),
     models: z.array(localAiModelReportSchema).max(LOCAL_AI_MAX_MODELS),
     operations: z.array(localAiOperationReportSchema).max(LOCAL_AI_MAX_OPERATIONS),

@@ -26,6 +26,7 @@ import type { LocalAiCommandPayload, LocalAiErrorCode } from "contracts/local-ai
 import type { LocalAiTuningProfile } from "contracts/local-ai/profiles";
 
 import { AcpLifecycle } from "../acp/lifecycle.js";
+import type { WorkerSudoCredentialStore } from "../auth/credentials.js";
 import type { WorkerTrust } from "../e2ee/trust.js";
 import { LocalAiConfig } from "./config.js";
 import { buildLocalAiReport } from "./report.js";
@@ -76,6 +77,11 @@ export interface LocalAiHostOptions {
   now?: () => number;
   /** Preloaded configuration (the startup wiring shares one instance with the manager). */
   config?: LocalAiConfig;
+  /**
+   * The owner-stored sudo credential on this machine (its credential store). Absent disables the
+   * stored-credential command kinds and falls installs back to one-time passwords/instructions.
+   */
+  sudoCredentials?: WorkerSudoCredentialStore;
 }
 
 /** Per-execution context handed to the command mapping: identity, abort signal, progress hook. */
@@ -154,6 +160,23 @@ function sudoRunner(password: string): PrivilegedRunner {
 }
 
 /**
+ * The deps-level privileged runner for Docker access elevation: loads the stored sudo password
+ * per invocation (nothing is cached between calls, so storing or clearing applies without a
+ * restart) and feeds it on stdin exactly like a one-command install runner. Throws the sudo
+ * outcome when nothing usable is stored; the Docker runner reads that as "cannot elevate" and
+ * keeps reporting the socket refusal.
+ */
+export function storedSudoRunner(load: () => Promise<string | null>): PrivilegedRunner {
+  return async (file, args, options) => {
+    const password = await load().catch(() => null);
+    if (password === null || password === "") {
+      throw new LocalAiError("LOCAL_AI_SUDO_REQUIRED");
+    }
+    return sudoRunner(password)(file, args, options);
+  };
+}
+
+/**
  * Hosts the `local-ai` engine package under the Worker's lifecycle: claims owner-signed commands
  * from the machine queue, verifies each before any engine action, executes it through the manager
  * serialized per engine, and sends bounded reports. Delivery of reports and finishes reuses
@@ -171,6 +194,7 @@ export class LocalAiHost {
   private readonly retryInterval: NodeJS.Timeout;
   private readonly reportInterval: NodeJS.Timeout;
   private readonly now: () => number;
+  private readonly sudoCredentials: WorkerSudoCredentialStore | undefined;
   private readonly configPromise: Promise<LocalAiConfig>;
   private pending: { id: string }[] = [];
   private available = false;
@@ -191,6 +215,7 @@ export class LocalAiHost {
     options: LocalAiHostOptions = {},
   ) {
     this.now = options.now ?? Date.now;
+    this.sudoCredentials = options.sudoCredentials;
     if (options.config) {
       this.configPromise = Promise.resolve(options.config);
     } else {
@@ -361,20 +386,41 @@ export class LocalAiHost {
         });
         return;
       }
+      case "set-sudo-credential": {
+        // Stored only in this machine's credential store; the password is block-scoped here and
+        // deleted from the verified payload at once, leaving no copy in the host after saving.
+        const password = payload.sudoPassword;
+        Reflect.deleteProperty(payload, "sudoPassword");
+        if (this.sudoCredentials === undefined) throw new LocalAiError("LOCAL_AI_UNSUPPORTED");
+        await this.sudoCredentials.save(password);
+        return;
+      }
+      case "clear-sudo-credential": {
+        if (this.sudoCredentials === undefined) throw new LocalAiError("LOCAL_AI_UNSUPPORTED");
+        await this.sudoCredentials.clear();
+        return;
+      }
       case "install": {
         const config = await this.config();
         const storedProfile = config.profileFor(payload.engine, payload.modelId ?? undefined);
         const profileImage =
           storedProfile?.engine === "vllm-docker" ? storedProfile.image : undefined;
         const image = payload.image ?? profileImage;
-        // The password exists only inside this branch (and the runner closure below): it is
-        // never logged, persisted, or included in any result the manager can observe. It is
-        // deleted from the verified payload as soon as the runner exists, leaving the closure
-        // as the single holder, released when this command ends — a later install asks again.
+        // Privilege precedence: this command's own one-time password, else the stored credential,
+        // else no runner (the adapter reports instructions). Whichever password is used exists
+        // only inside this branch (and the runner closure below): never logged or included in
+        // any result the manager can observe, and deleted from the verified payload as soon as
+        // the runner exists, leaving the closure as the single holder until the command ends.
+        // A one-time password is never saved to the credential store.
         let runPrivileged: PrivilegedRunner | undefined;
         {
           const password = payload.sudoPassword;
-          if (password !== undefined) runPrivileged = sudoRunner(password);
+          if (password !== undefined) {
+            runPrivileged = sudoRunner(password);
+          } else if (this.sudoCredentials !== undefined) {
+            const stored = await this.sudoCredentials.load().catch(() => null);
+            if (stored !== null && stored !== "") runPrivileged = sudoRunner(stored);
+          }
         }
         Reflect.deleteProperty(payload, "sudoPassword");
         await this.manager.install(payload.engine, {
@@ -576,7 +622,18 @@ export class LocalAiHost {
     } catch {
       return;
     }
-    const report = buildLocalAiReport(this.trust.workerId, snapshot, this.now());
+    const sudoCredentialStored = this.sudoCredentials
+      ? await this.sudoCredentials.load().then(
+          (value) => value !== null,
+          () => undefined,
+        )
+      : undefined;
+    const report = buildLocalAiReport(
+      this.trust.workerId,
+      snapshot,
+      this.now(),
+      sudoCredentialStored,
+    );
     if (!report) return;
     void this.lifecycle
       .run("local-ai-report", () => this.transport.report(report))

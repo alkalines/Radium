@@ -12,7 +12,7 @@ import type {
   ModelState,
   StoreRootInfo,
 } from "../types.js";
-import { installDockerWithPrivileges } from "./docker.js";
+import { dockerPermissionDenied, installDockerWithPrivileges } from "./docker.js";
 import {
   appendBoundedLines,
   arrayOf,
@@ -470,6 +470,22 @@ export function createDmrAdapter(deps: LocalAiDeps): EngineAdapter {
       }
       appendBoundedLines(logLines, result.stdout);
       appendBoundedLines(logLines, result.stderr);
+      if (result.exitCode !== 0 && dockerPermissionDenied(result) && resolved.runPrivileged) {
+        // Socket refused this account: retry the packaging once through the host's privileged
+        // seam (the Worker host's stored credential), exactly like the shared Docker runner.
+        try {
+          const elevated = await resolved.runPrivileged(dockerFile, args, {
+            signal: request.signal,
+          });
+          result = {
+            stdout: elevated.stdout ?? "",
+            stderr: elevated.stderr ?? "",
+            exitCode: elevated.exitCode,
+          };
+        } catch {
+          // Keep the original refusal; it surfaces as the failure below.
+        }
+      }
       if (result.exitCode !== 0) throw new LocalAiError("LOCAL_AI_FAILED");
       const modelId = request.modelId ?? sourceName;
       return (

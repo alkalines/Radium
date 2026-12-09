@@ -275,6 +275,20 @@ async function signedClaim(
 const hosts: LocalAiHost[] = [];
 const directories: string[] = [];
 
+function fakeSudoStore(initial: string | null = null) {
+  const store = {
+    value: initial,
+    load: async (): Promise<string | null> => store.value,
+    save: async (password: string): Promise<void> => {
+      store.value = password;
+    },
+    clear: async (): Promise<void> => {
+      store.value = null;
+    },
+  };
+  return store;
+}
+
 async function setup(stateDirectory?: string) {
   const env = await environment();
   const transport = new FakeTransport();
@@ -594,5 +608,97 @@ describe("LocalAiConfig", () => {
     expect(transport.receipts.get(claim.commandId)?.status).toBe("done");
     const req = manager.installs[0]?.req as { runPrivileged?: unknown };
     expect(req.runPrivileged).toBeUndefined();
+  });
+
+  it("set-sudo-credential stores on the machine and reports only presence", async () => {
+    const env = await environment();
+    const transport = new FakeTransport();
+    const manager = new FakeManager();
+    const sudo = fakeSudoStore();
+    const host = new LocalAiHost(transport, fakeTrust(env), manager, { sudoCredentials: sudo });
+    hosts.push(host);
+    await start(transport, host);
+    expect(transport.reports.at(-1)?.sudoCredentialStored).toBe(false);
+
+    const secret = "stored-sudo-secret";
+    const claim = await signedClaim(env, { kind: "set-sudo-credential", sudoPassword: secret });
+    transport.add(claim);
+    await until(() => transport.receipts.has(claim.commandId));
+    expect(transport.receipts.get(claim.commandId)?.status).toBe("done");
+    expect(sudo.value).toBe(secret);
+    await until(() => transport.reports.at(-1)?.sudoCredentialStored === true);
+    expect(JSON.stringify(transport.reports)).not.toContain(secret);
+    expect(JSON.stringify([...transport.receipts.values()])).not.toContain(secret);
+  });
+
+  it("clear-sudo-credential removes the stored password", async () => {
+    const env = await environment();
+    const transport = new FakeTransport();
+    const manager = new FakeManager();
+    const sudo = fakeSudoStore("stored-secret");
+    const host = new LocalAiHost(transport, fakeTrust(env), manager, { sudoCredentials: sudo });
+    hosts.push(host);
+    await start(transport, host);
+
+    const claim = await signedClaim(env, { kind: "clear-sudo-credential" });
+    transport.add(claim);
+    await until(() => transport.receipts.has(claim.commandId));
+    expect(transport.receipts.get(claim.commandId)?.status).toBe("done");
+    expect(sudo.value).toBeNull();
+  });
+
+  it("an install without its own password uses the stored credential", async () => {
+    const env = await environment();
+    const transport = new FakeTransport();
+    const manager = new FakeManager();
+    const sudo = fakeSudoStore("stored-secret");
+    const host = new LocalAiHost(transport, fakeTrust(env), manager, { sudoCredentials: sudo });
+    hosts.push(host);
+    await start(transport, host);
+
+    const claim = await signedClaim(env, { kind: "install", engine: "ollama" });
+    transport.add(claim);
+    await until(() => transport.receipts.has(claim.commandId));
+    expect(transport.receipts.get(claim.commandId)?.status).toBe("done");
+    const req = manager.installs[0]?.req as { runPrivileged?: unknown };
+    expect(typeof req.runPrivileged).toBe("function");
+  });
+
+  it("a one-time install password takes precedence and never replaces the stored credential", async () => {
+    const env = await environment();
+    const transport = new FakeTransport();
+    const manager = new FakeManager();
+    const sudo = fakeSudoStore("stored-secret");
+    const host = new LocalAiHost(transport, fakeTrust(env), manager, { sudoCredentials: sudo });
+    hosts.push(host);
+    await start(transport, host);
+
+    const claim = await signedClaim(env, {
+      kind: "install",
+      engine: "ollama",
+      sudoPassword: "one-time-secret",
+    });
+    transport.add(claim);
+    await until(() => transport.receipts.has(claim.commandId));
+    expect(transport.receipts.get(claim.commandId)?.status).toBe("done");
+    const req = manager.installs[0]?.req as { runPrivileged?: unknown };
+    expect(typeof req.runPrivileged).toBe("function");
+    expect(sudo.value).toBe("stored-secret");
+    expect(JSON.stringify(transport.reports)).not.toContain("one-time-secret");
+  });
+
+  it("set-sudo-credential without a credential store is unsupported", async () => {
+    const { env, transport, host } = await setup();
+    await start(transport, host);
+    const claim = await signedClaim(env, {
+      kind: "set-sudo-credential",
+      sudoPassword: "nowhere-to-store",
+    });
+    transport.add(claim);
+    await until(() => transport.receipts.has(claim.commandId));
+    expect(transport.receipts.get(claim.commandId)).toMatchObject({
+      status: "failed",
+      error: "LOCAL_AI_UNSUPPORTED",
+    });
   });
 });

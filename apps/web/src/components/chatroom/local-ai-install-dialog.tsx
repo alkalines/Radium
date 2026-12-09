@@ -28,11 +28,13 @@ import {
 
 /**
  * Explicit install for one engine on one Worker: pulls what needs no privilege (a user-space
- * Ollama binary, Docker images) and, only when the owner types a sudo password here, runs the
- * privileged install steps with it. The password rides inside the same sealed, owner-signed
- * command as every local-AI command — the server stores only opaque bytes until the Worker
- * claims and erases them — and it is cleared from this form as soon as the command is queued.
- * Leaving it empty installs everything unprivileged and reports the rest as instructions.
+ * Ollama binary, Docker images) and runs privileged steps with the owner's sudo password — the
+ * one typed here for this install only, or the one stored on that Worker (Settings → Workers)
+ * when none is typed. A typed password rides inside the same sealed, owner-signed command as
+ * every local-AI command — the server stores only opaque bytes until the Worker claims and
+ * erases them — and it is cleared from this form as soon as the command is queued. Leaving it
+ * empty with nothing stored installs everything unprivileged and reports the rest as
+ * instructions.
  */
 export function LocalAiInstallDialog({
   workerId,
@@ -41,6 +43,7 @@ export function LocalAiInstallDialog({
   modelId,
   installLabel,
   engineReport,
+  storedSudoPassword,
   queueCommand,
   onOpenChange,
 }: {
@@ -53,6 +56,8 @@ export function LocalAiInstallDialog({
   installLabel?: string;
   /** The backend's latest reported facts, shown before anything queues. */
   engineReport?: LocalAiEngineReport;
+  /** The Worker reports a sudo password stored on it: installs use that instead of asking. */
+  storedSudoPassword?: boolean;
   queueCommand: QueueLocalAiCommand;
   onOpenChange: (open: boolean) => void;
 }) {
@@ -63,6 +68,14 @@ export function LocalAiInstallDialog({
   // Offer the password only where a privileged step can actually run; collecting one for a
   // user-space or instructions-only install would never be used.
   const mayNeedSudo = engineReport === undefined || installMayNeedSudo(engine, engineReport.reason);
+  const hint = engineReport
+    ? installHintFor(
+        engineReport.engine,
+        engineReport.available,
+        engineReport.reason,
+        storedSudoPassword ?? false,
+      )
+    : null;
 
   async function install() {
     if (pending) return;
@@ -103,9 +116,10 @@ export function LocalAiInstallDialog({
         <DialogHeader>
           <DialogTitle>Install {installLabel ?? engineDisplayName(engine)}</DialogTitle>
           <DialogDescription>
-            On {workerName}: downloads the engine binary or runtime image — never model weights. Two
-            ways to handle steps that need sudo: run the listed steps yourself on that machine
-            (nothing privileged runs), or enter the password here and this Worker runs them once.
+            On {workerName}: downloads the engine binary or runtime image — never model weights.
+            Steps that need sudo run with the password entered here (once only), with this Worker's
+            stored sudo password when one is set (Settings → Workers), or not at all — the listed
+            steps above are then yours to run on that machine.
           </DialogDescription>
         </DialogHeader>
         {engineReport ? (
@@ -123,14 +137,15 @@ export function LocalAiInstallDialog({
                 </span>
               ) : null}
             </span>
-            {installHintFor(engineReport.engine, engineReport.available, engineReport.reason) ? (
-              <span className="text-xs text-muted-foreground">
-                {installHintFor(engineReport.engine, engineReport.available, engineReport.reason)}
-              </span>
-            ) : null}
+            {hint ? <span className="text-xs text-muted-foreground">{hint}</span> : null}
           </div>
         ) : null}
-        {mayNeedSudo ? (
+        {mayNeedSudo && storedSudoPassword ? (
+          <p className="text-sm text-muted-foreground">
+            This Worker has a sudo password stored on it (Settings → Workers), so Local AI uses that
+            for any privileged steps here — no password is needed in this pop-up.
+          </p>
+        ) : mayNeedSudo ? (
           <Field>
             <FieldLabel htmlFor="local-ai-install-sudo">Sudo password (optional)</FieldLabel>
             <Input

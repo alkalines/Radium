@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { resolveDeps } from "../defaults.js";
 import { LocalAiError, type LocalAiErrorCode } from "../errors.js";
 import type {
+  HardwareDevice,
   LocalAiDeps,
   ModelState,
   OperationOptions,
@@ -60,7 +61,15 @@ export interface HttpPollOptions {
   now?: () => number;
   timeoutMs?: number;
   intervalMs?: number;
+  /**
+   * Optional liveness probe checked between rounds (throttled): when it resolves `false` the
+   * poll stops at once instead of burning the whole deadline on an engine that already died.
+   */
+  stillRunning?: () => Promise<boolean>;
 }
+
+/** Minimum spacing between liveness probes inside one {@link pollHttpOk} run (real clock). */
+const LIVENESS_CHECK_INTERVAL_MS = 2_000;
 
 /**
  * The subset of Docker operations the Docker-backed adapters need. `runContainer` takes the
@@ -104,6 +113,25 @@ export function dockerContainerSlug(value: string): string {
     .replace(/-+$/, "");
   slug = slug.replace(/-{2,}/g, "-").slice(0, 80).replace(/-+$/, "");
   return slug.length > 0 ? slug : "model";
+}
+
+/**
+ * Whether a container still runs, from its `docker inspect` state read locally. Unknown reads
+ * (inspect itself erroring, or an unparsable/empty status) count as running: the health
+ * deadline stays the backstop, and a transient Docker hiccup must not abort a slow start —
+ * only an explicit non-running state (`exited`, `created`, `dead`) stops the poll.
+ */
+export async function dockerContainerRunning(
+  runner: DockerRunner,
+  name: string,
+  options?: DockerRunOptions,
+): Promise<boolean> {
+  const result = await runner
+    .run(["inspect", "-f", "{{.State.Status}}", name], options)
+    .catch(() => undefined);
+  if (result === undefined || result.exitCode !== 0) return true;
+  const status = result.stdout.trim().toLowerCase();
+  return status === "" || dockerStatusState(status) !== "stopped";
 }
 
 /** Map `docker ps` status text (`Up 2 minutes`, `Exited (0) …`) onto the harmonized states. */
@@ -174,6 +202,7 @@ export async function pollHttpOk(
   const timeoutMs = options.timeoutMs ?? 30_000;
   const intervalMs = options.intervalMs ?? 100;
   const deadline = now() + timeoutMs;
+  let lastLivenessCheckAt = 0;
   for (;;) {
     if (options.signal?.aborted) return false;
     for (const url of urls) {
@@ -189,6 +218,11 @@ export async function pollHttpOk(
       if (options.signal?.aborted) return false;
     }
     if (now() >= deadline) return false;
+    if (options.stillRunning && Date.now() - lastLivenessCheckAt >= LIVENESS_CHECK_INTERVAL_MS) {
+      lastLivenessCheckAt = Date.now();
+      const running = await options.stillRunning().catch(() => true);
+      if (!running) return false;
+    }
     const timer = Promise.withResolvers<void>();
     const onAbort = () => {
       clearTimeout(handle);
@@ -260,6 +294,160 @@ export function dockerFailureCode(
   fallback: LocalAiErrorCode,
 ): LocalAiErrorCode {
   return dockerPermissionDenied(result) ? "LOCAL_AI_SUDO_REQUIRED" : fallback;
+}
+
+/** GPU vendors the runner can pick Docker mechanics for; `unknown` keeps declared flags primary. */
+export type DockerGpuVendor = "nvidia" | "amd" | "intel" | "unknown";
+
+/**
+ * Classify one enumerated device by vendor field first, then by name (Intel parts the host
+ * collector does not enumerate still name themselves). Matching is substring-tolerant because
+ * probes report display strings (`NVIDIA`, `AMD`, `Intel Arc A770`, `Radeon RX …`).
+ */
+export function dockerGpuVendorOf(
+  device: Pick<HardwareDevice, "vendor" | "name">,
+): DockerGpuVendor {
+  const text = `${device.vendor ?? ""} ${device.name ?? ""}`.toLowerCase();
+  if (text.includes("nvidia") || text.includes("geforce")) return "nvidia";
+  if (text.includes("amd") || text.includes("radeon") || text.includes("rocm")) return "amd";
+  if (text.includes("intel") || text.includes("iris") || text.includes("arc")) return "intel";
+  return "unknown";
+}
+
+/**
+ * Whether a Docker CLI result failed because Docker could not discover a GPU vendor (the CDI
+ * device-injection refusal: no CDI spec on this host, so `--gpus` cannot resolve). Read only
+ * from the CLI's own output on this host, exactly like {@link dockerPermissionDenied}.
+ */
+export function dockerGpuDiscoveryFailed(
+  result: Pick<DockerRunResult, "stdout" | "stderr">,
+): boolean {
+  const text = `${result.stdout}\n${result.stderr}`.toLowerCase();
+  return (
+    text.includes("failed to discover gpu") ||
+    text.includes("no known gpu vendor") ||
+    text.includes("cdi")
+  );
+}
+
+/** The `--name` a run-argument list carries, in either token form. */
+function containerNameOf(args: readonly string[]): string | undefined {
+  for (let index = 0; index < args.length; index += 1) {
+    const arg = args[index];
+    if (arg === "--name") return args[index + 1];
+    if (arg !== undefined && arg.startsWith("--name=")) {
+      const name = arg.slice("--name=".length);
+      return name === "" ? undefined : name;
+    }
+  }
+  return undefined;
+}
+
+/**
+ * Drop generic `--gpus` tokens (separate or `=`-joined) from run arguments. Operator-declared
+ * mechanics (`--device=…`, `--runtime=…`) are not generic and pass through untouched.
+ */
+function stripGenericGpuFlags(args: readonly string[]): { args: string[]; stripped: boolean } {
+  const kept: string[] = [];
+  let stripped = false;
+  for (let index = 0; index < args.length; index += 1) {
+    const arg = args[index];
+    if (arg === undefined) continue;
+    if (arg === "--gpus") {
+      stripped = true;
+      index += 1;
+      continue;
+    }
+    if (arg.startsWith("--gpus=")) {
+      stripped = true;
+      continue;
+    }
+    kept.push(arg);
+  }
+  return { args: kept, stripped };
+}
+
+/** Docker mechanics per vendor for a generic GPU request, as leading `docker run` tokens. */
+const GPU_VENDOR_FLAGS: Record<Exclude<DockerGpuVendor, "unknown">, readonly string[]> = {
+  nvidia: [
+    "--runtime=nvidia",
+    "-e",
+    "NVIDIA_VISIBLE_DEVICES=all",
+    "-e",
+    "NVIDIA_DRIVER_CAPABILITIES=compute,utility",
+  ],
+  amd: ["--device=/dev/kfd", "--device=/dev/dri", "--group-add", "video", "--group-add", "render"],
+  intel: ["--device=/dev/dri", "--group-add", "render", "--group-add", "video"],
+};
+
+/**
+ * Whether a Docker CLI result failed because a `--group-add` group does not exist in the host
+ * group file. Hosts vary (minimal images, declarative distros, rootless setups may have no
+ * `render` entry); the wording is Docker's own and is read locally like the other refusals.
+ */
+export function dockerGroupMissing(result: Pick<DockerRunResult, "stdout" | "stderr">): boolean {
+  const text = `${result.stdout}\n${result.stderr}`.toLowerCase();
+  return text.includes("unable to find group") || text.includes("matching entries in group file");
+}
+
+/**
+ * Run arguments with every `--group-add` token removed (separate or `=`-joined), or
+ * `undefined` when there were none to remove. Device passthrough is kept untouched: the
+ * groups only widen in-container access for non-root workloads, and every engine container
+ * here runs as root, so a launch Docker refuses over a missing group is still serviceable
+ * without them.
+ */
+function stripGroupAddFlags(args: readonly string[]): string[] | undefined {
+  const kept: string[] = [];
+  let stripped = false;
+  for (let index = 0; index < args.length; index += 1) {
+    const arg = args[index];
+    if (arg === undefined) continue;
+    if (arg === "--group-add") {
+      stripped = true;
+      index += 1;
+      continue;
+    }
+    if (arg.startsWith("--group-add=")) {
+      stripped = true;
+      continue;
+    }
+    kept.push(arg);
+  }
+  return stripped ? kept : undefined;
+}
+
+/**
+ * Run arguments with a generic `--gpus` request swapped for one vendor's mechanics, or
+ * `undefined` when the arguments carry no generic request to swap (operator flags verbatim).
+ * Unknown vendor resolves to the NVIDIA runtime path: that is the `--gpus` failure it answers.
+ */
+function gpuVendorArgs(args: readonly string[], vendor: DockerGpuVendor): string[] | undefined {
+  const { args: strippedArgs, stripped } = stripGenericGpuFlags(args);
+  if (!stripped) return undefined;
+  const flags =
+    vendor === "amd" || vendor === "intel" ? GPU_VENDOR_FLAGS[vendor] : GPU_VENDOR_FLAGS.nvidia;
+  return [...flags, ...strippedArgs];
+}
+
+/**
+ * The detected GPU vendor for launch mechanics: NVIDIA wins over AMD over Intel when several
+ * are enumerated (the generic `--gpus` request is overwhelmingly a CUDA-stack launch), and
+ * `unknown` when no hardware seam or device names a vendor.
+ */
+export async function detectDockerGpuVendor(deps: LocalAiDeps): Promise<DockerGpuVendor> {
+  if (deps.hardware === undefined) return "unknown";
+  let devices: readonly HardwareDevice[] | undefined;
+  try {
+    devices = (await deps.hardware())?.devices;
+  } catch {
+    return "unknown";
+  }
+  const vendors = new Set((devices ?? []).map((device) => dockerGpuVendorOf(device)));
+  if (vendors.has("nvidia")) return "nvidia";
+  if (vendors.has("amd")) return "amd";
+  if (vendors.has("intel")) return "intel";
+  return "unknown";
 }
 
 /** The first `Version:` (plain) or `"Version":` (JSON) value in `docker version` output. */
@@ -438,7 +626,9 @@ export async function ensureDockerImagesForInstall(
  * else resolved per call through `deps.which("docker")` (so a changing PATH or a stub `which`
  * is honored); resolution failure makes `available()` report `ok: false` and every other
  * operation throw `LOCAL_AI_ENGINE_UNAVAILABLE`. Nothing here installs or pulls anything
- * beyond the explicit `pullImage` a caller asks for.
+ * beyond the explicit `pullImage` a caller asks for. When the daemon socket refuses this
+ * account and `deps.runPrivileged` is supplied, a permission-denied invocation retries once
+ * through it (the Worker host's stored-credential seam); without the seam the refusal stands.
  */
 export function createDockerRunner(deps: LocalAiDeps): DockerRunner {
   const resolved = resolveDeps(deps);
@@ -452,15 +642,7 @@ export function createDockerRunner(deps: LocalAiDeps): DockerRunner {
     }
   }
 
-  async function run(args: string[], options?: DockerRunOptions): Promise<DockerRunResult> {
-    const binary = dockerBinary();
-    if (binary === null) throw new LocalAiError("LOCAL_AI_ENGINE_UNAVAILABLE");
-    let result: DockerRunResult;
-    try {
-      result = await resolved.process.run(binary, [...args], options);
-    } catch (error) {
-      throw wrapProcessError(error);
-    }
+  function normalize(result: ProcessRunResult): DockerRunResult {
     return {
       stdout: result.stdout ?? "",
       stderr: result.stderr ?? "",
@@ -468,17 +650,62 @@ export function createDockerRunner(deps: LocalAiDeps): DockerRunner {
     };
   }
 
-  async function available(signal?: AbortSignal): Promise<DockerAvailability> {
-    if (dockerBinary() === null) return { ok: false };
+  /** One Docker invocation through the privileged seam; `undefined` when no seam can run it. */
+  async function runElevated(
+    args: string[],
+    options?: DockerRunOptions,
+  ): Promise<DockerRunResult | undefined> {
+    const runner = resolved.runPrivileged;
+    const binary = dockerBinary();
+    if (runner === undefined || binary === null) return undefined;
+    try {
+      return normalize(await runner(binary, [...args], options));
+    } catch {
+      return undefined;
+    }
+  }
+
+  /**
+   * Run one invocation, retrying once through the privileged seam when the daemon socket refused
+   * this account. `socketRefused` keeps the first attempt's refusal on record so availability can
+   * keep naming sudo access even when the privileged retry also fails (a stored password that no
+   * longer works must never read as plain "Docker unavailable").
+   */
+  async function runWithElevation(
+    args: string[],
+    options?: DockerRunOptions,
+  ): Promise<{ result: DockerRunResult; socketRefused: boolean }> {
+    const binary = dockerBinary();
+    if (binary === null) throw new LocalAiError("LOCAL_AI_ENGINE_UNAVAILABLE");
     let result: DockerRunResult;
     try {
-      result = await run(["version"], { signal });
+      result = normalize(await resolved.process.run(binary, [...args], options));
+    } catch (error) {
+      throw wrapProcessError(error);
+    }
+    if (result.exitCode === 0 || !dockerPermissionDenied(result)) {
+      return { result, socketRefused: false };
+    }
+    const elevated = await runElevated(args, options);
+    return { result: elevated ?? result, socketRefused: true };
+  }
+
+  async function run(args: string[], options?: DockerRunOptions): Promise<DockerRunResult> {
+    return (await runWithElevation(args, options)).result;
+  }
+
+  async function available(signal?: AbortSignal): Promise<DockerAvailability> {
+    if (dockerBinary() === null) return { ok: false };
+    let outcome: { result: DockerRunResult; socketRefused: boolean };
+    try {
+      outcome = await runWithElevation(["version"], { signal });
     } catch {
       return { ok: false };
     }
+    const result = outcome.result;
     const version = dockerVersionFromOutput(`${result.stdout}\n${result.stderr}`);
     if (result.exitCode !== 0) {
-      const permissionDenied = dockerPermissionDenied(result);
+      const permissionDenied = outcome.socketRefused || dockerPermissionDenied(result);
       return {
         ok: false,
         ...(version !== undefined ? { version } : {}),
@@ -486,6 +713,61 @@ export function createDockerRunner(deps: LocalAiDeps): DockerRunner {
       };
     }
     return version === undefined ? { ok: true } : { ok: true, version };
+  }
+
+  /**
+   * Launch one container with vendor-aware GPU mechanics. A generic `--gpus` request is
+   * rewritten up front for detected AMD/Intel hardware (their stacks cannot honour it);
+   * NVIDIA keeps `--gpus` primary and retries through the NVIDIA runtime only when Docker
+   * refuses GPU discovery (no CDI spec). A same-name leftover from an earlier attempt is
+   * removed before retrying, so a created-but-never-started container never blocks the
+   * next launch. Operator-declared non-generic flags are never rewritten.
+   */
+  async function runContainer(
+    args: string[],
+    options?: DockerRunOptions,
+  ): Promise<DockerRunResult> {
+    const name = containerNameOf(args);
+    const removeStale = async (): Promise<void> => {
+      if (name === undefined) return;
+      await run(["rm", "-f", name], options).catch(() => undefined);
+    };
+    let effectiveArgs = args;
+    if (stripGenericGpuFlags(args).stripped) {
+      const vendor = await detectDockerGpuVendor(resolved);
+      if (vendor === "amd" || vendor === "intel") {
+        effectiveArgs = gpuVendorArgs(args, vendor) ?? args;
+      }
+    }
+    let launchedArgs = effectiveArgs;
+    let result = await run(["run", ...launchedArgs], options);
+    // A name conflict means a stale leftover from an earlier attempt owns the name: remove
+    // it and retry the identical launch below (the wording is Docker's own, read locally).
+    const nameTaken =
+      result.exitCode !== 0 &&
+      `${result.stdout}\n${result.stderr}`.toLowerCase().includes("already in use");
+    if (name !== undefined && nameTaken) {
+      await removeStale();
+      result = await run(["run", ...effectiveArgs], options);
+    }
+    if (result.exitCode !== 0 && dockerGpuDiscoveryFailed(result)) {
+      const fallback = gpuVendorArgs(launchedArgs, await detectDockerGpuVendor(resolved));
+      if (fallback !== undefined) {
+        await removeStale();
+        launchedArgs = fallback;
+        result = await run(["run", ...fallback], options);
+      }
+    }
+    if (result.exitCode !== 0 && dockerGroupMissing(result)) {
+      // The one deliberate exception to verbatim flags: Docker will never start this launch
+      // while it names a group the host group file lacks, so retry without the additions.
+      const withoutGroups = stripGroupAddFlags(launchedArgs);
+      if (withoutGroups !== undefined) {
+        await removeStale();
+        result = await run(["run", ...withoutGroups], options);
+      }
+    }
+    return result;
   }
 
   async function listContainers(
@@ -516,9 +798,7 @@ export function createDockerRunner(deps: LocalAiDeps): DockerRunner {
     pullImage(image, options) {
       return run(["pull", image], options);
     },
-    runContainer(args, options) {
-      return run(["run", ...args], options);
-    },
+    runContainer,
     stopContainer(name, options) {
       return run(["stop", name], options);
     },

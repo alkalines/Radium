@@ -1,3 +1,4 @@
+import type { DockerGpuVendor } from "./engines/docker.js";
 import type { CustomImageDeclaration } from "./types.js";
 
 /*
@@ -10,10 +11,58 @@ import type { CustomImageDeclaration } from "./types.js";
  * a preset with the same id (see the custom adapter's layering).
  */
 
+/** GPU vendor a preset recipe can require; `unknown` detection never matches a requirement. */
+export type PresetGpuVendor = Exclude<DockerGpuVendor, "unknown">;
+
+/** Per-vendor recipe substitution: the image (and optionally its GPU flags) for one vendor. */
+export interface PresetVendorVariant {
+  image: string;
+  gpuFlags?: string[];
+}
+
 /** One built-in serving recipe. `argv` tokens may contain `{model}` and `{context}` substitutions. */
 export interface ModelPreset extends CustomImageDeclaration {
   /** What this recipe is, for CLI/catalogue text; never rendered as a model fact. */
   description: string;
+  /**
+   * GPU vendor the base recipe image runs on. A host detected as another vendor needs a
+   * matching entry in `vendorVariants` below; without one the launch fails unsupported
+   * before any container exists, because flag mechanics cannot give a CUDA image an AMD
+   * device (or the reverse).
+   */
+  gpuVendor?: PresetGpuVendor;
+  /** Per-vendor substitutions, resolved against the detected vendor at start/install time. */
+  vendorVariants?: Partial<Record<PresetGpuVendor, PresetVendorVariant>>;
+}
+
+/** How one preset resolves on one detected vendor: image/flags to use, or `blocked`. */
+export interface PresetLaunch {
+  image: string;
+  gpuFlags?: string[];
+  /** The detected vendor is known, differs from the recipe's, and has no variant here. */
+  blocked: boolean;
+}
+
+/**
+ * Resolve a preset recipe for a detected GPU vendor. A variant for the detected vendor wins;
+ * a known mismatch against `gpuVendor` with no variant is `blocked` (the caller fails the
+ * operation unsupported before launching); `unknown` detection never blocks and keeps the
+ * base recipe — hosts whose GPUs the collector cannot measure stay on the declared path.
+ */
+export function presetLaunchForVendor(preset: ModelPreset, vendor: DockerGpuVendor): PresetLaunch {
+  const variant = vendor === "unknown" ? undefined : preset.vendorVariants?.[vendor];
+  if (variant !== undefined) {
+    return {
+      image: variant.image,
+      gpuFlags: variant.gpuFlags ?? preset.gpuFlags,
+      blocked: false,
+    };
+  }
+  return {
+    image: preset.image,
+    gpuFlags: preset.gpuFlags,
+    blocked: preset.gpuVendor !== undefined && vendor !== "unknown" && vendor !== preset.gpuVendor,
+  };
 }
 
 /**
@@ -28,10 +77,13 @@ export interface ModelPreset extends CustomImageDeclaration {
  */
 export const UNLIMITED_OCR_PRESET: ModelPreset = {
   id: "unlimited-ocr",
-  label: "baidu/Unlimited-OCR",
+  label: "baidu/Unlimited-OCR (NVIDIA Only)",
   description:
-    "Baidu Unlimited-OCR document parsing (OCR) on the dedicated vLLM image; needs a GPU, ~8 GiB VRAM at BF16.",
+    "Baidu Unlimited-OCR document parsing (OCR) on the dedicated vLLM image; needs an NVIDIA GPU, ~8 GiB VRAM at BF16.",
   image: "vllm/vllm-openai:unlimited-ocr",
+  // The dedicated image is a CUDA build; there is no ROCm variant of it, so AMD/Intel hosts
+  // fail the load unsupported up front instead of starting a container that finds no device.
+  gpuVendor: "nvidia",
   argv: [
     "{model}",
     "--trust-remote-code",

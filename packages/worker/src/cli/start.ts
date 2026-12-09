@@ -29,7 +29,8 @@ import {
 import { LocalAiManager, type HardwareDevice } from "local-ai";
 import type { MachineMetricGpu } from "contracts/worker/metrics";
 import { LocalAiConfig } from "../local-ai/config.js";
-import { LocalAiHost } from "../local-ai/host.js";
+import { bindWorkerSudoCredentialStore, createWorkerCredentialStore } from "../auth/credentials.js";
+import { LocalAiHost, storedSudoRunner } from "../local-ai/host.js";
 import { serverLocalAiTransport } from "../local-ai/transport.js";
 import { createGpuCollector } from "../metrics/gpu.js";
 import { createMemoryCollector } from "../metrics/memory.js";
@@ -229,12 +230,20 @@ export async function startWorker(options: CliOptions): Promise<void> {
     // configuration, a manager that fails to construct) must never take tasks or ACP down with it.
     try {
       const localAiConfig = await LocalAiConfig.open(options.stateDirectory);
+      // The stored sudo credential lives in the same machine credential store as the identity
+      // key (recorded mode, this request id, so elevation resolves identically); the manager's
+      // Docker access reads it per invocation, so storing/clearing applies without a restart.
+      const sudoCredentials = bindWorkerSudoCredentialStore(
+        createWorkerCredentialStore(options.stateDirectory, { mode: state.credentialStoreMode }),
+        state.requestId,
+      );
       const manager = new LocalAiManager({
         stateDirectory: options.stateDirectory,
         customImages: localAiConfig.customImages,
         env: process.env,
         loadModelFacts: () => localAiConfig.modelFacts(),
         saveModelFacts: (facts) => localAiConfig.saveModelFacts(facts),
+        runPrivileged: storedSudoRunner(() => sudoCredentials.load()),
         hardware: async () => {
           const controller = new AbortController();
           const timer = setTimeout(() => controller.abort(), 3_000);
@@ -284,6 +293,7 @@ export async function startWorker(options: CliOptions): Promise<void> {
       localAi = new LocalAiHost(serverLocalAiTransport(client, control), trust, manager, {
         stateDirectory: options.stateDirectory,
         config: localAiConfig,
+        sudoCredentials,
       });
       localAi.setAvailable(previousStatusKey === "connected");
       console.info("Worker local AI host enabled.");

@@ -5,7 +5,12 @@ import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-import { presetDeclarations, UNLIMITED_OCR_PRESET } from "../presets.js";
+import {
+  presetDeclarations,
+  presetLaunchForVendor,
+  UNLIMITED_OCR_PRESET,
+  type ModelPreset,
+} from "../presets.js";
 import { createEngineAdapters } from "../registry.js";
 import type { CustomImageDeclaration, LocalAiDeps, PrivilegedRunner } from "../types.js";
 import {
@@ -242,6 +247,39 @@ describe("custom-image preset listing", () => {
   });
 });
 
+describe("preset vendor resolution", () => {
+  const recipe: ModelPreset = {
+    ...declaration(9000),
+    description: "test recipe",
+    gpuFlags: ["--gpus=all"],
+    gpuVendor: "nvidia",
+    vendorVariants: { amd: { image: "rocm/example:1", gpuFlags: ["--gpus=all"] } },
+  };
+
+  test("the matching vendor and unknown detection keep the base recipe unblocked", () => {
+    expect(presetLaunchForVendor(recipe, "nvidia")).toMatchObject({ blocked: false });
+    expect(presetLaunchForVendor(recipe, "nvidia").image).toBe(recipe.image);
+    expect(presetLaunchForVendor(recipe, "unknown")).toMatchObject({ blocked: false });
+    expect(presetLaunchForVendor(recipe, "unknown").image).toBe(recipe.image);
+  });
+
+  test("a variant for the detected vendor substitutes its image", () => {
+    const launch = presetLaunchForVendor(recipe, "amd");
+    expect(launch).toMatchObject({ image: "rocm/example:1", blocked: false });
+    expect(launch.gpuFlags).toEqual(["--gpus=all"]);
+  });
+
+  test("a known mismatch with no variant is blocked", () => {
+    expect(presetLaunchForVendor(recipe, "intel").blocked).toBe(true);
+  });
+
+  test("the Unlimited-OCR preset requires NVIDIA", () => {
+    expect(UNLIMITED_OCR_PRESET.gpuVendor).toBe("nvidia");
+    expect(presetLaunchForVendor(UNLIMITED_OCR_PRESET, "amd").blocked).toBe(true);
+    expect(presetLaunchForVendor(UNLIMITED_OCR_PRESET, "nvidia").blocked).toBe(false);
+  });
+});
+
 describe("custom-image start", () => {
   test("launches the declared argv with loopback port and host env, health via declared path", async () => {
     const server = await startStubServer((path) => (path === "/readyz" ? 200 : 404));
@@ -289,6 +327,58 @@ describe("custom-image start", () => {
     });
     await expect(adapter.start("ocr-local")).rejects.toThrow("LOCAL_AI_FAILED");
     expect(stub.calls.some((call) => call.args[0] === "run")).toBe(false);
+  });
+
+  test("a preset needing another vendor fails unsupported before any container exists", async () => {
+    const stub = createStubDocker();
+    const adapter = makeAdapter(stub, {
+      customImages: presetDeclarations(),
+      hardware: async () => ({
+        devices: [{ index: 0, vendor: "AMD", vramTotalBytes: 1024 }],
+      }),
+    });
+    await expect(adapter.start("unlimited-ocr")).rejects.toThrow("LOCAL_AI_UNSUPPORTED");
+    expect(stub.calls.some((call) => call.args[0] === "run")).toBe(false);
+  });
+
+  test("an operator override under a preset id launches verbatim on mismatched hardware", async () => {
+    const server = await startStubServer((path) => (path === "/readyz" ? 200 : 404));
+    try {
+      const stub = createStubDocker();
+      const adapter = makeAdapter(stub, {
+        customImages: [
+          declaration(server.port, {
+            id: "unlimited-ocr",
+            image: "example/custom-ocr:1",
+            envNames: [],
+          }),
+        ],
+        hardware: async () => ({
+          devices: [{ index: 0, vendor: "AMD", vramTotalBytes: 1024 }],
+        }),
+      });
+      const info = await adapter.start("unlimited-ocr");
+      expect(info?.state).toBe("loaded");
+      const run = stub.calls.find((call) => call.args[0] === "run");
+      expect(run?.args).toContain("example/custom-ocr:1");
+    } finally {
+      await server.close();
+    }
+  });
+
+  test("a container that exits during startup fails the start promptly, not at the health deadline", async () => {
+    const server = await startStubServer(() => 500);
+    try {
+      const stub = createStubDocker();
+      // The launch itself succeeds; the container then exits before ever serving.
+      stub.on(stubDockerCommand("inspect"), { stdout: "exited\n" });
+      const adapter = makeAdapter(stub, { customImages: [declaration(server.port)] });
+      await expect(adapter.start("ocr-local")).rejects.toThrow("LOCAL_AI_FAILED");
+      expect(stub.calls.some((call) => call.args[0] === "inspect")).toBe(true);
+      expect(server.requests.length).toBeGreaterThan(0);
+    } finally {
+      await server.close();
+    }
   });
 
   test("a profile declaration starts without deps declarations and stays listed", async () => {
@@ -498,7 +588,7 @@ describe("built-in presets", () => {
       expect(run?.args?.slice(-2)).toEqual(["--max-model-len", "16384"]);
       expect(info).toMatchObject({
         modelId: "unlimited-ocr",
-        name: "baidu/Unlimited-OCR",
+        name: "baidu/Unlimited-OCR (NVIDIA Only)",
         capabilities: ["ocr"],
         trainedMaxContext: 32768,
         state: "loaded",
@@ -535,9 +625,23 @@ describe("built-in presets", () => {
     });
     const models = await adapter.list();
     expect(models.find((model) => model.modelId === "unlimited-ocr")).toMatchObject({
-      name: "baidu/Unlimited-OCR",
+      name: "baidu/Unlimited-OCR (NVIDIA Only)",
       state: "unloaded",
     });
+  });
+
+  test("installing a preset that needs another vendor is unsupported and pulls nothing", async () => {
+    const stub = createStubDocker();
+    const adapter = makeAdapter(stub, {
+      customImages: presetDeclarations(),
+      hardware: async () => ({
+        devices: [{ index: 0, vendor: "AMD", vramTotalBytes: 1024 }],
+      }),
+    });
+    await expect(adapter.install?.({ modelId: "unlimited-ocr" })).rejects.toThrow(
+      "LOCAL_AI_UNSUPPORTED",
+    );
+    expect(stub.calls.some((call) => call.args[0] === "pull")).toBe(false);
   });
 
   test("install pulls exactly the preset image", async () => {
@@ -561,7 +665,7 @@ describe("preset registry wiring", () => {
     expect(models.map((model) => model.modelId)).toContain("unlimited-ocr");
     const preset = models.find((model) => model.modelId === "unlimited-ocr");
     expect(preset).toMatchObject({
-      name: "baidu/Unlimited-OCR",
+      name: "baidu/Unlimited-OCR (NVIDIA Only)",
       capabilities: ["ocr"],
       trainedMaxContext: 32768,
     });

@@ -19,8 +19,9 @@ export type WorkerCredentialStorePreference = "auto" | WorkerCredentialStoreMode
 
 /**
  * Durable storage for the Worker's P-256 private JWK, addressed by the stable
- * enrollment request ID, and for a paired Worker's E2EE seeds, addressed by
- * `e2eeCredentialAccount`. Machine JWTs are intentionally never stored here.
+ * enrollment request ID, for a paired Worker's E2EE seeds (`e2eeCredentialAccount`), and for
+ * the owner-stored sudo password (`sudoCredentialAccount`, see
+ * {@link bindWorkerSudoCredentialStore}). Machine JWTs are intentionally never stored here.
  */
 export interface WorkerCredentialStore {
   readonly mode: WorkerCredentialStoreMode;
@@ -251,6 +252,51 @@ export function e2eeCredentialAccount(requestId: string, keyId: string): string 
   return `${requestId}.e2ee-${keyId}`;
 }
 
+/**
+ * Credential entry of the owner-stored sudo password, next to the machine key entry of
+ * `requestId`. Unlike the identity entries it is replaceable: the owner may store a new
+ * password at any time (see {@link bindWorkerSudoCredentialStore}).
+ */
+export function sudoCredentialAccount(requestId: string): string {
+  return `${requestId}.sudo`;
+}
+
+/** The machine account's sudo password as stored by the workspace owner for Local AI's use. */
+export interface WorkerSudoCredentialStore {
+  /** The stored password, or `null` when nothing is stored. */
+  load(): Promise<string | null>;
+  /** Store a password, replacing any previously stored one. */
+  save(password: string): Promise<void>;
+  /** Remove the stored password; removing when absent is a no-op. */
+  clear(): Promise<void>;
+}
+
+/**
+ * Bind the shared credential store to this Worker's sudo entry. Saving replaces any previous
+ * password (delete-then-set over the store's write-once identity semantics, which stay intact
+ * for the identity key itself); the value is held only by the underlying keyring/protected
+ * file, never copied anywhere else by this binding.
+ */
+export function bindWorkerSudoCredentialStore(
+  store: WorkerCredentialStore,
+  requestId: string,
+): WorkerSudoCredentialStore {
+  const account = sudoCredentialAccount(requestId);
+  return {
+    load: () => store.get(account),
+    async save(password: string): Promise<void> {
+      if (password === "" || Buffer.byteLength(password, "utf8") > MAX_CREDENTIAL_BYTES) {
+        throw new WorkerProtocolError("Stored sudo password is invalid");
+      }
+      await store.delete(account).catch(() => undefined);
+      await store.set(account, password);
+    },
+    async clear(): Promise<void> {
+      await store.delete(account);
+    },
+  };
+}
+
 function credentialPath(stateDirectory: string, account: string): string {
   if (!isCredentialAccount(account)) throw new WorkerProtocolError("Worker state is invalid");
   return join(stateDirectory, `.worker-credential-${account}.json`);
@@ -277,7 +323,7 @@ function unavailableKeyringError(
 }
 
 function isCredentialAccount(value: string): boolean {
-  return /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}(\.e2ee-[A-Za-z0-9_-]{22})?$/i.test(
+  return /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}(\.e2ee-[A-Za-z0-9_-]{22}|\.sudo)?$/i.test(
     value,
   );
 }

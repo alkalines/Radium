@@ -126,3 +126,17 @@
 - [x] 17.1 Custom adapter: a successful install remembers the pulled declaration ids for this session so the preset lists immediately (even when the image was pulled privileged and normal-user inspection still fails); uninstall forgets the id again
 - [x] 17.2 Panel: succeeded operation rows are not rendered (pending/running and failed-until-fixed still are)
 - [x] 17.3 Verify: custom-adapter test (privileged-pull install then list shows the preset unloaded despite failing image inspection), web build/tests, targeted lint/format, `openspec validate --all --strict`
+
+## 18. Stored sudo credential; Docker access through it (amendment)
+
+- [ ] 18.1 Contracts + DB: `set-sudo-credential`/`clear-sudo-credential` command kinds and payloads, `sudoCredentialStored` report flag, install-payload comment split (one-time vs stored); kind check constraint + generated migration
+- [ ] 18.2 local-ai package: optional deps `runPrivileged` seam; DockerRunner retries permission-denied invocations (incl. `available()`) through it once; DMR docker-CLI import packaging takes the same retry; tests (elevated detection/list/pull, no-seam behavior unchanged)
+- [ ] 18.3 Worker: sudo credential adapter over the machine credential store (dedicated account, replaceable upsert, forget cleanup); host set/clear branches, install precedence (payload > stored > instructions), lazy stored runner wired in startup, report flag; tests (store upsert, host set/clear/precedence/flag)
+- [ ] 18.4 Web: Workers tab Sudo password row + set/replace dialog + remove confirm (sealed commands, stored state from report); install dialog stored-password note in place of the one-time field; sudo hint for a stored-but-refused Docker; helper tests
+- [ ] 18.5 Verify: local-ai/Worker/web tests, typechecks (incl. web `tsc`), web build, targeted lint/format, `openspec validate --all --strict`; migration applied only against a real database (user-run dev services)
+
+## 19. Vendor-aware GPU passthrough (amendment)
+
+- [ ] 19.1 Docker runner: classify detected GPU vendor from the hardware seam (vendor field, then device name; NVIDIA > AMD > Intel precedence); AMD/Intel substitute device passthrough for generic `--gpus` up front, NVIDIA retries `--runtime=nvidia` once on GPU-discovery refusal wording, same-name leftovers are removed before retry; operator-declared non-generic flags untouched
+- [ ] 19.2 Tests: CDI-failure NVIDIA fallback (created container removed, runtime retry), name-conflict stale-container retry, AMD/Intel upfront rewrites, operator flags verbatim (no rewrite, no retry)
+- [ ] 19.3 Verify: local-ai tests + typecheck, Worker typecheck, targeted lint/format, `openspec validate --all --strict`

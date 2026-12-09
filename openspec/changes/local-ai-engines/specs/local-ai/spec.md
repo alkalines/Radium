@@ -43,7 +43,7 @@ The Worker SHALL report each supported engine as available with its version, or 
 #### Scenario: A later privileged install asks again
 
 - **WHEN** a later install on the same Worker needs a privileged step
-- **THEN** no earlier password is reused or remembered: the owner supplies one again for that command, or the privileged steps are skipped and reported as instructions
+- **THEN** no earlier password is reused or remembered: the owner supplies one again for that command, or the privileged steps are skipped and reported as instructions — unless the owner has stored a sudo credential on that Worker (see the stored-credential requirement below), which authorizes the step instead
 
 #### Scenario: The password is offered only where a privileged step can run
 
@@ -79,6 +79,79 @@ The Worker SHALL report each supported engine as available with its version, or 
 
 - **WHEN** an install finishes needing sudo and no password was supplied
 - **THEN** the failure on the owner's surface describes the sudo outcome in words and shows that backend's exact remaining owner steps inline, not only after re-opening the install pop-up
+
+### Requirement: A stored sudo credential on the Worker
+
+The Worker SHALL hold an owner-stored sudo password only in its own machine-local credential storage, delivered as an owner-signed sealed command. Local AI SHALL use it only for its own privileged work on that Worker, and reports SHALL show only whether one is stored.
+
+#### Scenario: The owner stores, replaces, or removes the credential from Workers settings
+
+- **WHEN** the workspace owner sets, replaces, or removes a Worker's sudo password in Settings → Workers
+- **THEN** the value travels sealed to that Worker only and is stored in that Worker's machine-local credential storage, the server holds no plaintext copy, and the surface shows the stored/not-stored state from the Worker's report without ever displaying a value
+
+#### Scenario: A stored credential authorizes later installs without asking again
+
+- **WHEN** a later install on that Worker needs a privileged step and the install command carries no password of its own
+- **THEN** the Worker authorizes the step with the stored credential and no password is asked again; an install command carrying its own password uses that one-time password for that command instead, leaving the stored credential unchanged
+
+#### Scenario: Docker access runs through the stored credential when the account is refused
+
+- **WHEN** the Docker daemon socket refuses the Worker account and a sudo credential is stored on that Worker
+- **THEN** Docker-backed detection, listing, pulling, and loading run through sudo and the engine reports available instead of socket-refused, while the same machine with nothing stored still reports that Docker needs sudo/group access
+
+#### Scenario: The stored credential is confined to Local AI
+
+- **WHEN** a sudo credential is stored on a Worker
+- **THEN** only Local AI's privileged installs and Docker access use it: chat Bash/edit tools never receive it, and it is never placed in a process argument list, log, report, or error
+
+#### Scenario: A stored credential that stopped working is named and fixable where it lives
+
+- **WHEN** the stored password is wrong, expired, or for an account that may not use sudo
+- **THEN** the privileged step fails with the sudo outcome, the owner's surface says the stored password may no longer work and points to Settings → Workers to update it, and the stored entry remains until the owner replaces or removes it
+
+#### Scenario: Removing the credential or forgetting the Worker drops it
+
+- **WHEN** the owner removes the stored credential, or the Worker identity on that machine is forgotten or replaced
+- **THEN** the stored entry is deleted on the machine and later privileged steps fall back to the one-time password or owner instructions exactly as if nothing had been stored
+
+### Requirement: GPU passthrough follows the detected vendor
+
+Docker-backed launches SHALL request GPUs through mechanics that match the machine's detected GPU vendor instead of one `--gpus` form for every host: a generic GPU request resolves to NVIDIA's runtime/CDI path, AMD's ROCm device passthrough, or Intel's DRM passthrough as detected, and a launch Docker refuses for GPU-discovery reasons retries once through the detected vendor's fallback. GPU flags an operator declared explicitly (device or runtime tokens) SHALL launch verbatim.
+
+#### Scenario: An NVIDIA host without CDI discovery retries through the NVIDIA runtime
+
+- **WHEN** a launch requesting `--gpus` fails because Docker cannot discover a GPU vendor through CDI
+- **THEN** the half-created container is removed and the launch retries through the NVIDIA container runtime with all devices visible, instead of failing the load generically
+
+#### Scenario: Detected AMD or Intel hardware gets device passthrough up front
+
+- **WHEN** the Worker's hardware enumeration names AMD or Intel GPUs and a launch carries a generic `--gpus` request
+- **THEN** the launch substitutes that vendor's device passthrough (ROCm devices for AMD, DRM devices for Intel, with the render/video groups) before the first start attempt, rather than spending a failed container on a request form those stacks cannot honour
+
+#### Scenario: A stale container never blocks the next launch
+
+- **WHEN** an earlier attempt left a created-but-never-started (or exited) container carrying the launch's name
+- **THEN** the launch removes that stale container and proceeds, instead of failing on the name conflict
+
+#### Scenario: A missing host group does not strand the launch
+
+- **WHEN** Docker refuses a launch because a `--group-add` group named in the launch does not exist in the host's group file
+- **THEN** the created container is removed and the launch retries with the device passthrough kept but the group additions dropped, instead of failing the load
+
+#### Scenario: A container that exits during startup fails promptly
+
+- **WHEN** a just-launched container exits (or never reaches the running state) while the adapter polls its health endpoint
+- **THEN** the startup fails promptly instead of waiting out the full health deadline, so the owner sees the failure — and can inspect the exited container's logs — within seconds
+
+#### Scenario: A preset needing another vendor fails before launching
+
+- **WHEN** the owner loads or installs a preset whose recipe needs a GPU vendor this Worker does not have, and the preset carries no variant for the detected vendor
+- **THEN** the operation fails as unsupported without creating a container or pulling the image, instead of launching a container whose engine can never see ausable device on this hardware
+
+#### Scenario: Operator-declared GPU flags launch verbatim
+
+- **WHEN** a declaration or profile names its own GPU mechanics (explicit devices or runtime)
+- **THEN** no vendor rewrite or fallback alters them, on either the first attempt or a retry
 
 ### Requirement: Model lifecycle runs through one engine interface
 

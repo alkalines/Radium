@@ -83,6 +83,49 @@ describe("docker runner", () => {
     await expect(downRunner.available()).resolves.toEqual({ ok: false });
   });
 
+  test("a socket refusal retries through the privileged seam for availability and calls", async () => {
+    const denied = createStubDocker();
+    denied.on(stubDockerCommand("version"), {
+      exitCode: 1,
+      stderr: "permission denied while trying to connect to the Docker daemon socket",
+    });
+    denied.on(stubDockerCommand("ps"), {
+      exitCode: 1,
+      stderr: "permission denied while trying to connect to the Docker daemon socket",
+    });
+    const elevated: string[][] = [];
+    const runner = createDockerRunner({
+      process: denied.process,
+      which: denied.which,
+      runPrivileged: async (file, args) => {
+        elevated.push([file, ...args]);
+        return args[0] === "version"
+          ? { stdout: "Client:\n Version: 27.0.0\n", stderr: "", exitCode: 0 }
+          : { stdout: "radium-custom-ocr Up 2 minutes\n", stderr: "", exitCode: 0 };
+      },
+    });
+    await expect(runner.available()).resolves.toEqual({ ok: true, version: "27.0.0" });
+    await expect(runner.listContainers("radium-custom-")).resolves.toEqual([
+      { name: "radium-custom-ocr", status: "Up 2 minutes" },
+    ]);
+    expect(elevated).toHaveLength(2);
+    expect(elevated[0]?.[1]).toBe("version");
+  });
+
+  test("a failing privileged retry still reports the socket refusal, never plain unavailable", async () => {
+    const denied = createStubDocker();
+    denied.on(stubDockerCommand("version"), {
+      exitCode: 1,
+      stderr: "permission denied while trying to connect to the Docker daemon socket",
+    });
+    const runner = createDockerRunner({
+      process: denied.process,
+      which: denied.which,
+      runPrivileged: async () => ({ stdout: "", stderr: "Sorry, try again.", exitCode: 1 }),
+    });
+    await expect(runner.available()).resolves.toEqual({ ok: false, permissionDenied: true });
+  });
+
   test("which returning null makes the runner unavailable, never a shell fallback", async () => {
     const stub = createStubDocker();
     const runner = createDockerRunner({ process: stub.process, which: () => null });
@@ -127,6 +170,177 @@ describe("docker runner", () => {
       { name: "radium-vllm-a", status: "Up 1 minute" },
       { name: "radium-vllm-b", status: "Exited (0) 2 minutes ago" },
     ]);
+  });
+
+  test("a CDI discovery refusal retries through the NVIDIA runtime after removing the created container", async () => {
+    const stub = createStubDocker();
+    stub.on(stubDockerArgsInclude("--runtime=nvidia"), { stdout: "created-id\n" });
+    stub.on(stubDockerCommand("run"), {
+      exitCode: 1,
+      stderr: "failed to discover GPU vendor from CDI: no known GPU vendor found",
+    });
+    const runner = createDockerRunner({ process: stub.process, which: stub.which });
+    const result = await runner.runContainer([
+      "-d",
+      "--name",
+      "radium-custom-unlimited-ocr",
+      "--gpus",
+      "all",
+      "img",
+    ]);
+    expect(result.exitCode).toBe(0);
+    const runs = stub.calls.filter((call) => call.args[0] === "run");
+    expect(runs).toHaveLength(2);
+    expect(runs[1]?.args).toContain("--runtime=nvidia");
+    expect(runs[1]?.args).toContain("NVIDIA_VISIBLE_DEVICES=all");
+    expect(runs[1]?.args).not.toContain("--gpus");
+    const rmIndex = stub.calls.findIndex((call) => call.args[0] === "rm");
+    expect(rmIndex).toBeGreaterThan(-1);
+    expect(stub.calls[rmIndex]?.args).toContain("radium-custom-unlimited-ocr");
+    expect(
+      stub.calls.findIndex(
+        (call) => call.args[0] === "run" && call.args.includes("--runtime=nvidia"),
+      ),
+    ).toBeGreaterThan(rmIndex);
+  });
+
+  test("a same-name leftover is removed and the launch retried with the same arguments", async () => {
+    const stub = createStubDocker();
+    let runs = 0;
+    stub.on(stubDockerCommand("run"), () => {
+      runs += 1;
+      return runs === 1
+        ? {
+            exitCode: 1,
+            stderr:
+              'Conflict. The container name "/radium-vllm-x" is already in use by container "abc"',
+          }
+        : { stdout: "id\n" };
+    });
+    const runner = createDockerRunner({ process: stub.process, which: stub.which });
+    const result = await runner.runContainer(["-d", "--name", "radium-vllm-x", "img"]);
+    expect(result.exitCode).toBe(0);
+    expect(runs).toBe(2);
+    const rmIndex = stub.calls.findIndex((call) => call.args[0] === "rm");
+    const secondRunIndex = stub.calls.findIndex(
+      (call, index) => index > 0 && call.args[0] === "run",
+    );
+    expect(rmIndex).toBeGreaterThan(-1);
+    expect(secondRunIndex).toBeGreaterThan(rmIndex);
+  });
+
+  test("detected AMD hardware substitutes ROCm passthrough for a generic --gpus request up front", async () => {
+    const stub = createStubDocker();
+    const runner = createDockerRunner({
+      process: stub.process,
+      which: stub.which,
+      hardware: async () => ({
+        devices: [{ index: 0, vendor: "AMD", name: "Radeon RX 7900 XTX", vramTotalBytes: 1024 }],
+      }),
+    });
+    const result = await runner.runContainer(["-d", "--name", "x", "--gpus", "all", "img"]);
+    expect(result.exitCode).toBe(0);
+    const runs = stub.calls.filter((call) => call.args[0] === "run");
+    expect(runs).toHaveLength(1);
+    expect(runs[0]?.args).toContain("--device=/dev/kfd");
+    expect(runs[0]?.args).toContain("--device=/dev/dri");
+    expect(runs[0]?.args).not.toContain("--gpus");
+  });
+
+  test("detected Intel hardware substitutes DRM passthrough for a generic --gpus request up front", async () => {
+    const stub = createStubDocker();
+    const runner = createDockerRunner({
+      process: stub.process,
+      which: stub.which,
+      hardware: async () => ({
+        devices: [{ index: 0, name: "Intel Arc A770", vramTotalBytes: 1024 }],
+      }),
+    });
+    const result = await runner.runContainer(["-d", "--name", "x", "--gpus=all", "img"]);
+    expect(result.exitCode).toBe(0);
+    const run = stub.calls.find((call) => call.args[0] === "run");
+    expect(run?.args).toContain("--device=/dev/dri");
+    expect(run?.args).not.toContain("--device=/dev/kfd");
+    expect(run?.args).not.toContain("--gpus=all");
+  });
+
+  test("operator-declared device flags launch verbatim and are never retried with vendor mechanics", async () => {
+    const stub = createStubDocker();
+    stub.on(stubDockerCommand("run"), {
+      exitCode: 1,
+      stderr: "failed to discover GPU vendor from CDI: no known GPU vendor found",
+    });
+    const runner = createDockerRunner({
+      process: stub.process,
+      which: stub.which,
+      hardware: async () => ({
+        devices: [{ index: 0, vendor: "AMD", vramTotalBytes: 1024 }],
+      }),
+    });
+    const result = await runner.runContainer(["-d", "--name", "x", "--device=/dev/kfd", "img"]);
+    expect(result.exitCode).toBe(1);
+    const runs = stub.calls.filter((call) => call.args[0] === "run");
+    expect(runs).toHaveLength(1);
+    expect(runs[0]?.args).toEqual(["run", "-d", "--name", "x", "--device=/dev/kfd", "img"]);
+  });
+
+  test("a missing host group retries without --group-add, device passthrough kept", async () => {
+    const stub = createStubDocker();
+    let runs = 0;
+    stub.on(stubDockerCommand("run"), () => {
+      runs += 1;
+      return runs === 1
+        ? {
+            exitCode: 1,
+            stderr: "unable to find group render: no matching entries in group file",
+          }
+        : { stdout: "id\n" };
+    });
+    const runner = createDockerRunner({
+      process: stub.process,
+      which: stub.which,
+      hardware: async () => ({
+        devices: [{ index: 0, vendor: "AMD", vramTotalBytes: 1024 }],
+      }),
+    });
+    const result = await runner.runContainer(["-d", "--name", "x", "--gpus", "all", "img"]);
+    expect(result.exitCode).toBe(0);
+    expect(runs).toBe(2);
+    const runCalls = stub.calls.filter((call) => call.args[0] === "run");
+    expect(runCalls[0]?.args).toContain("--group-add");
+    expect(runCalls[1]?.args).not.toContain("--group-add");
+    expect(runCalls[1]?.args).toContain("--device=/dev/kfd");
+    expect(runCalls[1]?.args).toContain("--device=/dev/dri");
+    expect(stub.calls.some((call) => call.args[0] === "rm")).toBe(true);
+  });
+
+  test("a missing host group also strips operator-declared --group-add tokens", async () => {
+    const stub = createStubDocker();
+    let runs = 0;
+    stub.on(stubDockerCommand("run"), () => {
+      runs += 1;
+      return runs === 1
+        ? {
+            exitCode: 1,
+            stderr: "unable to find group video: no matching entries in group file",
+          }
+        : { stdout: "id\n" };
+    });
+    const runner = createDockerRunner({ process: stub.process, which: stub.which });
+    const result = await runner.runContainer([
+      "-d",
+      "--name",
+      "x",
+      "--device=/dev/dri",
+      "--group-add",
+      "render",
+      "--group-add=video",
+      "img",
+    ]);
+    expect(result.exitCode).toBe(0);
+    const runCalls = stub.calls.filter((call) => call.args[0] === "run");
+    expect(runCalls).toHaveLength(2);
+    expect(runCalls[1]?.args).toEqual(["run", "-d", "--name", "x", "--device=/dev/dri", "img"]);
   });
 });
 
@@ -183,6 +397,41 @@ describe("pollHttpOk", () => {
       { timeoutMs: 5_000, intervalMs: 1 },
     );
     expect(healthy).toBe(true);
+  });
+
+  test("stops at once when the liveness probe reports the engine died", async () => {
+    let fetches = 0;
+    const fetchFn: typeof fetch = Object.assign(
+      async () => {
+        fetches += 1;
+        return new Response("", { status: 500 });
+      },
+      { preconnect: async () => undefined },
+    );
+    const healthy = await pollHttpOk(fetchFn, ["http://127.0.0.1:9/health"], {
+      timeoutMs: 600_000,
+      intervalMs: 10,
+      stillRunning: async () => false,
+    });
+    expect(healthy).toBe(false);
+    expect(fetches).toBe(1);
+  });
+
+  test("a still-running liveness probe keeps polling until the deadline", async () => {
+    let tick = 0;
+    const fetchFn: typeof fetch = Object.assign(async () => new Response("", { status: 500 }), {
+      preconnect: async () => undefined,
+    });
+    const healthy = await pollHttpOk(fetchFn, ["http://127.0.0.1:9/health"], {
+      timeoutMs: 1_000,
+      intervalMs: 10,
+      now: () => {
+        tick += 600;
+        return tick;
+      },
+      stillRunning: async () => true,
+    });
+    expect(healthy).toBe(false);
   });
 });
 

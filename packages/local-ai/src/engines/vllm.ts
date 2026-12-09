@@ -15,6 +15,7 @@ import type {
 import {
   boundedLogLines,
   createDockerRunner,
+  dockerContainerRunning,
   dockerContainerSlug,
   dockerFailureCode,
   dockerStatusState,
@@ -465,6 +466,10 @@ export function createVllmAdapter(deps: LocalAiDeps): EngineAdapter {
         now: resolved.now,
         timeoutMs: HEALTH_TIMEOUT_MS,
         intervalMs: HEALTH_INTERVAL_MS,
+        stillRunning: () =>
+          dockerContainerRunning(runner, containerNameFor(modelId), {
+            signal: options?.signal,
+          }),
       });
       if (!healthy) throw new LocalAiError("LOCAL_AI_FAILED");
     } catch (error) {

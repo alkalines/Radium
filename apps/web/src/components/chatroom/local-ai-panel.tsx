@@ -168,6 +168,8 @@ function commandEngineHint(command: LocalAiCommandPayload): LocalAiEngine | unde
   switch (command.kind) {
     case "retune":
       return command.profile.engine;
+    case "set-sudo-credential":
+    case "clear-sudo-credential":
     case "resolve":
     case "preflight":
       return undefined;
@@ -642,6 +644,10 @@ export function LocalAiPanel() {
           {...(installTarget.modelId ? { modelId: installTarget.modelId } : {})}
           {...(installTarget.label ? { installLabel: installTarget.label } : {})}
           {...(installTarget.engineReport ? { engineReport: installTarget.engineReport } : {})}
+          {...(stateRows.find((row) => row.workerId === installTarget.workerId)?.report
+            ?.sudoCredentialStored
+            ? { storedSudoPassword: true }
+            : {})}
           queueCommand={queueCommand}
           onOpenChange={(open) => {
             if (!open) setInstallTarget(null);
@@ -1030,8 +1036,12 @@ function WorkerGroup({
               operation={operation}
               hint={
                 operation.engine
-                  ? (sudoHintFor(operation.errorCode, operation.engine, opEngineReport?.reason) ??
-                    undefined)
+                  ? (sudoHintFor(
+                      operation.errorCode,
+                      operation.engine,
+                      opEngineReport?.reason,
+                      report.sudoCredentialStored ?? false,
+                    ) ?? undefined)
                   : undefined
               }
               onInstall={opInstall}
@@ -1081,6 +1091,7 @@ function WorkerGroup({
             sameDigestCount={model.digest ? (digestCounts.get(model.digest) ?? 1) : 1}
             profileDrift={profileDriftFor(profiles, stateRow.workerId, model)}
             backendChips={backendChipsFor(model, report.engines, report.models)}
+            sudoCredentialStored={report.sudoCredentialStored ?? false}
             onToggleLoad={() => onToggleModel(model, engineReport)}
             onInstallBackend={
               engineReport ? () => onInstallBackend(engineReport, declarationTarget) : undefined
@@ -1186,8 +1197,11 @@ function sudoHintFor(
   code: string | undefined,
   engine: LocalAiEngine,
   reason: string | undefined,
+  sudoCredentialStored = false,
 ): string | null {
-  return code === "LOCAL_AI_SUDO_REQUIRED" ? installHintFor(engine, false, reason) : null;
+  return code === "LOCAL_AI_SUDO_REQUIRED"
+    ? installHintFor(engine, false, reason, sudoCredentialStored)
+    : null;
 }
 
 function ModelRow({
@@ -1201,6 +1215,7 @@ function ModelRow({
   sameDigestCount,
   profileDrift,
   backendChips,
+  sudoCredentialStored,
   onToggleLoad,
   onOpenDialog,
   onRegister,
@@ -1217,6 +1232,8 @@ function ModelRow({
   sameDigestCount: number;
   profileDrift: boolean;
   backendChips: BackendChip[];
+  /** The Worker reports a stored sudo password (names it in sudo hints when it evidently failed). */
+  sudoCredentialStored?: boolean;
   onToggleLoad: () => void;
   onOpenDialog: (mode: "load" | "configure") => void;
   onRegister: () => void;
@@ -1277,7 +1294,13 @@ function ModelRow({
           };
   }
   const loadCue = loaded ? concurrencyCue(model) : null;
-  const hint = sudoHintFor(model.errorCode, model.engine, engineReport?.reason) ?? undefined;
+  const hint =
+    sudoHintFor(
+      model.errorCode,
+      model.engine,
+      engineReport?.reason,
+      sudoCredentialStored ?? false,
+    ) ?? undefined;
   const errorInstall =
     onInstallBackend &&
     engineReport &&

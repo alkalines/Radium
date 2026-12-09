@@ -369,6 +369,11 @@ describe("footprint estimate", () => {
     expect(dockerHint).toContain("usermod -aG docker");
     expect(dockerHint).toContain("restart the Worker");
     expect(dockerHint).not.toContain("Install Docker on this machine");
+    // With a stored credential that evidently did not work, the hint names it and its fix.
+    const storedHint = installHintFor("vllm-docker", false, "docker-permission-denied", true);
+    expect(storedHint).toContain("did not unlock it");
+    expect(storedHint).toContain("Settings → Workers");
+    expect(storedHint).not.toContain("Install with the sudo password");
   });
 
   test("only engines with a load-time context knob offer context", () => {

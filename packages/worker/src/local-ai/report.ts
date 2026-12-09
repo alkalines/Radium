@@ -228,11 +228,13 @@ export function buildLocalAiReport(
   workerId: string,
   snapshot: LocalAiSnapshot,
   observedAt: number,
+  sudoCredentialStored?: boolean,
 ): LocalAiReport | null {
   const hardware = snapshot.hardware;
   const report = {
     workerId,
     observedAt,
+    ...(sudoCredentialStored !== undefined ? { sudoCredentialStored } : {}),
     ...(snapshot.presets !== undefined && snapshot.presets.length > 0
       ? {
           presets: snapshot.presets.slice(0, 16).map((preset) => ({
