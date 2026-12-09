@@ -244,9 +244,55 @@ describe("local-ai commands", () => {
         engine: "ollama",
         status: "done",
         errorCode: null,
+        detail: null,
         byUserId: setup.owner.id,
       },
     ]);
+  });
+
+  test("a failed receipt stores the bounded engine excerpt and the owner reads it back", async () => {
+    const { setup, worker } = await localTeam();
+    const { id: commandId } = await setup.owner.caller.workers.localAi.queue({
+      workspace: setup.workspace,
+      workerId: worker.id,
+      kind: "load",
+      signed: await signedCommand(setup.owner, {
+        workspaceId: setup.workspace,
+        workerId: worker.id,
+        kind: "load",
+      }),
+    });
+    await worker.caller.worker.localAi.claim({ commandId });
+
+    // Oversized excerpts are refused by the wire schema before anything is stored.
+    await expect(
+      worker.caller.worker.localAi.finish({
+        commandId,
+        status: "failed",
+        error: "LOCAL_AI_FAILED",
+        detail: Array.from({ length: 49 }, () => "line"),
+      }),
+    ).rejects.toMatchObject({ code: "BAD_REQUEST" });
+
+    const detail = ["unknown architecture 'deepseek2-ocr': not supported by this llama.cpp build"];
+    await worker.caller.worker.localAi.finish({
+      commandId,
+      status: "failed",
+      error: "LOCAL_AI_FAILED",
+      detail,
+    });
+
+    expect(
+      await setup.owner.caller.workers.localAi.commands({
+        workspace: setup.workspace,
+        workerId: worker.id,
+      }),
+    ).toMatchObject([{ id: commandId, status: "failed", errorCode: "LOCAL_AI_FAILED", detail }]);
+    const [row] = await services.ports.db
+      .select()
+      .from(localAiCommands)
+      .where(eq(localAiCommands.id, commandId));
+    expect(row?.errorDetail).toEqual(detail);
   });
 
   test("recovery fails claimed commands and never replays them", async () => {

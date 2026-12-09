@@ -11,6 +11,7 @@ import {
   UNLIMITED_OCR_PRESET,
   type ModelPreset,
 } from "../presets.js";
+import { LocalAiError } from "../errors.js";
 import { createEngineAdapters } from "../registry.js";
 import type { CustomImageDeclaration, LocalAiDeps, PrivilegedRunner } from "../types.js";
 import {
@@ -400,6 +401,31 @@ describe("custom-image start", () => {
       await expect(adapter.start("ocr-local")).rejects.toThrow("LOCAL_AI_FAILED");
       expect(stub.calls.some((call) => call.args[0] === "inspect")).toBe(true);
       expect(server.requests.length).toBeGreaterThan(0);
+    } finally {
+      await server.close();
+    }
+  });
+
+  test("a container that never becomes healthy fails with its own logs attached", async () => {
+    const server = await startStubServer(() => 500);
+    try {
+      const stub = createStubDocker();
+      stub.on(stubDockerCommand("inspect"), { stdout: "exited\n" });
+      stub.on(stubDockerCommand("logs"), {
+        stdout:
+          "Traceback (most recent call last):\nValueError: model requires CUDA, no device found\n",
+      });
+      const adapter = makeAdapter(stub, { customImages: [declaration(server.port)] });
+      const failure = await adapter.start("ocr-local").catch((error: unknown) => error);
+      expect(failure).toBeInstanceOf(LocalAiError);
+      const localAiFailure = failure as LocalAiError;
+      expect(localAiFailure.code).toBe("LOCAL_AI_FAILED");
+      expect(localAiFailure.detail).toEqual([
+        "Traceback (most recent call last):",
+        "ValueError: model requires CUDA, no device found",
+      ]);
+      // The launched argv carried the host secret; the excerpt must never echo it back.
+      expect(JSON.stringify(localAiFailure.detail)).not.toContain(SECRET);
     } finally {
       await server.close();
     }

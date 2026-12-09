@@ -177,8 +177,21 @@ export type EngineProfile =
       /** Fraction (0–1) of each selected GPU's memory the engine may use; unset is the engine default. */
       gpuMemoryUtilization?: number;
     })
-  | (BaseProfile & { engine: "ollama"; keepAlive?: string })
-  | (BaseProfile & { engine: "hipfire" })
+  | (BaseProfile & {
+      engine: "ollama";
+      keepAlive?: string;
+      /** Binary/service (default) or a Radium-managed `radium-ollama` Docker container. */
+      runMode?: "binary" | "docker";
+      /** Docker mode image override; unset resolves the official image for the GPU vendor. */
+      image?: string;
+    })
+  | (BaseProfile & {
+      engine: "hipfire";
+      /** Host binary + owned daemon (default) or a Radium-managed `radium-hipfire` Docker container. */
+      runMode?: "binary" | "docker";
+      /** Docker mode image override; unset is the published Hipfire image. */
+      image?: string;
+    })
   | (BaseProfile & { engine: "custom-image"; declaration: CustomImageDeclaration });
 
 /** Options shared by lifecycle operations. */
@@ -199,6 +212,11 @@ export interface OperationProgress {
 export interface PullRequest {
   /** Engine-native tag, Hugging Face reference, or resolved reference name. */
   reference: string;
+  /**
+   * The stored profile for this pull when the host resolved one (engine-level or exact), so
+   * engine-specific run modes (e.g. Hipfire Docker exec) apply to the pull itself.
+   */
+  profile?: EngineProfile;
   variant?: string;
   /** Runtime image to ensure for Docker-backed engines; defaults to the profile/preset/default. */
   image?: string;
@@ -232,6 +250,12 @@ export type PrivilegedRunner = (
 export interface InstallRequest {
   /** Docker image to pull for Docker-backed engines; defaults to profile/preset/default image. */
   image?: string;
+  /**
+   * Run mode the install should ready (binary engines only): `docker` pulls the engine image
+   * instead of the user-space binary / instructions. The Worker host fills it from the stored
+   * profile; unset is binary.
+   */
+  runMode?: "binary" | "docker";
   /** Custom-image declaration (preset) id whose image should be pulled. */
   modelId?: string;
   /** Privileged runner carrying the command's ephemeral sudo authorization, when supplied. */
@@ -253,6 +277,8 @@ export interface InstallResult {
 export interface UninstallRequest {
   /** Docker image to remove for Docker-backed engines; defaults to the profile/preset/default image. */
   image?: string;
+  /** Run mode whose install to remove (binary engines): `docker` removes container + image, never volumes. */
+  runMode?: "binary" | "docker";
   /** Custom-image declaration (preset) id whose image should be removed. */
   modelId?: string;
   signal?: AbortSignal;

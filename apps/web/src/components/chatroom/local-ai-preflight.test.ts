@@ -18,6 +18,7 @@ import {
   estimateFootprint,
   evidenceLabel,
   footprintFitLine,
+  groupBackendEntries,
   installHintFor,
   installMayNeedSudo,
   loadFit,
@@ -336,8 +337,8 @@ describe("footprint estimate", () => {
       expect(described.title).not.toBe(code);
       expect(described.detail.length).toBeGreaterThan(20);
     }
-    // The generic code honestly says the Worker gave no more specific reason.
-    expect(describeLocalAiError("LOCAL_AI_FAILED").detail).toContain("stays on that machine");
+    // The generic code honestly says no engine output was captured for the failure.
+    expect(describeLocalAiError("LOCAL_AI_FAILED").detail).toContain("captured no engine output");
     // The sudo outcome names the wrong-password possibility, not only the no-password path.
     expect(describeLocalAiError("LOCAL_AI_SUDO_REQUIRED").detail).toContain("wrong password");
     expect(describeLocalAiError("LOCAL_AI_SUDO_REQUIRED").detail).toContain("never stored");
@@ -356,6 +357,10 @@ describe("footprint estimate", () => {
     expect(installMayNeedSudo("docker-model-runner", "service-unreachable")).toBe(false);
     expect(installMayNeedSudo("ollama", "not-installed")).toBe(false);
     expect(installMayNeedSudo("hipfire", "binary-missing")).toBe(false);
+    // In Docker run mode both binary engines install like the Docker-backed engines.
+    expect(installMayNeedSudo("ollama", "not-installed", "docker")).toBe(true);
+    expect(installMayNeedSudo("hipfire", "binary-missing", "docker")).toBe(true);
+    expect(installMayNeedSudo("ollama", "not-installed", "binary")).toBe(false);
   });
 
   test("install hints phrase instructions plainly", () => {
@@ -602,6 +607,34 @@ describe("backend list entries", () => {
     expect(entries[0]?.status.label).toBe("Unavailable");
     expect(entries[0]?.detail).toContain("Docker needs sudo access");
     expect(entries[0]?.detail).toContain("localhost/my-ocr:latest");
+  });
+
+  test("custom entries partition by backend availability; standard engines stay flat", () => {
+    const available = backendListEntries(reportWith({ models: [presetModel, configuredModel] }));
+    const grouped = groupBackendEntries(available);
+    expect(grouped.standard.map((entry) => entry.title)).toEqual(["Ollama"]);
+    expect(grouped.customAvailable.map((entry) => entry.modelId)).toEqual([
+      "unlimited-ocr",
+      "my-ocr",
+    ]);
+    expect(grouped.customUnavailable).toEqual([]);
+
+    const unavailable = backendListEntries(
+      reportWith({
+        engines: [{ engine: "custom-image", available: false, reason: "docker-unavailable" }],
+        models: [configuredModel],
+      }),
+    );
+    const groupedDown = groupBackendEntries(unavailable);
+    expect(groupedDown.standard).toEqual([]);
+    expect(groupedDown.customAvailable).toEqual([]);
+    expect(groupedDown.customUnavailable.map((entry) => entry.modelId)).toEqual(["my-ocr"]);
+
+    expect(groupBackendEntries([])).toEqual({
+      standard: [],
+      customAvailable: [],
+      customUnavailable: [],
+    });
   });
 
   test("no declarations or presets keeps the generic Custom image row", () => {

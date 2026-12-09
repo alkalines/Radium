@@ -5,7 +5,15 @@
  * runs and tests without a Radium server; the Worker integration layer owns the signed command
  * channel and translates these shapes onto the wire contracts.
  */
-export { LocalAiError, localAiErrorCode, type LocalAiErrorCode } from "./errors.js";
+export {
+  boundedErrorDetail,
+  errorDetailFromText,
+  LocalAiError,
+  localAiErrorCode,
+  LOCAL_AI_ERROR_DETAIL_MAX_LINES,
+  LOCAL_AI_ERROR_DETAIL_MAX_LINE_CHARS,
+  type LocalAiErrorCode,
+} from "./errors.js";
 export {
   LocalAiManager,
   type LocalAiOperationKind,

@@ -145,6 +145,29 @@ describe("local-ai CLI", () => {
     ]);
   });
 
+  test("start with --mode docker builds the engine profile carrying the mode", async () => {
+    const { manager } = await runCaptured([
+      "start",
+      "--engine",
+      "ollama",
+      "--model",
+      "llama3.1:8b",
+      "--mode",
+      "docker",
+    ]);
+    expect(manager.started).toEqual([
+      {
+        engine: "ollama",
+        modelId: "llama3.1:8b",
+        opts: { profile: { engine: "ollama", runMode: "docker" } },
+      },
+    ]);
+    const installed = await runCaptured(["install", "--engine", "hipfire", "--mode", "docker"]);
+    expect(installed.manager.installed).toEqual([
+      { engine: "hipfire", req: { runMode: "docker" } },
+    ]);
+  });
+
   test("unknown engine is refused before any manager call", async () => {
     const manager = new FakeCliManager();
     logSpy = spyOn(console, "log").mockImplementation(() => undefined);

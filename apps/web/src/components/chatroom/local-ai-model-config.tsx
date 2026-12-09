@@ -156,7 +156,12 @@ export function LocalAiModelConfig({
   const [experimental, setExperimental] = useState(false);
   const [kvCacheDtype, setKvCacheDtype] = useState(saved?.kvCacheDtype ?? "");
   const [device, setDevice] = useState(saved?.device ?? "");
-  const [image, setImage] = useState(saved?.engine === "vllm-docker" ? (saved.image ?? "") : "");
+  const [image, setImage] = useState(
+    saved !== undefined &&
+      (saved.engine === "vllm-docker" || saved.engine === "ollama" || saved.engine === "hipfire")
+      ? (saved.image ?? "")
+      : "",
+  );
   const [gpuFlagsInput, setGpuFlagsInput] = useState(() =>
     saved?.engine === "vllm-docker" ? (saved.gpuFlags ?? []).join(", ") : "",
   );
@@ -170,6 +175,11 @@ export function LocalAiModelConfig({
   );
   const [keepAlive, setKeepAlive] = useState(
     saved?.engine === "ollama" ? (saved.keepAlive ?? "") : "",
+  );
+  const [runMode, setRunMode] = useState<"binary" | "docker">(
+    saved?.engine === "ollama" || saved?.engine === "hipfire"
+      ? (saved.runMode ?? "binary")
+      : "binary",
   );
   const [residencyMode, setResidencyMode] = useState<ResidencyMode>(saved?.residency?.mode ?? "");
   const [idleTtlInput, setIdleTtlInput] = useState(() =>
@@ -348,6 +358,8 @@ export function LocalAiModelConfig({
             engine,
             ...base,
             ...(fields.keepAlive && keepAlive.trim() ? { keepAlive: keepAlive.trim() } : {}),
+            ...(fields.runMode ? { runMode } : {}),
+            ...(fields.image && image.trim() ? { image: image.trim() } : {}),
           },
         };
       case "custom-image": {
@@ -358,8 +370,16 @@ export function LocalAiModelConfig({
         }
         return { profile: { engine, ...base, declaration } };
       }
-      case "docker-model-runner":
       case "hipfire":
+        return {
+          profile: {
+            engine,
+            ...base,
+            ...(fields.runMode ? { runMode } : {}),
+            ...(fields.image && image.trim() ? { image: image.trim() } : {}),
+          },
+        };
+      case "docker-model-runner":
         return { profile: { engine, ...base } };
     }
   }
@@ -683,7 +703,33 @@ export function LocalAiModelConfig({
                 </Field>
               ) : null}
 
-              {scope === "model" && fields.image ? (
+              {scope === "model" && fields.runMode ? (
+                <Field>
+                  <FieldLabel htmlFor="local-ai-config-run-mode">Run mode</FieldLabel>
+                  <Select
+                    value={runMode}
+                    onValueChange={(value) => setRunMode(value as "binary" | "docker")}
+                  >
+                    <SelectTrigger id="local-ai-config-run-mode">
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="binary">Host binary</SelectItem>
+                      <SelectItem value="docker">Docker</SelectItem>
+                    </SelectContent>
+                  </Select>
+                  {runMode === "docker" ? (
+                    <FieldDescription>
+                      Runs in a Radium-managed container; its model store starts empty (nothing is
+                      migrated from the binary install).
+                    </FieldDescription>
+                  ) : null}
+                </Field>
+              ) : null}
+
+              {scope === "model" &&
+              fields.image &&
+              (engine === "vllm-docker" || runMode === "docker") ? (
                 <Field>
                   <FieldLabel htmlFor="local-ai-config-image">Image</FieldLabel>
                   <Input
@@ -857,6 +903,43 @@ export function LocalAiModelConfig({
 
       {scope === "engine" ? (
         <>
+          {fields.runMode ? (
+            <>
+              <Field>
+                <FieldLabel htmlFor="local-ai-defaults-run-mode">Run mode</FieldLabel>
+                <Select
+                  value={runMode}
+                  onValueChange={(value) => setRunMode(value as "binary" | "docker")}
+                >
+                  <SelectTrigger id="local-ai-defaults-run-mode">
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="binary">Host binary</SelectItem>
+                    <SelectItem value="docker">Docker</SelectItem>
+                  </SelectContent>
+                </Select>
+                <FieldDescription>
+                  {runMode === "docker"
+                    ? "Runs in a Radium-managed container; its model store starts empty (nothing is migrated from the binary install)."
+                    : "Runs as the host binary/service, as today."}
+                </FieldDescription>
+              </Field>
+              {runMode === "docker" ? (
+                <Field>
+                  <FieldLabel htmlFor="local-ai-defaults-image">Image</FieldLabel>
+                  <Input
+                    id="local-ai-defaults-image"
+                    className="font-mono"
+                    placeholder="Engine default"
+                    value={image}
+                    disabled={busy}
+                    onChange={(event) => setImage(event.target.value)}
+                  />
+                </Field>
+              ) : null}
+            </>
+          ) : null}
           <Field>
             <FieldLabel htmlFor="local-ai-defaults-store-root">Store root</FieldLabel>
             <Input

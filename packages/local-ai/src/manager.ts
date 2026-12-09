@@ -1,4 +1,4 @@
-import { LocalAiError, localAiErrorCode } from "./errors.js";
+import { boundedErrorDetail, LocalAiError, localAiErrorCode } from "./errors.js";
 import {
   computePreflight,
   contextRefusal,
@@ -44,7 +44,8 @@ import type {
  * bounded reports, residency reconciliation recorded action-by-action, local import measured
  * in added bytes, and relocation delegated to the store module. Reads (`detectAll`,
  * `listModels`, `snapshot`) never reject because one engine failed; mutating operations
- * surface fixed error codes only.
+ * surface fixed error codes, plus a bounded excerpt of the engine's own output when it
+ * explained the failure.
  */
 
 /** Operation kinds a report can carry. */
@@ -69,6 +70,8 @@ export interface OperationReport {
   state: "pending" | "running" | "succeeded" | "failed";
   progressPercent?: number;
   errorCode?: string;
+  /** Bounded, redacted excerpt of the engine's own output when the operation failed with one. */
+  detail?: string[];
 }
 
 /** One automatic residency action the manager actually performed, with its timestamp. */
@@ -721,8 +724,15 @@ export class LocalAiManager {
       report.state = "failed";
       const code = localAiErrorCode(error);
       report.errorCode = code;
+      // The engine's bounded excerpt rides beside the code; an unexpected throw contributes
+      // its one-line message so e.g. a spawn failure does not read as a generic engine failure.
+      const detail =
+        error instanceof LocalAiError
+          ? error.detail
+          : boundedErrorDetail([error instanceof Error ? error.message : String(error)]);
+      if (detail !== undefined && detail.length > 0) report.detail = detail;
       this.pruneOperations();
-      throw error instanceof LocalAiError ? error : new LocalAiError(code);
+      throw error instanceof LocalAiError ? error : new LocalAiError(code, detail);
     }
   }
 }

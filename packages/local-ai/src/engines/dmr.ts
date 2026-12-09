@@ -1,7 +1,7 @@
 import { basename } from "node:path";
 
 import { resolveDeps } from "../defaults.js";
-import { LocalAiError, type LocalAiErrorCode } from "../errors.js";
+import { errorDetailFromText, LocalAiError, type LocalAiErrorCode } from "../errors.js";
 import type {
   CapabilityKind,
   EngineAdapter,
@@ -20,6 +20,7 @@ import {
   boundedTail,
   fetchJson,
   fetchOk,
+  httpErrorDetail,
   isLoopbackUrl,
   normalizeBaseUrl,
   numberOf,
@@ -244,7 +245,10 @@ export function createDmrAdapter(deps: LocalAiDeps): EngineAdapter {
   ): Promise<unknown> {
     const response = await send(path, init);
     if (response.ok) return response.value;
-    throw new LocalAiError(response.status === 0 ? "LOCAL_AI_ENGINE_UNAVAILABLE" : code);
+    throw new LocalAiError(
+      response.status === 0 ? "LOCAL_AI_ENGINE_UNAVAILABLE" : code,
+      httpErrorDetail(response),
+    );
   }
 
   function fallbackModel(modelId: string, state: ModelState): ModelInfo {
@@ -383,7 +387,9 @@ export function createDmrAdapter(deps: LocalAiDeps): EngineAdapter {
           body: JSON.stringify(body),
           signal: request.signal,
         });
-        if (!response.ok) throw new LocalAiError("LOCAL_AI_DOWNLOAD_FAILED");
+        if (!response.ok) {
+          throw new LocalAiError("LOCAL_AI_DOWNLOAD_FAILED", httpErrorDetail(response));
+        }
       } catch (error) {
         request.onProgress?.({ state: "failed" });
         throw error instanceof LocalAiError ? error : new LocalAiError("LOCAL_AI_DOWNLOAD_FAILED");
@@ -486,7 +492,12 @@ export function createDmrAdapter(deps: LocalAiDeps): EngineAdapter {
           // Keep the original refusal; it surfaces as the failure below.
         }
       }
-      if (result.exitCode !== 0) throw new LocalAiError("LOCAL_AI_FAILED");
+      if (result.exitCode !== 0) {
+        throw new LocalAiError(
+          "LOCAL_AI_FAILED",
+          errorDetailFromText(`${result.stderr}\n${result.stdout}`),
+        );
+      }
       const modelId = request.modelId ?? sourceName;
       return (
         (await inspect(modelId, request.signal).catch(() => null)) ??

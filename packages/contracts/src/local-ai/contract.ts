@@ -18,9 +18,10 @@ export type { LocalAiCapability, LocalAiEngine } from "./profiles";
  * Local-AI contract shared by the server, the Worker and the web (local-ai-engines change).
  *
  * The Worker reports bounded observed engine/model state and executes owner-signed, sealed
- * management commands through its own machine procedures — never as sealed chat tasks. Reports
- * carry fixed codes only: no prompts, no secrets, no full command lines, no engine logs beyond
- * bounded excerpts. The standalone `packages/local-ai` package deliberately does not import this
+ * management commands through its own machine procedures — never as sealed chat tasks. Failures
+ * carry fixed codes, plus at most a bounded, redacted excerpt of the engine's own output:
+ * never prompts, completions, secrets, or full command lines. The standalone
+ * `packages/local-ai` package deliberately does not import this
  * module; the Worker integration layer translates between its engine interface and these shapes.
  */
 
@@ -83,6 +84,22 @@ export const LOCAL_AI_ERROR_CODES = [
 ] as const;
 export const localAiErrorCodeSchema = z.enum(LOCAL_AI_ERROR_CODES);
 export type LocalAiErrorCode = z.infer<typeof localAiErrorCodeSchema>;
+
+/** Lines one failure's engine-output excerpt may carry; the Worker bounds to the same cap. */
+export const LOCAL_AI_MAX_ERROR_DETAIL_LINES = 48;
+/** Characters one excerpt line may carry; the Worker bounds to the same cap. */
+export const LOCAL_AI_ERROR_DETAIL_MAX_LINE_CHARS = 512;
+
+/**
+ * A bounded excerpt of the engine's own output for one failure, beside its fixed code: the
+ * lines the engine itself printed (HTTP error body, Docker CLI output, container logs),
+ * redacted for token-shaped secrets on the Worker. Never carries constructed command lines,
+ * environment values, passwords, prompts, or completions.
+ */
+export const localAiErrorDetailSchema = z
+  .array(z.string().max(LOCAL_AI_ERROR_DETAIL_MAX_LINE_CHARS))
+  .max(LOCAL_AI_MAX_ERROR_DETAIL_LINES);
+export type LocalAiErrorDetail = z.infer<typeof localAiErrorDetailSchema>;
 
 /** How an engine exposes leaving memory/VRAM without deleting the model. */
 export const LOCAL_AI_UNLOAD_SUPPORTS = ["native", "stop-mapped", "unsupported"] as const;
@@ -493,6 +510,8 @@ export const localAiOperationReportSchema = z
     state: z.enum(["pending", "running", "succeeded", "failed"]),
     progressPercent: z.number().min(0).max(100).optional(),
     errorCode: localAiErrorCodeSchema.optional(),
+    /** The engine's bounded output excerpt for this failure, when it explained itself. */
+    detail: localAiErrorDetailSchema.optional(),
   })
   .strict();
 export type LocalAiOperationReport = z.infer<typeof localAiOperationReportSchema>;
@@ -601,6 +620,8 @@ export const localAiCommandSummarySchema = z
     engine: localAiEngineSchema.nullable(),
     status: localAiCommandStatusSchema,
     errorCode: localAiErrorCodeSchema.nullable(),
+    /** The engine's bounded output excerpt stored with the terminal receipt, when captured. */
+    detail: localAiErrorDetailSchema.nullable(),
     createdAt: z.number().int().nonnegative(),
     finishedAt: z.number().int().nonnegative().nullable(),
     byUserId: userIdSchema.nullable(),

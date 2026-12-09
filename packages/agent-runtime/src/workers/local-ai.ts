@@ -6,6 +6,7 @@ import {
   localAiCommandKindSchema,
   localAiCommandSummarySchema,
   localAiErrorCodeSchema,
+  localAiErrorDetailSchema,
   localAiLoadedKey,
   localAiReportSchema,
   localAiSignedCommandInputSchema,
@@ -449,6 +450,7 @@ export const localAiOwnerProcedures = {
         engine: row.engine,
         status: row.status,
         errorCode: row.errorCode,
+        detail: row.errorDetail ?? null,
         createdAt: row.createdAt.getTime(),
         finishedAt: row.finishedAt?.getTime() ?? null,
         byUserId: row.byUserId,
@@ -539,7 +541,8 @@ export const localAiMachineProcedures = {
 
   /**
    * Terminal receipt of a claimed command. Repeating the same status is a no-op; the error is a
-   * fixed code, never free text.
+   * fixed code, plus optionally the Worker's bounded, redacted excerpt of the engine's own
+   * output for the failure — never a constructed command line or a secret (bounded by schema).
    */
   finish: workerProcedure
     .input(
@@ -547,12 +550,18 @@ export const localAiMachineProcedures = {
         commandId: z.string().min(1).max(64),
         status: z.enum(["done", "failed"]),
         error: localAiErrorCodeSchema.optional(),
+        detail: localAiErrorDetailSchema.optional(),
       }),
     )
     .mutation(async ({ ctx, input }) => {
       const [updated] = await ctx.db
         .update(localAiCommands)
-        .set({ status: input.status, errorCode: input.error ?? null, finishedAt: new Date() })
+        .set({
+          status: input.status,
+          errorCode: input.error ?? null,
+          errorDetail: input.detail ?? null,
+          finishedAt: new Date(),
+        })
         .where(
           and(
             eq(localAiCommands.id, input.commandId),

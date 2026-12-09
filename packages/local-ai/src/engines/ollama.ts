@@ -3,16 +3,28 @@ import { homedir } from "node:os";
 import { basename, join } from "node:path";
 
 import { resolveDeps } from "../defaults.js";
-import { LocalAiError } from "../errors.js";
-import { localAiStateDirectory } from "./docker.js";
+import { boundedErrorDetail, errorDetailFromText, LocalAiError } from "../errors.js";
+import {
+  boundedLogLines,
+  createDockerRunner,
+  detectDockerGpuVendor,
+  dockerFailureCode,
+  dockerImageAbsent,
+  ensureDockerImagesForInstall,
+  localAiStateDirectory,
+} from "./docker.js";
 import type {
   EngineAdapter,
   EngineDetection,
   EngineProfile,
+  InstallRequest,
+  InstallResult,
   LocalAiDeps,
   ModelInfo,
   OwnedChild,
   StoreRootInfo,
+  UninstallRequest,
+  UninstallResult,
 } from "../types.js";
 import {
   appendBoundedLines,
@@ -22,6 +34,7 @@ import {
   directoryBytesUsed,
   fetchJson,
   fetchOk,
+  httpErrorDetail,
   isLoopbackUrl,
   normalizeBaseUrl,
   numberOf,
@@ -38,16 +51,29 @@ import {
  * a bare host[:port], normalized to that default port when bare). Like DMR it is unauthenticated
  * and loopback-only unless a profile opts in. Detection choice (documented per task): the
  * engine reports available when the service answers OR when the `ollama` binary is present
- * (version then comes from `ollama --version`); neither means "not-installed". Detection never
- * spawns anything — `start()` is the only path that launches an owned `ollama serve` child, and
- * then only when the binary exists and nothing is listening. Adapters are stateless per call,
- * so a failed pull or remove never disturbs models already running.
+ * (version then comes from `ollama --version`); neither means "not-installed" unless Docker
+ * itself answers, in which case the official-image Docker mode below can run it. Detection
+ * never spawns anything — `start()` is the only path that launches an owned `ollama serve`
+ * child, and then only when the binary exists and nothing is listening. A profile may instead
+ * select Docker mode (`runMode: "docker"`): one Radium-managed loopback-published container
+ * from the official image serves the same HTTP API, and load/unload/pull/remove stay
+ * HTTP-first in both modes. Adapters are stateless per call, so a failed pull or remove never
+ * disturbs models already running.
  */
 
 const ENGINE_ID = "ollama" as const;
 const DEFAULT_BASE_URL = "http://127.0.0.1:11434";
 const DEFAULT_PORT = 11434;
 const START_TIMEOUT_MS = 10_000;
+/** Docker mode: the one Radium-managed container and its fixed shapes. */
+const CONTAINER_NAME = "radium-ollama";
+const CONTAINER_PREFIX = "radium-ollama";
+const DOCKER_DEFAULT_IMAGE = "ollama/ollama";
+const DOCKER_ROCM_IMAGE = "ollama/ollama:rocm";
+const DOCKER_VOLUME = "radium-ollama";
+const CONTAINER_PORT = 11434;
+/** A cold container may pull its image on first launch; health itself answers quickly after. */
+const DOCKER_START_TIMEOUT_MS = 60_000;
 
 /** explicit endpoint wins; otherwise a bare `OLLAMA_HOST` host[:port] gains scheme + default port. */
 function resolveBaseUrl(
@@ -109,6 +135,7 @@ export function createOllamaAdapter(deps: LocalAiDeps): EngineAdapter {
   const base = resolveBaseUrl(resolved.endpoints?.[ENGINE_ID], resolved.env ?? {});
   const loopback = isLoopbackUrl(base);
   const logLines: string[] = [];
+  const runner = createDockerRunner(resolved);
   let ownedChild: OwnedChild | undefined;
 
   function assertLoopback(profile?: EngineProfile): void {
@@ -131,6 +158,7 @@ export function createOllamaAdapter(deps: LocalAiDeps): EngineAdapter {
     if (response.ok) return response.value;
     throw new LocalAiError(
       response.status === 0 ? "LOCAL_AI_ENGINE_UNAVAILABLE" : "LOCAL_AI_FAILED",
+      httpErrorDetail(response),
     );
   }
 
@@ -196,6 +224,10 @@ export function createOllamaAdapter(deps: LocalAiDeps): EngineAdapter {
       }
       return availableDetection(version);
     }
+    // No service and no binary: Docker alone can still run Ollama (Docker mode), so a
+    // Docker-capable machine reads available instead of not-installed.
+    const docker = await runner.available(signal).catch(() => ({ ok: false }));
+    if (docker.ok) return availableDetection(undefined);
     return {
       engine: ENGINE_ID,
       available: false,
@@ -225,6 +257,7 @@ export function createOllamaAdapter(deps: LocalAiDeps): EngineAdapter {
     if (!response.ok) {
       throw new LocalAiError(
         response.status === 0 ? "LOCAL_AI_ENGINE_UNAVAILABLE" : "LOCAL_AI_FAILED",
+        httpErrorDetail(response),
       );
     }
     const loadedNames = await runningNames(signal);
@@ -328,7 +361,86 @@ export function createOllamaAdapter(deps: LocalAiDeps): EngineAdapter {
     return profile?.engine === ENGINE_ID ? profile.contextLength : undefined;
   }
 
-  async function ensureServing(): Promise<void> {
+  /** The profile's effective run mode; unset is binary, preserving today's behavior. */
+  function profileRunMode(profile?: EngineProfile): "binary" | "docker" {
+    return profile?.engine === ENGINE_ID ? (profile.runMode ?? "binary") : "binary";
+  }
+
+  /** Host port the Docker container publishes: the profile bind port, else the base URL's. */
+  function publishPort(profile?: EngineProfile): number {
+    if (profile?.engine === ENGINE_ID && profile.bindPort !== undefined) return profile.bindPort;
+    try {
+      const parsed = Number(new URL(base).port);
+      return Number.isInteger(parsed) && parsed > 0 ? parsed : DEFAULT_PORT;
+    } catch {
+      return DEFAULT_PORT;
+    }
+  }
+
+  /** The Docker image for this host: profile override, else official (ROCm variant on AMD). */
+  async function dockerImage(profile?: EngineProfile): Promise<string> {
+    const override = profile?.engine === ENGINE_ID ? profile.image : undefined;
+    if (override !== undefined) return override;
+    const vendor = await detectDockerGpuVendor(resolved);
+    return vendor === "amd" ? DOCKER_ROCM_IMAGE : DOCKER_DEFAULT_IMAGE;
+  }
+
+  /** Whether Radium's own Ollama container exists on this host (running or stopped). */
+  async function containerExists(signal?: AbortSignal): Promise<boolean> {
+    const containers = await runner.listContainers(CONTAINER_PREFIX, { signal }).catch(() => []);
+    return containers.some((container) => container.name === CONTAINER_NAME);
+  }
+
+  /**
+   * Ensure the Docker-mode container serves: already healthy, else start the existing
+   * container, else launch it. Models persist in the profile store root bind-mounted at
+   * `/root/.ollama` when one is set, else a named volume that uninstall never removes.
+   */
+  async function ensureServingDocker(profile?: EngineProfile, signal?: AbortSignal): Promise<void> {
+    if (await health(signal)) return;
+    if (await containerExists(signal)) {
+      await runner.run(["start", CONTAINER_NAME], { signal }).catch(() => undefined);
+    } else {
+      const host = profile?.engine === ENGINE_ID ? profile.bindHost : undefined;
+      const publishHost = host !== undefined && host.trim() !== "" ? host.trim() : "127.0.0.1";
+      const models =
+        profile?.engine === ENGINE_ID && profile.storeRoot !== undefined
+          ? `${profile.storeRoot}:/root/.ollama`
+          : `${DOCKER_VOLUME}:/root/.ollama`;
+      const result = await runner.runContainer(
+        [
+          "-d",
+          "--restart",
+          "unless-stopped",
+          "--name",
+          CONTAINER_NAME,
+          "-p",
+          `${publishHost}:${publishPort(profile)}:${CONTAINER_PORT}`,
+          "--gpus=all",
+          "-v",
+          models,
+          await dockerImage(profile),
+        ],
+        { signal },
+      );
+      if (result.exitCode !== 0) {
+        throw new LocalAiError(dockerFailureCode(result, "LOCAL_AI_ENGINE_UNAVAILABLE"));
+      }
+    }
+    const ready = await pollUntil(() => health(signal), resolved.now, DOCKER_START_TIMEOUT_MS);
+    if (!ready) throw new LocalAiError("LOCAL_AI_ENGINE_UNAVAILABLE");
+  }
+
+  /** Ensure something serves this engine: the Docker container in Docker mode, else binary. */
+  async function ensureServing(profile?: EngineProfile, signal?: AbortSignal): Promise<void> {
+    if (profileRunMode(profile) === "docker") {
+      await ensureServingDocker(profile, signal);
+      return;
+    }
+    await ensureServingBinary();
+  }
+
+  async function ensureServingBinary(): Promise<void> {
     if (await health()) return;
     const binary = binaryPath();
     if (binary === null) throw new LocalAiError("LOCAL_AI_ENGINE_UNAVAILABLE");
@@ -341,6 +453,49 @@ export function createOllamaAdapter(deps: LocalAiDeps): EngineAdapter {
     }
     const ready = await pollUntil(() => health(), resolved.now, START_TIMEOUT_MS);
     if (!ready) throw new LocalAiError("LOCAL_AI_ENGINE_UNAVAILABLE");
+  }
+
+  /** Docker-mode install: pull the engine image (shared helper owns Docker-missing branches). */
+  async function installDocker(request: InstallRequest): Promise<InstallResult> {
+    request.onProgress?.({ state: "running" });
+    try {
+      const availability = await runner.available(request.signal);
+      const image = request.image ?? (await dockerImage());
+      await ensureDockerImagesForInstall(
+        resolved,
+        runner,
+        availability,
+        [image],
+        request.runPrivileged,
+        request.signal,
+      );
+    } catch (error) {
+      request.onProgress?.({ state: "failed" });
+      throw error instanceof LocalAiError ? error : new LocalAiError("LOCAL_AI_DOWNLOAD_FAILED");
+    }
+    request.onProgress?.({ state: "succeeded" });
+    return { status: "installed" as const };
+  }
+
+  /** Docker-mode uninstall: remove container and image, never the models volume. */
+  async function uninstallDocker(request: UninstallRequest): Promise<UninstallResult> {
+    request.onProgress?.({ state: "running" });
+    try {
+      await runner.stopContainer(CONTAINER_NAME, { signal: request.signal }).catch(() => undefined);
+      await runner
+        .removeContainer(CONTAINER_NAME, { signal: request.signal })
+        .catch(() => undefined);
+      const image = request.image ?? (await dockerImage());
+      const removed = await runner.run(["image", "rm", image], { signal: request.signal });
+      if (removed.exitCode !== 0 && !dockerImageAbsent(removed)) {
+        throw new LocalAiError(dockerFailureCode(removed, "LOCAL_AI_FAILED"));
+      }
+    } catch (error) {
+      request.onProgress?.({ state: "failed" });
+      throw error instanceof LocalAiError ? error : new LocalAiError("LOCAL_AI_FAILED");
+    }
+    request.onProgress?.({ state: "succeeded" });
+    return { status: "uninstalled" as const };
   }
 
   return {
@@ -357,6 +512,9 @@ export function createOllamaAdapter(deps: LocalAiDeps): EngineAdapter {
     inspect,
 
     async install(request) {
+      // Docker mode installs by pulling the engine image; binary mode is the
+      // user-space install below.
+      if (request.runMode === "docker") return installDocker(request);
       // User-space install needs no privilege: fetch the official Linux tarball into the state
       // directory and unpack it there. Other platforms/architectures are owner instructions
       // (`LOCAL_AI_UNSUPPORTED`), never a guessed download.
@@ -387,7 +545,12 @@ export function createOllamaAdapter(deps: LocalAiDeps): EngineAdapter {
         const result = await resolved.process.run(tarBinary, ["-xzf", archive, "-C", dir], {
           signal: request.signal,
         });
-        if (result.exitCode !== 0) throw new LocalAiError("LOCAL_AI_FAILED");
+        if (result.exitCode !== 0) {
+          throw new LocalAiError(
+            "LOCAL_AI_FAILED",
+            errorDetailFromText(`${result.stderr}\n${result.stdout}`),
+          );
+        }
         if (binaryPath() === null) throw new LocalAiError("LOCAL_AI_FAILED");
       } catch (error) {
         request.onProgress?.({ state: "failed" });
@@ -400,6 +563,7 @@ export function createOllamaAdapter(deps: LocalAiDeps): EngineAdapter {
     },
 
     async uninstall(request) {
+      if (request.runMode === "docker") return uninstallDocker(request);
       // Removes only the user-space install under the state directory. A system/PATH Ollama
       // is the owner's own install, never Radium's to remove: unsupported, honestly.
       const dir = join(localAiStateDirectory(resolved), "ollama");
@@ -432,7 +596,13 @@ export function createOllamaAdapter(deps: LocalAiDeps): EngineAdapter {
         }
         const record = recordOf(parsed);
         if (record === null) return;
-        if (record.error !== undefined) throw new LocalAiError("LOCAL_AI_DOWNLOAD_FAILED");
+        if (record.error !== undefined) {
+          const message = stringOf(record.error);
+          throw new LocalAiError(
+            "LOCAL_AI_DOWNLOAD_FAILED",
+            message === undefined ? undefined : boundedErrorDetail([message]),
+          );
+        }
         const total = numberOf(record.total);
         const completed = numberOf(record.completed);
         if (total !== undefined && completed !== undefined && total > 0) {
@@ -454,7 +624,18 @@ export function createOllamaAdapter(deps: LocalAiDeps): EngineAdapter {
         } catch {
           throw new LocalAiError("LOCAL_AI_DOWNLOAD_FAILED");
         }
-        if (!response.ok) throw new LocalAiError("LOCAL_AI_DOWNLOAD_FAILED");
+        if (!response.ok) {
+          const body = await response.text().catch(() => "");
+          throw new LocalAiError(
+            "LOCAL_AI_DOWNLOAD_FAILED",
+            httpErrorDetail({
+              ok: false,
+              status: response.status,
+              value: null,
+              ...(body.trim() === "" ? {} : { errorText: body }),
+            }),
+          );
+        }
         if (response.body !== null) {
           const reader = response.body.getReader();
           const decoder = new TextDecoder();
@@ -490,8 +671,13 @@ export function createOllamaAdapter(deps: LocalAiDeps): EngineAdapter {
       await postOrThrow("/api/delete", { name: modelId }, options?.signal);
     },
 
-    load(modelId, options) {
+    async load(modelId, options) {
       assertLoopback(options?.profile);
+      // Docker mode ensures its container serves first; binary mode keeps today's
+      // HTTP-or-fail behavior (an external service or owned child is already serving).
+      if (profileRunMode(options?.profile) === "docker") {
+        await ensureServingDocker(options?.profile, options?.signal);
+      }
       return generateWithKeepAlive(modelId, profileKeepAlive(options), {
         ...options,
         contextLength: profileContext(options),
@@ -506,18 +692,27 @@ export function createOllamaAdapter(deps: LocalAiDeps): EngineAdapter {
     async start(modelId, options) {
       assertLoopback(options?.profile);
       if (modelId !== undefined) {
+        if (profileRunMode(options?.profile) === "docker") {
+          await ensureServingDocker(options?.profile, options?.signal);
+        }
         return generateWithKeepAlive(modelId, profileKeepAlive(options), {
           ...options,
           contextLength: profileContext(options),
         });
       }
-      await ensureServing();
+      await ensureServing(options?.profile, options?.signal);
       return null;
     },
 
     async stop(modelId, options) {
       assertLoopback(options?.profile);
       if (modelId !== undefined) return generateWithKeepAlive(modelId, 0, options);
+      if (profileRunMode(options?.profile) === "docker") {
+        // Engine stop in Docker mode stops the container; an already-stopped/absent
+        // container is the desired end state, so the stop exit code is tolerated.
+        await runner.stopContainer(CONTAINER_NAME, { signal: options?.signal });
+        return null;
+      }
       if (ownedChild === undefined) throw new LocalAiError("LOCAL_AI_UNSUPPORTED");
       const child = ownedChild;
       ownedChild = undefined;
@@ -528,10 +723,21 @@ export function createOllamaAdapter(deps: LocalAiDeps): EngineAdapter {
     health,
 
     async tailLog(lines) {
+      // Docker mode's engine output lives in the container logs; binary mode keeps its
+      // locally captured lines (an external service's logs stay on the machine, as before).
+      if (await containerExists()) {
+        const logs = await runner.logs(CONTAINER_NAME, lines).catch(() => undefined);
+        if (logs !== undefined && logs.exitCode === 0) return boundedLogLines(logs.stdout, lines);
+      }
       return boundedTail(logLines, lines ?? 200);
     },
 
     async storeRoot() {
+      // A Radium container on this host means Docker-mode volumes: engine-managed storage,
+      // reported honestly without a host path (the DMR shape).
+      if (await containerExists().catch(() => false)) {
+        return { engine: ENGINE_ID, relocatable: false };
+      }
       const fromEnv = resolved.env?.OLLAMA_MODELS;
       const root =
         fromEnv !== undefined && fromEnv.length > 0

@@ -153,6 +153,31 @@ describe("buildLocalAiReport", () => {
   it("returns null when the report as a whole cannot parse", () => {
     expect(buildLocalAiReport("", snapshot(), 1)).toBeNull();
   });
+
+  it("carries a failed operation's engine-output excerpt, defensively sliced to the wire caps", () => {
+    const report = buildLocalAiReport(
+      "worker-1",
+      snapshot({
+        operations: [
+          {
+            clientId: "client-7",
+            kind: "load",
+            engine: "docker-model-runner",
+            modelId: "ai/broken-ocr",
+            state: "failed",
+            errorCode: "LOCAL_AI_FAILED",
+            detail: [...Array.from({ length: 60 }, (_, i) => `line ${i}`), "x".repeat(900)],
+          },
+        ],
+      }),
+      1,
+    );
+    expect(localAiReportSchema.safeParse(report).success).toBe(true);
+    const operation = report?.operations[0];
+    expect(operation?.errorCode).toBe("LOCAL_AI_FAILED");
+    expect(operation?.detail).toHaveLength(48);
+    expect(operation?.detail?.at(-1)).toHaveLength(512);
+  });
 });
 
 describe("buildLocalAiReport amendment fields", () => {

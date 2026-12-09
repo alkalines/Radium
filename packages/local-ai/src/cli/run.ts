@@ -46,11 +46,21 @@ export interface CliManager {
   listModels(engine?: EngineId, signal?: AbortSignal): Promise<ModelInfo[]>;
   install(
     engine: EngineId,
-    req: { image?: string; modelId?: string; signal?: AbortSignal },
+    req: {
+      image?: string;
+      modelId?: string;
+      runMode?: "binary" | "docker";
+      signal?: AbortSignal;
+    },
   ): Promise<InstallResult>;
   uninstall(
     engine: EngineId,
-    req: { image?: string; modelId?: string; signal?: AbortSignal },
+    req: {
+      image?: string;
+      modelId?: string;
+      runMode?: "binary" | "docker";
+      signal?: AbortSignal;
+    },
   ): Promise<UninstallResult>;
   resolveReference(reference: string, clientId?: string): Promise<ResolvedReference>;
   preflight(input: ManagerPreflightInput): Promise<PreflightVerdict>;
@@ -103,6 +113,16 @@ function requireEngine(flags: Map<string, string>): EngineId {
     throw new Error(`--engine must name a supported engine\n\n${HELP}`);
   }
   return value;
+}
+
+/** `--mode docker|binary` for the binary-capable engines (Ollama, Hipfire); unset is binary. */
+function parseRunMode(flags: Map<string, string>): "binary" | "docker" | undefined {
+  const raw = flags.get("--mode");
+  if (raw === undefined) return undefined;
+  if (raw !== "binary" && raw !== "docker") {
+    throw new Error(`Invalid --mode: ${raw} (expected binary or docker)`);
+  }
+  return raw;
 }
 
 function parseContext(flags: Map<string, string>): number | undefined {
@@ -162,10 +182,12 @@ export async function runCli(args: string[], manager?: CliManager): Promise<void
         const engine = requireEngine(flags);
         const image = flags.get("--image");
         const modelId = flags.get("--model");
+        const runMode = parseRunMode(flags);
         printJson(
           await cliManager.install(engine, {
             ...(image !== undefined ? { image } : {}),
             ...(modelId !== undefined ? { modelId } : {}),
+            ...(runMode !== undefined ? { runMode } : {}),
           }),
         );
         return;
@@ -174,10 +196,12 @@ export async function runCli(args: string[], manager?: CliManager): Promise<void
         const engine = requireEngine(flags);
         const image = flags.get("--image");
         const modelId = flags.get("--model");
+        const runMode = parseRunMode(flags);
         printJson(
           await cliManager.uninstall(engine, {
             ...(image !== undefined ? { image } : {}),
             ...(modelId !== undefined ? { modelId } : {}),
+            ...(runMode !== undefined ? { runMode } : {}),
           }),
         );
         return;
@@ -215,6 +239,17 @@ export async function runCli(args: string[], manager?: CliManager): Promise<void
         const variant = flags.get("--variant");
         const image = flags.get("--image");
         const contextLength = parseContext(flags);
+        const runMode = parseRunMode(flags);
+        // Hipfire's pull executes per its run mode (inside the container in Docker mode),
+        // so the mode rides the pull request as its profile.
+        const profile: EngineProfile | undefined =
+          engine === "hipfire" && (runMode !== undefined || image !== undefined)
+            ? {
+                engine,
+                ...(runMode !== undefined ? { runMode } : {}),
+                ...(image !== undefined ? { image } : {}),
+              }
+            : undefined;
         printJson(
           await cliManager.pull({
             engine,
@@ -222,6 +257,7 @@ export async function runCli(args: string[], manager?: CliManager): Promise<void
             ...(variant !== undefined ? { variant } : {}),
             ...(image !== undefined ? { image } : {}),
             ...(contextLength !== undefined ? { contextLength } : {}),
+            ...(profile !== undefined ? { profile } : {}),
           }),
         );
         return;
@@ -231,6 +267,7 @@ export async function runCli(args: string[], manager?: CliManager): Promise<void
         const modelId = flags.get("--model") ?? positionals[0];
         const image = flags.get("--image");
         const contextLength = parseContext(flags);
+        const runMode = parseRunMode(flags);
         let profile: EngineProfile | undefined;
         if (engine === "vllm-docker" && (image !== undefined || contextLength !== undefined)) {
           profile = {
@@ -238,8 +275,21 @@ export async function runCli(args: string[], manager?: CliManager): Promise<void
             ...(image !== undefined ? { image } : {}),
             ...(contextLength !== undefined ? { contextLength } : {}),
           };
-        } else if (engine === "ollama" && contextLength !== undefined) {
-          profile = { engine, contextLength };
+        } else if (engine === "ollama") {
+          if (contextLength !== undefined || runMode !== undefined || image !== undefined) {
+            profile = {
+              engine,
+              ...(contextLength !== undefined ? { contextLength } : {}),
+              ...(runMode !== undefined ? { runMode } : {}),
+              ...(image !== undefined ? { image } : {}),
+            };
+          }
+        } else if (engine === "hipfire" && (runMode !== undefined || image !== undefined)) {
+          profile = {
+            engine,
+            ...(runMode !== undefined ? { runMode } : {}),
+            ...(image !== undefined ? { image } : {}),
+          };
         }
         printJson(
           await cliManager.start(engine, modelId, profile === undefined ? {} : { profile }),

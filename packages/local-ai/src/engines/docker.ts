@@ -2,7 +2,7 @@ import { userInfo } from "node:os";
 import { join } from "node:path";
 
 import { resolveDeps } from "../defaults.js";
-import { LocalAiError, type LocalAiErrorCode } from "../errors.js";
+import { errorDetailFromText, LocalAiError, type LocalAiErrorCode } from "../errors.js";
 import type {
   HardwareDevice,
   LocalAiDeps,
@@ -15,9 +15,10 @@ import type {
 
 /*
  * Shared Docker runner for the vLLM and custom-image adapters. Every invocation is an argv
- * array through the injected process runner — never a shell string — and failures surface only
- * as fixed `LocalAiError` codes, so engine free text and any argv (custom-image env values are
- * passed as `-e NAME=value` by the adapter) never leak into reports or error messages.
+ * array through the injected process runner — never a shell string — and failures surface as
+ * fixed `LocalAiError` codes, optionally with a bounded excerpt of the Docker CLI's own output
+ * beside the code. Constructed argv is never captured (custom-image env values travel as
+ * `-e NAME=value`), so no secret Radium supplied can leak through an excerpt.
  */
 
 /** `docker ps --format` template: container name, a space, then the free-form status text. */
@@ -304,6 +305,28 @@ export function dockerFailureCode(
   fallback: LocalAiErrorCode,
 ): LocalAiErrorCode {
   return dockerPermissionDenied(result) ? "LOCAL_AI_SUDO_REQUIRED" : fallback;
+}
+
+/**
+ * The bounded excerpt of a failed Docker invocation's own output (stderr first, where the CLI
+ * explains itself). Only the CLI's printed text is captured — never the argv that produced it.
+ */
+export function dockerErrorDetail(result: Pick<DockerRunResult, "stdout" | "stderr">): string[] {
+  return errorDetailFromText(`${result.stderr}\n${result.stdout}`);
+}
+
+/**
+ * The bounded excerpt of one container's own logs, for attaching to a failed start: the tail
+ * `docker logs` prints for that container, best effort (a logs failure leaves the excerpt
+ * absent rather than masking the start failure).
+ */
+export async function dockerContainerLogDetail(
+  runner: DockerRunner,
+  name: string,
+  options?: DockerRunOptions,
+): Promise<string[] | undefined> {
+  const logs = await runner.logs(name, undefined, options).catch(() => undefined);
+  return logs === undefined ? undefined : errorDetailFromText(logs.stdout);
 }
 
 /** GPU vendors the runner can pick Docker mechanics for; `unknown` keeps declared flags primary. */
@@ -614,7 +637,9 @@ export async function ensureDockerImagesForInstall(
     for (const image of images) {
       const pulled = await pullDockerImageWithPrivileges(deps, runPrivileged, image, signal);
       if (pulled === undefined) throw new LocalAiError("LOCAL_AI_SUDO_REQUIRED");
-      if (pulled.exitCode !== 0) throw new LocalAiError("LOCAL_AI_DOWNLOAD_FAILED");
+      if (pulled.exitCode !== 0) {
+        throw new LocalAiError("LOCAL_AI_DOWNLOAD_FAILED", dockerErrorDetail(pulled));
+      }
     }
     return;
   }
@@ -626,7 +651,10 @@ export async function ensureDockerImagesForInstall(
   for (const image of images) {
     const result = await runner.pullImage(image, { signal });
     if (result.exitCode !== 0) {
-      throw new LocalAiError(dockerFailureCode(result, "LOCAL_AI_DOWNLOAD_FAILED"));
+      throw new LocalAiError(
+        dockerFailureCode(result, "LOCAL_AI_DOWNLOAD_FAILED"),
+        dockerErrorDetail(result),
+      );
     }
   }
 }

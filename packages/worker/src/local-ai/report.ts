@@ -1,7 +1,9 @@
 import {
   LOCAL_AI_COMMAND_KINDS,
+  LOCAL_AI_ERROR_DETAIL_MAX_LINE_CHARS,
   LOCAL_AI_MAX_ACTIONS,
   LOCAL_AI_MAX_ENGINES,
+  LOCAL_AI_MAX_ERROR_DETAIL_LINES,
   LOCAL_AI_MAX_MODELS,
   LOCAL_AI_MAX_OPERATIONS,
   LOCAL_AI_MAX_PREFLIGHTS,
@@ -127,6 +129,14 @@ function operationReport(operation: OperationReport) {
       ? { progressPercent: operation.progressPercent }
       : {}),
     ...(operation.errorCode !== undefined ? { errorCode: operation.errorCode } : {}),
+    // The engine's bounded excerpt, sliced again defensively (the schema caps it too).
+    ...(operation.detail !== undefined && operation.detail.length > 0
+      ? {
+          detail: operation.detail
+            .slice(-LOCAL_AI_MAX_ERROR_DETAIL_LINES)
+            .map((line) => line.slice(0, LOCAL_AI_ERROR_DETAIL_MAX_LINE_CHARS)),
+        }
+      : {}),
   };
 }
 
@@ -221,8 +231,9 @@ function boundedEntries<T>(values: readonly unknown[], schema: ZodType<T>, max: 
  * package deliberately mirrors these shapes), undefined fields drop, and every array is truncated
  * to its contracts cap before the whole report parses against `localAiReportSchema`. Returns
  * `null` when the result still does not parse (for example an invalid worker id): the host drops
- * it and reporting failure stays non-fatal. No logs, secrets, or argv are in a snapshot by design,
- * so none can reach the server here.
+ * it and reporting failure stays non-fatal. A snapshot carries no secrets or argv by design; a
+ * failed operation's bounded, redacted engine-output excerpt is the one log text that travels,
+ * already capped by the package that captured it and sliced again here.
  */
 export function buildLocalAiReport(
   workerId: string,

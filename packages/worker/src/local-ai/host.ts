@@ -98,6 +98,21 @@ function engineKeyFor(payload: LocalAiCommandPayload): string {
   return "worker";
 }
 
+/**
+ * Image and run mode carried by a stored profile, for install/uninstall: the vLLM image, and
+ * the Ollama/Hipfire image + run mode. Other engines carry neither here.
+ */
+function storedDockerFields(profile: LocalAiTuningProfile | undefined): {
+  image?: string;
+  runMode?: "binary" | "docker";
+} {
+  if (profile?.engine === "ollama" || profile?.engine === "hipfire") {
+    return { image: profile.image, runMode: profile.runMode };
+  }
+  if (profile?.engine === "vllm-docker") return { image: profile.image };
+  return {};
+}
+
 /** Translate a contracts tuning profile onto the manager's engine profile (re-validated on save). */
 function toManagerProfile(profile: LocalAiTuningProfile): EngineProfile {
   const base: BaseProfile = {
@@ -125,7 +140,15 @@ function toManagerProfile(profile: LocalAiTuningProfile): EngineProfile {
         gpuMemoryUtilization: profile.gpuMemoryUtilization,
       };
     case "ollama":
-      return { ...base, engine: profile.engine, keepAlive: profile.keepAlive };
+      return {
+        ...base,
+        engine: profile.engine,
+        keepAlive: profile.keepAlive,
+        runMode: profile.runMode,
+        image: profile.image,
+      };
+    case "hipfire":
+      return { ...base, engine: profile.engine, runMode: profile.runMode, image: profile.image };
     case "custom-image":
       return {
         ...base,
@@ -329,7 +352,7 @@ export class LocalAiHost {
     }
   }
 
-  /** Run one verified command to a terminal receipt; the receipt carries a fixed code only. */
+  /** Run one verified command to a terminal receipt; the receipt carries the fixed code and any bounded engine-output excerpt. */
   private async execute(claim: LocalAiClaim, verified: VerifiedLocalAiCommand): Promise<void> {
     if (this.stopped) {
       await this.deliverFinish(claim.commandId, "failed", "LOCAL_AI_FAILED");
@@ -349,15 +372,19 @@ export class LocalAiHost {
       },
     };
     let failure: LocalAiErrorCode | undefined;
+    let failureDetail: string[] | undefined;
     try {
       await this.applyCommand(claim, verified.payload, context);
     } catch (error) {
       failure = localAiErrorCode(error);
+      // The manager rethrows the adapter's LocalAiError, excerpt intact; it rides the receipt
+      // beside the code so the durable command row explains the failure too.
+      if (error instanceof LocalAiError) failureDetail = error.detail;
     } finally {
       this.opControllers.delete(controller);
     }
     await this.reportState();
-    await this.deliverFinish(claim.commandId, failure ? "failed" : "done", failure);
+    await this.deliverFinish(claim.commandId, failure ? "failed" : "done", failure, failureDetail);
   }
 
   /** The contracts-payload to manager mapping, one branch per command kind. */
@@ -376,6 +403,9 @@ export class LocalAiHost {
           engine: payload.engine,
           reference: payload.reference,
           variant: payload.variant,
+          // The stored profile rides along so mode-aware adapters (Hipfire Docker pull)
+          // apply the owner's configured run mode to this pull.
+          ...(storedProfile !== undefined ? { profile: toManagerProfile(storedProfile) } : {}),
           ...(image !== undefined ? { image } : {}),
           contextLength: payload.contextLength,
           experimentalContext: payload.experimentalContext,
@@ -403,8 +433,9 @@ export class LocalAiHost {
       case "install": {
         const config = await this.config();
         const storedProfile = config.profileFor(payload.engine, payload.modelId ?? undefined);
-        const profileImage =
-          storedProfile?.engine === "vllm-docker" ? storedProfile.image : undefined;
+        // Ollama/Hipfire read their run mode from the stored profile (the sealed payload
+        // stays mode-blind); the adapter installs the image in Docker mode, binary otherwise.
+        const { image: profileImage, runMode } = storedDockerFields(storedProfile);
         const image = payload.image ?? profileImage;
         // Privilege precedence: this command's own one-time password, else the stored credential,
         // else no runner (the adapter reports instructions). Whichever password is used exists
@@ -425,6 +456,7 @@ export class LocalAiHost {
         Reflect.deleteProperty(payload, "sudoPassword");
         await this.manager.install(payload.engine, {
           ...(image !== undefined ? { image } : {}),
+          ...(runMode !== undefined ? { runMode } : {}),
           ...(payload.modelId !== undefined ? { modelId: payload.modelId } : {}),
           ...(runPrivileged !== undefined ? { runPrivileged } : {}),
           clientId: context.clientId,
@@ -436,11 +468,11 @@ export class LocalAiHost {
       case "uninstall": {
         const config = await this.config();
         const storedProfile = config.profileFor(payload.engine, payload.modelId ?? undefined);
-        const profileImage =
-          storedProfile?.engine === "vllm-docker" ? storedProfile.image : undefined;
+        const { image: profileImage, runMode } = storedDockerFields(storedProfile);
         const image = payload.image ?? profileImage;
         await this.manager.uninstall(payload.engine, {
           ...(image !== undefined ? { image } : {}),
+          ...(runMode !== undefined ? { runMode } : {}),
           ...(payload.modelId !== undefined ? { modelId: payload.modelId } : {}),
           clientId: context.clientId,
           signal: context.signal,
@@ -587,10 +619,15 @@ export class LocalAiHost {
     commandId: string,
     status: "done" | "failed",
     error?: LocalAiErrorCode,
+    detail?: string[],
   ): Promise<void> {
     try {
       await this.lifecycle.run(`local-ai-finish:${commandId}`, () =>
-        this.transport.finish(error ? { commandId, status, error } : { commandId, status }),
+        this.transport.finish(
+          error
+            ? { commandId, status, error, ...(detail !== undefined ? { detail } : {}) }
+            : { commandId, status },
+        ),
       );
     } catch {
       // A permanent refusal or shutdown abort: the engine work already reached its outcome.

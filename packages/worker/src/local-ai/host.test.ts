@@ -8,6 +8,7 @@ import {
   type LocalAiCommandPayload,
   type LocalAiReport,
 } from "contracts/local-ai/contract";
+import { LocalAiError } from "local-ai";
 import type {
   EngineId,
   LocalAiSnapshot,
@@ -62,6 +63,7 @@ class FakeManager implements LocalAiManagerLike {
   closeCount = 0;
   pullProgress: OperationProgress[] = [];
   pullHook: ((request: PullRequest & { clientId?: string }) => Promise<void>) | undefined;
+  loadHook: (() => Promise<void>) | undefined;
   snapshotData: LocalAiSnapshot = {
     engines: [{ engine: "ollama", available: true, storeRoot: "/models/ollama" }],
     models: [],
@@ -93,6 +95,7 @@ class FakeManager implements LocalAiManagerLike {
     opts?: ManagerOperationOptions,
   ): Promise<ModelInfo> {
     this.loads.push({ engine, modelId, opts });
+    await this.loadHook?.();
     return modelInfo(engine, modelId);
   }
   async unload(
@@ -404,6 +407,29 @@ describe("LocalAiHost", () => {
       expect(localAiReportSchema.safeParse(report).success).toBe(true);
   });
 
+  it("a failed command's receipt carries the engine excerpt beside its fixed code", async () => {
+    const { env, transport, manager, host } = await setup();
+    manager.loadHook = async () => {
+      throw new LocalAiError("LOCAL_AI_FAILED", [
+        "unknown architecture 'deepseek2-ocr': not supported by this llama.cpp build",
+      ]);
+    };
+    await start(transport, host);
+    const claim = await signedClaim(env, {
+      kind: "load",
+      engine: "docker-model-runner",
+      modelId: "ai/broken-ocr",
+    });
+    transport.add(claim);
+    await until(() => transport.receipts.has(claim.commandId));
+    expect(transport.receipts.get(claim.commandId)).toEqual({
+      commandId: claim.commandId,
+      status: "failed",
+      error: "LOCAL_AI_FAILED",
+      detail: ["unknown architecture 'deepseek2-ocr': not supported by this llama.cpp build"],
+    });
+  });
+
   it("recovers exactly once before the first commands read", async () => {
     const { transport, host } = await setup();
     await start(transport, host);
@@ -500,6 +526,36 @@ describe("LocalAiHost", () => {
       await readFile(join(directory, "custom-images.json"), "utf8"),
     );
     expect(mirrored).toMatchObject([{ id: "ocr-1", image: "example/ocr:latest" }]);
+  });
+
+  it("carries a stored Docker run mode into model operations", async () => {
+    const directory = await mkdtemp(join(tmpdir(), "radium-local-ai-"));
+    directories.push(directory);
+    const { env, transport, manager, host } = await setup(directory);
+    await start(transport, host);
+
+    const retune = await signedClaim(env, {
+      kind: "retune",
+      profile: { engine: "ollama", runMode: "docker", image: "example/ollama:1" },
+    });
+    transport.add(retune);
+    await until(() => transport.receipts.has(retune.commandId));
+    expect(transport.receipts.get(retune.commandId)).toMatchObject({ status: "done" });
+
+    const load = await signedClaim(env, {
+      kind: "load",
+      engine: "ollama",
+      modelId: "llama3.1:8b",
+    });
+    transport.add(load);
+    await until(() => transport.receipts.has(load.commandId));
+    expect(transport.receipts.get(load.commandId)).toMatchObject({ status: "done" });
+    expect(manager.loads).toHaveLength(1);
+    expect(manager.loads[0]?.opts?.profile).toMatchObject({
+      engine: "ollama",
+      runMode: "docker",
+      image: "example/ollama:1",
+    });
   });
 
   it("runs resolve and preflight on the Worker and reports their bounded results", async () => {

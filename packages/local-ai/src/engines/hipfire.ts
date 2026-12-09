@@ -2,7 +2,7 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 
 import { resolveDeps } from "../defaults.js";
-import { LocalAiError } from "../errors.js";
+import { errorDetailFromText, LocalAiError } from "../errors.js";
 import type {
   EngineAdapter,
   EngineDetection,
@@ -10,9 +10,17 @@ import type {
   LocalAiDeps,
   ModelInfo,
   ModelState,
+  OperationOptions,
   OwnedChild,
   StoreRootInfo,
 } from "../types.js";
+import {
+  boundedLogLines,
+  createDockerRunner,
+  dockerFailureCode,
+  dockerImageAbsent,
+  ensureDockerImagesForInstall,
+} from "./docker.js";
 import {
   appendBoundedLines,
   arrayOf,
@@ -20,6 +28,7 @@ import {
   directoryBytesUsed,
   fetchJson,
   fetchOk,
+  httpErrorDetail,
   isLoopbackUrl,
   normalizeBaseUrl,
   numberOf,
@@ -38,13 +47,26 @@ import {
  * the fixed `LOCAL_AI_UNSUPPORTED` code. The CLI subcommand spellings below are the adapter's
  * best knowledge of the surface and live in constants so an owner-hardware check can correct
  * them in one place. Hipfire has no per-model residency distinct from its daemon, so unload is
- * honestly `stop-mapped`: it stops the daemon serving the model. Adapters are stateless per
- * call, so a failed pull or remove never disturbs other models.
+ * honestly `stop-mapped`: it stops the daemon serving the model. A profile may instead select
+ * Docker mode (`runMode: "docker"`): one Radium-managed container from the published Hipfire
+ * image (ROCm device passthrough, loopback publish) serves the same HTTP API, and pull/remove
+ * execute inside it. Adapters are stateless per call, so a failed pull or remove never
+ * disturbs other models.
  */
 
 const ENGINE_ID = "hipfire" as const;
 const DEFAULT_BASE_URL = "http://127.0.0.1:8000";
 const START_TIMEOUT_MS = 10_000;
+/** Docker mode: the one Radium-managed container and its fixed shapes (upstream compose stack). */
+const CONTAINER_NAME = "radium-hipfire";
+const CONTAINER_PREFIX = "radium-hipfire";
+const DOCKER_DEFAULT_IMAGE = "ghcr.io/warpfront/hipfire:latest";
+const CONTAINER_PORT = 11435;
+const MODELS_VOLUME = "radium-hipfire-models";
+const CONFIG_VOLUME = "radium-hipfire-config";
+const KERNELS_VOLUME = "radium-hipfire-kernels";
+/** A cold container preloads its model before serving models; the health poll budget covers it. */
+const DOCKER_START_TIMEOUT_MS = 120_000;
 
 const DAEMON_ARGS = ["serve"];
 const VERSION_ARGS = ["--version"];
@@ -148,6 +170,7 @@ export function createHipfireAdapter(deps: LocalAiDeps): EngineAdapter {
   const loopback = isLoopbackUrl(base);
   const binaryName = resolved.hipfireBinary ?? "hipfire";
   const logLines: string[] = [];
+  const runner = createDockerRunner(resolved);
   let ownedChild: OwnedChild | undefined;
 
   function binaryPath(): string | null {
@@ -160,17 +183,51 @@ export function createHipfireAdapter(deps: LocalAiDeps): EngineAdapter {
     throw new LocalAiError("LOCAL_AI_ENGINE_UNAVAILABLE");
   }
 
-  async function runCli(args: string[], signal?: AbortSignal): Promise<ProcessOutcome> {
-    const binary = binaryPath();
-    if (binary === null) throw new LocalAiError("LOCAL_AI_ENGINE_UNAVAILABLE");
+  /** The profile's effective run mode; unset is binary, preserving today's behavior. */
+  function profileRunMode(profile?: EngineProfile): "binary" | "docker" {
+    return profile?.engine === ENGINE_ID ? (profile.runMode ?? "binary") : "binary";
+  }
+
+  /** Host port the Docker container publishes: the profile bind port, else the base URL's. */
+  function publishPort(profile?: EngineProfile): number {
+    if (profile?.engine === ENGINE_ID && profile.bindPort !== undefined) return profile.bindPort;
+    try {
+      const parsed = Number(new URL(base).port);
+      return Number.isInteger(parsed) && parsed > 0 ? parsed : CONTAINER_PORT;
+    } catch {
+      return CONTAINER_PORT;
+    }
+  }
+
+  /**
+   * Run the Hipfire CLI in the profile's mode: `docker exec` in the Radium container for
+   * Docker mode, the host binary otherwise. Both append stderr to the bounded local log.
+   */
+  async function runCli(
+    args: string[],
+    signal?: AbortSignal,
+    profile?: EngineProfile,
+  ): Promise<ProcessOutcome> {
+    if (profileRunMode(profile) !== "docker" && binaryPath() === null) {
+      throw new LocalAiError("LOCAL_AI_ENGINE_UNAVAILABLE");
+    }
     let result: ProcessOutcome;
     try {
-      result = await resolved.process.run(binary, args, { signal });
+      result =
+        profileRunMode(profile) === "docker"
+          ? await runner.run(["exec", CONTAINER_NAME, "hipfire", ...args], { signal })
+          : await resolved.process.run(binaryPath() ?? "", args, { signal });
     } catch {
       throw new LocalAiError("LOCAL_AI_ENGINE_UNAVAILABLE");
     }
     appendBoundedLines(logLines, result.stderr);
     return result;
+  }
+
+  /** Whether Radium's own Hipfire container exists on this host (running or stopped). */
+  async function containerExists(signal?: AbortSignal): Promise<boolean> {
+    const containers = await runner.listContainers(CONTAINER_PREFIX, { signal }).catch(() => []);
+    return containers.some((container) => container.name === CONTAINER_NAME);
   }
 
   function availableDetection(version: string | undefined): EngineDetection {
@@ -216,6 +273,9 @@ export function createHipfireAdapter(deps: LocalAiDeps): EngineAdapter {
       }
       return availableDetection(version);
     }
+    // No daemon and no binary: Docker alone can still run Hipfire (Docker mode).
+    const docker = await runner.available(signal).catch(() => ({ ok: false }));
+    if (docker.ok) return availableDetection(undefined);
     return {
       engine: ENGINE_ID,
       available: false,
@@ -229,6 +289,7 @@ export function createHipfireAdapter(deps: LocalAiDeps): EngineAdapter {
     if (!response.ok) {
       throw new LocalAiError(
         response.status === 0 ? "LOCAL_AI_ENGINE_UNAVAILABLE" : "LOCAL_AI_FAILED",
+        httpErrorDetail(response),
       );
     }
     return parseListValue(response.value);
@@ -253,8 +314,69 @@ export function createHipfireAdapter(deps: LocalAiDeps): EngineAdapter {
     return models.find((entry) => entry.modelId === modelId) ?? null;
   }
 
-  async function ensureServing(): Promise<void> {
-    if (await health()) return;
+  /**
+   * Ensure the Docker-mode container serves: already healthy, else start the existing
+   * container, else launch it with upstream's ROCm passthrough and volumes. Models persist
+   * in the profile store root bind-mounted at the engine's models path when one is set,
+   * else named volumes that uninstall never removes.
+   */
+  async function ensureServingDocker(profile?: EngineProfile, signal?: AbortSignal): Promise<void> {
+    if (await health(signal)) return;
+    if (await containerExists(signal)) {
+      await runner.run(["start", CONTAINER_NAME], { signal }).catch(() => undefined);
+    } else {
+      const host = profile?.engine === ENGINE_ID ? profile.bindHost : undefined;
+      const publishHost = host !== undefined && host.trim() !== "" ? host.trim() : "127.0.0.1";
+      const models =
+        profile?.engine === ENGINE_ID && profile.storeRoot !== undefined
+          ? `${profile.storeRoot}:/home/hipfire/.hipfire/models`
+          : `${MODELS_VOLUME}:/home/hipfire/.hipfire/models`;
+      const result = await runner.runContainer(
+        [
+          "-d",
+          "--restart",
+          "unless-stopped",
+          "--name",
+          CONTAINER_NAME,
+          "--device",
+          "/dev/kfd",
+          "--device",
+          "/dev/dri",
+          "--group-add",
+          "video",
+          "--group-add",
+          "render",
+          "--security-opt",
+          "seccomp=unconfined",
+          "-e",
+          "HIPFIRE_HOST=0.0.0.0",
+          "-p",
+          `${publishHost}:${publishPort(profile)}:${CONTAINER_PORT}`,
+          "-v",
+          models,
+          "-v",
+          `${CONFIG_VOLUME}:/home/hipfire/.hipfire`,
+          "-v",
+          `${KERNELS_VOLUME}:/var/cache/hipfire`,
+          (profile?.engine === ENGINE_ID ? profile.image : undefined) ?? DOCKER_DEFAULT_IMAGE,
+        ],
+        { signal },
+      );
+      if (result.exitCode !== 0) {
+        throw new LocalAiError(dockerFailureCode(result, "LOCAL_AI_ENGINE_UNAVAILABLE"));
+      }
+    }
+    const ready = await pollUntil(() => health(signal), resolved.now, DOCKER_START_TIMEOUT_MS);
+    if (!ready) throw new LocalAiError("LOCAL_AI_ENGINE_UNAVAILABLE");
+  }
+
+  /** Ensure something serves this engine: the Docker container in Docker mode, else binary. */
+  async function ensureServing(profile?: EngineProfile, signal?: AbortSignal): Promise<void> {
+    if (profileRunMode(profile) === "docker") {
+      await ensureServingDocker(profile, signal);
+      return;
+    }
+    if (await health(signal)) return;
     const binary = binaryPath();
     if (binary === null) throw new LocalAiError("LOCAL_AI_ENGINE_UNAVAILABLE");
     if (ownedChild === undefined) {
@@ -264,26 +386,32 @@ export function createHipfireAdapter(deps: LocalAiDeps): EngineAdapter {
         if (ownedChild === child) ownedChild = undefined;
       });
     }
-    const ready = await pollUntil(() => health(), resolved.now, START_TIMEOUT_MS);
+    const ready = await pollUntil(() => health(signal), resolved.now, START_TIMEOUT_MS);
     if (!ready) throw new LocalAiError("LOCAL_AI_ENGINE_UNAVAILABLE");
   }
 
-  async function stopDaemon(signal?: AbortSignal): Promise<void> {
+  async function stopDaemon(profile?: EngineProfile, signal?: AbortSignal): Promise<void> {
+    if (profileRunMode(profile) === "docker") {
+      await runner.stopContainer(CONTAINER_NAME, { signal });
+      return;
+    }
     if (ownedChild !== undefined) {
       const child = ownedChild;
       ownedChild = undefined;
       await child.stop();
       return;
     }
-    const result = await runCli([...STOP_ARGS], signal);
-    if (result.exitCode !== 0) throw new LocalAiError("LOCAL_AI_FAILED");
+    const result = await runCli([...STOP_ARGS], signal, profile);
+    if (result.exitCode !== 0) {
+      throw new LocalAiError(
+        "LOCAL_AI_FAILED",
+        errorDetailFromText(`${result.stderr}\n${result.stdout}`),
+      );
+    }
   }
 
-  async function loadModel(
-    modelId: string,
-    options?: { signal?: AbortSignal },
-  ): Promise<ModelInfo> {
-    await ensureServing();
+  async function loadModel(modelId: string, options?: OperationOptions): Promise<ModelInfo> {
+    await ensureServing(options?.profile, options?.signal);
     const info =
       (await inspect(modelId, options?.signal).catch(() => null)) ??
       makeHipfireModel(modelId, undefined, "loaded");
@@ -291,11 +419,8 @@ export function createHipfireAdapter(deps: LocalAiDeps): EngineAdapter {
     return info;
   }
 
-  async function unloadModel(
-    modelId: string,
-    options?: { signal?: AbortSignal },
-  ): Promise<ModelInfo> {
-    await stopDaemon(options?.signal);
+  async function unloadModel(modelId: string, options?: OperationOptions): Promise<ModelInfo> {
+    await stopDaemon(options?.profile, options?.signal);
     const info =
       (await inspect(modelId, options?.signal).catch(() => null)) ??
       makeHipfireModel(modelId, undefined, "unloaded");
@@ -317,6 +442,29 @@ export function createHipfireAdapter(deps: LocalAiDeps): EngineAdapter {
     inspect,
 
     async install(request) {
+      // Docker mode installs by pulling the published image (the shared helper owns the
+      // Docker-missing / socket-refused branches); no host ROCm install is involved.
+      if (request.runMode === "docker") {
+        request.onProgress?.({ state: "running" });
+        try {
+          const availability = await runner.available(request.signal);
+          await ensureDockerImagesForInstall(
+            resolved,
+            runner,
+            availability,
+            [request.image ?? DOCKER_DEFAULT_IMAGE],
+            request.runPrivileged,
+            request.signal,
+          );
+        } catch (error) {
+          request.onProgress?.({ state: "failed" });
+          throw error instanceof LocalAiError
+            ? error
+            : new LocalAiError("LOCAL_AI_DOWNLOAD_FAILED");
+        }
+        request.onProgress?.({ state: "succeeded" });
+        return { status: "installed" as const };
+      }
       // Hipfire's installer downloads ROCm kernels for the host GPU; that vendor step stays an
       // owner decision with exact instructions, never an automated download. A present binary
       // needs no install at all.
@@ -327,12 +475,42 @@ export function createHipfireAdapter(deps: LocalAiDeps): EngineAdapter {
       throw new LocalAiError("LOCAL_AI_UNSUPPORTED");
     },
 
+    async uninstall(request) {
+      // Docker mode removes Radium's container and image — never the model/config volumes.
+      // Binary installs are the owner's own (vendor installer), never Radium's to remove.
+      if (request.runMode !== "docker") throw new LocalAiError("LOCAL_AI_UNSUPPORTED");
+      request.onProgress?.({ state: "running" });
+      try {
+        await runner
+          .stopContainer(CONTAINER_NAME, { signal: request.signal })
+          .catch(() => undefined);
+        await runner
+          .removeContainer(CONTAINER_NAME, { signal: request.signal })
+          .catch(() => undefined);
+        const removed = await runner.run(["image", "rm", request.image ?? DOCKER_DEFAULT_IMAGE], {
+          signal: request.signal,
+        });
+        if (removed.exitCode !== 0 && !dockerImageAbsent(removed)) {
+          throw new LocalAiError(dockerFailureCode(removed, "LOCAL_AI_FAILED"));
+        }
+      } catch (error) {
+        request.onProgress?.({ state: "failed" });
+        throw error instanceof LocalAiError ? error : new LocalAiError("LOCAL_AI_FAILED");
+      }
+      request.onProgress?.({ state: "succeeded" });
+      return { status: "uninstalled" as const };
+    },
+
     async pull(request) {
-      assertLoopback();
+      assertLoopback(request.profile);
       request.onProgress?.({ state: "running" });
       let result: ProcessOutcome;
       try {
-        result = await runCli([...PULL_ARGS, request.reference], request.signal);
+        // Docker-mode pull executes inside the container, so it must be serving first.
+        if (profileRunMode(request.profile) === "docker") {
+          await ensureServingDocker(request.profile, request.signal);
+        }
+        result = await runCli([...PULL_ARGS, request.reference], request.signal, request.profile);
       } catch (error) {
         request.onProgress?.({ state: "failed" });
         throw error;
@@ -342,7 +520,10 @@ export function createHipfireAdapter(deps: LocalAiDeps): EngineAdapter {
         request.onProgress?.({ state: "failed" });
         const combined = `${result.stderr}\n${result.stdout}`.toLowerCase();
         const unsuitable = combined.includes("rocm") || combined.includes("unsupported gpu/arch");
-        throw new LocalAiError(unsuitable ? "LOCAL_AI_UNSUPPORTED" : "LOCAL_AI_DOWNLOAD_FAILED");
+        throw new LocalAiError(
+          unsuitable ? "LOCAL_AI_UNSUPPORTED" : "LOCAL_AI_DOWNLOAD_FAILED",
+          errorDetailFromText(`${result.stderr}\n${result.stdout}`),
+        );
       }
       const model =
         (await inspect(request.reference, request.signal).catch(() => null)) ??
@@ -353,8 +534,16 @@ export function createHipfireAdapter(deps: LocalAiDeps): EngineAdapter {
 
     async remove(modelId, options) {
       assertLoopback(options?.profile);
-      const result = await runCli([...REMOVE_ARGS, modelId], options?.signal);
-      if (result.exitCode !== 0) throw new LocalAiError("LOCAL_AI_FAILED");
+      if (profileRunMode(options?.profile) === "docker") {
+        await ensureServingDocker(options?.profile, options?.signal);
+      }
+      const result = await runCli([...REMOVE_ARGS, modelId], options?.signal, options?.profile);
+      if (result.exitCode !== 0) {
+        throw new LocalAiError(
+          "LOCAL_AI_FAILED",
+          errorDetailFromText(`${result.stderr}\n${result.stdout}`),
+        );
+      }
     },
 
     load(modelId, options) {
@@ -370,24 +559,32 @@ export function createHipfireAdapter(deps: LocalAiDeps): EngineAdapter {
     async start(modelId, options) {
       assertLoopback(options?.profile);
       if (modelId !== undefined) return loadModel(modelId, options);
-      await ensureServing();
+      await ensureServing(options?.profile, options?.signal);
       return null;
     },
 
     async stop(modelId, options) {
       assertLoopback(options?.profile);
       if (modelId !== undefined) return unloadModel(modelId, options);
-      await stopDaemon(options?.signal);
+      await stopDaemon(options?.profile, options?.signal);
       return null;
     },
 
     health,
 
     async tailLog(lines) {
+      if (await containerExists()) {
+        const logs = await runner.logs(CONTAINER_NAME, lines).catch(() => undefined);
+        if (logs !== undefined && logs.exitCode === 0) return boundedLogLines(logs.stdout, lines);
+      }
       return boundedTail(logLines, lines ?? 200);
     },
 
     async storeRoot() {
+      // A Radium container on this host means Docker-mode volumes: engine-managed storage.
+      if (await containerExists().catch(() => false)) {
+        return { engine: ENGINE_ID, relocatable: false };
+      }
       const fromEnv = resolved.env?.HIPFIRE_MODELS_DIR;
       const root =
         fromEnv !== undefined && fromEnv.length > 0

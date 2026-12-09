@@ -21,8 +21,10 @@ import {
   boundedLogLines,
   createDockerRunner,
   detectDockerGpuVendor,
+  dockerContainerLogDetail,
   dockerContainerRunning,
   dockerContainerSlug,
+  dockerErrorDetail,
   dockerFailureCode,
   dockerImageAbsent,
   dockerStatusState,
@@ -634,7 +636,10 @@ export function createCustomImageAdapter(deps: LocalAiDeps): EngineAdapter {
         { signal: options?.signal },
       );
       if (result.exitCode !== 0) {
-        throw new LocalAiError(dockerFailureCode(result, "LOCAL_AI_FAILED"));
+        throw new LocalAiError(
+          dockerFailureCode(result, "LOCAL_AI_FAILED"),
+          dockerErrorDetail(result),
+        );
       }
       started.add(declaration.id);
       const healthy = await pollHttpOk(fetchFn, healthUrlsFor(declaration), {
@@ -649,7 +654,14 @@ export function createCustomImageAdapter(deps: LocalAiDeps): EngineAdapter {
             signal: options?.signal,
           }),
       });
-      if (!healthy) throw new LocalAiError("LOCAL_AI_FAILED");
+      if (!healthy) {
+        // The container never answered (it died at startup, or is still loading past the
+        // deadline): its own logs are the explanation, so attach the bounded tail.
+        const detail = await dockerContainerLogDetail(runner, containerNameFor(declaration.id), {
+          signal: options?.signal,
+        });
+        throw new LocalAiError("LOCAL_AI_FAILED", detail);
+      }
     } catch (error) {
       reportOperationProgress(options, "failed");
       throw error instanceof LocalAiError ? error : new LocalAiError("LOCAL_AI_FAILED");
@@ -830,7 +842,10 @@ export function createCustomImageAdapter(deps: LocalAiDeps): EngineAdapter {
         await deletePresetWeights(declaration, declarations);
         const result = await runner.run(["image", "rm", image], { signal: request.signal });
         if (result.exitCode !== 0 && !dockerImageAbsent(result)) {
-          throw new LocalAiError(dockerFailureCode(result, "LOCAL_AI_FAILED"));
+          throw new LocalAiError(
+            dockerFailureCode(result, "LOCAL_AI_FAILED"),
+            dockerErrorDetail(result),
+          );
         }
       } catch (error) {
         request.onProgress?.({ state: "failed" });

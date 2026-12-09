@@ -511,8 +511,8 @@ export interface LocalAiErrorDescription {
 /**
  * Plain-language description for every fixed local-AI error code, so a failure reads as a
  * sentence with a next step instead of a bare token like `LOCAL_AI_FAILED`. The raw code stays
- * available beside this text for support; the generic code says honestly that the Worker
- * returned no more specific reason and that engine output stays on that machine.
+ * available beside this text for support; the generic code says honestly that no engine output
+ * was captured for the failure (when an excerpt exists the surface shows it in a pop-up instead).
  */
 export function describeLocalAiError(code: string): LocalAiErrorDescription {
   switch (code) {
@@ -520,7 +520,7 @@ export function describeLocalAiError(code: string): LocalAiErrorDescription {
       return {
         title: "The engine failed without saying why",
         detail:
-          "This Worker reported only a generic failure — the engine's own output stays on that machine and Radium never receives it. Check the model is still installed there, then try again; if it keeps failing, inspect the engine's logs on that machine.",
+          "This Worker reported only a generic failure and captured no engine output for it. Check the model is still installed there, then try again; if it keeps failing, inspect the engine's logs on that machine.",
       };
     case "LOCAL_AI_ENGINE_UNAVAILABLE":
       return {
@@ -692,10 +692,17 @@ export function showInstallFor(engineReport: LocalAiEngineReport): boolean {
 /**
  * Whether an install can reach a privileged step at all — the only installs that offer the
  * sudo password field. Docker-backed installs may install Docker itself; Docker Model Runner
- * only when Docker is missing. User-space (Ollama) and instructions-only (Hipfire) installs
- * never run anything privileged, so collecting a password there would be theatre.
+ * only when Docker is missing. User-space (Ollama binary) and instructions-only (Hipfire
+ * binary) installs never run anything privileged, so collecting a password there would be
+ * theatre — but either engine in Docker run mode installs exactly like the Docker-backed
+ * engines, password field included.
  */
-export function installMayNeedSudo(engine: LocalAiEngine, reason: string | undefined): boolean {
+export function installMayNeedSudo(
+  engine: LocalAiEngine,
+  reason: string | undefined,
+  runMode?: "binary" | "docker",
+): boolean {
+  if ((engine === "ollama" || engine === "hipfire") && runMode === "docker") return true;
   return (
     engine === "vllm-docker" ||
     engine === "custom-image" ||
@@ -780,6 +787,36 @@ export function backendListEntries(report: LocalAiReport | null | undefined): Ba
     });
   }
   return entries;
+}
+
+/** Backends list entries split for display: standard rows flat, customs by availability. */
+export interface BackendEntryGroups {
+  /** Non-custom engine rows, in report order. */
+  standard: BackendListEntry[];
+  /** Custom-image entries whose backend the Worker reports available (Docker reachable). */
+  customAvailable: BackendListEntry[];
+  /** Custom-image entries whose backend the Worker reports unavailable. */
+  customUnavailable: BackendListEntry[];
+}
+
+/**
+ * Partition Backends entries for the pop-up: the five standard engines stay flat rows, while
+ * the custom-image family (each declaration or not-yet-pulled preset is its own entry) splits
+ * by whether the Worker reports the custom backend available. The dialog renders each custom
+ * group under its own accordion, only when the group is non-empty.
+ */
+export function groupBackendEntries(entries: readonly BackendListEntry[]): BackendEntryGroups {
+  const groups: BackendEntryGroups = { standard: [], customAvailable: [], customUnavailable: [] };
+  for (const entry of entries) {
+    if (entry.engineReport.engine !== "custom-image") {
+      groups.standard.push(entry);
+    } else if (entry.engineReport.available) {
+      groups.customAvailable.push(entry);
+    } else {
+      groups.customUnavailable.push(entry);
+    }
+  }
+  return groups;
 }
 
 /**
@@ -1021,7 +1058,7 @@ export function installHintFor(
     case "docker-model-runner":
       return "Start Docker, then enable Model Runner host access (Docker Desktop: Settings → General → Enable host access to the Model Runner; Docker Engine: start the model-runner service), then try Install again.";
     case "hipfire":
-      return "Install Hipfire on this machine — its installer downloads the AMD GPU kernels for your card — then try Install again.";
+      return "Install Hipfire on this machine — its installer downloads the AMD GPU kernels for your card — then try Install again. Or set Run mode to Docker in Configure… to run the published Hipfire image instead.";
     case "vllm-docker":
     case "custom-image":
       if (reason === "docker-permission-denied") {
@@ -1033,7 +1070,7 @@ export function installHintFor(
         ? "Install Docker on this machine, then Install again — Radium pulls the engine image for you."
         : "Install pulls the runtime image this engine starts from.";
     case "ollama":
-      return "Install fetches the user-space Ollama binary into this Worker's state directory — no sudo needed.";
+      return "Install fetches the user-space Ollama binary into this Worker's state directory — no sudo needed. Or set Run mode to Docker in Configure… to run the official Ollama image instead.";
     default:
       return null;
   }
@@ -1050,6 +1087,8 @@ export interface LocalAiConfigFields {
   extraArgs: boolean;
   maxNumSeqs: boolean;
   keepAlive: boolean;
+  /** Binary-or-Docker run-mode choice exists (Ollama, Hipfire; Docker is their only other mode). */
+  runMode: boolean;
 }
 
 /** The inline-config field set per engine (mirrors what each adapter consumes at load/start). */
@@ -1063,6 +1102,7 @@ export const configFieldsFor: Record<LocalAiEngine, LocalAiConfigFields> = {
     extraArgs: false,
     maxNumSeqs: false,
     keepAlive: false,
+    runMode: false,
   },
   "vllm-docker": {
     context: true,
@@ -1073,26 +1113,29 @@ export const configFieldsFor: Record<LocalAiEngine, LocalAiConfigFields> = {
     extraArgs: true,
     maxNumSeqs: true,
     keepAlive: false,
+    runMode: false,
   },
   ollama: {
     context: true,
     kvCacheDtype: false,
     device: false,
-    image: false,
+    image: true,
     gpuFlags: false,
     extraArgs: false,
     maxNumSeqs: false,
     keepAlive: true,
+    runMode: true,
   },
   hipfire: {
     context: false,
     kvCacheDtype: false,
     device: false,
-    image: false,
+    image: true,
     gpuFlags: false,
     extraArgs: false,
     maxNumSeqs: false,
     keepAlive: false,
+    runMode: true,
   },
   "custom-image": {
     context: true,
@@ -1103,5 +1146,6 @@ export const configFieldsFor: Record<LocalAiEngine, LocalAiConfigFields> = {
     extraArgs: false,
     maxNumSeqs: false,
     keepAlive: false,
+    runMode: false,
   },
 };

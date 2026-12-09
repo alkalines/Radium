@@ -183,6 +183,46 @@ describe("LocalAiManager.pull", () => {
     expect(report?.errorCode).toBe("LOCAL_AI_VARIANT_MISSING");
   });
 
+  test("a failed operation records the engine excerpt beside its fixed code", async () => {
+    const ollama = new FakeAdapter({
+      installImpl: async () => {
+        throw new LocalAiError("LOCAL_AI_DOWNLOAD_FAILED", [
+          "dial registry.example: connection refused",
+        ]);
+      },
+    });
+    const manager = makeManager(ollama);
+
+    const failure = await manager
+      .install("ollama", { clientId: "cmd-detail" })
+      .catch((error: unknown) => error);
+
+    expect(failure).toBeInstanceOf(LocalAiError);
+    expect((failure as LocalAiError).code).toBe("LOCAL_AI_DOWNLOAD_FAILED");
+    expect((failure as LocalAiError).detail).toEqual(["dial registry.example: connection refused"]);
+    const report = manager.operations().find((op) => op.clientId === "cmd-detail");
+    expect(report?.state).toBe("failed");
+    expect(report?.errorCode).toBe("LOCAL_AI_DOWNLOAD_FAILED");
+    expect(report?.detail).toEqual(["dial registry.example: connection refused"]);
+  });
+
+  test("an unexpected adapter throw records its one-line message as the excerpt", async () => {
+    const ollama = new FakeAdapter({
+      installImpl: async () => {
+        throw new Error("spawn docker ENOENT");
+      },
+    });
+    const manager = makeManager(ollama);
+
+    const failure = await manager
+      .install("ollama", { clientId: "cmd-spawn" })
+      .catch((error: unknown) => error);
+
+    expect((failure as LocalAiError).code).toBe("LOCAL_AI_FAILED");
+    const report = manager.operations().find((op) => op.clientId === "cmd-spawn");
+    expect(report?.detail).toEqual(["spawn docker ENOENT"]);
+  });
+
   test("a context beyond the trained maximum refuses without the experimental acknowledgement", async () => {
     const ollama = new FakeAdapter();
     const fetchStub = async (input: unknown): Promise<Response> => {

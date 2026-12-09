@@ -15,8 +15,10 @@ import type {
 import {
   boundedLogLines,
   createDockerRunner,
+  dockerContainerLogDetail,
   dockerContainerRunning,
   dockerContainerSlug,
+  dockerErrorDetail,
   dockerFailureCode,
   dockerStatusState,
   ensureDockerImagesForInstall,
@@ -424,7 +426,10 @@ export function createVllmAdapter(deps: LocalAiDeps): EngineAdapter {
         signal: request.signal,
       });
       if (result.exitCode !== 0) {
-        throw new LocalAiError(dockerFailureCode(result, "LOCAL_AI_DOWNLOAD_FAILED"));
+        throw new LocalAiError(
+          dockerFailureCode(result, "LOCAL_AI_DOWNLOAD_FAILED"),
+          dockerErrorDetail(result),
+        );
       }
     } catch (error) {
       request.onProgress?.({ state: "failed" });
@@ -459,7 +464,10 @@ export function createVllmAdapter(deps: LocalAiDeps): EngineAdapter {
       const args = runArgsFor(modelId, port, profile, existing);
       const result = await runner.runContainer(args, { signal: options?.signal });
       if (result.exitCode !== 0) {
-        throw new LocalAiError(dockerFailureCode(result, "LOCAL_AI_FAILED"));
+        throw new LocalAiError(
+          dockerFailureCode(result, "LOCAL_AI_FAILED"),
+          dockerErrorDetail(result),
+        );
       }
       const healthy = await pollHttpOk(fetchFn, healthUrls(port), {
         signal: options?.signal,
@@ -471,7 +479,14 @@ export function createVllmAdapter(deps: LocalAiDeps): EngineAdapter {
             signal: options?.signal,
           }),
       });
-      if (!healthy) throw new LocalAiError("LOCAL_AI_FAILED");
+      if (!healthy) {
+        // The container never answered (it died at startup, or is still loading past the
+        // deadline): its own logs are the explanation, so attach the bounded tail.
+        const detail = await dockerContainerLogDetail(runner, containerNameFor(modelId), {
+          signal: options?.signal,
+        });
+        throw new LocalAiError("LOCAL_AI_FAILED", detail);
+      }
     } catch (error) {
       reportOperationProgress(options, "failed");
       throw error instanceof LocalAiError ? error : new LocalAiError("LOCAL_AI_FAILED");
@@ -648,7 +663,10 @@ export function createVllmAdapter(deps: LocalAiDeps): EngineAdapter {
       try {
         const result = await runner.run(["image", "rm", image], { signal: request.signal });
         if (result.exitCode !== 0) {
-          throw new LocalAiError(dockerFailureCode(result, "LOCAL_AI_FAILED"));
+          throw new LocalAiError(
+            dockerFailureCode(result, "LOCAL_AI_FAILED"),
+            dockerErrorDetail(result),
+          );
         }
       } catch (error) {
         request.onProgress?.({ state: "failed" });

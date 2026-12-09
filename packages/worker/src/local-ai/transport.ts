@@ -18,11 +18,13 @@ export type LocalAiAssignment = LocalAiOutputs["commands"][number];
 /** A claimed command: the sealed, signed payload plus the binding facts it is verified against. */
 export type LocalAiClaim = NonNullable<LocalAiOutputs["claim"]>;
 
-/** One terminal receipt; `error` is a fixed `LOCAL_AI_*` code, never free text. */
+/** One terminal receipt: a fixed `LOCAL_AI_*` code, plus the engine's bounded output excerpt when captured. */
 export interface LocalAiFinishInput {
   commandId: string;
   status: "done" | "failed";
   error?: LocalAiErrorCode;
+  /** Bounded, redacted engine output for the failure; never argv, env values, or secrets. */
+  detail?: string[];
 }
 
 /** The entire authorized server boundary of the local-AI host, replaceable in tests. */

@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 
+import { LocalAiError } from "../errors.js";
 import type { OperationProgress } from "../types.js";
 import { createDmrAdapter } from "./dmr.js";
 
@@ -106,6 +107,16 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
     sendJson(res, 200, {});
     return;
   }
+  if (req.method === "POST" && url === "/models/ai/broken-ocr/load") {
+    // DMR's error shape for a model its bundled runtime cannot load.
+    sendJson(res, 500, {
+      errorMessage: "failed to load model",
+      errorDescription:
+        "unknown architecture 'deepseek2-ocr': not supported by this llama.cpp build",
+      errorDetails: { rawErrorMessage: ["llama-model-loader: error loading model"] },
+    });
+    return;
+  }
   sendJson(res, 404, { error: "not found" });
 }
 
@@ -168,6 +179,21 @@ describe("docker model runner adapter", () => {
       ),
     ).toBe(true);
     expect(adapter.capabilityMatrix().unloadSupport).toBe("native");
+  });
+
+  test("a load refusal carries the engine's own explanation beside the fixed code", async () => {
+    const base = await startStub();
+    const adapter = createDmrAdapter({ endpoints: { "docker-model-runner": base } });
+    const failure = await adapter.load("ai/broken-ocr").catch((error: unknown) => error);
+    expect(failure).toBeInstanceOf(LocalAiError);
+    const localAiFailure = failure as LocalAiError;
+    expect(localAiFailure.code).toBe("LOCAL_AI_FAILED");
+    expect(localAiFailure.message).toBe("LOCAL_AI_FAILED");
+    expect(localAiFailure.detail).toEqual([
+      "failed to load model",
+      "unknown architecture 'deepseek2-ocr': not supported by this llama.cpp build",
+      "llama-model-loader: error loading model",
+    ]);
   });
 
   test("a non-loopback base is refused without any request", async () => {

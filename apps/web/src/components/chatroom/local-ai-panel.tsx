@@ -94,6 +94,7 @@ import { LocalAiBackendsDialog } from "./local-ai-backends-dialog";
 import { LocalAiInstallDialog } from "./local-ai-install-dialog";
 import { LocalAiLoadDialog } from "./local-ai-load-dialog";
 import { LocalAiMeter } from "./local-ai-meter";
+import { LocalAiOutputDialog } from "./local-ai-output-dialog";
 import { LocalAiPullDialog, type QueueLocalAiCommand } from "./local-ai-pull-dialog";
 
 type WorkerSummary = RouterOutputs["workers"]["list"][number];
@@ -164,6 +165,18 @@ function profileFor(
         )?.profile
       : undefined)
   );
+}
+
+/** The saved run mode for an install target (Ollama/Hipfire profiles only), as a dialog prop spread. */
+function runModeForInstall(
+  profiles: readonly LocalAiProfileRow[],
+  target: InstallTarget,
+): { runMode: "binary" | "docker" } | Record<string, never> {
+  const saved = profileFor(profiles, target.workerId, target.engine, target.modelId);
+  if ((saved?.engine === "ollama" || saved?.engine === "hipfire") && saved.runMode !== undefined) {
+    return { runMode: saved.runMode };
+  }
+  return {};
 }
 
 type RemoveTarget = {
@@ -682,6 +695,7 @@ export function LocalAiPanel() {
           workerId={installTarget.workerId}
           workerName={installTarget.workerName}
           engine={installTarget.engine}
+          {...runModeForInstall(profiles, installTarget)}
           {...(installTarget.modelId ? { modelId: installTarget.modelId } : {})}
           {...(installTarget.label ? { installLabel: installTarget.label } : {})}
           {...(installTarget.engineReport ? { engineReport: installTarget.engineReport } : {})}
@@ -1211,28 +1225,43 @@ function profileDriftFor(
  * failure is fixable from its own pop-up (`onInstall` given — a sudo-required or unavailable
  * installable backend), the note shrinks to title plus that button: the description and exact
  * steps live inside the install pop-up it opens. Without a pop-up the detail stays inline,
- * with any backend hint appended.
+ * with any backend hint appended. When the Worker captured engine output for the failure
+ * (`detail`), a "View engine output" button opens it as terminal text in a pop-up.
  */
 function ErrorNote({
   code,
   hint,
   onInstall,
+  detail,
+  detailTitle,
 }: {
   code: string;
   hint?: string;
   onInstall?: () => void;
+  /** Bounded engine-output excerpt for this failure, when the Worker captured one. */
+  detail?: string[];
+  /** What failed, named inside the engine-output pop-up. */
+  detailTitle?: string;
 }) {
   const described = describeLocalAiError(code);
+  const [outputOpen, setOutputOpen] = useState(false);
+  const hasDetail = detail !== undefined && detail.length > 0;
+  const outputButton = hasDetail ? (
+    <Button variant="outline" size="xs" onClick={() => setOutputOpen(true)}>
+      View engine output
+    </Button>
+  ) : null;
   return (
     <span className="flex min-w-0 flex-col gap-0.5">
       <span className="text-[13px] leading-snug font-medium text-destructive">
         {described.title}
       </span>
       {onInstall ? (
-        <span>
+        <span className="flex flex-wrap gap-1.5">
           <Button variant="outline" size="xs" onClick={onInstall}>
             {code === "LOCAL_AI_SUDO_REQUIRED" ? "Install with password…" : "Install…"}
           </Button>
+          {outputButton}
         </span>
       ) : (
         <>
@@ -1242,9 +1271,18 @@ function ErrorNote({
               Do it yourself: {hint}
             </span>
           ) : null}
+          {outputButton ? <span>{outputButton}</span> : null}
         </>
       )}
       <span className="font-mono text-[11px] text-subtle-foreground">{code}</span>
+      {outputOpen && hasDetail ? (
+        <LocalAiOutputDialog
+          title={detailTitle ?? "This operation"}
+          code={code}
+          detail={detail}
+          onOpenChange={setOutputOpen}
+        />
+      ) : null}
     </span>
   );
 }
@@ -1556,7 +1594,13 @@ function OperationRow({
         {progress}
         {operation.errorCode ? (
           <span className="min-w-0 max-w-72">
-            <ErrorNote code={operation.errorCode} hint={hint} onInstall={onInstall} />
+            <ErrorNote
+              code={operation.errorCode}
+              hint={hint}
+              onInstall={onInstall}
+              detail={operation.detail}
+              detailTitle={label}
+            />
           </span>
         ) : null}
       </div>

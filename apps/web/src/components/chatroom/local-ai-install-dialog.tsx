@@ -40,6 +40,7 @@ export function LocalAiInstallDialog({
   workerId,
   workerName,
   engine,
+  runMode,
   modelId,
   installLabel,
   engineReport,
@@ -50,6 +51,8 @@ export function LocalAiInstallDialog({
   workerId: string;
   workerName: string;
   engine: LocalAiEngine;
+  /** Saved binary-or-Docker run mode (Ollama/Hipfire): Docker installs may need sudo. */
+  runMode?: "binary" | "docker";
   /** Custom-image declaration to pull for; absent pulls every declared image. */
   modelId?: string;
   /** Declaration label for a per-declaration install title. */
@@ -67,7 +70,8 @@ export function LocalAiInstallDialog({
   const keysLocked = keyStatus.state === "locked" || keyStatus.state === "no-keys";
   // Offer the password only where a privileged step can actually run; collecting one for a
   // user-space or instructions-only install would never be used.
-  const mayNeedSudo = engineReport === undefined || installMayNeedSudo(engine, engineReport.reason);
+  const mayNeedSudo =
+    engineReport === undefined || installMayNeedSudo(engine, engineReport.reason, runMode);
   const hint = engineReport
     ? installHintFor(
         engineReport.engine,

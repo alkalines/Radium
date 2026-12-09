@@ -7,6 +7,7 @@ import { join } from "node:path";
 import { LocalAiError } from "../errors.js";
 import type { OperationProgress, OwnedChild } from "../types.js";
 import { createOllamaAdapter } from "./ollama.js";
+import { createStubDocker, stubDockerCommand } from "./stub-docker.js";
 
 let server: Server | undefined;
 let served = true;
@@ -316,6 +317,63 @@ describe("ollama install", () => {
       expect(tarCalls[0]?.[0]).toBe("-xzf");
     } finally {
       await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("docker mode loads through a Radium-managed container (ROCm image on AMD)", async () => {
+    const base = await startStub();
+    served = false;
+    try {
+      const stub = createStubDocker();
+      // The container launch brings the stub API up, like a real `ollama serve` would.
+      stub.on(stubDockerCommand("run"), () => {
+        served = true;
+        return { stdout: "container-id\n", stderr: "", exitCode: 0 };
+      });
+      const adapter = createOllamaAdapter({
+        endpoints: { ollama: base },
+        process: stub.process,
+        which: stub.which,
+        hardware: async () => ({
+          devices: [{ index: 0, vendor: "AMD", vramTotalBytes: 24_000 }],
+        }),
+      });
+      const info = await adapter.load("qwen2.5-coder:latest", {
+        profile: { engine: "ollama", runMode: "docker" },
+      });
+      expect(info.state).toBe("loaded");
+      const run = stub.calls.find((call) => call.args[0] === "run");
+      expect(run?.args).toContain("--name");
+      expect(run?.args).toContain("radium-ollama");
+      expect(run?.args).toContain("radium-ollama:/root/.ollama");
+      expect(run?.args).toContain("ollama/ollama:rocm");
+      // The generic GPU request is rewritten to AMD device passthrough by the shared runner.
+      expect(run?.args).toContain("--device=/dev/kfd");
+      expect(run?.args).not.toContain("--gpus=all");
+    } finally {
+      served = true;
+      await stopStub();
+    }
+  });
+
+  test("docker mode install pulls the official image; detection falls back to Docker alone", async () => {
+    const base = await startStub();
+    served = false;
+    try {
+      const stub = createStubDocker();
+      const adapter = createOllamaAdapter({
+        endpoints: { ollama: base },
+        process: stub.process,
+        which: stub.which,
+      });
+      const detection = await adapter.detect();
+      expect(detection.available).toBe(true);
+      await adapter.install?.({ runMode: "docker" });
+      const pull = stub.calls.find((call) => call.args[0] === "pull");
+      expect(pull?.args).toEqual(["pull", "ollama/ollama"]);
+    } finally {
+      served = true;
+      await stopStub();
     }
   });
 

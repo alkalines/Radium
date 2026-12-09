@@ -142,9 +142,25 @@ export const localAiTuningProfileSchema = z.discriminatedUnion("engine", [
       engine: z.literal("ollama"),
       ...profileFields(),
       keepAlive: boundedString(32).optional(),
+      /**
+       * How Ollama runs on this machine: the host binary/service (default, today) or a
+       * Radium-managed Docker container from the official image. Unset is binary.
+       */
+      runMode: z.enum(["binary", "docker"]).optional(),
+      /** Docker image for Docker mode; unset resolves the official image for the GPU vendor. */
+      image: boundedString(256).optional(),
     })
     .strict(),
-  z.object({ engine: z.literal("hipfire"), ...profileFields() }).strict(),
+  z
+    .object({
+      engine: z.literal("hipfire"),
+      ...profileFields(),
+      /** How Hipfire runs: the host binary and its owned daemon (default) or a Radium-managed Docker container. */
+      runMode: z.enum(["binary", "docker"]).optional(),
+      /** Docker image for Docker mode; unset is the published Hipfire image. */
+      image: boundedString(256).optional(),
+    })
+    .strict(),
   z
     .object({
       engine: z.literal("custom-image"),

@@ -1,0 +1,1 @@
+ALTER TABLE "local_ai_commands" ADD COLUMN "error_detail" jsonb;

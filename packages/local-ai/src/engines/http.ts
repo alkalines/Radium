@@ -1,6 +1,8 @@
 import { readdir, stat } from "node:fs/promises";
 import { join } from "node:path";
 
+import { boundedErrorDetail, errorDetailFromText } from "../errors.js";
+
 /*
  * Shared loopback HTTP/JSON plumbing for the engine adapters. Engine APIs (DMR, Ollama,
  * Hipfire) are unauthenticated, so every adapter targets loopback by default and refuses a
@@ -36,6 +38,36 @@ export interface JsonResponse {
   ok: boolean;
   status: number;
   value: unknown;
+  /** Bounded error body text on an HTTP failure; the engine's own explanation, when it sent one. */
+  errorText?: string;
+}
+
+/** Bytes of an error body worth reading; engines explain failures in far less, and bodies are untrusted. */
+const MAX_ERROR_BODY_BYTES = 16_384;
+
+/** Read at most {@link MAX_ERROR_BODY_BYTES} of a response body as text; best effort, never throws. */
+async function boundedBodyText(response: Response): Promise<string> {
+  try {
+    if (response.body === null) return (await response.text()).slice(0, MAX_ERROR_BODY_BYTES);
+    const reader = response.body.getReader();
+    const decoder = new TextDecoder();
+    let text = "";
+    let bytes = 0;
+    for (;;) {
+      const chunk = await reader.read();
+      if (chunk.done) break;
+      bytes += chunk.value.byteLength;
+      text += decoder.decode(chunk.value, { stream: true });
+      if (bytes >= MAX_ERROR_BODY_BYTES) {
+        await reader.cancel().catch(() => undefined);
+        break;
+      }
+    }
+    text += decoder.decode();
+    return text.slice(0, MAX_ERROR_BODY_BYTES);
+  } catch {
+    return "";
+  }
 }
 
 /**
@@ -54,7 +86,15 @@ export async function fetchJson(
   } catch {
     return { ok: false, status: 0, value: null };
   }
-  if (!response.ok) return { ok: false, status: response.status, value: null };
+  if (!response.ok) {
+    const errorText = await boundedBodyText(response);
+    return {
+      ok: false,
+      status: response.status,
+      value: null,
+      ...(errorText.trim() === "" ? {} : { errorText }),
+    };
+  }
   try {
     const text = await response.text();
     if (text.trim() === "") return { ok: true, status: response.status, value: null };
@@ -158,6 +198,39 @@ export async function pollUntil(
     setTimeout(timer.resolve, intervalMs);
     await timer.promise;
   }
+}
+
+/**
+ * The engine's own explanation of a failed HTTP request, as bounded excerpt lines: the
+ * message fields of the usual JSON error shapes (OpenAI-style `error.message`, plain
+ * `message`, Docker Model Runner's `errorMessage`/`errorDescription` pair and its nested
+ * raw-error list), falling back to the error body as text. Empty when the engine sent none.
+ */
+export function httpErrorDetail(response: JsonResponse): string[] {
+  const text = response.errorText;
+  if (text === undefined || text.trim() === "") return [];
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(text) as unknown;
+  } catch {
+    return errorDetailFromText(text);
+  }
+  const record = recordOf(parsed);
+  if (record === null) return errorDetailFromText(text);
+  const lines: string[] = [];
+  const push = (value: unknown): void => {
+    const message = stringOf(value);
+    if (message !== undefined) lines.push(message);
+  };
+  const errorRecord = recordOf(record.error);
+  push(errorRecord === null ? record.error : errorRecord.message);
+  push(record.message);
+  push(record.errorMessage);
+  push(record.errorDescription);
+  const details = recordOf(record.errorDetails);
+  for (const raw of arrayOf(details?.rawErrorMessage)) push(raw);
+  if (lines.length === 0) return errorDetailFromText(text);
+  return boundedErrorDetail(lines);
 }
 
 /**

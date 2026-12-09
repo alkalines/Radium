@@ -56,6 +56,8 @@ export const localAiCommands = pgTable(
     signerKeyId: text("signer_key_id").notNull(),
     status: text("status", { enum: LOCAL_AI_COMMAND_STATUSES }).notNull(),
     errorCode: text("error_code", { enum: LOCAL_AI_ERROR_CODES }),
+    /** Bounded, redacted engine-output excerpt stored with the terminal receipt; pruned with the row. */
+    errorDetail: jsonb("error_detail").$type<string[]>(),
     byUserId: text("by_user_id").references(() => user.id, { onDelete: "set null" }),
     createdAt: timestamptz("created_at").notNull().defaultNow(),
     claimedAt: timestamptz("claimed_at"),

@@ -3,6 +3,7 @@ import { describe, expect, test } from "bun:test";
 import { LocalAiError } from "../errors.js";
 import type { OperationProgress, OwnedChild, ProcessRunner } from "../types.js";
 import { createHipfireAdapter } from "./hipfire.js";
+import { createStubDocker, stubDockerCommand } from "./stub-docker.js";
 
 interface ProcessCall {
   file: string;
@@ -137,6 +138,71 @@ describe("hipfire adapter", () => {
     });
     await adapter.remove("qwen-hipfire");
     expect(calls).toEqual([{ file: "/fake/hipfire", args: ["remove", "qwen-hipfire"] }]);
+  });
+
+  test("docker mode starts the Radium container with ROCm passthrough and volumes", async () => {
+    let daemonUp = false;
+    const stub = createStubDocker();
+    stub.on(stubDockerCommand("run"), () => {
+      daemonUp = true;
+      return { stdout: "container-id\n", stderr: "", exitCode: 0 };
+    });
+    const adapter = createHipfireAdapter({
+      endpoints: { hipfire: "http://127.0.0.1:18000" },
+      process: stub.process,
+      which: stub.which,
+      fetch: (async () =>
+        daemonUp
+          ? new Response(JSON.stringify({ data: [] }), { status: 200 })
+          : new Response("down", { status: 503 })) as unknown as typeof fetch,
+    });
+    await adapter.start(undefined, { profile: { engine: "hipfire", runMode: "docker" } });
+    const run = stub.calls.find((call) => call.args[0] === "run");
+    expect(run?.args).toContain("radium-hipfire");
+    expect(run?.args).toContain("/dev/kfd");
+    expect(run?.args).toContain("/dev/dri");
+    expect(run?.args).toContain("seccomp=unconfined");
+    expect(run?.args).toContain("HIPFIRE_HOST=0.0.0.0");
+    expect(run?.args).toContain("127.0.0.1:18000:11435");
+    expect(run?.args).toContain("radium-hipfire-models:/home/hipfire/.hipfire/models");
+    expect(run?.args).toContain("radium-hipfire-config:/home/hipfire/.hipfire");
+    expect(run?.args).toContain("ghcr.io/warpfront/hipfire:latest");
+  });
+
+  test("docker mode pulls and removes inside the container via docker exec", async () => {
+    const stub = createStubDocker();
+    stub.on(stubDockerCommand("exec"), { stdout: "done\n", stderr: "", exitCode: 0 });
+    const adapter = createHipfireAdapter({
+      endpoints: { hipfire: "http://127.0.0.1:18001" },
+      process: stub.process,
+      which: stub.which,
+      // Serving already (container up): ensure-serving returns on the first health read.
+      fetch: (async () =>
+        new Response(JSON.stringify({ data: [] }), { status: 200 })) as unknown as typeof fetch,
+    });
+    const profile = { engine: "hipfire", runMode: "docker" } as const;
+    const model = await adapter.pull({ reference: "qwen-hipfire", profile });
+    expect(model.modelId).toBe("qwen-hipfire");
+    await adapter.remove("qwen-hipfire", { profile });
+    const execs = stub.calls.filter((call) => call.args[0] === "exec");
+    expect(execs.map((call) => call.args)).toEqual([
+      ["exec", "radium-hipfire", "hipfire", "pull", "qwen-hipfire"],
+      ["exec", "radium-hipfire", "hipfire", "remove", "qwen-hipfire"],
+    ]);
+  });
+
+  test("docker mode install pulls the published image instead of instructions", async () => {
+    const stub = createStubDocker();
+    const adapter = createHipfireAdapter({
+      fetch: unreachableFetch,
+      process: stub.process,
+      which: stub.which,
+    });
+    await adapter.install?.({ runMode: "docker" });
+    const pull = stub.calls.find((call) => call.args[0] === "pull");
+    expect(pull?.args).toEqual(["pull", "ghcr.io/warpfront/hipfire:latest"]);
+    // Binary mode keeps today's instructions-only outcome.
+    await expect(adapter.install?.({})).rejects.toThrow("LOCAL_AI_UNSUPPORTED");
   });
 
   test("detect reports binary-missing when neither daemon nor binary exists", async () => {
