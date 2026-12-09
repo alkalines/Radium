@@ -182,6 +182,16 @@ Each adapter SHALL support the same lifecycle — list, pull/create, inspect, lo
 - **WHEN** an engine has no native unload distinct from stopping it
 - **THEN** the report names unload unsupported for that engine rather than claiming a state the engine never reached
 
+#### Scenario: A DMR model loads through a preload the engine can refuse
+
+- **WHEN** the owner loads a Docker Model Runner model whose backend cannot serve it (for example a safetensors model its backend refuses for requiring custom code)
+- **THEN** the load fails with its fixed code plus the engine's own refusal text beside it, the model is not reported loaded, and no other model is disturbed
+
+#### Scenario: A loaded DMR model reports resident, an unloaded one does not
+
+- **WHEN** the Worker reports DMR models after one was loaded through the engine and another was unloaded through it
+- **THEN** the resident model reports loaded and the unloaded model reports unloaded, each still listed by its tag with its on-disk size
+
 ### Requirement: Models declare capabilities; only routed kinds become Gateway models
 
 Every managed model SHALL declare the capability kinds it can serve (chat completions, embeddings, image generation, OCR, and extensible future kinds such as video), and the declared set SHALL come from the engine's own metadata or, for custom images, from the operator's declaration. A capability the Gateway cannot route today SHALL be reported and stored as such and MUST NOT be advertised as a chat model, coerced into the chat-completions shape, or offered for selection as one.

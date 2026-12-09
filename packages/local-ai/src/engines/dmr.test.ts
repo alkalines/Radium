@@ -4,6 +4,7 @@ import { createServer, type IncomingMessage, type Server, type ServerResponse } 
 import { LocalAiError } from "../errors.js";
 import type { OperationProgress } from "../types.js";
 import { createDmrAdapter } from "./dmr.js";
+import { recordOf, stringOf } from "./http.js";
 
 let server: Server | undefined;
 
@@ -11,13 +12,18 @@ interface RecordedRequest {
   method: string;
   url: string;
   body: string;
+  headers: IncomingMessage["headers"];
 }
 
 const requests: RecordedRequest[] = [];
 
+/** Resident runners the stub's `/engines/ps` reports; empty unless a test sets it. */
+let psEntries: unknown[] = [];
+
 afterEach(async () => {
   await stopStub();
   requests.length = 0;
+  psEntries = [];
 });
 
 function sendJson(res: ServerResponse, status: number, value: unknown): void {
@@ -57,7 +63,7 @@ async function stopStub(): Promise<void> {
 async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> {
   const url = req.url ?? "";
   const body = await readBody(req);
-  requests.push({ method: req.method ?? "", url, body });
+  requests.push({ method: req.method ?? "", url, body, headers: req.headers });
   if (req.method === "GET" && url === "/engines/v1/models") {
     sendJson(res, 200, { version: "0.4.2", data: [] });
     return;
@@ -99,22 +105,32 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
     });
     return;
   }
-  if (req.method === "POST" && url === "/models/ai/qwen2.5-coder/unload") {
-    sendJson(res, 200, {});
+  if (req.method === "GET" && url === "/engines/ps") {
+    sendJson(res, 200, psEntries);
     return;
   }
-  if (req.method === "POST" && url === "/models/ai/qwen2.5-coder/load") {
-    sendJson(res, 200, {});
+  if (req.method === "GET" && url === "/engines/df") {
+    sendJson(res, 200, { models_disk_usage: 1000, default_backend_disk_usage: 250 });
     return;
   }
-  if (req.method === "POST" && url === "/models/ai/broken-ocr/load") {
-    // DMR's error shape for a model its bundled runtime cannot load.
-    sendJson(res, 500, {
-      errorMessage: "failed to load model",
-      errorDescription:
-        "unknown architecture 'deepseek2-ocr': not supported by this llama.cpp build",
-      errorDetails: { rawErrorMessage: ["llama-model-loader: error loading model"] },
-    });
+  if (req.method === "POST" && url === "/engines/v1/chat/completions") {
+    // The preload-only load path: success is an empty 200 (no generation), and a model the
+    // backend cannot serve refuses with plain text, as the real scheduler does.
+    const requested = stringOf(recordOf(JSON.parse(body) as unknown)?.model);
+    if (requested === "ai/broken-ocr") {
+      res.writeHead(500, { "content-type": "text/plain; charset=utf-8", connection: "close" });
+      res.end(
+        "unable to load runner: unknown architecture 'deepseek2-ocr': not supported by this llama.cpp build\n" +
+          "llama-model-loader: error loading model",
+      );
+      return;
+    }
+    res.writeHead(200, { connection: "close" });
+    res.end();
+    return;
+  }
+  if (req.method === "POST" && url === "/engines/unload") {
+    sendJson(res, 200, { unloaded_runners: 1 });
     return;
   }
   sendJson(res, 404, { error: "not found" });
@@ -168,16 +184,48 @@ describe("docker model runner adapter", () => {
     });
   });
 
-  test("unload hits the native unload endpoint and reports unloaded", async () => {
+  test("list reports a resident runner's model loaded from /engines/ps", async () => {
+    const base = await startStub();
+    psEntries = [
+      {
+        backend_name: "llama.cpp",
+        model_name: "ai/qwen2.5-coder",
+        mode: "completion",
+        last_used: "2026-12-09T17:45:20.556455761Z",
+      },
+    ];
+    const adapter = createDmrAdapter({ endpoints: { "docker-model-runner": base } });
+    const models = await adapter.list();
+    expect(models[0]?.state).toBe("loaded");
+    expect(models[1]?.state).toBe("unloaded");
+  });
+
+  test("load preloads through the preload-only inference request and reports loaded", async () => {
+    const base = await startStub();
+    const adapter = createDmrAdapter({ endpoints: { "docker-model-runner": base } });
+    const model = await adapter.load("ai/qwen2.5-coder");
+    expect(model.state).toBe("loaded");
+    const preload = requests.find(
+      (entry) => entry.method === "POST" && entry.url === "/engines/v1/chat/completions",
+    );
+    expect(preload?.headers["x-preload-only"]).toBe("true");
+    expect(JSON.parse(preload?.body ?? "{}") as unknown).toEqual({ model: "ai/qwen2.5-coder" });
+    // The invented native suffixes are never called.
+    expect(requests.some((entry) => entry.url === "/models/ai/qwen2.5-coder/load")).toBe(false);
+  });
+
+  test("unload posts to /engines/unload with the tag and reports unloaded", async () => {
     const base = await startStub();
     const adapter = createDmrAdapter({ endpoints: { "docker-model-runner": base } });
     const model = await adapter.unload("ai/qwen2.5-coder");
     expect(model.state).toBe("unloaded");
-    expect(
-      requests.some(
-        (entry) => entry.method === "POST" && entry.url === "/models/ai/qwen2.5-coder/unload",
-      ),
-    ).toBe(true);
+    const unload = requests.find(
+      (entry) => entry.method === "POST" && entry.url === "/engines/unload",
+    );
+    expect(JSON.parse(unload?.body ?? "{}") as unknown).toEqual({
+      models: ["ai/qwen2.5-coder"],
+    });
+    expect(requests.some((entry) => entry.url === "/models/ai/qwen2.5-coder/unload")).toBe(false);
     expect(adapter.capabilityMatrix().unloadSupport).toBe("native");
   });
 
@@ -190,10 +238,19 @@ describe("docker model runner adapter", () => {
     expect(localAiFailure.code).toBe("LOCAL_AI_FAILED");
     expect(localAiFailure.message).toBe("LOCAL_AI_FAILED");
     expect(localAiFailure.detail).toEqual([
-      "failed to load model",
-      "unknown architecture 'deepseek2-ocr': not supported by this llama.cpp build",
+      "unable to load runner: unknown architecture 'deepseek2-ocr': not supported by this llama.cpp build",
       "llama-model-loader: error loading model",
     ]);
+  });
+
+  test("storeRoot sums the /engines/df model-store and backend bytes", async () => {
+    const base = await startStub();
+    const adapter = createDmrAdapter({ endpoints: { "docker-model-runner": base } });
+    expect(await adapter.storeRoot()).toEqual({
+      engine: "docker-model-runner",
+      relocatable: false,
+      bytesUsed: 1250,
+    });
   });
 
   test("a non-loopback base is refused without any request", async () => {

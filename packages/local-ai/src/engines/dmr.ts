@@ -32,11 +32,15 @@ import {
 
 /*
  * Docker Model Runner adapter (task 1.2): the native management surface (`/models`,
- * `/models/create`, load/unload) on 127.0.0.1:12434 by default, plus the OpenAI-compatible
- * `/engines/v1` descriptor. DMR's API is unauthenticated, so a non-loopback base is refused
- * (no request is made) unless a profile explicitly opted in. Adapters are stateless per call:
- * a failed pull or remove never touches other models, and DMR owns the service lifecycle, so
- * engine-level start/stop have nothing to do here (model-level start/stop map to load/unload).
+ * `/models/create`) on 127.0.0.1:12434 by default, plus the OpenAI-compatible `/engines/v1`
+ * descriptor. DMR has no `/models/{tag}/load|unload` routes (that prefix only actions
+ * tag/push/repackage): loading is a preload-only inference request (`X-Preload-Only: true`
+ * on chat completions, which starts the model's runner without generating), unloading is
+ * `POST /engines/unload`, and residency is read from `GET /engines/ps`. DMR's API is
+ * unauthenticated, so a non-loopback base is refused (no request is made) unless a profile
+ * explicitly opted in. Adapters are stateless per call: a failed pull or remove never
+ * touches other models, and DMR owns the service lifecycle, so engine-level start/stop
+ * have nothing to do here (model-level start/stop map to load/unload).
  */
 
 const ENGINE_ID = "docker-model-runner" as const;
@@ -188,7 +192,7 @@ function mapDmrModel(entry: unknown): ModelInfo | null {
   return info;
 }
 
-/** A `/df` payload's byte total when it carries one in any of the usual field spellings. */
+/** An `/engines/df` payload's byte total when it carries one in any of the usual field spellings. */
 function dfBytesUsed(value: unknown): number | undefined {
   if (Array.isArray(value)) {
     let total = 0;
@@ -207,6 +211,13 @@ function dfBytesUsed(value: unknown): number | undefined {
   if (record === null) return undefined;
   const nested = recordOf(record.df);
   const source = nested ?? record;
+  // The real `/engines/df` payload splits bytes across the model store and the backend:
+  // total usage is their sum, with either side optional.
+  const modelsUsage = numberOf(source.models_disk_usage);
+  const backendUsage = numberOf(source.default_backend_disk_usage);
+  if (modelsUsage !== undefined || backendUsage !== undefined) {
+    return (modelsUsage ?? 0) + (backendUsage ?? 0);
+  }
   return (
     numberOf(source.bytesUsed) ??
     numberOf(source.totalBytes) ??
@@ -298,6 +309,24 @@ export function createDmrAdapter(deps: LocalAiDeps): EngineAdapter {
     };
   }
 
+  /**
+   * Tags of models with a resident runner, per `GET /engines/ps`. Best-effort: a DMR build
+   * without that route (or an unreachable one) yields an empty set, so residency reads
+   * unloaded exactly as it did before the route was crossed in — never a guessed loaded.
+   */
+  async function residentModelIds(signal?: AbortSignal): Promise<ReadonlySet<string>> {
+    const response = await send("/engines/ps", { signal });
+    if (!response.ok) return new Set();
+    const resident = new Set<string>();
+    for (const entry of arrayOf(response.value)) {
+      const record = recordOf(entry);
+      const name =
+        record === null ? undefined : (stringOf(record.model_name) ?? stringOf(record.model));
+      if (name !== undefined) resident.add(name);
+    }
+    return resident;
+  }
+
   async function list(signal?: AbortSignal): Promise<ModelInfo[]> {
     assertLoopback();
     const value = await requestOrThrow("/models", { signal }, "LOCAL_AI_FAILED");
@@ -309,6 +338,12 @@ export function createDmrAdapter(deps: LocalAiDeps): EngineAdapter {
       const model = mapDmrModel(entry);
       if (model !== null) models.push(model);
     }
+    // The native list payload carries no state field; residency is the scheduler's runner
+    // set, crossed in by tag.
+    const resident = await residentModelIds(signal);
+    for (const model of models) {
+      if (resident.has(model.modelId)) model.state = "loaded";
+    }
     return models;
   }
 
@@ -316,7 +351,9 @@ export function createDmrAdapter(deps: LocalAiDeps): EngineAdapter {
     assertLoopback();
     const response = await send(`/models/${modelPath(modelId)}`, { signal });
     if (!response.ok) return null;
-    return mapDmrModel(response.value) ?? fallbackModel(modelId, "unloaded");
+    const info = mapDmrModel(response.value) ?? fallbackModel(modelId, "unloaded");
+    if ((await residentModelIds(signal)).has(info.modelId)) info.state = "loaded";
+    return info;
   }
 
   async function loadOrUnload(
@@ -325,16 +362,36 @@ export function createDmrAdapter(deps: LocalAiDeps): EngineAdapter {
     options?: { profile?: EngineProfile; signal?: AbortSignal },
   ): Promise<ModelInfo> {
     assertLoopback(options?.profile);
-    const suffix = loaded ? "/load" : "/unload";
-    await requestOrThrow(
-      `/models/${modelPath(modelId)}${suffix}`,
-      { method: "POST", signal: options?.signal },
-      "LOCAL_AI_FAILED",
-    );
+    if (loaded) {
+      // No native load route exists: a preload-only inference request makes the scheduler
+      // start the model's runner (and fail here, with the backend's own refusal text, when
+      // it cannot) without generating anything.
+      await requestOrThrow(
+        "/engines/v1/chat/completions",
+        {
+          method: "POST",
+          headers: { "content-type": "application/json", "x-preload-only": "true" },
+          body: JSON.stringify({ model: modelId }),
+          signal: options?.signal,
+        },
+        "LOCAL_AI_FAILED",
+      );
+    } else {
+      await requestOrThrow(
+        "/engines/unload",
+        {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ models: [modelId] }),
+          signal: options?.signal,
+        },
+        "LOCAL_AI_FAILED",
+      );
+    }
     const info =
       (await inspect(modelId, options?.signal).catch(() => null)) ??
       fallbackModel(modelId, loaded ? "loaded" : "unloaded");
-    // The native endpoint succeeded, so residency now matches the operation just performed.
+    // The request above succeeded, so residency now matches the operation just performed.
     info.state = loaded ? "loaded" : "unloaded";
     return info;
   }
@@ -444,7 +501,7 @@ export function createDmrAdapter(deps: LocalAiDeps): EngineAdapter {
     async storeRoot(signal) {
       const info: StoreRootInfo = { engine: ENGINE_ID, relocatable: false };
       if (!loopback) return info;
-      const response = await send("/df", { signal });
+      const response = await send("/engines/df", { signal });
       if (response.ok) {
         const bytesUsed = dfBytesUsed(response.value);
         if (bytesUsed !== undefined) info.bytesUsed = bytesUsed;

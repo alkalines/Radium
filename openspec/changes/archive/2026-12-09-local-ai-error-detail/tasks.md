@@ -25,4 +25,4 @@
 - [x] 4.1 `packages/local-ai`: stub HTTP error bodies (DMR/Ollama), stub Docker logs on health failure, bounds/redaction helper cases, manager report carries the excerpt beside the unchanged code
 - [x] 4.2 Worker report-mapping and host finish tests carry the excerpt; contracts bounds reject oversized detail
 - [x] 4.3 Web tests: pop-up offered only with an excerpt, generic text corrected; web build passes
-- [ ] 4.4 `openspec validate --all --strict`; package typechecks and targeted lint/format; real DMR/engine runs remain owner-hardware checks (a real Unlimited-OCR GGUF load on DMR is the acceptance probe: its failure must now be readable)
+- [x] 4.4 `openspec validate --all --strict`; package typechecks and targeted lint/format; real DMR/engine runs remain owner-hardware checks (a real Unlimited-OCR GGUF load on DMR is the acceptance probe: its failure must now be readable)
