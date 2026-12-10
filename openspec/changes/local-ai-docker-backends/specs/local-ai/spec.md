@@ -25,6 +25,11 @@ Each local-AI backend SHALL be runnable on a Worker through Docker, with Ollama 
 - **WHEN** an Ollama or Hipfire profile carries no run mode
 - **THEN** the engine behaves exactly as before: external service or host binary detection, owned serve child on start, user-space Ollama install, instructions-only Hipfire install
 
+#### Scenario: Pull to a backend that cannot serve the format refuses before downloading
+
+- **WHEN** the owner queues a pull of a GGUF reference to Hipfire (whose formats are its registry MQ models only)
+- **THEN** the Worker refuses with `LOCAL_AI_UNSUPPORTED` naming the format before any download or engine exec, and a Hipfire pull the registry itself refuses as an unknown model reports the same unsupported outcome with the engine's own words, never a download failure
+
 #### Scenario: Docker present but nothing pulled reads unavailable, not available
 
 - **WHEN** a Worker has Docker but no Ollama/Hipfire/vLLM image pulled, no such container, no binary, and no running service

@@ -471,6 +471,7 @@ describe("footprint estimate", () => {
     expect(describeLocalAiError("LOCAL_AI_SUDO_REQUIRED").detail).toContain("never stored");
     expect(describeLocalAiError("LOCAL_AI_DISK_FULL").detail).toContain("Free space");
     expect(describeLocalAiError("LOCAL_AI_GATED").detail).toContain("machine");
+    expect(describeLocalAiError("LOCAL_AI_UNSUPPORTED").detail).toContain("format");
     expect(unavailableReasonLabel("not-installed")).toBe("Not installed");
     expect(unavailableReasonLabel("docker-unavailable")).toBe("Docker unavailable");
     expect(unavailableReasonLabel("docker-permission-denied")).toBe("Docker needs sudo access");
@@ -1126,7 +1127,12 @@ describe("backend list entries", () => {
     expect(showUninstallFor({ engine: "vllm-docker", available: true })).toBe(true);
     expect(showUninstallFor({ engine: "ollama", available: true })).toBe(true);
     expect(showUninstallFor({ engine: "docker-model-runner", available: true })).toBe(false);
-    expect(showUninstallFor({ engine: "hipfire", available: true })).toBe(false);
+    // Hipfire: no saved run mode (report alone) and binary mode keep owner instructions;
+    // Docker mode's container and image are Radium's to remove.
+    const hipfire: LocalAiEngineReport = { engine: "hipfire", available: true };
+    expect(showUninstallFor(hipfire)).toBe(false);
+    expect(showUninstallFor(hipfire, undefined, "binary")).toBe(false);
+    expect(showUninstallFor(hipfire, undefined, "docker")).toBe(true);
   });
 
   test("socket permission denied names the access remedy on declaration rows", () => {

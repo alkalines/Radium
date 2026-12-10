@@ -667,7 +667,7 @@ export function describeLocalAiError(code: string): LocalAiErrorDescription {
       return {
         title: "This engine doesn't support that here",
         detail:
-          "No automated path exists for this step on this backend — it may need GPU hardware this Worker doesn't have. The backend's Install… or Default loads… pop-up names any manual step instead.",
+          "No automated path exists for this step on this backend — the model, its format, or this Worker's GPU hardware may not be supported here. The backend's Install… or Default loads… pop-up names any manual step instead.",
       };
     case "LOCAL_AI_VARIANT_MISSING":
       return {
@@ -1169,10 +1169,18 @@ export function installMayNeedSudo(
  * Whether a backend offers Uninstall…: only backends whose install Radium can remove itself
  * (the vLLM runtime image, Ollama's user-space install) — and, for custom-image, only a row
  * naming one declaration (`modelId` given), because that adapter's uninstall targets a single
- * declaration's container and image. Everything else is owner instructions.
+ * declaration's container and image. Hipfire joins them only in Docker run mode (its
+ * container and image are Radium's to remove; the saved run mode decides, and a report alone
+ * has none): in binary mode its install is the vendor installer's, so removal stays owner
+ * instructions. Everything else is owner instructions.
  */
-export function showUninstallFor(engineReport: LocalAiEngineReport, modelId?: string): boolean {
+export function showUninstallFor(
+  engineReport: LocalAiEngineReport,
+  modelId?: string,
+  runMode?: "binary" | "docker",
+): boolean {
   if (engineReport.engine === "vllm-docker" || engineReport.engine === "ollama") return true;
+  if (engineReport.engine === "hipfire") return runMode === "docker";
   return engineReport.engine === "custom-image" && modelId !== undefined;
 }
 

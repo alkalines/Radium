@@ -52,7 +52,10 @@ import {
  * Docker mode (`runMode: "docker"`): one Radium-managed container from the published Hipfire
  * image (ROCm device passthrough, loopback publish) serves the same HTTP API, and pull/remove
  * execute inside it. Adapters are stateless per call, so a failed pull or remove never
- * disturbs other models.
+ * disturbs other models. Listed residency comes from the daemon's own `/health` report
+ * (resident/loading model, served context) overlaid on the store list, and a load switches
+ * residency with a one-token chat probe naming the model (upstream reloads on a model
+ * switch; there is no load endpoint) after waiting out an in-flight load of the same model.
  */
 
 const ENGINE_ID = "hipfire" as const;
@@ -68,10 +71,13 @@ const CONFIG_VOLUME = "radium-hipfire-config";
 const KERNELS_VOLUME = "radium-hipfire-kernels";
 /** A cold container preloads its model before serving models; the health poll budget covers it. */
 const DOCKER_START_TIMEOUT_MS = 120_000;
+/** Budget for waiting out an already-loading resident switch before probing. */
+const LOAD_WAIT_MS = 300_000;
 
 const DAEMON_ARGS = ["serve"];
 const VERSION_ARGS = ["--version"];
-const LIST_ARGS = ["list"];
+/** JSON list: local entries carry real byte sizes and their registry tag (text is a fallback). */
+const LIST_ARGS = ["list", "-j"];
 const PULL_ARGS = ["pull"];
 const REMOVE_ARGS = ["remove"];
 const STOP_ARGS = ["stop"];
@@ -109,13 +115,19 @@ function parseListText(text: string): ModelInfo[] {
   const models: ModelInfo[] = [];
   for (const rawLine of text.split(/\r?\n/)) {
     const line = rawLine.trim().replace(/^[*-]\s+/, "");
-    if (line === "") continue;
+    if (line === "" || line.endsWith(":") || line.startsWith("No local models")) continue;
     const tokens = line.split(/\s+/);
     const name = tokens[0];
     if (name === undefined || name === "") continue;
     let sizeBytes: number | undefined;
-    for (const token of tokens.slice(1)) {
-      sizeBytes = parseSizeToken(token);
+    for (let index = 1; index < tokens.length; index += 1) {
+      const token = tokens[index];
+      if (token === undefined) continue;
+      // The CLI prints sizes as two tokens (`15.23 GB`); pair a bare number with its unit.
+      const next = tokens[index + 1];
+      const sized =
+        next !== undefined && /^(B|KB|MB|GB|TB)$/i.test(next) ? `${token}${next}` : token;
+      sizeBytes = parseSizeToken(sized);
       if (sizeBytes !== undefined) break;
     }
     // The CLI catalog carries no residency field and the daemon serves one configured model,
@@ -135,17 +147,35 @@ function parseListValue(value: unknown): ModelInfo[] {
   for (const entry of entries) {
     const id = stringOf(entry);
     const entryRecord = recordOf(entry);
+    // CLI JSON names the artifact file and maps it back to its registry tag; the tag is the
+    // id pulls and facts key by, so it wins over the filename. HTTP lists carry only `id`.
     const name =
       id ??
       (entryRecord === null
         ? undefined
-        : (stringOf(entryRecord.name) ?? stringOf(entryRecord.id) ?? stringOf(entryRecord.model)));
+        : (stringOf(entryRecord.registry_tag) ??
+          stringOf(entryRecord.name) ??
+          stringOf(entryRecord.id) ??
+          stringOf(entryRecord.model)));
     if (name === undefined) continue;
     const sizeBytes =
       entryRecord === null
         ? undefined
-        : (numberOf(entryRecord.size) ?? numberOf(entryRecord.sizeBytes));
-    models.push(makeHipfireModel(name, sizeBytes, "unknown"));
+        : (numberOf(entryRecord.size_bytes) ??
+          numberOf(entryRecord.sizeBytes) ??
+          numberOf(entryRecord.size));
+    const model = makeHipfireModel(name, sizeBytes, "unknown");
+    const path = entryRecord === null ? undefined : stringOf(entryRecord.path);
+    if (path !== undefined) model.storePath = path;
+    // HTTP lists mark the resident model alone with meta/load_summary (upstream contract);
+    // the daemon-health overlay in `list` refines this, but the marker alone proves residency.
+    if (
+      entryRecord !== null &&
+      (entryRecord.meta !== undefined || entryRecord.load_summary !== undefined)
+    ) {
+      model.state = "loaded";
+    }
+    models.push(model);
   }
   return models;
 }
@@ -247,6 +277,113 @@ export function createHipfireAdapter(deps: LocalAiDeps): EngineAdapter {
     return fetchOk(fetchFn, `${base}/v1/models`, signal);
   }
 
+  /**
+   * What the daemon itself says is resident: `/health` carries the loaded `model`, the
+   * async `loading_model` and the served `n_ctx` (detailed shape only — a keyed serve
+   * answers minimal liveness without model detail, which gates nothing here). A refused
+   * connection reads `down` (nothing can be resident); anything unparsable stays unknown.
+   */
+  type DaemonResidency =
+    | { kind: "down" }
+    | {
+        kind: "detailed";
+        statusOk: boolean;
+        model?: string;
+        loadingModel?: string;
+        contextLength?: number;
+      };
+
+  async function daemonResidency(signal?: AbortSignal): Promise<DaemonResidency | undefined> {
+    if (!loopback) return undefined;
+    let response: Response;
+    try {
+      response = await fetchFn(`${base}/health`, signal ? { signal } : undefined);
+    } catch {
+      return { kind: "down" };
+    }
+    let value: unknown;
+    try {
+      value = (await response.json()) as unknown;
+    } catch {
+      return undefined;
+    }
+    const record = recordOf(value);
+    if (record === null) return undefined;
+    const detailed =
+      "token" in record ||
+      "model" in record ||
+      "loading_model" in record ||
+      "n_ctx" in record ||
+      "native" in record;
+    if (!detailed) return undefined;
+    const status = stringOf(record.status);
+    const nCtx = numberOf(record.n_ctx);
+    const model = stringOf(record.model);
+    const loadingModel = stringOf(record.loading_model);
+    return {
+      kind: "detailed",
+      statusOk: response.ok && (status === "ok" || status === undefined),
+      ...(model !== undefined ? { model } : {}),
+      ...(loadingModel !== undefined ? { loadingModel } : {}),
+      ...(nCtx !== undefined && nCtx > 0 ? { contextLength: Math.trunc(nCtx) } : {}),
+    };
+  }
+
+  function basenameOf(path: string): string {
+    const parts = path.split("/");
+    return parts[parts.length - 1] ?? path;
+  }
+
+  /** Whether a daemon-reported tag/path names this listed model (tag, store path, or file). */
+  function matchesResidency(model: ModelInfo, needle: string | undefined): boolean {
+    if (needle === undefined) return false;
+    const file = model.storePath === undefined ? undefined : basenameOf(model.storePath);
+    return (
+      needle === model.modelId ||
+      needle === model.storePath ||
+      basenameOf(needle) === model.modelId ||
+      (file !== undefined && basenameOf(needle) === file)
+    );
+  }
+
+  /**
+   * Overlay daemon residency on a store listing: the resident model reads loaded (with its
+   * served context), a loading one starting, and — when the daemon answers or is down —
+   * every other stored model unloaded. No detailed answer leaves states untouched.
+   */
+  function withDaemonState(
+    models: ModelInfo[],
+    residency: DaemonResidency | undefined,
+  ): ModelInfo[] {
+    if (residency === undefined) return models;
+    for (const model of models) {
+      if (residency.kind === "down") {
+        model.state = "unloaded";
+        continue;
+      }
+      if (matchesResidency(model, residency.model)) {
+        model.state = residency.statusOk ? "loaded" : "starting";
+        if (residency.contextLength !== undefined) {
+          model.contextLength = residency.contextLength;
+        }
+      } else if (matchesResidency(model, residency.loadingModel)) {
+        model.state = "starting";
+      } else if (residency.statusOk) {
+        model.state = "unloaded";
+      }
+    }
+    return models;
+  }
+
+  async function residentMatches(model: ModelInfo, signal?: AbortSignal): Promise<boolean> {
+    const residency = await daemonResidency(signal);
+    return (
+      residency?.kind === "detailed" &&
+      residency.statusOk &&
+      matchesResidency(model, residency.model)
+    );
+  }
+
   async function detect(signal?: AbortSignal): Promise<EngineDetection> {
     if (!loopback) {
       return {
@@ -304,17 +441,37 @@ export function createHipfireAdapter(deps: LocalAiDeps): EngineAdapter {
     return parseListValue(response.value);
   }
 
+  /**
+   * The CLI's own store listing, JSON first: the host binary in binary mode, or `docker exec`
+   * in the Radium container (whose store the HTTP list cannot see whole — it names only what
+   * the daemon serves, with no sizes). `undefined` when no CLI answers, so HTTP still backs
+   * detection and listing on a bare daemon.
+   */
+  async function listFromCli(signal?: AbortSignal): Promise<ModelInfo[] | undefined> {
+    const binary = binaryPath();
+    let result: ProcessOutcome;
+    if (binary !== null) {
+      result = await resolved.process.run(binary, [...LIST_ARGS], { signal });
+    } else if (await containerExists(signal)) {
+      result = await runner.run(["exec", CONTAINER_NAME, "hipfire", ...LIST_ARGS], { signal });
+    } else {
+      return undefined;
+    }
+    appendBoundedLines(logLines, result.stderr);
+    if (result.exitCode !== 0) return undefined;
+    return parseListOutput(result.stdout);
+  }
+
   async function list(signal?: AbortSignal): Promise<ModelInfo[]> {
     assertLoopback();
-    if (binaryPath() !== null) {
-      try {
-        const result = await runCli([...LIST_ARGS], signal);
-        if (result.exitCode === 0) return parseListOutput(result.stdout);
-      } catch {
-        // CLI unavailable: fall back to the daemon's OpenAI-compatible listing below.
-      }
+    let models: ModelInfo[] | undefined;
+    try {
+      models = await listFromCli(signal);
+    } catch {
+      // CLI unavailable: fall back to the daemon's OpenAI-compatible listing below.
     }
-    return listFromHttp(signal);
+    models ??= await listFromHttp(signal);
+    return withDaemonState(models, await daemonResidency(signal));
   }
 
   async function inspect(modelId: string, signal?: AbortSignal): Promise<ModelInfo | null> {
@@ -421,9 +578,43 @@ export function createHipfireAdapter(deps: LocalAiDeps): EngineAdapter {
 
   async function loadModel(modelId: string, options?: OperationOptions): Promise<ModelInfo> {
     await ensureServing(options?.profile, options?.signal);
-    const info =
-      (await inspect(modelId, options?.signal).catch(() => null)) ??
-      makeHipfireModel(modelId, undefined, "loaded");
+    const signal = options?.signal;
+    const known =
+      (await inspect(modelId, signal).catch(() => null)) ??
+      makeHipfireModel(modelId, undefined, "unknown");
+    if (known.state === "loaded") return known;
+    if (known.state === "starting") {
+      // Already loading (pre-warm or a switch in flight): wait for residency, do not queue
+      // a second switch behind it.
+      await pollUntil(() => residentMatches(known, signal), resolved.now, LOAD_WAIT_MS, 500);
+      const settled = await inspect(modelId, signal).catch(() => null);
+      if (settled?.state === "loaded") return settled;
+    }
+    // The daemon switches its resident model when a chat request names a different installed
+    // model, so a one-token probe is the load (the same shape Ollama's keep-alive load uses).
+    // An uninstalled name answers 404; a refused admission or bad load answers 400/500 with
+    // the engine's own words in the body.
+    const probe = await fetchJson(fetchFn, `${base}/v1/chat/completions`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        model: modelId,
+        messages: [{ role: "user", content: "hi" }],
+        max_tokens: 1,
+        stream: false,
+        chat_template_kwargs: { enable_thinking: false },
+      }),
+      ...(signal ? { signal } : {}),
+    });
+    if (!probe.ok) {
+      const detail = httpErrorDetail(probe);
+      if (probe.status === 404) throw new LocalAiError("LOCAL_AI_UNSUPPORTED", detail);
+      if (probe.status === 0 || probe.status === 503) {
+        throw new LocalAiError("LOCAL_AI_ENGINE_UNAVAILABLE", detail);
+      }
+      throw new LocalAiError("LOCAL_AI_FAILED", detail);
+    }
+    const info = (await inspect(modelId, signal).catch(() => null)) ?? known;
     info.state = "loaded";
     return info;
   }
@@ -528,7 +719,11 @@ export function createHipfireAdapter(deps: LocalAiDeps): EngineAdapter {
       if (result.exitCode !== 0) {
         request.onProgress?.({ state: "failed" });
         const combined = `${result.stderr}\n${result.stdout}`.toLowerCase();
-        const unsuitable = combined.includes("rocm") || combined.includes("unsupported gpu/arch");
+        // An unknown-model refusal is a registry/format limit, not a failed download.
+        const unsuitable =
+          combined.includes("rocm") ||
+          combined.includes("unsupported gpu/arch") ||
+          combined.includes("unknown model");
         throw new LocalAiError(
           unsuitable ? "LOCAL_AI_UNSUPPORTED" : "LOCAL_AI_DOWNLOAD_FAILED",
           errorDetailFromText(`${result.stderr}\n${result.stdout}`),
@@ -546,7 +741,13 @@ export function createHipfireAdapter(deps: LocalAiDeps): EngineAdapter {
       if (profileRunMode(options?.profile) === "docker") {
         await ensureServingDocker(options?.profile, options?.signal);
       }
-      const result = await runCli([...REMOVE_ARGS, modelId], options?.signal, options?.profile);
+      // Upstream `rm` confirms on stdin unless `-y`; the Worker's stdin is closed, so without
+      // the flag it reads EOF, prints "cancelled", and exits 0 having deleted nothing.
+      const result = await runCli(
+        [...REMOVE_ARGS, modelId, "-y"],
+        options?.signal,
+        options?.profile,
+      );
       if (result.exitCode !== 0) {
         throw new LocalAiError(
           "LOCAL_AI_FAILED",

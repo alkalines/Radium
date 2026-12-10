@@ -427,6 +427,27 @@ export class LocalAiManager {
       };
       const variant = selectVariant(resolution, req.variant);
       const imported = await this.tryLocalImport(req, variant);
+      if (imported === undefined) {
+        // A resolved format the target backend's matrix does not serve refuses before any
+        // download or engine exec (Hipfire pulls only its registry MQ models, never a hub
+        // GGUF): the alternative is a doomed pull reported as a network failure. Custom-image
+        // is exempt — its matrix names declaration serving, while its pull downloads whatever
+        // weights the declaration's image consumes.
+        const format = variant?.format ?? resolution.format;
+        if (format !== undefined && req.engine !== "custom-image") {
+          let formats: readonly string[] = [];
+          try {
+            formats = this.adapter(req.engine).capabilityMatrix().formats;
+          } catch {
+            // A matrix that cannot be read gates nothing; the adapter's own refusal stands.
+          }
+          if (formats.length > 0 && !formats.includes(format)) {
+            throw new LocalAiError("LOCAL_AI_UNSUPPORTED", [
+              `${req.engine} cannot serve ${format} models — choose a backend that serves this format`,
+            ]);
+          }
+        }
+      }
       const model = imported ?? (await this.adapter(req.engine).pull(forwarded));
       await this.ensureFactsLoaded();
       const facts = this.factsFromPull(req.engine, model, resolution, variant);

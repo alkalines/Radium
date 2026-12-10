@@ -95,6 +95,7 @@ import {
   providerSlugFor,
   registrationSlugFor,
   showInstallFor,
+  showUninstallFor,
   sizingContextFor,
   extensibleKvCacheHint,
   invalidParserHint,
@@ -687,15 +688,25 @@ export function LocalAiPanel() {
       workerId: row.workerId,
       workerName: workerEntry?.name ?? row.workerId.slice(0, 8),
       stale: row.stale,
-      backends: backendListEntries(row.report).map((entry) => ({
-        ...entry,
-        actionsDisabled: row.stale || offline || pendingAction !== null,
+      backends: backendListEntries(row.report).map((entry) => {
         // The resident-budget meter is engine-scoped; per-declaration rows do not repeat it.
-        defaultsProfile:
+        const defaultsProfile =
           entry.modelId === undefined
             ? profileFor(profiles, row.workerId, entry.engineReport.engine)
-            : undefined,
-      })),
+            : undefined;
+        // Hipfire's Uninstall… follows the saved run mode, which a report alone lacks; every
+        // other row keeps the report-computed gate (not-yet-pulled presets stay uninstall-less).
+        const runMode = defaultsProfile?.engine === "hipfire" ? defaultsProfile.runMode : undefined;
+        return {
+          ...entry,
+          canUninstall:
+            entry.engineReport.engine === "hipfire"
+              ? showUninstallFor(entry.engineReport, entry.modelId, runMode)
+              : entry.canUninstall,
+          actionsDisabled: row.stale || offline || pendingAction !== null,
+          defaultsProfile,
+        };
+      }),
     };
   });
 

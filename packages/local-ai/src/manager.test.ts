@@ -21,6 +21,7 @@ interface FakeOptions {
   models?: ModelInfo[];
   listThrows?: boolean;
   storeBytesSequence?: number[];
+  formats?: string[];
   importLocalImpl?: (request: LocalImportRequest) => Promise<ModelInfo>;
   installImpl?: () => Promise<{ status: "installed" }>;
 }
@@ -61,7 +62,11 @@ class FakeAdapter implements EngineAdapter {
   }
 
   capabilityMatrix() {
-    return { engine: this.id, formats: ["gguf"], unloadSupport: "native" as const };
+    return {
+      engine: this.id,
+      formats: this.options.formats ?? ["gguf"],
+      unloadSupport: "native" as const,
+    };
   }
 
   async list(): Promise<ModelInfo[]> {
@@ -337,6 +342,40 @@ describe("LocalAiManager.pull", () => {
     expect(failure).toBeInstanceOf(LocalAiError);
     expect((failure as LocalAiError).code).toBe("LOCAL_AI_UNSUPPORTED");
     expect(ollama.pullCalls).toBe(0);
+  });
+
+  test("a pull whose resolved format the backend cannot serve refuses before the adapter", async () => {
+    const hipfire = new FakeAdapter({ formats: ["hipfire"] }, "hipfire");
+    const fetchStub = async (input: unknown): Promise<Response> => {
+      const url = String(input);
+      if (url.includes("/api/models/")) {
+        return new Response(
+          JSON.stringify({
+            sha: "abc123",
+            gated: false,
+            private: false,
+            siblings: [{ rfilename: "model-PTQ1_0.gguf", size: 5_990_000_000 }],
+          }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        );
+      }
+      return new Response(JSON.stringify({}), { status: 200 });
+    };
+    const manager = makeManager(hipfire, { fetch: fetchStub as unknown as typeof fetch });
+
+    const failure = await manager
+      .pull({
+        engine: "hipfire",
+        reference: "hf.co/prism-ml/Ternary-Bonsai-2.5-27B-GGUF:TQ1_0",
+        variant: "model-PTQ1_0.gguf",
+        clientId: "cmd-format",
+      })
+      .catch((error: unknown) => error);
+
+    expect(failure).toBeInstanceOf(LocalAiError);
+    expect((failure as LocalAiError).code).toBe("LOCAL_AI_UNSUPPORTED");
+    expect((failure as LocalAiError).detail?.join("\n")).toContain("gguf");
+    expect(hipfire.pullCalls).toBe(0);
   });
 });
 

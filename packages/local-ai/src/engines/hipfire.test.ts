@@ -52,13 +52,43 @@ describe("hipfire adapter", () => {
     expect(calls).toEqual([{ file: "/fake/hipfire", args: ["pull", "org/model:Q4"] }]);
   });
 
+  test("pull maps an unknown-model registry refusal to LOCAL_AI_UNSUPPORTED", async () => {
+    const calls: ProcessCall[] = [];
+    const adapter = createHipfireAdapter({
+      fetch: unreachableFetch,
+      which: () => "/fake/hipfire",
+      process: recordingProcess(
+        () => ({
+          stdout: "",
+          stderr: "hipfire: unknown model 'hf.co/prism-ml/Ternary-Bonsai-2.5-27B-GGUF:TQ1_0'",
+          exitCode: 1,
+        }),
+        calls,
+      ),
+    });
+    const code = await errorCodeOf(
+      adapter.pull({ reference: "hf.co/prism-ml/Ternary-Bonsai-2.5-27B-GGUF:TQ1_0" }),
+    );
+    expect(code).toBe("LOCAL_AI_UNSUPPORTED");
+    expect(calls).toEqual([
+      {
+        file: "/fake/hipfire",
+        args: ["pull", "hf.co/prism-ml/Ternary-Bonsai-2.5-27B-GGUF:TQ1_0"],
+      },
+    ]);
+  });
+
   test("list parses CLI text lines with names and sizes", async () => {
     const calls: ProcessCall[] = [];
     const adapter = createHipfireAdapter({
       fetch: unreachableFetch,
       which: () => "/fake/hipfire",
       process: recordingProcess(
-        () => ({ stdout: "qwen-hipfire 4294967296\nembedder 1.5GB\n", stderr: "", exitCode: 0 }),
+        () => ({
+          stdout: "Local models:\n\nqwen-hipfire 4.00 GB\nembedder 1.5GB\n",
+          stderr: "",
+          exitCode: 0,
+        }),
         calls,
       ),
     });
@@ -69,7 +99,146 @@ describe("hipfire adapter", () => {
     expect(models[0]?.capabilities).toEqual(["chat"]);
     expect(models[0]?.capabilitiesKnown).toBe(true);
     expect(models[1]?.sizeBytes).toBe(1610612736);
-    expect(calls).toEqual([{ file: "/fake/hipfire", args: ["list"] }]);
+    expect(calls).toEqual([{ file: "/fake/hipfire", args: ["list", "-j"] }]);
+  });
+
+  test("list parses CLI JSON with registry tags and byte sizes", async () => {
+    const calls: ProcessCall[] = [];
+    const adapter = createHipfireAdapter({
+      fetch: unreachableFetch,
+      which: () => "/fake/hipfire",
+      process: recordingProcess(
+        () => ({
+          stdout: JSON.stringify({
+            models: [
+              {
+                name: "qwen3.8-27b.mq4-xts",
+                path: "/home/hipfire/.hipfire/models/qwen3.8-27b.mq4-xts",
+                size_bytes: 15_230_000_000,
+                registry_tag: "qwen3.8:27b-mq4-xts",
+              },
+              {
+                name: "custom-local.mq4",
+                path: "/home/hipfire/.hipfire/models/custom-local.mq4",
+                size_bytes: 42,
+                registry_tag: null,
+              },
+            ],
+            registry: [],
+            registry_source: "bundled",
+          }),
+          stderr: "",
+          exitCode: 0,
+        }),
+        calls,
+      ),
+    });
+    const models = await adapter.list();
+    expect(models).toHaveLength(2);
+    expect(models[0]?.modelId).toBe("qwen3.8:27b-mq4-xts");
+    expect(models[0]?.sizeBytes).toBe(15_230_000_000);
+    expect(models[1]?.modelId).toBe("custom-local.mq4");
+    expect(models[1]?.sizeBytes).toBe(42);
+    expect(calls).toEqual([{ file: "/fake/hipfire", args: ["list", "-j"] }]);
+  });
+
+  test("list reads the container CLI JSON when no host binary exists", async () => {
+    const stub = createStubDocker();
+    stub.on(stubDockerCommand("ps"), { stdout: "radium-hipfire Up 2 hours\n" });
+    stub.on(stubDockerCommand("exec"), {
+      stdout: JSON.stringify({
+        models: [
+          {
+            name: "qwen3.5-9b.mq4",
+            path: "/home/hipfire/.hipfire/models/qwen3.5-9b.mq4",
+            size_bytes: 5_400_000_000,
+            registry_tag: "qwen3.5:9b",
+          },
+        ],
+        registry: [],
+        registry_source: "bundled",
+      }),
+      stderr: "",
+      exitCode: 0,
+    });
+    const adapter = createHipfireAdapter({
+      fetch: unreachableFetch,
+      process: stub.process,
+      which: stub.which,
+    });
+    const models = await adapter.list();
+    expect(models).toHaveLength(1);
+    expect(models[0]?.modelId).toBe("qwen3.5:9b");
+    expect(models[0]?.sizeBytes).toBe(5_400_000_000);
+    expect(
+      stub.calls.some(
+        (call) =>
+          call.args[0] === "exec" &&
+          call.args[1] === "radium-hipfire" &&
+          call.args[2] === "hipfire" &&
+          call.args[3] === "list" &&
+          call.args[4] === "-j",
+      ),
+    ).toBe(true);
+  });
+
+  test("list overlays daemon residency from /health (loaded, starting, unloaded, context)", async () => {
+    const adapter = createHipfireAdapter({
+      fetch: (async (input: unknown) => {
+        if (String(input).endsWith("/health")) {
+          return new Response(
+            JSON.stringify({
+              status: "ok",
+              model: "qwen3.5:9b",
+              loading_model: "bonsai:27b-tq2",
+              n_ctx: 32768,
+              token: "t",
+            }),
+            { status: 200 },
+          );
+        }
+        return new Response(JSON.stringify({ data: [] }), { status: 200 });
+      }) as unknown as typeof fetch,
+      which: () => "/fake/hipfire",
+      process: recordingProcess(
+        () => ({
+          stdout: JSON.stringify({
+            models: [
+              {
+                name: "qwen3.5-9b.mq4",
+                path: "/home/hipfire/.hipfire/models/qwen3.5-9b.mq4",
+                size_bytes: 5_400_000_000,
+                registry_tag: "qwen3.5:9b",
+              },
+              {
+                name: "bonsai-27b.tq2",
+                path: "/home/hipfire/.hipfire/models/bonsai-27b.tq2",
+                size_bytes: 7_160_000_000,
+                registry_tag: "bonsai:27b-tq2",
+              },
+              {
+                name: "embedder.mq4",
+                path: "/home/hipfire/.hipfire/models/embedder.mq4",
+                size_bytes: 100,
+                registry_tag: null,
+              },
+            ],
+            registry: [],
+            registry_source: "bundled",
+          }),
+          stderr: "",
+          exitCode: 0,
+        }),
+        [],
+      ),
+    });
+    const models = await adapter.list();
+    expect(models.map((model) => [model.modelId, model.state])).toEqual([
+      ["qwen3.5:9b", "loaded"],
+      ["bonsai:27b-tq2", "starting"],
+      ["embedder.mq4", "unloaded"],
+    ]);
+    expect(models[0]?.contextLength).toBe(32768);
   });
 
   test("pull runs the CLI argv and returns the listed model", async () => {
@@ -129,7 +298,126 @@ describe("hipfire adapter", () => {
     expect(stops).toBe(1);
   });
 
-  test("remove runs the CLI argv", async () => {
+  // A fetch stub routing by path: /health answers the given sequence, /v1/models is up,
+  // and chat completions are recorded (and answered per the script).
+  function loadFetchStub(
+    health: () => unknown,
+    onChat: (body: unknown) => { status: number; body: unknown },
+    probes: unknown[],
+  ): typeof fetch {
+    return (async (input: unknown, init?: RequestInit) => {
+      const url = String(input);
+      if (url.endsWith("/health")) {
+        return new Response(JSON.stringify(health()), { status: 200 });
+      }
+      if (url.endsWith("/v1/chat/completions")) {
+        const body = JSON.parse(String(init?.body ?? "{}")) as unknown;
+        probes.push(body);
+        const answer = onChat(body);
+        return new Response(JSON.stringify(answer.body), { status: answer.status });
+      }
+      return new Response(JSON.stringify({ data: [] }), { status: 200 });
+    }) as unknown as typeof fetch;
+  }
+
+  const loadListProcess = (): ProcessRunner =>
+    recordingProcess(
+      (args) =>
+        args[0] === "list"
+          ? {
+              stdout: JSON.stringify({
+                models: [
+                  {
+                    name: "bonsai-27b.tq2",
+                    path: "/home/hipfire/.hipfire/models/bonsai-27b.tq2",
+                    size_bytes: 7_160_000_000,
+                    registry_tag: "bonsai:27b-tq2",
+                  },
+                ],
+                registry: [],
+                registry_source: "bundled",
+              }),
+              stderr: "",
+              exitCode: 0,
+            }
+          : { stdout: "", stderr: "", exitCode: 0 },
+      [],
+    );
+
+  test("load probes chat completions to switch the resident model", async () => {
+    const probes: unknown[] = [];
+    const adapter = createHipfireAdapter({
+      fetch: loadFetchStub(
+        () => ({ status: "ok", model: "qwen3.5:9b", loading_model: null, token: "t" }),
+        () => ({ status: 200, body: { choices: [{ message: { content: "Hi" } }] } }),
+        probes,
+      ),
+      which: () => "/fake/hipfire",
+      process: loadListProcess(),
+    });
+    const info = await adapter.load("bonsai:27b-tq2");
+    expect(info.modelId).toBe("bonsai:27b-tq2");
+    expect(info.state).toBe("loaded");
+    expect(probes).toHaveLength(1);
+    expect(probes[0]).toMatchObject({ model: "bonsai:27b-tq2", max_tokens: 1, stream: false });
+  });
+
+  test("load maps a daemon unknown-model 404 to unsupported", async () => {
+    const probes: unknown[] = [];
+    const adapter = createHipfireAdapter({
+      fetch: loadFetchStub(
+        () => ({ status: "ok", model: null, loading_model: null, token: "t" }),
+        () => ({
+          status: 404,
+          body: { error: { message: "unknown model 'nope:1b': run hipfire pull" } },
+        }),
+        probes,
+      ),
+      which: () => "/fake/hipfire",
+      process: recordingProcess(
+        () => ({
+          stdout: JSON.stringify({ models: [], registry: [], registry_source: "bundled" }),
+          stderr: "",
+          exitCode: 0,
+        }),
+        [],
+      ),
+    });
+    const code = await errorCodeOf(adapter.load("nope:1b"));
+    expect(code).toBe("LOCAL_AI_UNSUPPORTED");
+    expect(probes).toHaveLength(1);
+  });
+
+  test("load waits for an in-flight load of the same model instead of probing", async () => {
+    const probes: unknown[] = [];
+    let healthCalls = 0;
+    const adapter = createHipfireAdapter({
+      fetch: loadFetchStub(
+        () => {
+          healthCalls += 1;
+          return healthCalls <= 2
+            ? { status: "ok", model: null, loading_model: "bonsai:27b-tq2", token: "t" }
+            : {
+                status: "ok",
+                model: "bonsai:27b-tq2",
+                loading_model: null,
+                n_ctx: 8192,
+                token: "t",
+              };
+        },
+        () => ({ status: 200, body: { choices: [{ message: { content: "Hi" } }] } }),
+        probes,
+      ),
+      which: () => "/fake/hipfire",
+      process: loadListProcess(),
+    });
+    const info = await adapter.load("bonsai:27b-tq2");
+    expect(info.state).toBe("loaded");
+    expect(info.contextLength).toBe(8192);
+    expect(probes).toHaveLength(0);
+  });
+
+  test("remove runs the CLI argv with -y (upstream rm cancels on closed stdin without it)", async () => {
     const calls: ProcessCall[] = [];
     const adapter = createHipfireAdapter({
       fetch: unreachableFetch,
@@ -137,7 +425,7 @@ describe("hipfire adapter", () => {
       process: recordingProcess(() => ({ stdout: "", stderr: "", exitCode: 0 }), calls),
     });
     await adapter.remove("qwen-hipfire");
-    expect(calls).toEqual([{ file: "/fake/hipfire", args: ["remove", "qwen-hipfire"] }]);
+    expect(calls).toEqual([{ file: "/fake/hipfire", args: ["remove", "qwen-hipfire", "-y"] }]);
   });
 
   test("docker mode starts the Radium container with ROCm passthrough and volumes", async () => {
@@ -187,7 +475,7 @@ describe("hipfire adapter", () => {
     const execs = stub.calls.filter((call) => call.args[0] === "exec");
     expect(execs.map((call) => call.args)).toEqual([
       ["exec", "radium-hipfire", "hipfire", "pull", "qwen-hipfire"],
-      ["exec", "radium-hipfire", "hipfire", "remove", "qwen-hipfire"],
+      ["exec", "radium-hipfire", "hipfire", "remove", "qwen-hipfire", "-y"],
     ]);
   });
 
@@ -203,6 +491,48 @@ describe("hipfire adapter", () => {
     expect(pull?.args).toEqual(["pull", "ghcr.io/warpfront/hipfire:latest"]);
     // Binary mode keeps today's instructions-only outcome.
     await expect(adapter.install?.({})).rejects.toThrow("LOCAL_AI_UNSUPPORTED");
+  });
+
+  test("docker mode uninstall stops and removes the container and image, never volumes", async () => {
+    const stub = createStubDocker();
+    const adapter = createHipfireAdapter({
+      fetch: unreachableFetch,
+      process: stub.process,
+      which: stub.which,
+    });
+    const result = await adapter.uninstall?.({ runMode: "docker" });
+    expect(result).toEqual({ status: "uninstalled" });
+    const lifecycle = stub.calls
+      .map((call) => call.args)
+      .filter(
+        (args) =>
+          args[0] === "stop" || args[0] === "rm" || (args[0] === "image" && args[1] === "rm"),
+      );
+    expect(lifecycle).toEqual([
+      ["stop", "radium-hipfire"],
+      ["rm", "radium-hipfire"],
+      ["image", "rm", "ghcr.io/warpfront/hipfire:latest"],
+    ]);
+    // Models/config/kernels volumes are never removed by an uninstall.
+    expect(stub.calls.some((call) => call.args[0] === "volume")).toBe(false);
+    // Binary mode keeps today's owner-installer outcome.
+    await expect(adapter.uninstall?.({})).rejects.toThrow("LOCAL_AI_UNSUPPORTED");
+  });
+
+  test("docker mode uninstall succeeds when the image was already removed by hand", async () => {
+    const stub = createStubDocker();
+    stub.on(stubDockerCommand("image"), {
+      stdout: "",
+      stderr: "Error response from daemon: No such image: ghcr.io/warpfront/hipfire:latest",
+      exitCode: 1,
+    });
+    const adapter = createHipfireAdapter({
+      fetch: unreachableFetch,
+      process: stub.process,
+      which: stub.which,
+    });
+    const result = await adapter.uninstall?.({ runMode: "docker" });
+    expect(result).toEqual({ status: "uninstalled" });
   });
 
   test("detect reports available from a pulled Docker image alone, unavailable without one", async () => {

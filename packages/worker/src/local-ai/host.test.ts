@@ -56,6 +56,7 @@ class FakeManager implements LocalAiManagerLike {
   starts: { engine: EngineId; modelId?: string; opts?: ManagerOperationOptions }[] = [];
   stops: { engine: EngineId; modelId?: string; opts?: ManagerOperationOptions }[] = [];
   installs: { engine: EngineId; req: unknown }[] = [];
+  uninstalls: { engine: EngineId; req: unknown }[] = [];
   relocates: (RelocateRequest & { clientId?: string })[] = [];
   resolveCalls: { reference: string; clientId?: string }[] = [];
   preflights: ManagerPreflightInput[] = [];
@@ -133,7 +134,7 @@ class FakeManager implements LocalAiManagerLike {
     engine: EngineId,
     req: { modelId?: string; image?: string },
   ): Promise<{ status: "uninstalled" }> {
-    this.installs.push({ engine, req });
+    this.uninstalls.push({ engine, req });
     return { status: "uninstalled" };
   }
   async resolveReference(reference: string, clientId?: string): Promise<ResolvedReference> {
@@ -677,6 +678,30 @@ describe("LocalAiConfig", () => {
     await until(() => transport.receipts.has(claim.commandId));
     expect(transport.receipts.get(claim.commandId)?.status).toBe("done");
     expect(manager.installs[0]?.req).toMatchObject({ runMode: "docker" });
+  });
+
+  it("uninstall carries the stored Docker run mode and image", async () => {
+    const directory = await mkdtemp(join(tmpdir(), "radium-local-ai-"));
+    directories.push(directory);
+    const { env, transport, manager, host } = await setup(directory);
+    await start(transport, host);
+    const retune = await signedClaim(env, {
+      kind: "retune",
+      profile: { engine: "hipfire", runMode: "docker", image: "example/hipfire:1" },
+    });
+    transport.add(retune);
+    await until(() => transport.receipts.has(retune.commandId));
+    expect(transport.receipts.get(retune.commandId)?.status).toBe("done");
+
+    const claim = await signedClaim(env, { kind: "uninstall", engine: "hipfire" });
+    transport.add(claim);
+    await until(() => transport.receipts.has(claim.commandId));
+    expect(transport.receipts.get(claim.commandId)?.status).toBe("done");
+    expect(manager.uninstalls).toHaveLength(1);
+    expect(manager.uninstalls[0]?.req).toMatchObject({
+      runMode: "docker",
+      image: "example/hipfire:1",
+    });
   });
 
   it("install without a password gets no privileged runner", async () => {

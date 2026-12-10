@@ -52,6 +52,7 @@ export function LocalAiInstallDialog({
   installLabel,
   engineReport,
   storedSudoPassword,
+  onSaveRunMode,
   queueCommand,
   onOpenChange,
 }: {
