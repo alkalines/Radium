@@ -62,10 +62,11 @@ describe("kv cache sizing", () => {
   test("per-token bytes scale with layers, KV heads, head dim, and dtype", () => {
     // 32 layers × 8 KV heads × 128 head dim × 2 (K and V) × 2 bytes (fp16) = 131072.
     expect(kvBytesPerToken(KV)).toBe(131072);
-    expect(kvBytesPerToken(KV, "bf16")).toBe(131072);
+    expect(kvBytesPerToken(KV, "bfloat16")).toBe(131072);
     expect(kvBytesPerToken(KV, "fp8")).toBe(65536);
-    expect(kvBytesPerToken(KV, "q8_0")).toBe(65536);
-    expect(kvBytesPerToken(KV, "q4_0")).toBe(32768);
+    expect(kvBytesPerToken(KV, "fp8_e4m3")).toBe(65536);
+    // GGUF quant names are not vLLM cache dtypes: sized conservatively, never at a fantasy ½ byte.
+    expect(kvBytesPerToken(KV, "q4_0")).toBe(131072);
     expect(kvCacheBytes(KV, 8192)).toBe(1024 * 1024 * 1024);
     expect(kvCacheBytes(KV, 131072)).toBe(16 * GIB);
     expect(kvCacheBytes(KV, 131072, "fp8")).toBe(8 * GIB);

@@ -322,14 +322,42 @@ export interface FootprintEstimate {
   contextLength?: number;
 }
 
+/**
+ * The KV cache dtype values the load dialog offers: a curated portable subset of current
+ * vLLM's `cache_dtype` enum (its full list also carries single-vendor and bleeding-edge
+ * spellings that vary by build; anything else stays available as an extra launch argument).
+ */
+export const KV_CACHE_DTYPE_VALUES = [
+  "float16",
+  "bfloat16",
+  "fp8",
+  "fp8_e4m3",
+  "fp8_e5m2",
+] as const;
+
+/**
+ * A saved KV cache dtype in the form the dialog offers and vLLM accepts, or `""` for the
+ * engine default. Legacy spellings saved by earlier builds migrate visibly on open:
+ * `fp16`/`bf16` are respellings of `float16`/`bfloat16`, and the GGUF quant names `q8_0`/`q4_0`
+ * (never valid for vLLM) become `fp8`, the nearest valid quantized KV. Anything unrecognized
+ * becomes the engine default rather than a value the dropdown cannot show.
+ */
+export function normalizeKvCacheDtype(value: string | undefined): string {
+  const normalized = value?.trim().toLowerCase();
+  if (normalized === undefined || normalized === "" || normalized === "auto") return "";
+  if (normalized === "fp16") return "float16";
+  if (normalized === "bf16") return "bfloat16";
+  if (normalized === "q8_0" || normalized === "q4_0") return "fp8";
+  return (KV_CACHE_DTYPE_VALUES as readonly string[]).includes(normalized) ? normalized : "";
+}
+
 /** Bytes per KV element for a cache dtype name; mirrors the Worker's conservative mapping. */
 function kvDtypeMultiplier(kvCacheDtype: string | undefined): number {
   switch (kvCacheDtype?.trim().toLowerCase()) {
     case "fp8":
-    case "q8_0":
+    case "fp8_e4m3":
+    case "fp8_e5m2":
       return 1;
-    case "q4_0":
-      return 0.5;
     default:
       return 2;
   }
@@ -343,14 +371,22 @@ function kvDtypeMultiplier(kvCacheDtype: string | undefined): number {
  */
 export function estimateFootprint(input: {
   weightsBytes?: number;
+  /**
+   * Engine-measured non-KV footprint (weights plus runtime) from the model's last start on
+   * this Worker, when reported. It replaces the weights term outright and drops the overhead
+   * multiplier (the measurement already includes the loader's real allocations; only the
+   * fixed margin remains for what varies between boots).
+   */
+  measuredFootprintBytes?: number;
   kv?: EstimateKvEvidence;
   contextLength?: number;
   kvCacheDtype?: string;
 }): FootprintEstimate {
-  if (input.weightsBytes === undefined) return { maxBytes: null, known: false };
+  const weightsTerm = input.measuredFootprintBytes ?? input.weightsBytes;
+  if (weightsTerm === undefined) return { maxBytes: null, known: false };
   if (input.kv === undefined || input.contextLength === undefined || !(input.contextLength > 0)) {
     return {
-      minBytes: input.weightsBytes,
+      minBytes: weightsTerm,
       maxBytes: null,
       known: false,
       weightsBytes: input.weightsBytes,
@@ -364,10 +400,13 @@ export function estimateFootprint(input: {
       2 *
       kvDtypeMultiplier(input.kvCacheDtype),
   );
-  const minBytes = input.weightsBytes + kvBytes;
+  const minBytes = weightsTerm + kvBytes;
   return {
     minBytes,
-    maxBytes: Math.ceil(minBytes * ESTIMATE_OVERHEAD_MULTIPLIER) + ESTIMATE_FIXED_OVERHEAD_BYTES,
+    maxBytes:
+      input.measuredFootprintBytes !== undefined
+        ? minBytes + ESTIMATE_FIXED_OVERHEAD_BYTES
+        : Math.ceil(minBytes * ESTIMATE_OVERHEAD_MULTIPLIER) + ESTIMATE_FIXED_OVERHEAD_BYTES,
     known: true,
     kvBytes,
     weightsBytes: input.weightsBytes,
@@ -907,6 +946,7 @@ export function candidateFitText(
   });
   const estimate = estimateFootprint({
     weightsBytes: facts?.weightsBytes ?? model.sizeBytes,
+    measuredFootprintBytes: facts?.measuredFootprintBytes ?? model.measuredFootprintBytes,
     kv: facts?.kv ?? model.kv,
     contextLength: context,
     kvCacheDtype: savedProfile?.kvCacheDtype,
@@ -920,6 +960,12 @@ export function candidateFitText(
 /** The estimate facts a load sizes from: weights size, KV evidence, and trained maximum. */
 export interface EffectiveModelFacts {
   weightsBytes?: number;
+  /**
+   * The chosen instance's own measured footprint, when reported. Never a sibling's: a
+   * measured load is one engine's behavior on this machine, and folding it into another
+   * backend's fit would price that backend with this one's loader.
+   */
+  measuredFootprintBytes?: number;
   kv?: EstimateKvEvidence;
   trainedMaxContext?: number;
 }
@@ -941,6 +987,7 @@ export function effectiveModelFacts(
     model[key] ?? siblings.find((entry) => entry[key] !== undefined)?.[key];
   return {
     weightsBytes: firstKnown("sizeBytes"),
+    measuredFootprintBytes: model.measuredFootprintBytes,
     kv: firstKnown("kv"),
     trainedMaxContext: firstKnown("trainedMaxContext"),
   };
@@ -1211,6 +1258,10 @@ export interface LoadFit {
   kvBytes?: number;
   /** Context the KV term was sized at, when sized. */
   sizingContextLength?: number;
+  /** Saved GPU-memory-utilization share the fit budgets against, when one is saved. */
+  gpuMemoryUtilization?: number;
+  /** Budget in bytes (the utilization share of the selected VRAM); absent reads against the full card. */
+  budgetBytes?: number;
 }
 
 /**
@@ -1223,10 +1274,21 @@ export function loadFit(input: {
   estimate: FootprintEstimate;
   hardware: LocalAiHardwareFigures | undefined;
   distribution: LoadDistribution;
+  /**
+   * Saved GPU-memory-utilization share (0–1): the engine treats it as a hard cap, so the fit
+   * budgets against that share of the selected VRAM rather than the whole card. Absent keeps
+   * the full-card comparison (the effective engine default varies by build).
+   */
+  gpuMemoryUtilization?: number;
 }): LoadFit {
   const { estimate, hardware, distribution } = input;
   const basis = estimate.maxBytes ?? estimate.minBytes;
   const { selectedVramBytes, gpuCount } = selectedGpuFigures(hardware, distribution);
+  const budgetBytes =
+    selectedVramBytes !== undefined && input.gpuMemoryUtilization !== undefined
+      ? Math.floor(selectedVramBytes * input.gpuMemoryUtilization)
+      : undefined;
+  const comparedBytes = budgetBytes ?? selectedVramBytes;
   const perGpuBytes =
     distribution.method === "tensor" && gpuCount > 1 && basis !== undefined
       ? Math.ceil(basis / gpuCount)
@@ -1242,6 +1304,10 @@ export function loadFit(input: {
     weightsBytes: estimate.weightsBytes,
     kvBytes: estimate.kvBytes,
     sizingContextLength: estimate.contextLength,
+    ...(input.gpuMemoryUtilization !== undefined
+      ? { gpuMemoryUtilization: input.gpuMemoryUtilization }
+      : {}),
+    ...(budgetBytes !== undefined ? { budgetBytes } : {}),
   };
   if (basis === undefined) {
     result.headline = "Footprint unknown for this model at this context";
@@ -1255,27 +1321,31 @@ export function loadFit(input: {
     gpuCount > 1
       ? ` across ${gpuCount} GPUs (${distribution.method === "tensor" ? "tensor parallel" : "pipeline parallel"})`
       : "";
-  if (selectedVramBytes === undefined) {
+  if (selectedVramBytes === undefined || comparedBytes === undefined) {
     result.headline = `${size} estimated footprint${span} — this Worker's GPU VRAM is unknown`;
     return result;
   }
-  if (basis <= selectedVramBytes) {
+  const budgetLabel =
+    budgetBytes !== undefined
+      ? `${Math.round((input.gpuMemoryUtilization ?? 1) * 100)}% utilization budget (~${formatBytes(budgetBytes)})`
+      : `selected ${formatBytes(selectedVramBytes)} VRAM`;
+  if (basis <= comparedBytes) {
     result.verdict = "fits";
-    result.headline = `${size}${span} — fits the selected ${formatBytes(selectedVramBytes)} VRAM`;
+    result.headline = `${size}${span} — fits the ${budgetLabel}`;
     return result;
   }
-  const over = basis - selectedVramBytes;
+  const over = basis - comparedBytes;
   const freeRamBytes = hardware?.freeRamBytes;
-  if (freeRamBytes !== undefined && basis <= selectedVramBytes + freeRamBytes) {
+  if (freeRamBytes !== undefined && basis <= comparedBytes + freeRamBytes) {
     result.verdict = "spill";
-    result.headline = `${size}${span} — ~${formatBytes(over)} would spill from the selected VRAM to system RAM`;
+    result.headline = `${size}${span} — ~${formatBytes(over)} would spill from the ${budgetLabel} to system RAM`;
     return result;
   }
   result.verdict = "shortfall";
   result.headline =
     freeRamBytes !== undefined
-      ? `${size}${span} — exceeds the selected VRAM + free RAM by ~${formatBytes(over - freeRamBytes)}`
-      : `${size}${span} — exceeds the selected ${formatBytes(selectedVramBytes)} VRAM`;
+      ? `${size}${span} — exceeds the ${budgetLabel} + free RAM by ~${formatBytes(over - freeRamBytes)}`
+      : `${size}${span} — exceeds the ${budgetLabel}`;
   return result;
 }
 
@@ -1286,10 +1356,14 @@ export function loadFit(input: {
  */
 export function fitBreakdownLine(fit: LoadFit): string | null {
   if (fit.weightsBytes === undefined) return null;
+  const reservation =
+    fit.budgetBytes !== undefined && fit.gpuMemoryUtilization !== undefined
+      ? ` · vLLM reserves up to ${Math.round(fit.gpuMemoryUtilization * 100)}% of the card — the rest stays spare`
+      : "";
   if (fit.kvBytes !== undefined && fit.sizingContextLength !== undefined) {
-    return `Weights ${formatBytes(fit.weightsBytes)} + KV ${formatBytes(fit.kvBytes)} at ${formatContextLength(fit.sizingContextLength)} · estimate includes runtime overhead`;
+    return `Weights ${formatBytes(fit.weightsBytes)} + KV ${formatBytes(fit.kvBytes)} for one request at ${formatContextLength(fit.sizingContextLength)} · estimate includes runtime overhead${reservation}`;
   }
-  return "Weights only — KV evidence unknown";
+  return `Weights only — KV evidence unknown${reservation}`;
 }
 
 /**
@@ -1298,9 +1372,11 @@ export function fitBreakdownLine(fit: LoadFit): string | null {
  * measurement. `null` when either figure is unknown (no bar can be drawn).
  */
 export function fitMeterValueText(fit: LoadFit): string | null {
-  if (fit.basisBytes === undefined || fit.selectedVramBytes === undefined) return null;
+  const denominator = fit.budgetBytes ?? fit.selectedVramBytes;
+  if (fit.basisBytes === undefined || denominator === undefined) return null;
   const prefix = fit.known ? "~" : "at least ";
-  return `${prefix}${formatBytes(fit.basisBytes)} of ${formatBytes(fit.selectedVramBytes)} VRAM`;
+  const unit = fit.budgetBytes !== undefined ? "budget" : "VRAM";
+  return `${prefix}${formatBytes(fit.basisBytes)} of ${formatBytes(denominator)} ${unit}`;
 }
 
 /**
@@ -1412,14 +1488,94 @@ export function installHintFor(
 /**
  * Guidance for a failure whose captured engine output names the trust-remote-code refusal:
  * Docker Model Runner removed that override from its runtime-flag allowlist upstream, so no
- * setting enables it there — the same model on vLLM (Docker) takes `--trust-remote-code` as an
- * extra launch argument instead. `null` when the excerpt does not name that refusal.
+ * setting enables it there — the same model on vLLM (Docker) enables it with its per-model
+ * Trust remote code choice (`--trust-remote-code`) instead. `null` when the excerpt does not
+ * name that refusal.
  */
 export function trustRemoteCodeHint(detail: readonly string[] | undefined): string | null {
   if (detail === undefined || !detail.some((line) => line.includes("trust_remote_code"))) {
     return null;
   }
-  return "This model needs custom code Docker Model Runner refuses to run — it removed the trust-remote-code override upstream, so nothing here can enable it there. Pull the model with vLLM (Docker) instead, then add --trust-remote-code in its Advanced Options extra launch arguments before loading.";
+  return "This model needs custom code Docker Model Runner refuses to run — it removed the trust-remote-code override upstream, so nothing here can enable it there. Pull the model with vLLM (Docker) instead, then enable Trust remote code in its load settings (it passes --trust-remote-code) before loading.";
+}
+
+/**
+ * Guidance for a KV-cache-space refusal: vLLM's startup check prints the estimated maximum
+ * model length that fits the KV cache memory actually available on this machine inside the
+ * same long refusal line, so the guidance lifts that measured number (never one Radium
+ * computes) and names it as the context to set. `null` when the excerpt carries no such
+ * estimate.
+ */
+export function kvCacheSpaceHint(detail: readonly string[] | undefined): string | null {
+  if (detail === undefined) return null;
+  for (const line of detail) {
+    if (!line.includes("KV cache is needed")) continue;
+    const match = /estimated maximum model length is ([\d,]+)/.exec(line);
+    const estimated = match?.[1];
+    if (estimated === undefined) continue;
+    const estimatedTokens = Number(estimated.replaceAll(",", ""));
+    if (!Number.isInteger(estimatedTokens) || estimatedTokens <= 0) continue;
+    return `This load's context length needs more KV cache than the available memory holds — lower the model's context length to at most ${formatContextLength(estimatedTokens)} in its load settings (vLLM's estimated maximum for the currently available KV cache), or raise the GPU memory budget (higher GPU memory utilization, or a larger explicit KV cache size under Advanced Options) to fit a longer one.`;
+  }
+  return null;
+}
+
+/**
+ * Guidance for an extensible-KV-cache refusal: current vLLM builds size the cache after
+ * warmup and keep a fixed safety margin (a build/platform-dependent floor, plus a share of
+ * the measured transient peak) free beside the model, so on a tight card the margin alone
+ * can leave room for zero KV blocks at any utilization — the footprint fit is right and no
+ * budget fixes it. The remedy is the engine's own classic sizing, one launch flag away,
+ * already passable through Extra launch arguments; the guidance names it and, when the
+ * excerpt carries the usage line, quotes the classic KV byte count vLLM itself suggested
+ * for this budget. `null` when the excerpt carries no such refusal.
+ */
+export function extensibleKvCacheHint(detail: readonly string[] | undefined): string | null {
+  if (detail === undefined) return null;
+  if (!detail.some((line) => line.includes("No available memory for the cache blocks"))) {
+    return null;
+  }
+  let suggestion = "";
+  for (const line of detail) {
+    const match = /--kv-cache-memory=(\d+)/.exec(line);
+    const suggested = match?.[1];
+    if (suggested === undefined) continue;
+    const bytes = Number(suggested);
+    if (Number.isSafeInteger(bytes) && bytes >= 0) {
+      suggestion = ` vLLM's own startup line suggests ${formatBytes(bytes)} of KV cache at this budget in classic sizing.`;
+    }
+    break;
+  }
+  return `This load failed in vLLM's extensible KV cache: after warmup it keeps a fixed safety margin free beside the model, and on this GPU that margin alone leaves no room for any KV cache blocks — no utilization value changes that. Turn on the Disable extensible KV cache switch under Advanced Options in the load settings and load again; the classic cache sizes KV from what the budget leaves after the weights.${suggestion}`;
+}
+
+/**
+ * The saved-profile load migration for the two launch switches: a hand-typed copy of either
+ * flag in Extra launch arguments opens in its switch instead of duplicated, and the remaining
+ * arguments are what the Extra field starts from. Absent fields read as the Radium defaults
+ * (extensible cache disabled unless explicitly saved off — a hand-typed positive flag saves
+ * off too; enforce-eager off unless saved or hand-typed on).
+ */
+export function migrateLaunchSwitches(input: {
+  disableExtensibleKvCache?: boolean;
+  enforceEager?: boolean;
+  extraArgs?: readonly string[];
+}): { disableExtensibleKvCache: boolean; enforceEager: boolean; extraArgs: string[] } {
+  const savedExtraArgs = input.extraArgs ?? [];
+  return {
+    disableExtensibleKvCache:
+      input.disableExtensibleKvCache === false ||
+      savedExtraArgs.includes("--enable-extensible-kv-cache")
+        ? false
+        : true,
+    enforceEager: input.enforceEager === true || savedExtraArgs.includes("--enforce-eager"),
+    extraArgs: savedExtraArgs.filter(
+      (arg) =>
+        arg !== "--enforce-eager" &&
+        arg !== "--no-enable-extensible-kv-cache" &&
+        arg !== "--enable-extensible-kv-cache",
+    ),
+  };
 }
 
 /** Configuration fields a model's engine actually applies; anything else is not offered as working. */
@@ -1435,6 +1591,14 @@ export interface LocalAiConfigFields {
   keepAlive: boolean;
   /** Binary-or-Docker run-mode choice exists (Ollama, Hipfire; Docker is their only other mode). */
   runMode: boolean;
+  /** Per-model `--trust-remote-code` choice exists (vLLM (Docker) only; DMR removed the override upstream). */
+  trustRemoteCode: boolean;
+  /** Explicit KV cache size in bytes exists (vLLM (Docker) only). */
+  kvCacheMemoryBytes: boolean;
+  /** Disable-extensible-KV-cache switch exists (vLLM (Docker) only; classic sizing is the default). */
+  disableExtensibleKvCache: boolean;
+  /** Enforce-eager switch exists (vLLM (Docker) only). */
+  enforceEager: boolean;
 }
 
 /** The inline-config field set per engine (mirrors what each adapter consumes at load/start). */
@@ -1452,6 +1616,10 @@ export const configFieldsFor: Record<LocalAiEngine, LocalAiConfigFields> = {
     maxNumSeqs: false,
     keepAlive: false,
     runMode: false,
+    trustRemoteCode: false,
+    kvCacheMemoryBytes: false,
+    disableExtensibleKvCache: false,
+    enforceEager: false,
   },
   "vllm-docker": {
     context: true,
@@ -1463,6 +1631,10 @@ export const configFieldsFor: Record<LocalAiEngine, LocalAiConfigFields> = {
     maxNumSeqs: true,
     keepAlive: false,
     runMode: false,
+    trustRemoteCode: true,
+    kvCacheMemoryBytes: true,
+    disableExtensibleKvCache: true,
+    enforceEager: true,
   },
   ollama: {
     context: true,
@@ -1474,6 +1646,10 @@ export const configFieldsFor: Record<LocalAiEngine, LocalAiConfigFields> = {
     maxNumSeqs: false,
     keepAlive: true,
     runMode: true,
+    trustRemoteCode: false,
+    kvCacheMemoryBytes: false,
+    disableExtensibleKvCache: false,
+    enforceEager: false,
   },
   hipfire: {
     context: false,
@@ -1485,6 +1661,10 @@ export const configFieldsFor: Record<LocalAiEngine, LocalAiConfigFields> = {
     maxNumSeqs: false,
     keepAlive: false,
     runMode: true,
+    trustRemoteCode: false,
+    kvCacheMemoryBytes: false,
+    disableExtensibleKvCache: false,
+    enforceEager: false,
   },
   "custom-image": {
     context: true,
@@ -1496,5 +1676,9 @@ export const configFieldsFor: Record<LocalAiEngine, LocalAiConfigFields> = {
     maxNumSeqs: false,
     keepAlive: false,
     runMode: false,
+    trustRemoteCode: false,
+    kvCacheMemoryBytes: false,
+    disableExtensibleKvCache: false,
+    enforceEager: false,
   },
 };

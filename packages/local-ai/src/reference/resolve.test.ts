@@ -118,6 +118,20 @@ describe("parseReference", () => {
       input: "hf.co/owner/repo@main",
       expected: { source: "huggingface", repo: "owner/repo", revision: "main" },
     },
+    // Docker Model Runner names hub pulls with a Docker tag on the host form; the tag is not
+    // part of the hub repository id, while bare engine-tag forms below keep theirs.
+    {
+      input: "huggingface.co/owner/repo:latest",
+      expected: { source: "huggingface", repo: "owner/repo" },
+    },
+    {
+      input: "hf.co/owner/repo:latest",
+      expected: { source: "huggingface", repo: "owner/repo" },
+    },
+    {
+      input: "https://huggingface.co/owner/repo:latest",
+      expected: { source: "huggingface", repo: "owner/repo" },
+    },
     // Bare owner/repo is the documented Hugging Face shorthand.
     { input: "owner/repo", expected: { source: "huggingface", repo: "owner/repo" } },
     {
@@ -179,6 +193,41 @@ describe("resolveReference (Hugging Face)", () => {
       { id: "model-Q8_0.gguf", format: "gguf", sizeBytes: 7_000_000_000, digest: OID_B },
     ]);
     expect(calls.some((call) => call.url.includes("?blobs=true"))).toBe(true);
+  });
+
+  test("a looped architecture's KV evidence counts layers per loop", async () => {
+    const loopedConfig = {
+      max_position_embeddings: 524288,
+      architectures: ["NanbeigeForCausalLM"],
+      model_type: "nanbeige",
+      num_hidden_layers: 22,
+      num_key_value_heads: 8,
+      num_attention_heads: 48,
+      head_dim: 128,
+      hidden_size: 3072,
+      num_loops: 2,
+      loop_loss_weights: [],
+    };
+    const fetchLooped = stubFetch((url) => {
+      if (url.includes("/api/models/")) {
+        return jsonResponse(ggufModelInfo());
+      }
+      return jsonResponse(loopedConfig);
+    }, []);
+    const looped = await resolveReference("hf.co/owner/model", { fetch: fetchLooped });
+    // Two loops over 22 physical layers, each with its own KV cache.
+    expect(looped.kv).toEqual({ layers: 44, kvHeads: 8, headDim: 128 });
+
+    // Non-empty per-loop loss weights declare the loop count the same way model code derives
+    // it (weights length + 1), taking precedence over any num_loops value.
+    const fetchWeighted = stubFetch((url) => {
+      if (url.includes("/api/models/")) {
+        return jsonResponse(ggufModelInfo());
+      }
+      return jsonResponse({ ...loopedConfig, num_loops: 9, loop_loss_weights: [0.5, 1] });
+    }, []);
+    const weighted = await resolveReference("hf.co/owner/model", { fetch: fetchWeighted });
+    expect(weighted.kv).toEqual({ layers: 66, kvHeads: 8, headDim: 128 });
   });
 
   test("a specified file filters variants to that file, and a missing file to none", async () => {

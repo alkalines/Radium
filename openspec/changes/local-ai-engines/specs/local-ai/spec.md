@@ -158,6 +158,11 @@ Docker-backed launches SHALL request GPUs through mechanics that match the machi
 - **WHEN** the owner installs, pulls, or loads with vLLM (Docker) and the profile names no image, on a Worker whose detected hardware is NVIDIA, AMD, Intel, or Ascend
 - **THEN** the official vLLM image for that vendor is pulled and launched (CUDA, ROCm, XPU, or Ascend respectively), a profile-named image always wins over the resolution, and unknown detection keeps today's CUDA default
 
+#### Scenario: A plain single-GPU vLLM launch still requests the GPU
+
+- **WHEN** the owner loads a model on vLLM (Docker) with a plain profile (context and KV-cache choices only — no GPU flags, no device, single-GPU distribution)
+- **THEN** the launch carries the generic GPU request the shared runner resolves for the detected vendor, so the container can see a device at all, instead of starting device-less and dying inside the engine; an explicit `cpu`/`none` device in the profile remains the one way to launch with no GPU request, and verbatim GPU flags still launch untouched
+
 ### Requirement: Model lifecycle runs through one engine interface
 
 Each adapter SHALL support the same lifecycle — list, pull/create, inspect, load, unload, remove, start, stop, health — against its engine's own management surface, reporting an operation the engine cannot do natively as unsupported instead of faking it. Engine failures SHALL surface as bounded fixed-code errors, and a failed pull or remove MUST NOT stop or corrupt models already running.
@@ -267,6 +272,51 @@ Each engine/model SHALL accept a tuning profile validated against its engine's s
 
 - **WHEN** the owner edits configuration for a pulled model whose facts (weights size, KV evidence, trained maximum) and machine VRAM are known, and raises its context length
 - **THEN** the surface shows only knobs its engine applies, bounds the context at the trained maximum (beyond it, only as labelled experimental), and recomputes the estimated footprint at the new context before anything is saved or restarted
+
+#### Scenario: Trust remote code is a per-model vLLM choice, named in the review
+
+- **WHEN** the owner loads a model on vLLM (Docker) whose repository ships custom modeling code and enables trust remote code for that model (or in the engine defaults, where no exact per-model profile exists)
+- **THEN** that model's launch carries `--trust-remote-code` and the load review names the choice before anything queues, while models whose saved profile does not enable it launch exactly as before and Docker Model Runner never gains the override
+
+#### Scenario: KV cache dtype choices are values vLLM accepts, and legacy saved values migrate visibly
+
+- **WHEN** the owner opens the load dialog for a vLLM (Docker) model
+- **THEN** the KV cache dtype choices offered are values current vLLM accepts (`float16`, `bfloat16`, `fp8` and its explicit variants, or the engine default), and a previously saved legacy value (`fp16`, `bf16`, `q8_0`, `q4_0`) is presented in its normalized valid form (`float16`, `bfloat16`, `fp8`) so saving the dialog migrates it instead of silently re-saving a value the engine refuses at launch
+
+#### Scenario: The load fit budgets by GPU memory utilization, and the reservation is named
+
+- **WHEN** the owner sets a GPU memory utilization below 100% for a vLLM (Docker) model (or the engine default carries one) and views the load fit
+- **THEN** the fit compares the estimate against that utilization share of the selected VRAM as its budget, the meter reads against the budget, and the breakdown names that vLLM reserves up to the budget (the rest of the card stays spare) — so a full-looking card after load reads as the engine's reservation, not a load surprise; with no utilization saved, the fit compares against the full selected VRAM as before
+
+#### Scenario: An explicit KV cache size overrides utilization sizing, for deliberate headroom
+
+- **WHEN** the owner saves an explicit KV cache memory size for a vLLM (Docker) model (for example the byte value vLLM's own startup log suggests)
+- **THEN** the launch passes that exact size and omits the utilization flag it overrides, the dialog names the override and its headroom trade-off where the value is set, and models without the field launch with automatic sizing exactly as before
+
+#### Scenario: A measured load size sizes later fits at its real footprint
+
+- **WHEN** a vLLM (Docker) model has loaded once on a Worker and its startup log measured the weights memory that load took (which for custom-code loaders can far exceed the download size), and the owner later views a load fit or the VRAM pressure for that model — including after a Worker restart
+- **THEN** the estimate's weights term uses that measured loaded size instead of the download size, so a utilization budget the real weights alone exceed reads as exceeding before anything queues; models never measured keep sizing from their download size exactly as before
+
+#### Scenario: A measured footprint prices the fit at the measured total, found anywhere in the log
+
+- **WHEN** a vLLM (Docker) model's startup log carries the engine's measured usage line (consumed weights-plus-runtime, peak activations, and graph memory) — or only its loader line, when memory profiling was skipped — anywhere in a long boot log, and the owner later views a fit for that model on that backend
+- **THEN** the estimate basis is that measured non-KV footprint plus KV for one request at the sizing context plus the fixed margin only (no overhead multiplier over a measured total), sourced from the model's own report rather than a sibling on another engine; unmeasured models keep the download-size band exactly as before
+
+#### Scenario: A failed load still records the measured size its log printed
+
+- **WHEN** a vLLM (Docker) load fails — the container exits or never becomes healthy — after printing its loader-measured weights memory (for example because the saved utilization budget is smaller than the real loaded size), and the owner later views a fit for that model
+- **THEN** the estimate sizes from that measured size exactly as after a healthy load, so the budget the real weights alone exceed reads as exceeding before anything queues again; the failure's own report, excerpt, and guidance are unchanged, and a failed start whose log measured nothing records nothing
+
+#### Scenario: A looped-layer model sizes its KV cache per loop
+
+- **WHEN** a model's resolved config declares that its layers run in more than one loop (a loop count, or per-loop loss weights), and a footprint is estimated at a chosen context
+- **THEN** the KV term is sized per loop-applied layer rather than per physical layer, so a two-loop model prices twice the per-token KV of its physical layer count; configs with no loop evidence size per physical layer exactly as before
+
+#### Scenario: Extensible-cache and eager behaviour are labelled switches with stated defaults
+
+- **WHEN** the owner opens the load settings for a vLLM (Docker) model, including one whose saved profile predates these fields
+- **THEN** Advanced Options offers a Disable extensible KV cache switch (on unless explicitly saved off, passing the classic-sizing flag at launch) and an Enforce eager switch (off unless saved on, passing the no-compile/no-graph-capture flag at launch), a hand-typed copy of either flag saved in Extra launch arguments opens in its switch instead of duplicated, and saving any other engine's model carries neither field
 
 ### Requirement: Custom images declare their own contract
 
@@ -429,6 +479,26 @@ The package SHALL index local weights by content digest (per file, or per file-s
 - **WHEN** the owner pulls a safetensors repository reference into vLLM (Docker) and identical weights already sit in Docker Model Runner's extracted bundle store on this Worker
 - **THEN** the pull imports them by bind-mounting that bundle directory into the vLLM container — no download and no copied bytes on the same filesystem — the Docker Model Runner copy is untouched, and loading serves the model from the mounted directory
 
+#### Scenario: A DMR tag reference resolves to its Hugging Face repository
+
+- **WHEN** the owner pulls a Docker Model Runner model into vLLM (Docker) by its DMR tag form (`huggingface.co/<owner>/<repo>:latest`, as Docker Model Runner names Hugging Face pulls)
+- **THEN** resolution queries the `<owner>/<repo>` repository (the Docker `:latest` tag is not part of a Hugging Face repo id), identical local weights import when present, and a container-side download uses that same repository id — never the host/tag form and never a container slug as the model argument
+
+#### Scenario: An imported vLLM model still loads after a Worker restart
+
+- **WHEN** weights were imported into vLLM (Docker) from a local directory, the Worker restarts (so the instance is listed container-derived, by its container slug), and the owner loads it again
+- **THEN** the launch bind-mounts the recorded local weights directory and serves from inside the container, instead of passing the slug to the hub as if it were a repository; a recorded directory that no longer exists falls back to the hub repository reference rather than a dead mount
+
+#### Scenario: A hub-slug instance with no recorded entry fails honestly before launching
+
+- **WHEN** the owner loads a vLLM (Docker) instance addressed only by its hub-derived container slug (`hf-co-…`/`huggingface-co-…`) and no recorded reference or local weights directory exists for it (an instance created before known models were persisted)
+- **THEN** the load fails before any container starts, with guidance to remove the instance and load the model again so its weights import or download by repository id, instead of launching a container that dies resolving the slug as a hub repository
+
+#### Scenario: A store bundle linked to its blobs is still indexed
+
+- **WHEN** an engine store's model directory holds symlinks to blob files elsewhere under the same store root (a content-addressed bundle layout)
+- **THEN** the digest index still computes that directory's fileset digest by following the file symlinks, so identical weights there can be imported; directory symlinks are never followed
+
 #### Scenario: Cross-filesystem import counts its copy
 
 - **WHEN** the existing copy and the target engine's store root are on different filesystems where linking is impossible
@@ -555,6 +625,26 @@ Queueing SHALL show in place — the model row's lifecycle state, plus an in-fli
 - **WHEN** a Docker-backed start fails because the container never became healthy and its logs are empty (killed before printing, or still downloading at the deadline)
 - **THEN** the failure's engine-output excerpt carries an honest fallback line naming that outcome, instead of the generic claim that no engine output was captured
 
+#### Scenario: A container whose traceback is on stderr shows that traceback
+
+- **WHEN** a Docker-backed start fails because the container exited during startup and its output (for example a Python engine's traceback, which the engine prints to stderr) is on the container's stderr rather than stdout
+- **THEN** the failure's excerpt carries that stderr tail under the unchanged fixed code — the silent-death fallback appears only when the container truly printed nothing on either stream
+
+#### Scenario: A chained engine failure shows the root cause, not only the wrapper
+
+- **WHEN** a Docker-backed engine's startup logs contain a subprocess's root-cause traceback followed by the parent process's wrapper chain (for example "Engine core initialization failed. See root cause above"), and the combined tail exceeds the excerpt bound
+- **THEN** the excerpt carries the first exception line and its following context together with the final wrapper lines, within the same line and character bounds, instead of only the wrapper's trailing frames
+
+#### Scenario: A KV-space refusal names the context that fits
+
+- **WHEN** a failed load's captured engine output is the KV-cache-space refusal carrying vLLM's estimated maximum model length for the available cache memory
+- **THEN** the model row's guidance names that length as the context to set in the load settings (with the trade-off against a larger cache pool), instead of leaving the owner to extract the number from the traceback
+
+#### Scenario: An extensible-cache zero-block refusal names the classic-cache remedy
+
+- **WHEN** a failed load's captured engine output is vLLM's extensible KV cache refusal that no memory remains for cache blocks after warmup (its fixed safety margin alone exceeds the headroom beside the model, at any utilization)
+- **THEN** the failure guidance names that cause in plain words and the remedy — turning on the Disable extensible KV cache switch under Advanced Options, which sizes KV the classic way from what the budget leaves — quoting the engine's own suggested KV size when its usage line is in the excerpt; loads whose output carries no such refusal show no such guidance
+
 ### Requirement: Backend install and configuration happen in pop-ups
 
 Backends SHALL be managed from a Backends button beside Pull model; each row SHALL carry one status and an overflow menu holding Default loads…, Install… where installable, and Uninstall… where the backend can remove its own install — a declaration row targeting that declaration. Rows SHALL show status and compact facts only, with exact owner steps only inside the pop-ups. Neither pop-up SHALL run anything alone, and uninstall SHALL run only through its own signed command after confirmation.
@@ -640,6 +730,11 @@ The Load action SHALL open a load wizard before queueing any load: a Configure s
 
 - **WHEN** saving the load dialog's profile is refused (for example an invalid field the engine schema rejects)
 - **THEN** the refusal is shown in the dialog naming the field, and no load command follows it
+
+#### Scenario: Enabling custom code asks first
+
+- **WHEN** the owner turns on trust remote code for a vLLM (Docker) model in the load dialog
+- **THEN** a confirmation names the danger plainly — the repository's own Python code will run inside the engine container on that Worker — before anything is saved or queued, and cancelling leaves the choice off; turning it back off needs no confirmation
 
 #### Scenario: Advanced Options start collapsed
 

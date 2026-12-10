@@ -132,8 +132,9 @@ interface EvidenceInput {
 
 /**
  * KV-cache bytes per token: layers × KV heads × head dimension × 2 (K and V) × dtype bytes.
- * `fp8`/`q8_0` count one byte per element, `q4_0` half a byte; `fp16`/`bf16`/`auto`, an omitted
- * dtype, and any unrecognized name count the conservative two bytes.
+ * The `fp8` family counts one byte per element; `float16`/`bfloat16`/`auto`, an omitted
+ * dtype, and any unrecognized name count the conservative two bytes. (The GGUF quant names
+ * `q8_0`/`q4_0` are not vLLM cache dtypes and size conservatively like any unknown name.)
  */
 export function kvBytesPerToken(kv: KvEvidence, kvCacheDtype?: string): number {
   return kvCacheBytes(kv, 1, kvCacheDtype);
@@ -250,10 +251,9 @@ export function computePreflight(input: PreflightInput): PreflightVerdict {
 function kvDtypeMultiplier(kvCacheDtype: string | undefined): number {
   switch (kvCacheDtype?.trim().toLowerCase()) {
     case "fp8":
-    case "q8_0":
+    case "fp8_e4m3":
+    case "fp8_e5m2":
       return 1;
-    case "q4_0":
-      return 0.5;
     default:
       return 2;
   }

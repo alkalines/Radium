@@ -75,6 +75,12 @@ export interface ModelInfo {
   name?: string;
   digest?: string;
   sizeBytes?: number;
+  /**
+   * Engine-measured non-KV footprint (weights plus runtime allocations) from the last
+   * start, when the engine reports it. Sizes later fits at the measured total instead of
+   * the download size; absent reads as unmeasured.
+   */
+  measuredFootprintBytes?: number;
   format?: string;
   architecture?: string;
   quantVariant?: string;
@@ -176,6 +182,14 @@ export type EngineProfile =
       pipelineParallelSize?: number;
       /** Fraction (0–1) of each selected GPU's memory the engine may use; unset is the engine default. */
       gpuMemoryUtilization?: number;
+      /** Allow the repository's custom modeling code to execute (`--trust-remote-code`); unset/false never passes it. */
+      trustRemoteCode?: boolean;
+      /** Exact KV cache size in bytes (`--kv-cache-memory-bytes`); when set it overrides `gpuMemoryUtilization` and automatic sizing. */
+      kvCacheMemoryBytes?: number;
+      /** Disable the extensible KV cache (`--no-enable-extensible-kv-cache`); unset reads as disabled (the Radium default), explicit `false` keeps the engine's growable cache. */
+      disableExtensibleKvCache?: boolean;
+      /** Skip compilation/CUDA-graph capture (`--enforce-eager`); unset/false is the engine default. */
+      enforceEager?: boolean;
     })
   | (BaseProfile & {
       engine: "ollama";

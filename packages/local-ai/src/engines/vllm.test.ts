@@ -1,6 +1,10 @@
 import { describe, expect, test } from "bun:test";
+import { mkdtempSync } from "node:fs";
 import { createServer } from "node:http";
+import { mkdtemp, mkdir, rm } from "node:fs/promises";
 import type { AddressInfo } from "node:net";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 
 import { LocalAiError } from "../errors.js";
 import type { LocalAiDeps, PrivilegedRunner } from "../types.js";
@@ -42,11 +46,16 @@ async function startStubServer(statusFor: (path: string) => number): Promise<Stu
   };
 }
 
+/** A fresh state directory per adapter: persisted known models must never leak between tests. */
+function freshStateDirectory(): string {
+  return mkdtempSync(join(tmpdir(), "radium-vllm-test-"));
+}
+
 function makeAdapter(stub: StubDocker, extra: LocalAiDeps = {}) {
   return createVllmAdapter({
     process: stub.process,
     which: stub.which,
-    stateDirectory: "/tmp/radium-vllm-test",
+    stateDirectory: freshStateDirectory(),
     ...extra,
   });
 }
@@ -61,7 +70,7 @@ describe("vllm-docker detection", () => {
     const adapter = createVllmAdapter({
       process: stub.process,
       which: () => null,
-      stateDirectory: "/tmp/radium-vllm-test",
+      stateDirectory: freshStateDirectory(),
     });
     const detection = await adapter.detect();
     expect(detection).toMatchObject({
@@ -99,11 +108,9 @@ describe("vllm-docker detection", () => {
       unloadSupport: "stop-mapped",
     });
     const root = await adapter.storeRoot();
-    expect(root).toEqual({
-      engine: "vllm-docker",
-      root: "/tmp/radium-vllm-test/vllm-weights",
-      relocatable: true,
-    });
+    expect(root.engine).toBe("vllm-docker");
+    expect(root.root?.endsWith("/vllm-weights")).toBe(true);
+    expect(root.relocatable).toBe(true);
   });
 
   test("docker present but image not pulled and no container reports not-installed", async () => {
@@ -144,7 +151,7 @@ describe("vllm-docker install with socket permission denied", () => {
     const adapter = createVllmAdapter({
       process: stub.process,
       which: (name) => name,
-      stateDirectory: "/tmp/radium-vllm-test",
+      stateDirectory: freshStateDirectory(),
       env: { USER: "worker" },
     });
     await expect(adapter.install?.({ runPrivileged })).resolves.toEqual({ status: "installed" });
@@ -321,6 +328,8 @@ describe("vllm-docker start", () => {
         "fp8",
         "--max-num-seqs",
         "4",
+        // Classic KV sizing is the Radium default (absent disableExtensibleKvCache reads on).
+        "--no-enable-extensible-kv-cache",
       ]);
       expect(server.requests).toContain("/health");
       expect(info).toMatchObject({
@@ -399,6 +408,131 @@ describe("vllm-docker start", () => {
     }
   });
 
+  test("legacy fp16/bf16 KV dtype spellings canonicalize to the names current vLLM enumerates", async () => {
+    const server = await startStubServer(() => 200);
+    try {
+      const stub = createStubDocker();
+      const adapter = makeAdapter(stub);
+      await adapter.start("org/model", {
+        profile: { engine: "vllm-docker", bindPort: server.port, kvCacheDtype: "fp16" },
+      });
+      const args = runCall(stub)?.args ?? [];
+      expect(args[args.indexOf("--kv-cache-dtype") + 1]).toBe("float16");
+      expect(args).not.toContain("fp16");
+    } finally {
+      await server.close();
+    }
+  });
+
+  test("kvCacheMemoryBytes launches the explicit size and omits utilization; unset keeps automatic sizing", async () => {
+    const server = await startStubServer(() => 200);
+    try {
+      const stub = createStubDocker();
+      const adapter = makeAdapter(stub);
+      await adapter.start("org/model", {
+        profile: {
+          engine: "vllm-docker",
+          bindPort: server.port,
+          kvCacheMemoryBytes: 1_680_924_672,
+          gpuMemoryUtilization: 0.85,
+        },
+      });
+      const args = runCall(stub)?.args ?? [];
+      expect(args).toContain("--kv-cache-memory-bytes=1680924672");
+      expect(args).not.toContain("--gpu-memory-utilization");
+
+      const plainStub = createStubDocker();
+      const plain = makeAdapter(plainStub);
+      await plain.start("org/model", {
+        profile: { engine: "vllm-docker", bindPort: server.port, gpuMemoryUtilization: 0.85 },
+      });
+      const plainArgs = runCall(plainStub)?.args ?? [];
+      expect(plainArgs).toContain("--gpu-memory-utilization");
+      expect(plainArgs.some((arg) => arg.startsWith("--kv-cache-memory-bytes"))).toBe(false);
+    } finally {
+      await server.close();
+    }
+  });
+
+  test("trustRemoteCode appends --trust-remote-code after the managed flags; unset adds nothing", async () => {
+    const server = await startStubServer(() => 200);
+    try {
+      const stub = createStubDocker();
+      const adapter = makeAdapter(stub);
+      await adapter.start("org/model", {
+        profile: {
+          engine: "vllm-docker",
+          bindPort: server.port,
+          trustRemoteCode: true,
+          extraArgs: ["--generation-config", "vllm"],
+        },
+      });
+      const args = runCall(stub)?.args ?? [];
+      expect(args).toContain("--trust-remote-code");
+      // The dedicated choice lands with the managed flags, before raw extra arguments.
+      expect(args.indexOf("--trust-remote-code")).toBeLessThan(args.indexOf("--generation-config"));
+      expect(args).not.toContain("--tensor-parallel-size");
+
+      const plainStub = createStubDocker();
+      const plain = makeAdapter(plainStub);
+      await plain.start("org/model", {
+        profile: { engine: "vllm-docker", bindPort: server.port },
+      });
+      expect(runCall(plainStub)?.args ?? []).not.toContain("--trust-remote-code");
+    } finally {
+      await server.close();
+    }
+  });
+
+  test("extensible-cache disable is the default; enforce-eager is opt-in", async () => {
+    const server = await startStubServer(() => 200);
+    try {
+      // Absent fields (an older saved profile): classic sizing on, compiled graphs on.
+      const absentStub = createStubDocker();
+      await makeAdapter(absentStub).start("org/model", {
+        profile: { engine: "vllm-docker", bindPort: server.port },
+      });
+      const absentArgs = runCall(absentStub)?.args ?? [];
+      expect(absentArgs).toContain("--no-enable-extensible-kv-cache");
+      expect(absentArgs).not.toContain("--enforce-eager");
+
+      // Explicit choices: growable extensible cache kept, eager execution on — both land
+      // with the managed flags, before raw extra arguments.
+      const chosenStub = createStubDocker();
+      await makeAdapter(chosenStub).start("org/model", {
+        profile: {
+          engine: "vllm-docker",
+          bindPort: server.port,
+          disableExtensibleKvCache: false,
+          enforceEager: true,
+          extraArgs: ["--generation-config", "vllm"],
+        },
+      });
+      const chosenArgs = runCall(chosenStub)?.args ?? [];
+      expect(chosenArgs).not.toContain("--no-enable-extensible-kv-cache");
+      expect(chosenArgs).toContain("--enforce-eager");
+      expect(chosenArgs.indexOf("--enforce-eager")).toBeLessThan(
+        chosenArgs.indexOf("--generation-config"),
+      );
+
+      // Explicit false eager adds nothing, like unset.
+      const plainStub = createStubDocker();
+      await makeAdapter(plainStub).start("org/model", {
+        profile: {
+          engine: "vllm-docker",
+          bindPort: server.port,
+          disableExtensibleKvCache: true,
+          enforceEager: false,
+        },
+      });
+      const plainArgs = runCall(plainStub)?.args ?? [];
+      expect(plainArgs).toContain("--no-enable-extensible-kv-cache");
+      expect(plainArgs).not.toContain("--enforce-eager");
+    } finally {
+      await server.close();
+    }
+  });
+
   test("pipeline parallel appends its flag; unset distribution adds neither", async () => {
     const server = await startStubServer(() => 200);
     try {
@@ -426,7 +560,7 @@ describe("vllm-docker start", () => {
     }
   });
 
-  test("no GPU flag by default, and a storeRoot mounts at /models with a path-like model arg", async () => {
+  test("a plain launch requests all GPUs by default, and a storeRoot mounts at /models with a path-like model arg", async () => {
     const server = await startStubServer(() => 200);
     try {
       const stub = createStubDocker();
@@ -435,11 +569,22 @@ describe("vllm-docker start", () => {
         profile: { engine: "vllm-docker", bindPort: server.port, storeRoot: "/tmp/weights-store" },
       });
       const args = runCall(stub)?.args ?? [];
-      expect(args.some((arg) => arg.startsWith("--gpus"))).toBe(false);
+      // No GPU request would start the container device-less and vLLM would die inside it
+      // ("failed to infer device type"); a plain profile therefore always asks for the GPU.
+      expect(args).toContain("--gpus=all");
       const mountIndex = args.indexOf("/tmp/weights-store:/models:ro");
       expect(mountIndex).toBeGreaterThan(-1);
       expect(args[mountIndex - 1]).toBe("-v");
       expect(args[args.indexOf("--model") + 1]).toBe("/models/org/model");
+
+      // An explicit cpu device is the one no-GPU opt-out (a CPU image named by the owner).
+      const cpuStub = createStubDocker();
+      const cpuAdapter = makeAdapter(cpuStub);
+      await cpuAdapter.start("org/model", {
+        profile: { engine: "vllm-docker", bindPort: server.port, device: "cpu" },
+      });
+      const cpuArgs = runCall(cpuStub)?.args ?? [];
+      expect(cpuArgs.some((arg) => arg.startsWith("--gpus"))).toBe(false);
     } finally {
       await server.close();
     }
@@ -491,6 +636,46 @@ describe("vllm-docker start", () => {
     } finally {
       await server.close();
     }
+  });
+
+  test("an unhealthy start carries the container's stderr traceback, not the silent-death fallback", async () => {
+    const server = await startStubServer(() => 503);
+    try {
+      const stub = createStubDocker();
+      stub.on(stubDockerCommand("inspect"), { stdout: "exited\n" });
+      // Python engines print tracebacks to stderr; stdout stays empty.
+      stub.on(stubDockerCommand("logs"), {
+        stderr:
+          "RuntimeError: Failed to infer device type, please set the environment variable `VLLM_LOGGING_LEVEL=DEBUG` to turn on verbose logging to help debug the issue.\n",
+      });
+      const adapter = makeAdapter(stub);
+      const failure = await adapter
+        .start("org/model", {
+          profile: { engine: "vllm-docker", bindPort: server.port },
+        })
+        .catch((error: unknown) => error);
+      expect(failure).toBeInstanceOf(LocalAiError);
+      const localAiFailure = failure as LocalAiError;
+      expect(localAiFailure.code).toBe("LOCAL_AI_FAILED");
+      expect(localAiFailure.detail?.join("\n")).toContain("Failed to infer device type");
+      expect(localAiFailure.detail?.join("\n")).not.toContain("never became healthy");
+    } finally {
+      await server.close();
+    }
+  });
+
+  test("tailLog reads the container's stderr as well as stdout", async () => {
+    const stub = createStubDocker();
+    stub.on(stubDockerCommand("ps"), { stdout: "radium-vllm-org-model Up 2 minutes\n" });
+    stub.on(stubDockerCommand("logs"), {
+      stdout: "INFO startup complete\n",
+      stderr: "RuntimeError: Failed to infer device type\n",
+    });
+    const adapter = makeAdapter(stub);
+    expect(await adapter.tailLog()).toEqual([
+      "INFO startup complete",
+      "RuntimeError: Failed to infer device type",
+    ]);
   });
 
   test("health() probes the endpoint override without any docker call", async () => {
@@ -583,7 +768,8 @@ describe("vllm-docker list/pull/stop/remove", () => {
       expect(loaded.state).toBe("loaded");
       const unloaded = await adapter.unload("org/model");
       expect(unloaded.state).toBe("stopped");
-      expect(stub.calls.map((call) => call.args[0])).toEqual(["run", "stop"]);
+      // Start reads the container log once after health to measure the loaded weights size.
+      expect(stub.calls.map((call) => call.args[0])).toEqual(["run", "logs", "stop"]);
     } finally {
       await server.close();
     }
@@ -593,18 +779,19 @@ describe("vllm-docker list/pull/stop/remove", () => {
 describe("vllm-docker importLocal", () => {
   test("records the source dir without copying, and start bind-mounts it read-only", async () => {
     const server = await startStubServer(() => 200);
+    const sourceDir = await mkdirTempWeightsDir();
     try {
       const stub = createStubDocker();
       const adapter = makeAdapter(stub);
       const imported = await adapter.importLocal?.({
-        sourceDir: "/data/models/org-model",
+        sourceDir,
         digest: "a".repeat(64),
       });
       expect(imported).toMatchObject({
         engine: "vllm-docker",
         modelId: "org-model",
         state: "unloaded",
-        storePath: "/data/models/org-model",
+        storePath: sourceDir,
         digest: "a".repeat(64),
       });
       expect(stub.calls).toHaveLength(0);
@@ -612,13 +799,207 @@ describe("vllm-docker importLocal", () => {
         profile: { engine: "vllm-docker", bindPort: server.port },
       });
       const args = runCall(stub)?.args ?? [];
-      expect(args).toContain("/data/models/org-model:/weights:ro");
+      expect(args).toContain(`${sourceDir}:/weights:ro`);
       expect(args[args.indexOf("--model") + 1]).toBe("/weights");
+    } finally {
+      await server.close();
+      await rm(sourceDir, { recursive: true, force: true });
+    }
+  });
+
+  test("an imported model loads by container slug after a restart, from its recorded directory", async () => {
+    const server = await startStubServer(() => 200);
+    const sourceDir = await mkdirTempWeightsDir();
+    const stateDirectory = freshStateDirectory();
+    try {
+      const firstStub = createStubDocker();
+      const first = makeAdapter(firstStub, { stateDirectory });
+      await first.importLocal?.({
+        sourceDir,
+        digest: "b".repeat(64),
+        modelId: "huggingface.co/org/model:latest",
+      });
+
+      // A fresh adapter over the same state directory is the restarted Worker: the instance
+      // is addressed by its container slug, and the recorded directory must still serve.
+      const stub = createStubDocker();
+      const adapter = makeAdapter(stub, { stateDirectory });
+      await adapter.start("huggingface-co-org-model-latest", {
+        profile: { engine: "vllm-docker", bindPort: server.port },
+      });
+      const args = runCall(stub)?.args ?? [];
+      expect(args).toContain(`${sourceDir}:/weights:ro`);
+      expect(args[args.indexOf("--model") + 1]).toBe("/weights");
+    } finally {
+      await server.close();
+      await rm(sourceDir, { recursive: true, force: true });
+    }
+  });
+
+  test("a recorded weights directory that vanished falls back to the hub repository", async () => {
+    const server = await startStubServer(() => 200);
+    const sourceDir = await mkdirTempWeightsDir();
+    try {
+      const stub = createStubDocker();
+      const adapter = makeAdapter(stub);
+      await adapter.importLocal?.({
+        sourceDir,
+        digest: "c".repeat(64),
+        modelId: "org/model",
+      });
+      await rm(sourceDir, { recursive: true, force: true });
+      await adapter.start("org/model", {
+        profile: { engine: "vllm-docker", bindPort: server.port },
+      });
+      const args = runCall(stub)?.args ?? [];
+      expect(args.some((arg) => arg.endsWith(":/weights:ro"))).toBe(false);
+      expect(args[args.indexOf("--model") + 1]).toBe("org/model");
+    } finally {
+      await server.close();
+    }
+  });
+
+  test("a hub-slug id with no recorded entry refuses before launching, naming the remedy", async () => {
+    const stub = createStubDocker();
+    const adapter = makeAdapter(stub);
+    const failure = await adapter
+      .start("huggingface-co-org-model-latest", {
+        profile: { engine: "vllm-docker" },
+      })
+      .catch((error: unknown) => error);
+    expect(failure).toBeInstanceOf(LocalAiError);
+    const localAiFailure = failure as LocalAiError;
+    expect(localAiFailure.code).toBe("LOCAL_AI_FAILED");
+    expect(localAiFailure.detail?.join("\n")).toContain("remove this vLLM (Docker) instance");
+    expect(stub.calls.some((call) => call.args[0] === "run")).toBe(false);
+  });
+
+  test("a healthy start records the loader-measured weights size and reports it after a restart", async () => {
+    const server = await startStubServer(() => 200);
+    const stateDirectory = freshStateDirectory();
+    try {
+      const stub = createStubDocker();
+      stub.on(stubDockerCommand("logs"), {
+        stdout:
+          "(EngineCore pid=225) INFO [model_runner.py:461] Model loading took 13.35 GiB memory and 216.2 seconds\n",
+      });
+      const adapter = makeAdapter(stub, { stateDirectory });
+      const info = await adapter.start("org/model", {
+        profile: { engine: "vllm-docker", bindPort: server.port },
+      });
+      const expectedBytes = Math.round(13.35 * 1024 ** 3);
+      expect(info?.sizeBytes).toBe(expectedBytes);
+
+      // Restarted session over the same state directory: the measured size persists and
+      // is reported for the container-derived instance, so later fits use it.
+      const restartedStub = createStubDocker();
+      restartedStub.on(stubDockerCommand("ps"), {
+        stdout: "radium-vllm-org-model Up 2 minutes\n",
+      });
+      const restarted = makeAdapter(restartedStub, { stateDirectory });
+      await expect(restarted.inspect("org/model")).resolves.toMatchObject({
+        state: "loaded",
+        sizeBytes: expectedBytes,
+      });
+    } finally {
+      await server.close();
+    }
+  });
+
+  test("measurement searches the full log and prefers the profiling usage line over the loader line", async () => {
+    const server = await startStubServer(() => 200);
+    try {
+      const stub = createStubDocker();
+      const filler = Array.from({ length: 500 }, (_, index) => `INFO boot line ${index}`);
+      stub.on(stubDockerCommand("logs"), {
+        stdout: [
+          "(EngineCore pid=225) INFO [model_runner.py:461] Model loading took 13.35 GiB memory and 216.2 seconds",
+          ...filler,
+          "(EngineCore pid=225) INFO [gpu_worker.py:1237] Actual usage is 13.53 GiB for consumed memory (weights + non-torch), 0.18 GiB for peak activation, and 0.0 GiB for CUDAGraph memory.",
+        ].join("\n"),
+      });
+      const adapter = makeAdapter(stub);
+      const info = await adapter.start("org/model", {
+        profile: { engine: "vllm-docker", bindPort: server.port },
+      });
+      expect(info?.sizeBytes).toBe(Math.round(13.35 * 1024 ** 3));
+      expect(info?.measuredFootprintBytes).toBe(Math.round(13.71 * 1024 ** 3));
+    } finally {
+      await server.close();
+    }
+  });
+
+  test("a failed start still records the measured size its log printed before dying", async () => {
+    const server = await startStubServer(() => 503);
+    try {
+      const stub = createStubDocker();
+      stub.on(stubDockerCommand("inspect"), { stdout: "exited\n" });
+      // The loader line prints before profiling/KV allocation, so a load that dies on a
+      // budget below its real size still carries both measurements in its log — here in the
+      // older four-term usage wording other builds print.
+      stub.on(stubDockerCommand("logs"), {
+        stdout: [
+          "(EngineCore pid=225) INFO [model_runner.py:461] Model loading took 13.35 GiB memory and 216.2 seconds",
+          "(EngineCore pid=225) INFO [gpu_worker.py:641] Actual usage is 13.53 GiB for weight, 0.18 GiB for peak activation, 0.0 GiB for non-torch memory, and 0.0 GiB for CUDAGraph memory.",
+        ].join("\n"),
+        stderr:
+          "ValueError: To serve at least one request with the model's max seq len (1024), (0.04 GiB KV cache is needed, which is larger than the available KV cache memory (-3.74 GiB).\n",
+      });
+      const adapter = makeAdapter(stub);
+      const failure = await adapter
+        .start("org/model", {
+          profile: { engine: "vllm-docker", bindPort: server.port },
+        })
+        .catch((error: unknown) => error);
+      expect(failure).toBeInstanceOf(LocalAiError);
+      expect((failure as LocalAiError).code).toBe("LOCAL_AI_FAILED");
+      // The failure is unchanged, but later fits now size from the measured footprint the
+      // failed load itself revealed instead of the download size.
+      const info = await adapter.inspect("org/model");
+      expect(info?.sizeBytes).toBe(Math.round(13.35 * 1024 ** 3));
+      expect(info?.measuredFootprintBytes).toBe(Math.round(13.71 * 1024 ** 3));
+    } finally {
+      await server.close();
+    }
+  });
+
+  test("a start whose logs carry no measured line reports no size, as before", async () => {
+    const server = await startStubServer(() => 200);
+    try {
+      const stub = createStubDocker();
+      const adapter = makeAdapter(stub);
+      const info = await adapter.start("org/model", {
+        profile: { engine: "vllm-docker", bindPort: server.port },
+      });
+      expect(info?.sizeBytes).toBeUndefined();
+    } finally {
+      await server.close();
+    }
+  });
+
+  test("a DMR tag-form reference launches with the bare hub repository as --model", async () => {
+    const server = await startStubServer(() => 200);
+    try {
+      const stub = createStubDocker();
+      const adapter = makeAdapter(stub);
+      await adapter.start("huggingface.co/org/model:latest", {
+        profile: { engine: "vllm-docker", bindPort: server.port },
+      });
+      const args = runCall(stub)?.args ?? [];
+      expect(args[args.indexOf("--model") + 1]).toBe("org/model");
     } finally {
       await server.close();
     }
   });
 });
+
+/** A real temporary weights directory (start checks recorded directories still exist). */
+async function mkdirTempWeightsDir(): Promise<string> {
+  const root = await mkdtemp(join(tmpdir(), "radium-vllm-weights-"));
+  const dir = join(root, "org-model");
+  await mkdir(dir, { recursive: true });
+  return dir;
+}
 
 describe("vllm serving load", () => {
   test("a loaded model reports running/waiting gauges and its configured capacity", async () => {

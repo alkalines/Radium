@@ -138,6 +138,10 @@ function toManagerProfile(profile: LocalAiTuningProfile): EngineProfile {
         tensorParallelSize: profile.tensorParallelSize,
         pipelineParallelSize: profile.pipelineParallelSize,
         gpuMemoryUtilization: profile.gpuMemoryUtilization,
+        trustRemoteCode: profile.trustRemoteCode,
+        kvCacheMemoryBytes: profile.kvCacheMemoryBytes,
+        disableExtensibleKvCache: profile.disableExtensibleKvCache,
+        enforceEager: profile.enforceEager,
       };
     case "ollama":
       return {

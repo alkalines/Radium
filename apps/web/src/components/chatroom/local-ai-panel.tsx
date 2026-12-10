@@ -91,6 +91,8 @@ import {
   providerSlugFor,
   showInstallFor,
   sizingContextFor,
+  extensibleKvCacheHint,
+  kvCacheSpaceHint,
   trustRemoteCodeHint,
   vramPressure,
   type BackendChip,
@@ -1182,6 +1184,8 @@ function WorkerGroup({
                     )
                   : null) ??
                 trustRemoteCodeHint(operation.detail) ??
+                extensibleKvCacheHint(operation.detail) ??
+                kvCacheSpaceHint(operation.detail) ??
                 undefined
               }
               onInstall={opInstall}
@@ -1308,6 +1312,7 @@ function estimateBasisFor(
   });
   const estimate = estimateFootprint({
     weightsBytes: model.sizeBytes,
+    measuredFootprintBytes: model.measuredFootprintBytes,
     kv: model.kv,
     contextLength: context,
     kvCacheDtype: savedProfile?.kvCacheDtype,
@@ -1526,6 +1531,8 @@ function ModelRow({
       sudoCredentialStored ?? false,
     ) ??
     trustRemoteCodeHint(failedOperation?.detail) ??
+    extensibleKvCacheHint(failedOperation?.detail) ??
+    kvCacheSpaceHint(failedOperation?.detail) ??
     undefined;
   const errorInstall =
     onInstallBackend &&

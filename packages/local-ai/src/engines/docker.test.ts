@@ -3,8 +3,10 @@ import { describe, expect, test } from "bun:test";
 import { LocalAiError } from "../errors.js";
 import {
   DOCKER_PS_FORMAT,
+  boundedDockerLogLines,
   createDockerRunner,
   detectDockerGpuVendor,
+  dockerContainerLogDetail,
   dockerContainerSlug,
   dockerGpuVendorOf,
   dockerStatusState,
@@ -388,6 +390,55 @@ describe("docker runner", () => {
     const runCalls = stub.calls.filter((call) => call.args[0] === "run");
     expect(runCalls).toHaveLength(2);
     expect(runCalls[1]?.args).toEqual(["run", "-d", "--name", "x", "--device=/dev/dri", "img"]);
+  });
+});
+
+describe("docker container logs", () => {
+  test("the bounded tail joins stdout then stderr, keeping a closing stderr traceback last", () => {
+    expect(
+      boundedDockerLogLines({ stdout: "INFO starting\n", stderr: "RuntimeError: boom\n" }),
+    ).toEqual(["INFO starting", "RuntimeError: boom"]);
+    expect(boundedDockerLogLines({ stdout: "", stderr: "only stderr\n" })).toEqual(["only stderr"]);
+    expect(boundedDockerLogLines({ stdout: "only stdout\n", stderr: "" })).toEqual(["only stdout"]);
+    expect(boundedDockerLogLines({ stdout: "", stderr: "" })).toEqual([]);
+  });
+
+  test("a chained failure excerpt anchors on the first exception, not only the wrapper tail", async () => {
+    const stub = createStubDocker();
+    const filler = Array.from(
+      { length: 80 },
+      (_, index) => `  File "wrapper.py", line ${index}, in frame${index}`,
+    );
+    stub.on(stubDockerCommand("logs"), {
+      stderr: [
+        "Traceback (most recent call last):",
+        '  File "core.py", line 10, in <module>',
+        "ValueError: root cause exploded here",
+        ...filler,
+        "RuntimeError: Engine core initialization failed. See root cause above.",
+      ].join("\n"),
+    });
+    const runner = createDockerRunner({ process: stub.process, which: stub.which });
+    const detail = await dockerContainerLogDetail(runner, "radium-vllm-x");
+    expect(detail).toBeDefined();
+    const joined = (detail ?? []).join("\n");
+    expect(joined).toContain("ValueError: root cause exploded here");
+    expect(joined).toContain("Engine core initialization failed");
+    expect(joined).not.toContain("in frame50");
+    expect(detail?.length).toBeLessThanOrEqual(48);
+  });
+
+  test("the failed-start excerpt carries stderr output, not just stdout", async () => {
+    const stub = createStubDocker();
+    stub.on(stubDockerCommand("logs"), {
+      stdout: "",
+      stderr: "Traceback (most recent call last):\nRuntimeError: Failed to infer device type\n",
+    });
+    const runner = createDockerRunner({ process: stub.process, which: stub.which });
+    await expect(dockerContainerLogDetail(runner, "radium-vllm-x")).resolves.toEqual([
+      "Traceback (most recent call last):",
+      "RuntimeError: Failed to infer device type",
+    ]);
   });
 });
 

@@ -478,6 +478,8 @@ export const localAiModelReportSchema = z
     name: z.string().trim().min(1).max(256).optional(),
     digest: localAiDigestSchema.optional(),
     sizeBytes: z.number().int().nonnegative().optional(),
+    /** Engine-measured non-KV footprint (weights plus runtime) from the last start on this Worker, when the engine reports it; sizes later fits at the real total. */
+    measuredFootprintBytes: z.number().int().nonnegative().optional(),
     format: z.string().trim().min(1).max(64).optional(),
     architecture: z.string().trim().min(1).max(128).optional(),
     quantVariant: z.string().trim().min(1).max(128).optional(),

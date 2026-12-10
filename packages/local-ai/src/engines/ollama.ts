@@ -5,7 +5,7 @@ import { basename, join } from "node:path";
 import { resolveDeps } from "../defaults.js";
 import { boundedErrorDetail, errorDetailFromText, LocalAiError } from "../errors.js";
 import {
-  boundedLogLines,
+  boundedDockerLogLines,
   createDockerRunner,
   detectDockerGpuVendor,
   dockerFailureCode,
@@ -735,7 +735,7 @@ export function createOllamaAdapter(deps: LocalAiDeps): EngineAdapter {
       // locally captured lines (an external service's logs stay on the machine, as before).
       if (await containerExists()) {
         const logs = await runner.logs(CONTAINER_NAME, lines).catch(() => undefined);
-        if (logs !== undefined && logs.exitCode === 0) return boundedLogLines(logs.stdout, lines);
+        if (logs !== undefined && logs.exitCode === 0) return boundedDockerLogLines(logs, lines);
       }
       return boundedTail(logLines, lines ?? 200);
     },

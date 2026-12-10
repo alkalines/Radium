@@ -15,7 +15,7 @@ import type {
   StoreRootInfo,
 } from "../types.js";
 import {
-  boundedLogLines,
+  boundedDockerLogLines,
   createDockerRunner,
   dockerFailureCode,
   dockerImageAbsent,
@@ -584,7 +584,7 @@ export function createHipfireAdapter(deps: LocalAiDeps): EngineAdapter {
     async tailLog(lines) {
       if (await containerExists()) {
         const logs = await runner.logs(CONTAINER_NAME, lines).catch(() => undefined);
-        if (logs !== undefined && logs.exitCode === 0) return boundedLogLines(logs.stdout, lines);
+        if (logs !== undefined && logs.exitCode === 0) return boundedDockerLogLines(logs, lines);
       }
       return boundedTail(logLines, lines ?? 200);
     },

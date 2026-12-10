@@ -28,6 +28,8 @@ import {
   groupBackendEntries,
   installHintFor,
   installMayNeedSudo,
+  extensibleKvCacheHint,
+  kvCacheSpaceHint,
   loadFit,
   endpointIsLoopback,
   engineStatus,
@@ -37,9 +39,11 @@ import {
   isRegisterable,
   latestPreflight,
   latestResolution,
+  migrateLaunchSwitches,
   modelSlugFor,
   modelsRepresentSameWeights,
   modelStatus,
+  normalizeKvCacheDtype,
   operationCoveredByModelRow,
   operationStatus,
   preflightNeedsPullAnyway,
@@ -326,6 +330,26 @@ describe("footprint estimate", () => {
       kvCacheDtype: "fp8",
     });
     expect(fp8.kvBytes).toBe(240 * 1024 * 1024);
+    // The explicit fp8 variants size identically; legacy GGUF quant names never shrink the term.
+    expect(
+      estimateFootprint({ weightsBytes: 1000, kv, contextLength: 8192, kvCacheDtype: "fp8_e4m3" })
+        .kvBytes,
+    ).toBe(240 * 1024 * 1024);
+    expect(
+      estimateFootprint({ weightsBytes: 1000, kv, contextLength: 8192, kvCacheDtype: "q4_0" })
+        .kvBytes,
+    ).toBe(480 * 1024 * 1024);
+    // A measured footprint replaces the weights term and drops the overhead multiplier:
+    // the basis is the measured total + one request's KV + the fixed margin only.
+    const measured = estimateFootprint({
+      weightsBytes: 1000,
+      measuredFootprintBytes: 10_000,
+      kv,
+      contextLength: 8192,
+      kvCacheDtype: "fp8",
+    });
+    expect(measured.minBytes).toBe(10_000 + 240 * 1024 * 1024);
+    expect(measured.maxBytes).toBe(10_000 + 240 * 1024 * 1024 + 512 * 1024 * 1024);
     // The band carries its terms and sizing context so the fit can label them.
     expect(at8k).toMatchObject({ weightsBytes: 1000, contextLength: 8192 });
   });
@@ -372,7 +396,7 @@ describe("footprint estimate", () => {
       `~${formatBytes(estimate.maxBytes ?? 0)} of ${formatBytes(16 * gib)} VRAM`,
     );
     expect(fitBreakdownLine(fit)).toBe(
-      "Weights 1000 B + KV 480.0 MiB at 8,192 tokens · estimate includes runtime overhead",
+      "Weights 1000 B + KV 480.0 MiB for one request at 8,192 tokens · estimate includes runtime overhead",
     );
     expect(fitMeterValueText({ ...fit, selectedVramBytes: undefined })).toBeNull();
   });
@@ -470,6 +494,69 @@ describe("footprint estimate", () => {
     expect(configFieldsFor.hipfire.context).toBe(false);
   });
 
+  test("legacy KV dtype spellings normalize to values vLLM accepts", () => {
+    expect(normalizeKvCacheDtype(undefined)).toBe("");
+    expect(normalizeKvCacheDtype("auto")).toBe("");
+    expect(normalizeKvCacheDtype("fp16")).toBe("float16");
+    expect(normalizeKvCacheDtype("bf16")).toBe("bfloat16");
+    expect(normalizeKvCacheDtype("q8_0")).toBe("fp8");
+    expect(normalizeKvCacheDtype("q4_0")).toBe("fp8");
+    expect(normalizeKvCacheDtype("fp8_e5m2")).toBe("fp8_e5m2");
+    expect(normalizeKvCacheDtype("turboquant_k8v4")).toBe("");
+    expect(normalizeKvCacheDtype("")).toBe("");
+  });
+
+  test("only vLLM (Docker) offers the trust-remote-code and explicit KV-size choices", () => {
+    expect(configFieldsFor["vllm-docker"].kvCacheMemoryBytes).toBe(true);
+    expect(configFieldsFor["docker-model-runner"].kvCacheMemoryBytes).toBe(false);
+    expect(configFieldsFor["vllm-docker"].trustRemoteCode).toBe(true);
+    expect(configFieldsFor["docker-model-runner"].trustRemoteCode).toBe(false);
+    expect(configFieldsFor.ollama.trustRemoteCode).toBe(false);
+    expect(configFieldsFor.hipfire.trustRemoteCode).toBe(false);
+    expect(configFieldsFor["custom-image"].trustRemoteCode).toBe(false);
+    expect(configFieldsFor["vllm-docker"].disableExtensibleKvCache).toBe(true);
+    expect(configFieldsFor["vllm-docker"].enforceEager).toBe(true);
+    expect(configFieldsFor["docker-model-runner"].disableExtensibleKvCache).toBe(false);
+    expect(configFieldsFor["docker-model-runner"].enforceEager).toBe(false);
+    expect(configFieldsFor.ollama.disableExtensibleKvCache).toBe(false);
+    expect(configFieldsFor.ollama.enforceEager).toBe(false);
+    expect(configFieldsFor.hipfire.disableExtensibleKvCache).toBe(false);
+    expect(configFieldsFor.hipfire.enforceEager).toBe(false);
+    expect(configFieldsFor["custom-image"].disableExtensibleKvCache).toBe(false);
+    expect(configFieldsFor["custom-image"].enforceEager).toBe(false);
+  });
+
+  test("saved launch-switch flags migrate out of extra arguments into their switches", () => {
+    // Absent fields read as the Radium defaults: classic KV sizing on, eager off.
+    expect(migrateLaunchSwitches({})).toEqual({
+      disableExtensibleKvCache: true,
+      enforceEager: false,
+      extraArgs: [],
+    });
+    // Hand-typed copies (the reported profile) open in their switches, stripped from extra args.
+    expect(
+      migrateLaunchSwitches({
+        extraArgs: ["--enforce-eager", "--no-enable-extensible-kv-cache", "--max-num-seqs", "4"],
+      }),
+    ).toEqual({
+      disableExtensibleKvCache: true,
+      enforceEager: true,
+      extraArgs: ["--max-num-seqs", "4"],
+    });
+    // Explicit saved choices win; a hand-typed positive extensible flag saves off too.
+    expect(
+      migrateLaunchSwitches({
+        disableExtensibleKvCache: false,
+        enforceEager: true,
+        extraArgs: ["--enable-extensible-kv-cache"],
+      }),
+    ).toEqual({ disableExtensibleKvCache: false, enforceEager: true, extraArgs: [] });
+    expect(migrateLaunchSwitches({ extraArgs: ["--enable-extensible-kv-cache"] })).toMatchObject({
+      disableExtensibleKvCache: false,
+      enforceEager: false,
+    });
+  });
+
   test("a trust-remote-code refusal in engine output points at vLLM (Docker)", () => {
     expect(trustRemoteCodeHint(undefined)).toBeNull();
     expect(trustRemoteCodeHint(["unable to load runner: unknown architecture"])).toBeNull();
@@ -478,7 +565,41 @@ describe("footprint estimate", () => {
     ]);
     expect(hint).toContain("vLLM (Docker)");
     expect(hint).toContain("--trust-remote-code");
+    expect(hint).toContain("enable Trust remote code");
     expect(hint).toContain("Docker Model Runner refuses");
+  });
+
+  test("a KV-cache-space refusal names vLLM's estimated fitting context as guidance", () => {
+    expect(kvCacheSpaceHint(undefined)).toBeNull();
+    expect(kvCacheSpaceHint(["ValueError: something else entirely"])).toBeNull();
+    expect(kvCacheSpaceHint(["estimated maximum model length is 16992"])).toBeNull();
+    const hint = kvCacheSpaceHint([
+      "ValueError: To serve at least one request with the model's max seq len (99840), (8.38 GiB KV cache is needed, which is larger than the available KV cache memory (1.43 GiB). Based on the available memory, the estimated maximum model length is 16992. The KV cache gets what is left after the model and its activations within `gpu_memory_utilization`=0.95; increase it (with the extensible KV cache it defaults to 1.0) or decrease `max_model_len` or `max_num_seqs`.",
+    ]);
+    expect(hint).toContain("at most 16,992 tokens");
+    expect(hint).toContain("context length");
+    expect(hint).toContain("KV cache");
+  });
+
+  test("an extensible-cache zero-block refusal names the classic-cache remedy", () => {
+    expect(extensibleKvCacheHint(undefined)).toBeNull();
+    expect(extensibleKvCacheHint(["ValueError: something else entirely"])).toBeNull();
+    expect(
+      extensibleKvCacheHint(["0 KV cache blocks (0.0 GiB) fit within the requested 15.13 GiB"]),
+    ).toBeNull();
+    const refusal =
+      "ValueError: No available memory for the cache blocks. The KV cache gets what is left after the model, its activations, CUDA graphs and warmup within `gpu_memory_utilization`=0.95; increase it (with the extensible KV cache it defaults to 1.0) or decrease `max_model_len` or `max_num_seqs`.";
+    const hint = extensibleKvCacheHint([refusal]);
+    expect(hint).toContain("extensible KV cache");
+    expect(hint).toContain("Disable extensible KV cache");
+    expect(hint).toContain("Advanced Options");
+    expect(hint).not.toContain("suggests");
+    // When the excerpt also carries vLLM's usage line, its own suggested classic KV size is quoted.
+    const withSuggestion = extensibleKvCacheHint([
+      "INFO [gpu_worker.py:1237] Actual usage is 13.48 GiB for consumed memory (weights + non-torch), 0.09 GiB for peak activation, and 0.0 GiB for CUDAGraph memory. Replace gpu_memory_utilization config with `--kv-cache-memory=1513541837` (1.41 GiB) to fit into requested memory, or `--kv-cache-memory=1827275776` (1.7 GiB) to fully utilize gpu memory.",
+      refusal,
+    ]);
+    expect(withSuggestion).toContain("suggests 1.4 GiB of KV cache");
   });
 });
 
@@ -928,6 +1049,30 @@ describe("load fit", () => {
     expect(dual.selectedVramBytes).toBe(half * 2);
     expect(dual.perGpuBytes).toBe(Math.ceil((dual.basisBytes ?? 0) / 2));
     expect(dual.headline).toContain("tensor parallel");
+  });
+
+  test("a saved utilization budgets the fit against its share of the card, and names the reservation", () => {
+    const hardware = { vramBytes: half * 2, devices };
+    // Basis spans a little over half the two-GPU total: fits the card, but not a 50% budget.
+    const full = loadFit({
+      estimate: known,
+      hardware,
+      distribution: { method: "single", gpuIndexes: [0, 1] },
+    });
+    expect(full.verdict).toBe("fits");
+    expect(full.budgetBytes).toBeUndefined();
+    const budgeted = loadFit({
+      estimate: known,
+      hardware,
+      distribution: { method: "single", gpuIndexes: [0, 1] },
+      gpuMemoryUtilization: 0.5,
+    });
+    expect(budgeted.budgetBytes).toBe(half);
+    expect(budgeted.gpuMemoryUtilization).toBe(0.5);
+    expect(budgeted.verdict).not.toBe("fits");
+    expect(budgeted.headline).toContain("50% utilization budget");
+    expect(fitBreakdownLine(budgeted)).toContain("reserves up to 50% of the card");
+    expect(fitMeterValueText(budgeted)).toContain("budget");
   });
 
   test("pipeline reports total-only, and unknown hardware stays unknown", () => {

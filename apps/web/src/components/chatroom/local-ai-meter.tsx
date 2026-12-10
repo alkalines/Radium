@@ -117,7 +117,7 @@ export function LocalAiFitMeter({ fit }: { fit: LoadFit }) {
     <div className="flex flex-col gap-1.5">
       <LocalAiMeter
         label="Estimated VRAM"
-        percent={(fit.basisBytes / fit.selectedVramBytes) * 100}
+        percent={(fit.basisBytes / (fit.budgetBytes ?? fit.selectedVramBytes)) * 100}
         valueText={valueText}
       />
       {fit.perGpuBytes !== undefined ? (

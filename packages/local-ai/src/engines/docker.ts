@@ -1,7 +1,13 @@
 import { join } from "node:path";
 
 import { resolveDeps } from "../defaults.js";
-import { errorDetailFromText, LocalAiError, type LocalAiErrorCode } from "../errors.js";
+import {
+  boundedErrorDetail,
+  errorDetailFromText,
+  LOCAL_AI_ERROR_DETAIL_MAX_LINES,
+  LocalAiError,
+  type LocalAiErrorCode,
+} from "../errors.js";
 import type {
   HardwareDevice,
   LocalAiDeps,
@@ -196,6 +202,22 @@ export function boundedLogLines(text: string, requested?: number): string[] {
   return lines.slice(-count);
 }
 
+/**
+ * The bounded tail of one `docker logs` result across both streams: stdout first, then stderr,
+ * so a closing traceback on stderr (where Python-family engines print theirs) stays at the end,
+ * where the tail keeps it. A stream the container never wrote contributes nothing.
+ */
+export function boundedDockerLogLines(
+  result: Pick<DockerRunResult, "stdout" | "stderr">,
+  requested?: number,
+): string[] {
+  const separator =
+    result.stdout.length > 0 && result.stderr.length > 0 && !result.stdout.endsWith("\n")
+      ? "\n"
+      : "";
+  return boundedLogLines(`${result.stdout}${separator}${result.stderr}`, requested);
+}
+
 /** Drain a health response body best-effort so keep-alive sockets return to the pool promptly. */
 async function drainBestEffort(response: Response): Promise<void> {
   try {
@@ -332,18 +354,45 @@ export function dockerErrorDetail(result: Pick<DockerRunResult, "stdout" | "stde
   return errorDetailFromText(`${result.stderr}\n${result.stdout}`);
 }
 
+/** A Python traceback's exception-summary line (`SomeError:` / `some.module.SomeException:` at column 0). */
+const EXCEPTION_SUMMARY_LINE = /^[A-Za-z_][\w.]*(?:Error|Exception):/;
+
 /**
- * The bounded excerpt of one container's own logs, for attaching to a failed start: the tail
- * `docker logs` prints for that container, best effort (a logs failure leaves the excerpt
- * absent rather than masking the start failure).
+ * Choose which raw log lines reach the bounded excerpt. A chained failure prints its root
+ * cause first and the parent's wrapper chain last, so when the tail exceeds the excerpt bound
+ * the selection anchors at the first exception-summary line — keeping its following context
+ * plus the final wrapper lines — instead of only the last lines (which are pure wrapper
+ * frames). Shorter tails, and tails with no exception line, keep every line for the bound to
+ * trim as before.
+ */
+function excerptLinesForRootCause(lines: readonly string[]): string[] {
+  if (lines.length <= LOCAL_AI_ERROR_DETAIL_MAX_LINES) return [...lines];
+  const anchor = lines.findIndex((line) => EXCEPTION_SUMMARY_LINE.test(line));
+  if (anchor === -1) return [...lines];
+  const contextEnd = Math.min(lines.length, anchor + (LOCAL_AI_ERROR_DETAIL_MAX_LINES - 8));
+  const selectedIndices = new Set<number>();
+  for (let index = anchor; index < contextEnd; index += 1) selectedIndices.add(index);
+  for (let index = Math.max(contextEnd, lines.length - 8); index < lines.length; index += 1) {
+    selectedIndices.add(index);
+  }
+  return [...selectedIndices].sort((a, b) => a - b).map((index) => lines[index] ?? "");
+}
+
+/**
+ * The bounded excerpt of one container's own logs, for attaching to a failed start: a deep
+ * tail of `docker logs` across both streams (a Python engine's traceback lives on stderr, so
+ * stdout alone would read as empty logs), anchored on the root-cause exception when the tail
+ * overflows the excerpt bound, best effort (a logs failure leaves the excerpt absent rather
+ * than masking the start failure).
  */
 export async function dockerContainerLogDetail(
   runner: DockerRunner,
   name: string,
   options?: DockerRunOptions,
 ): Promise<string[] | undefined> {
-  const logs = await runner.logs(name, undefined, options).catch(() => undefined);
-  return logs === undefined ? undefined : errorDetailFromText(logs.stdout);
+  const logs = await runner.logs(name, 200, options).catch(() => undefined);
+  if (logs === undefined) return undefined;
+  return boundedErrorDetail(excerptLinesForRootCause(boundedDockerLogLines(logs, 200)));
 }
 
 /** GPU vendors the runner can pick Docker mechanics for; `unknown` keeps declared flags primary. */

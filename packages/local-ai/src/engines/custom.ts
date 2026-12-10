@@ -18,7 +18,7 @@ import type {
   StoreRootInfo,
 } from "../types.js";
 import {
-  boundedLogLines,
+  boundedDockerLogLines,
   createDockerRunner,
   detectDockerGpuVendor,
   dockerContainerLogDetail,
@@ -756,7 +756,7 @@ export function createCustomImageAdapter(deps: LocalAiDeps): EngineAdapter {
     try {
       const result = await runner.logs(container.name, lines, { signal });
       if (result.exitCode !== 0) return [];
-      return boundedLogLines(result.stdout, lines);
+      return boundedDockerLogLines(result, lines);
     } catch {
       return [];
     }

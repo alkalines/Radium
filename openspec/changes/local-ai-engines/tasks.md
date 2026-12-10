@@ -219,3 +219,89 @@
 - [x] 30.2 Web (`local-ai-panel.tsx`, `local-ai-preflight.ts`): the newest failed operation against a folded entry rides that entry's model row (effective code, View engine output with its detail/title, install retry, trust-remote-code guidance), and `operationCoveredByModelRow` covers any failure whose model has a row; unit tests for the coverage rule
 - [x] 30.3 Adapters (`packages/local-ai/src/engines/vllm.ts`, `custom.ts`): Docker start health/run failures with empty output carry an honest fallback excerpt line, and unexpected start throws keep their bounded message as detail; stub-docker tests for the empty-logs unhealthy start on both adapters
 - [x] 30.4 Verify: local-ai + web tests, `local-ai`/Worker typechecks, `vite:build`, targeted lint/format, `openspec validate --all --strict`; the exact death of the reported container (empty logs) remains readable only on that machine
+
+## 31. Plain vLLM launches request a GPU; container logs read both streams (amendment)
+
+- [x] 31.1 OpenSpec catch-up (this amendment): the GPU-passthrough requirement gains the plain-single-GPU-launch scenario and the operation-lifecycle requirement the stderr-traceback scenario; design records both root causes and the rejected alternatives
+- [x] 31.2 Shared Docker logs (`packages/local-ai/src/engines/docker.ts`): the failed-start log excerpt and a bounded both-streams log-tail helper join stdout then stderr, closing tracebacks included; the vLLM, custom-image, Ollama-Docker, and Hipfire-Docker `tailLog` paths use it; stub-docker tests for stderr-only output on the excerpt and the tail
+- [x] 31.3 vLLM adapter (`packages/local-ai/src/engines/vllm.ts`): a profile without verbatim `gpuFlags` always launches with the generic `--gpus=all` request (the runner resolves it per vendor), with an explicit `cpu`/`none` profile device as the no-GPU opt-out; stub-docker argv tests for the plain launch and the opt-out replacing the old no-flag default
+- [x] 31.4 Verify: local-ai tests + typecheck, Worker typecheck, targeted lint/format, `openspec validate --all --strict`; a real plain-profile vLLM load on GPU hardware remains an owner-hardware check (no Docker in agent terminals)
+
+## 32. DMR-to-vLLM imports survive restarts and resolve by repository (amendment)
+
+- [x] 32.1 OpenSpec catch-up (this amendment): the identical-weights requirement gains the DMR-tag-resolution, restart-survival, and symlinked-bundle scenarios; design records the three stacked breaks and the rejected alternatives
+- [x] 32.2 Reference parsing (`packages/local-ai/src/reference/resolve.ts`): a Docker `:tag` suffix on the repository segment of a Hugging Face host reference is stripped when resolving, so `huggingface.co/<owner>/<repo>:latest` queries `<owner>/<repo>`; parse/resolve tests for the host forms, engine-tag forms untouched
+- [x] 32.3 Store scan (`packages/local-ai/src/store/digest.ts`): file symlinks under a store root are followed into the index (directory symlinks still never followed), so a content-addressed bundle's fileset digest exists for import planning; temp-store symlink test
+- [x] 32.4 vLLM adapter (`packages/local-ai/src/engines/vllm.ts`): known models (reference, local weights directory, digest, context) persist to a machine-local JSON file in the state directory and reload lazily, a recorded-but-vanished weights directory falls back to the hub reference at start, and the container model argument is the normalized hub repository (never a host/tag form or slug) when no local directory serves, with a hub-slug load that has no recorded entry refusing before launch; stub-docker tests for restart reload, vanished-directory fallback, tag-form normalization, and the pre-launch refusal
+- [x] 32.5 Verify: local-ai tests + typecheck, Worker typecheck + local-ai unit tests, targeted lint/format, `openspec validate --all --strict`; a real DMR-to-vLLM load on GPU hardware remains an owner-hardware check (no Docker in agent terminals)
+
+## 33. Per-model trust-remote-code for vLLM (Docker) (amendment)
+
+- [x] 33.1 OpenSpec catch-up (this amendment): the tuning requirement gains the per-model trust-remote-code scenario and the load-config requirement the confirmation scenario; design records the dedicated-field choice and the placement
+- [x] 33.2 Contracts + Worker translation (`packages/contracts/src/local-ai/profiles.ts`, `packages/worker/src/local-ai/host.ts`, `packages/local-ai/src/types.ts`): the vLLM profile gains an optional validated `trustRemoteCode` boolean, carried end to end and absent on older profiles
+- [x] 33.3 vLLM adapter (`packages/local-ai/src/engines/vllm.ts`): a saved `trustRemoteCode: true` appends `--trust-remote-code` after the managed flags (extra launch arguments still last); unset/false launches byte-identically; stub-docker argv tests for both
+- [x] 33.4 Web (`local-ai-model-config.tsx`, `local-ai-preflight.ts`, `local-ai-load-dialog.tsx`): a Trust remote code switch in the load Configure step (and in Default loads) gated by an AlertDialog danger confirmation on enabling, the choice named in the Review summary, the config-fields matrix gains the knob for vLLM only, and the DMR refusal guidance names the toggle; helper tests for the field gate and guidance
+- [x] 33.5 Verify: local-ai + contracts/Worker typechecks and local-ai tests, web tests + `vite:build`, targeted lint/format, `openspec validate --all --strict`; a real custom-code model load on GPU hardware remains an owner-hardware check (no Docker in agent terminals)
+
+## 34. KV cache dtype choices are values vLLM accepts (amendment)
+
+- [x] 34.1 OpenSpec catch-up (this amendment): the tuning requirement gains the valid-dtype/migration scenario; design records the root cause and the rejected alternatives
+- [x] 34.2 Web (`local-ai-preflight.ts`, `local-ai-model-config.tsx`): the KV dtype dropdown offers only current vLLM values (`float16`, `bfloat16`, `fp8`, `fp8_e4m3`, `fp8_e5m2`, engine default) and a saved legacy value is normalized on open (`fp16`→`float16`, `bf16`→`bfloat16`, `q8_0`/`q4_0`→`fp8`, unrecognized→engine default) so the next save migrates it; estimator dtype mapping follows the valid names; helper tests
+- [x] 34.3 Worker preflight + vLLM adapter (`packages/local-ai/src/preflight.ts`, `engines/vllm.ts`): the estimator maps the fp8 family to one byte (legacy quant names no longer sized as valid), and the adapter canonicalizes the `fp16`/`bf16` spellings at launch for profiles saved outside the dialog; argv + sizing tests
+- [x] 34.4 Verify: local-ai + web tests, typechecks (`local-ai`, Worker, contracts where touched), web `vite:build`, targeted lint/format, `openspec validate --all --strict`; a real load at a chosen KV dtype on GPU hardware remains an owner-hardware check (no Docker in agent terminals)
+
+## 35. Container log excerpts anchor on the root-cause exception (amendment)
+
+- [x] 35.1 OpenSpec catch-up (this amendment): the operation-lifecycle requirement gains the chained-failure scenario; design records the selection rule and its bounds
+- [x] 35.2 Shared Docker logs (`packages/local-ai/src/engines/docker.ts`): the failed-start excerpt reads a deeper log tail (200 lines) and, when the tail exceeds the excerpt bound, selects from the first exception-summary line (its following context plus the final wrapper lines) instead of only the last lines; stub-docker test with a root-cause traceback buried above a long wrapper chain
+- [x] 35.3 Verify: local-ai tests + typecheck, targeted lint/format, `openspec validate --all --strict`; the reported container's actual root cause remains readable only on that machine (its wrapper tail alone does not name it)
+
+## 36. Load fit budgets by utilization; explicit KV cache size for headroom (amendment)
+
+- [x] 36.1 OpenSpec catch-up (this amendment): the tuning requirement gains the utilization-budget and explicit-KV-size scenarios; design records the reservation-vs-requirement distinction and the estimator non-change
+- [x] 36.2 Contracts + Worker translation + package types: the vLLM profile gains an optional validated `kvCacheMemoryBytes` (positive bounded integer), carried end to end like `trustRemoteCode`
+- [x] 36.3 vLLM adapter (`packages/local-ai/src/engines/vllm.ts`): a saved `kvCacheMemoryBytes` launches `--kv-cache-memory-bytes=<n>` and omits `--gpu-memory-utilization` (which it overrides); unset launches byte-identically; stub-docker argv tests for both
+- [x] 36.4 Web fit (`local-ai-preflight.ts`, `local-ai-meter.tsx`): `loadFit` gains the saved utilization as its budget (verdicts, meter denominator, and breakdown reservation wording follow the budget); helper tests for budgeted fits
+- [x] 36.5 Web dialog (`local-ai-model-config.tsx`): GPU memory utilization moves to the primary Configure area with plain-language reservation/headroom wording, a KV cache memory (bytes) field names its override trade-off where set, the config-fields matrix gains the knob for vLLM only, and the draft fit passes the saved utilization
+- [x] 36.6 Verify: local-ai + web tests, typechecks (`local-ai`, Worker, contracts), web `vite:build`, targeted lint/format, `openspec validate --all --strict`; a real load at a chosen utilization/KV size on GPU hardware remains an owner-hardware check (no Docker in agent terminals)
+
+## 37. KV-space refusals name the fitting context in row guidance (amendment)
+
+- [x] 37.1 OpenSpec catch-up (this amendment): the operation-lifecycle requirement gains the KV-space guidance scenario; design records the derivation
+- [x] 37.2 Web (`local-ai-preflight.ts`, `local-ai-panel.tsx`): a pure hint helper extracts vLLM's estimated maximum model length from a KV-space refusal excerpt and composes the set-context guidance, wired beside the trust-remote-code hint at both failure surfaces; helper tests for the extraction and non-matching excerpts
+- [x] 37.3 Verify: web tests + `vite:build`, targeted lint/format, `openspec validate --all --strict`
+
+## 38. Measured loaded weight size feeds later fits (amendment)
+
+- [x] 38.1 OpenSpec catch-up (this amendment): the tuning requirement gains the measured-load-size scenario; design records the one-time log read, the persistence, and the rejected alternatives
+- [x] 38.2 vLLM adapter (`packages/local-ai/src/engines/vllm.ts`): after a healthy start, parse the engine's `Model loading took <n> GiB` line from the container logs (best effort, once per start), persist it with the known model (`vllm-models.json`), and report it as the model's size so download-size facts no longer mask it; stub-docker tests for the measurement, its restart persistence, and the no-line fallback
+- [x] 38.3 Verify: local-ai tests + typecheck, targeted lint/format, `openspec validate --all --strict`; the measured line itself remains readable only on that machine
+
+## 39. Measured footprint capture searches the whole log; measured fits drop the multiplier (amendment)
+
+- [x] 39.1 OpenSpec catch-up (this amendment): the tuning requirement gains the measured-footprint scenario; design records the full-log capture fix and the estimator branch
+- [x] 39.2 Contracts + Worker report + package types: model reports gain an optional `measuredFootprintBytes` (engine-measured non-KV footprint from the last start), carried end to end
+- [x] 39.3 vLLM adapter (`packages/local-ai/src/engines/vllm.ts`): the once-per-start measurement reads the container's full log (not a 200-line tail — the loading line sits near the log's start on long boots), prefers the `Actual usage` consumed+peak+graphs sum when profiling printed it, else the loader line, persists both measured values, and reports them; stub tests with the loading line buried under hundreds of later lines
+- [x] 39.4 Web estimator (`local-ai-preflight.ts`, panel/load-dialog/model-config): a measured footprint replaces the weights term and drops the overhead multiplier (fixed margin only), sourced from the model's own report only (never a folded sibling on another engine); helper tests for measured vs download-sized estimates
+- [x] 39.5 Verify: local-ai + web tests, typechecks (`local-ai`, Worker, contracts), web `vite:build`, targeted lint/format, `openspec validate --all --strict`; the next successful load on the reporting machine remains the owner-hardware confirmation
+
+## 40. Failed starts record their measured size; looped models size KV per loop (amendment)
+
+- [x] 40.1 OpenSpec catch-up (this amendment): the tuning requirement gains the failed-load measurement and per-loop KV scenarios; design records the healthy-only capture gap, the rotary-buffer root cause, and the rejected alternatives
+- [x] 40.2 vLLM adapter (`packages/local-ai/src/engines/vllm.ts`): the once-per-start full-log measurement runs on failed starts too (persisting before the failure is reported, changing nothing when no line printed) and accepts the older four-term `Actual usage` wording; stub tests for a failed start recording the measured size/footprint and for the four-term parse
+- [x] 40.3 Reference resolution (`packages/local-ai/src/reference/resolve.ts`): KV evidence multiplies physical layers by the config's loop count (`loop_loss_weights` length + 1, else `num_loops`, sane range only); resolution tests for looped and unlooped configs
+- [x] 40.4 Verify: local-ai + web tests, typechecks, targeted lint/format, `openspec validate --all --strict`; a real failed load at a too-small budget on GPU hardware remains an owner-hardware check (no Docker in agent terminals)
+
+## 41. Extensible-cache zero-block refusals name the classic-cache remedy (amendment)
+
+- [x] 41.1 OpenSpec catch-up (this amendment): the operation-lifecycle requirement gains the extensible-cache refusal scenario; design records the margin-floor arithmetic (0 blocks at any utilization on tight headroom) and the rejected estimator-side alternatives
+- [x] 41.2 Web (`local-ai-preflight.ts`, `local-ai-panel.tsx`, `local-ai-model-config.tsx`): a pure hint helper lifts the zero-block refusal shape (and the engine's suggested classic KV bytes when the excerpt carries them) into the disable-the-extensible-cache guidance at both failure surfaces, and the utilization field's description names the measured-margin sizing so a lower share is not read as a guaranteed-safe headroom lever; helper tests against the reported refusal lines
+- [x] 41.3 Verify: web tests + `vite:build`, targeted lint/format, `openspec validate --all --strict`; a real load with the flag on the reporting machine remains the owner-hardware confirmation
+
+## 42. Extensible-cache and eager switches with Radium defaults (amendment)
+
+- [x] 42.1 OpenSpec catch-up (this amendment): the tuning requirement gains the two-switches scenario (defaults: extensible-cache disable on, enforce-eager off) and §41's remedy now names the switch; design records the defaults and the rejected alternatives
+- [x] 42.2 Contracts + package types + Worker translation (`profiles.ts`, `types.ts`, `host.ts`): the vLLM profile gains optional validated `disableExtensibleKvCache`/`enforceEager` booleans, absent reading as the Radium defaults above
+- [x] 42.3 vLLM adapter (`engines/vllm.ts`): `--no-enable-extensible-kv-cache` appends unless explicitly saved off, `--enforce-eager` only when saved on, extra launch arguments still last; stub argv tests for absent/true/false of both
+- [x] 42.4 Web (`local-ai-model-config.tsx`, `local-ai-preflight.ts`, `local-ai-load-dialog.tsx`, `local-ai-panel.tsx` via the §41 hint): both switches under Advanced Options (per-model and Default loads…), saved extra-argument copies migrate into the switches on open, the Review summary names the non-default choices, the config-fields matrix gates both to vLLM (Docker); helper + matrix tests
+- [x] 42.5 Verify: contracts/local-ai/Worker typechecks, local-ai + web tests, `vite:build`, targeted lint/format, `openspec validate --all --strict`; a real load on the reporting machine remains the owner-hardware confirmation

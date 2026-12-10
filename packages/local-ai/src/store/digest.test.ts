@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -141,6 +141,36 @@ describe("indexEngineStores", () => {
     const filesetEntries = index.byDigest.get(expectedFileset) ?? [];
     expect(filesetEntries).toHaveLength(1);
     expect(filesetEntries[0]?.path).toBe(repoDir);
+  });
+
+  test("a bundle whose model files are symlinks to blobs still gets a fileset digest", async () => {
+    const root = await makeTempDir();
+    await mkdir(join(root, "blobs"), { recursive: true });
+    await writeFile(join(root, "blobs", "tensorblob"), "tensor-bytes");
+    const bundleDir = join(root, "bundles", "sha256", "manifestdigest", "model");
+    await mkdir(bundleDir, { recursive: true });
+    await symlink(join(root, "blobs", "tensorblob"), join(bundleDir, "model.safetensors"));
+    await writeFile(join(bundleDir, "config.json"), "{}");
+    // A dangling symlink and a directory symlink contribute nothing (and cannot loop the walk).
+    await symlink(join(root, "missing"), join(bundleDir, "dangling.safetensors"));
+    await symlink(root, join(bundleDir, "loop"), "dir").catch(() => undefined);
+
+    const index = await indexEngineStores({
+      adapters: fakeAdapters([]),
+      roots: [{ engine: "docker-model-runner", root, relocatable: true }],
+    });
+    const expectedFileset = createHash("sha256")
+      .update(`config.json:${sha256Hex("{}")}:2\n`)
+      .update(`model.safetensors:${sha256Hex("tensor-bytes")}:12\n`)
+      .digest("hex");
+    expect(index.filesetDigests?.get(bundleDir)).toBe(expectedFileset);
+    const plan = await planImport(index, {
+      digest: expectedFileset,
+      targetEngine: "vllm-docker",
+    });
+    expect(plan.found).toBe(true);
+    expect(plan.sourceEngine).toBe("docker-model-runner");
+    expect(plan.sourcePath).toBe(bundleDir);
   });
 });
 

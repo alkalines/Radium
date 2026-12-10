@@ -1,7 +1,9 @@
+import { mkdir, readFile, rename, stat, writeFile } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
 
 import { resolveDeps } from "../defaults.js";
 import { boundedErrorDetail, LocalAiError } from "../errors.js";
+import { parseReference } from "../reference/resolve.js";
 import type {
   EngineAdapter,
   EngineDetection,
@@ -13,7 +15,7 @@ import type {
   LocalImportRequest,
 } from "../types.js";
 import {
-  boundedLogLines,
+  boundedDockerLogLines,
   createDockerRunner,
   detectDockerGpuVendor,
   dockerContainerLogDetail,
@@ -74,7 +76,13 @@ const CONTAINER_PREFIX = "radium-vllm-";
 const HEALTH_TIMEOUT_MS = 600_000;
 const HEALTH_INTERVAL_MS = 500;
 
-/** Session memory of models this adapter pulled/imported/started, keyed by container slug. */
+/**
+ * Machine-local record of the models this adapter pulled/imported/started, keyed by container
+ * slug and persisted in the state directory (see `ensureKnownLoaded`): the slug is a
+ * deterministic function of the model id, so after a Worker restart the container-derived
+ * instance finds its recorded entry — its imported weights directory included — instead of
+ * launching with the slug as its model argument.
+ */
 interface KnownModel {
   /** The model id as callers address it (a hub reference or a served name). */
   modelId: string;
@@ -85,6 +93,19 @@ interface KnownModel {
   /** The recorded local path (directory, or file for a single-file import). */
   storePath?: string;
   digest?: string;
+  /**
+   * Weights memory the engine's own loader measured at the last healthy start (`Model loading
+   * took <n> GiB`), when it exceeds or differs from the download size — custom-code loaders
+   * can materialize far more than the files on disk. Reported as the model's size so later
+   * fits size from the real footprint.
+   */
+  measuredWeightsBytes?: number;
+  /**
+   * Engine-measured non-KV footprint (consumed weights + runtime, peak activations, and
+   * graph memory) from the last start's profiling line when it printed one, else the loader
+   * measurement above. Sizes later fits at the measured total.
+   */
+  measuredFootprintBytes?: number;
   contextLength?: number;
   /** Configured concurrent-sequence capacity from the profile that started this model. */
   maxNumSeqs?: number;
@@ -94,6 +115,154 @@ interface KnownModel {
 interface ModelMount {
   mounts: string[];
   modelArg: string;
+}
+
+/** Persisted known-models file name inside the machine-local state directory. */
+const KNOWN_MODELS_FILE = "vllm-models.json";
+
+/** Narrow an untrusted persisted entry to a string-keyed record for field-wise validation. */
+function recordOfKnown(entry: unknown): Record<string, unknown> | null {
+  if (typeof entry !== "object" || entry === null || Array.isArray(entry)) return null;
+  return Object.fromEntries(Object.entries(entry));
+}
+
+/** One persisted known-model field: a non-blank bounded string, or `undefined` when absent/invalid. */
+function knownStringField(record: Record<string, unknown>, field: string): string | undefined {
+  const value = record[field];
+  return typeof value === "string" && value.trim().length > 0 && value.length <= 1024
+    ? value
+    : undefined;
+}
+
+/** Validate the persisted known-models array; invalid entries are dropped, never thrown. */
+function parseKnownModels(value: unknown): KnownModel[] {
+  if (!Array.isArray(value)) return [];
+  const models: KnownModel[] = [];
+  for (const entry of value) {
+    const record = recordOfKnown(entry);
+    if (record === null) continue;
+    const modelId = knownStringField(record, "modelId");
+    if (modelId === undefined) continue;
+    const model: KnownModel = { modelId };
+    for (const field of ["reference", "weightsDir", "storePath", "digest"] as const) {
+      const fieldValue = knownStringField(record, field);
+      if (fieldValue !== undefined) model[field] = fieldValue;
+    }
+    for (const field of ["contextLength", "maxNumSeqs"] as const) {
+      const fieldValue = record[field];
+      if (typeof fieldValue === "number" && Number.isInteger(fieldValue) && fieldValue > 0) {
+        model[field] = fieldValue;
+      }
+    }
+    const measured = record.measuredWeightsBytes;
+    if (typeof measured === "number" && Number.isFinite(measured) && measured > 0) {
+      model.measuredWeightsBytes = Math.round(measured);
+    }
+    const footprint = record.measuredFootprintBytes;
+    if (typeof footprint === "number" && Number.isFinite(footprint) && footprint > 0) {
+      model.measuredFootprintBytes = Math.round(footprint);
+    }
+    models.push(model);
+  }
+  return models;
+}
+
+/**
+ * The measurements vLLM's own startup log reports, searched over the container's full log
+ * (the loading line sits near its start, before compilation/graph/warmup output can scroll
+ * it out of any tail): the loader's `Model loading took <n> GiB` weights figure, and the
+ * profiling line's consumed + peak-activation + graph-memory sum when memory profiling ran
+ * (it is skipped when an explicit KV cache size is passed). The footprint falls back to the
+ * loader figure when no profiling line printed. Last match in the log wins. The profiling
+ * line comes in two wordings across builds (consumed-memory three-term on current builds,
+ * weight/non-torch as separate terms on older ones); both sum the same disjoint parts.
+ */
+function measuredFromLogText(text: string): {
+  weightsBytes?: number;
+  footprintBytes?: number;
+} {
+  let weightsBytes: number | undefined;
+  for (const match of text.matchAll(/Model loading took ([\d.]+) GiB/g)) {
+    const gib = Number(match[1]);
+    if (Number.isFinite(gib) && gib > 0) weightsBytes = Math.round(gib * 1024 ** 3);
+  }
+  let profiledBytes: number | undefined;
+  let profiledIndex = -1;
+  const usageThreeTerm =
+    /Actual usage is ([\d.]+) GiB for consumed memory \(weights \+ non-torch\), ([\d.]+) GiB for peak activation, and ([\d.]+) GiB for CUDAGraph memory/g;
+  for (const match of text.matchAll(usageThreeTerm)) {
+    const parts = [Number(match[1]), Number(match[2]), Number(match[3])];
+    if (
+      match.index !== undefined &&
+      match.index >= profiledIndex &&
+      parts.every((part) => Number.isFinite(part) && part >= 0)
+    ) {
+      profiledIndex = match.index;
+      profiledBytes = Math.round(parts.reduce((sum, part) => sum + part, 0) * 1024 ** 3);
+    }
+  }
+  const usageFourTerm =
+    /Actual usage is ([\d.]+) GiB for weight, ([\d.]+) GiB for peak activation, ([\d.]+) GiB for non-torch memory, and ([\d.]+) GiB for CUDAGraph memory/g;
+  for (const match of text.matchAll(usageFourTerm)) {
+    const parts = [Number(match[1]), Number(match[2]), Number(match[3]), Number(match[4])];
+    if (
+      match.index !== undefined &&
+      match.index >= profiledIndex &&
+      parts.every((part) => Number.isFinite(part) && part >= 0)
+    ) {
+      profiledIndex = match.index;
+      profiledBytes = Math.round(parts.reduce((sum, part) => sum + part, 0) * 1024 ** 3);
+    }
+  }
+  return { weightsBytes, footprintBytes: profiledBytes ?? weightsBytes };
+}
+
+/**
+ * The `--kv-cache-dtype` argument for a saved profile value: the `fp16`/`bf16` spellings saved
+ * by earlier builds canonicalize to the `float16`/`bfloat16` names current vLLM enumerates
+ * (the same dtypes, respelled). Every other value passes through verbatim for the engine to
+ * accept or refuse.
+ */
+function kvCacheDtypeArg(value: string): string {
+  const trimmed = value.trim();
+  const lowered = trimmed.toLowerCase();
+  if (lowered === "fp16") return "float16";
+  if (lowered === "bf16") return "bfloat16";
+  return trimmed;
+}
+
+/**
+ * The `--model` argument for a hub reference the container must download itself: the parsed
+ * `<owner>/<repo>` (with `@revision` when the reference carried one), never a host/tag form
+ * like `huggingface.co/<owner>/<repo>:latest` and never a container slug. Local paths and
+ * any other reference shape pass through verbatim.
+ */
+function hubModelArg(reference: string): string {
+  const parsed = parseReference(reference);
+  if (parsed.source === "huggingface" && parsed.repo !== undefined) {
+    return parsed.revision !== undefined ? `${parsed.repo}@${parsed.revision}` : parsed.repo;
+  }
+  if (parsed.source === "engine-tag" && parsed.repo !== undefined && parsed.repo.includes("/")) {
+    return parsed.repo;
+  }
+  return reference;
+}
+
+/**
+ * Whether a start has no weights source at all behind a hub-derived container slug
+ * (`hf-co-…` / `huggingface-co-…` — the form a restarted session lists a Docker instance by
+ * when no entry was recorded for it, and never a hub repository, which carries an
+ * owner/repo slash): no recorded entry and no store root stand behind the id.
+ */
+function isUnrecordedHubSlug(
+  existing: KnownModel | undefined,
+  hasStoreRoot: boolean,
+  modelId: string,
+): boolean {
+  const hubSlug =
+    (modelId.startsWith("hf-co-") || modelId.startsWith("huggingface-co-")) &&
+    dockerContainerSlug(modelId) === modelId;
+  return existing === undefined && !hasStoreRoot && hubSlug;
 }
 
 /** The loopback publish host for a profile: loopback unless an explicit non-loopback opt-in. */
@@ -143,6 +312,57 @@ export function createVllmAdapter(deps: LocalAiDeps): EngineAdapter {
     const envRoot = resolved.env?.VLLM_WEIGHTS_DIR?.trim();
     if (envRoot) return envRoot;
     return join(localAiStateDirectory(resolved), "vllm-weights");
+  }
+
+  let knownLoaded = false;
+
+  /**
+   * Load persisted known models once, lazily: an absent, unreadable, or malformed file simply
+   * starts the session empty (the pre-persistence containers then list by slug, as before),
+   * and entries this session already recorded win over the file.
+   */
+  async function ensureKnownLoaded(): Promise<void> {
+    if (knownLoaded) return;
+    knownLoaded = true;
+    try {
+      const text = await readFile(join(localAiStateDirectory(resolved), KNOWN_MODELS_FILE), "utf8");
+      for (const entry of parseKnownModels(JSON.parse(text) as unknown)) {
+        const slug = dockerContainerSlug(entry.modelId);
+        if (!known.has(slug)) known.set(slug, entry);
+      }
+    } catch {
+      // No persisted record on this machine (yet): session knowledge starts empty.
+    }
+  }
+
+  /**
+   * Drop a recorded local weights location that no longer exists (its store moved or was
+   * deleted while this Worker was down), so a start falls back to the hub reference instead
+   * of mounting a dead path. The deletion reaches disk on the start's own persist.
+   */
+  async function pruneVanishedLocalWeights(existing: KnownModel | undefined): Promise<void> {
+    if (existing?.weightsDir !== undefined) {
+      const stats = await stat(existing.weightsDir).catch(() => undefined);
+      if (!stats?.isDirectory()) delete existing.weightsDir;
+    }
+    if (existing?.storePath !== undefined) {
+      const stats = await stat(existing.storePath).catch(() => undefined);
+      if (stats === undefined) delete existing.storePath;
+    }
+  }
+
+  /** Persist known models best-effort (atomic replace); a failed save never fails the operation. */
+  async function persistKnown(): Promise<void> {
+    try {
+      const directory = localAiStateDirectory(resolved);
+      await mkdir(directory, { recursive: true });
+      const target = join(directory, KNOWN_MODELS_FILE);
+      const temporary = `${target}.tmp`;
+      await writeFile(temporary, `${JSON.stringify([...known.values()], null, 2)}\n`);
+      await rename(temporary, target);
+    } catch {
+      // The in-memory record still serves this session; the next mutation retries the save.
+    }
   }
 
   /**
@@ -211,6 +431,10 @@ export function createVllmAdapter(deps: LocalAiDeps): EngineAdapter {
     if (entry.digest !== undefined) info.digest = entry.digest;
     if (entry.contextLength !== undefined) info.contextLength = entry.contextLength;
     if (entry.maxNumSeqs !== undefined) info.maxConcurrent = entry.maxNumSeqs;
+    if (entry.measuredWeightsBytes !== undefined) info.sizeBytes = entry.measuredWeightsBytes;
+    if (entry.measuredFootprintBytes !== undefined) {
+      info.measuredFootprintBytes = entry.measuredFootprintBytes;
+    }
     return info;
   }
 
@@ -228,6 +452,12 @@ export function createVllmAdapter(deps: LocalAiDeps): EngineAdapter {
     };
     if (entry?.contextLength !== undefined) info.contextLength = entry.contextLength;
     if (entry?.maxNumSeqs !== undefined) info.maxConcurrent = entry.maxNumSeqs;
+    if (entry?.measuredWeightsBytes !== undefined) {
+      info.sizeBytes = entry.measuredWeightsBytes;
+    }
+    if (entry?.measuredFootprintBytes !== undefined) {
+      info.measuredFootprintBytes = entry.measuredFootprintBytes;
+    }
     const storePath = entry?.weightsDir ?? entry?.storePath;
     if (storePath !== undefined) info.storePath = storePath;
     if (entry?.digest !== undefined) info.digest = entry.digest;
@@ -243,18 +473,20 @@ export function createVllmAdapter(deps: LocalAiDeps): EngineAdapter {
   }
 
   /**
-   * GPU argv for a profile: verbatim gpuFlags when set, else `--gpus=all` for device "all" or
-   * whenever a saved distribution spans GPUs (tensor/pipeline parallel sizes above one), so a
-   * multi-GPU launch never starts with only the first device visible.
+   * GPU argv for a profile: verbatim gpuFlags when set, else the generic `--gpus=all` request
+   * the shared runner resolves for the detected vendor. A launch with no GPU request starts
+   * device-less and the vendor GPU images die inside the engine ("failed to infer device
+   * type"), so every plain launch asks for the GPU — including a single-GPU one, whose
+   * tensor/pipeline size of one still needs a visible device. The one no-GPU path is an
+   * explicit `cpu`/`none` device, for a CPU image the owner named themselves.
    */
   function gpuArgsFor(
     profile: Extract<EngineProfile, { engine: "vllm-docker" }> | undefined,
   ): string[] {
     if (profile?.gpuFlags && profile.gpuFlags.length > 0) return [...profile.gpuFlags];
-    const spansGpus =
-      (profile?.tensorParallelSize ?? 1) > 1 || (profile?.pipelineParallelSize ?? 1) > 1;
-    if (profile?.device === "all" || spansGpus) return ["--gpus=all"];
-    return [];
+    const device = profile?.device?.trim().toLowerCase();
+    if (device === "cpu" || device === "none") return [];
+    return ["--gpus=all"];
   }
 
   /** Resolve the weights mount and model argument for one start (priority in `runArgsFor`). */
@@ -278,12 +510,13 @@ export function createVllmAdapter(deps: LocalAiDeps): EngineAdapter {
         reference.startsWith("./") ||
         reference.startsWith("../") ||
         reference.includes("/");
+      const served = pathLike ? hubModelArg(reference) : reference;
       return {
         mounts: [`${profile.storeRoot}:/models:ro`],
-        modelArg: pathLike ? `/models/${reference.replace(/^\/+/, "")}` : reference,
+        modelArg: pathLike ? `/models/${served.replace(/^\/+/, "")}` : served,
       };
     }
-    return { mounts: [], modelArg: reference };
+    return { mounts: [], modelArg: hubModelArg(reference) };
   }
 
   /** The loaded ModelInfo a successful start reports, with its loopback endpoint. */
@@ -308,6 +541,10 @@ export function createVllmAdapter(deps: LocalAiDeps): EngineAdapter {
       },
     };
     if (contextLength !== undefined) info.contextLength = contextLength;
+    if (entry.measuredWeightsBytes !== undefined) info.sizeBytes = entry.measuredWeightsBytes;
+    if (entry.measuredFootprintBytes !== undefined) {
+      info.measuredFootprintBytes = entry.measuredFootprintBytes;
+    }
     if (profile?.storeRoot !== undefined) info.storeRoot = profile.storeRoot;
     const storePath = entry.weightsDir ?? entry.storePath;
     if (storePath !== undefined) info.storePath = storePath;
@@ -315,12 +552,45 @@ export function createVllmAdapter(deps: LocalAiDeps): EngineAdapter {
   }
 
   /**
+   * One best-effort measurement read of a start's full container log: records whatever the
+   * engine printed about its loaded size (the loader line, and the profiling line when it
+   * ran) onto the known-model entry and persists it, so later fits size from the real
+   * footprint after restarts too. Runs once per start conclusion — healthy or failed,
+   * because a load that fails on a budget below its real size printed the loader line
+   * before dying; a missing line or failed read keeps any prior measurement and records
+   * nothing. Returns whether a measurement landed.
+   */
+  async function measureStartLogs(
+    entry: KnownModel,
+    slug: string,
+    signal?: AbortSignal,
+  ): Promise<boolean> {
+    const measuredLogs = await runner
+      .run(["logs", `${CONTAINER_PREFIX}${slug}`], { signal })
+      .catch(() => undefined);
+    if (measuredLogs === undefined) return false;
+    const measured = measuredFromLogText(`${measuredLogs.stdout}\n${measuredLogs.stderr}`);
+    if (measured.weightsBytes === undefined && measured.footprintBytes === undefined) {
+      return false;
+    }
+    if (measured.weightsBytes !== undefined) {
+      entry.measuredWeightsBytes = measured.weightsBytes;
+    }
+    if (measured.footprintBytes !== undefined) {
+      entry.measuredFootprintBytes = measured.footprintBytes;
+    }
+    known.set(slug, entry);
+    await persistKnown();
+    return true;
+  }
+
+  /**
    * Translate a start's profile and session-known model state into the `docker run` argv
    * (arguments after `docker run`; the runner prepends `run`). GPU flags are appended
    * verbatim, each profile entry as ONE argv token (use the `=` form, e.g. `--gpus=all`, or
-   * separate entries `--gpus`, `all` — never a shell string); with no gpuFlags, device "all"
-   * or a tensor/pipeline parallel size above one adds `--gpus=all`, and anything else adds
-   * nothing (CPU-visible by default). Saved distribution fields append their vLLM launch flags
+   * separate entries `--gpus`, `all` — never a shell string); with no gpuFlags, every launch
+   * adds `--gpus=all` (the runner resolves it per vendor) unless the profile device is
+   * explicitly `cpu`/`none`. Saved distribution fields append their vLLM launch flags
    * after the managed serving flags. Weights
    * source, in priority order: an imported weights dir mounts read-only at /weights and
    * serves from there; else a profile storeRoot mounts at /models and a path-like reference
@@ -355,7 +625,9 @@ export function createVllmAdapter(deps: LocalAiDeps): EngineAdapter {
     if (profile?.contextLength !== undefined) {
       args.push("--max-model-len", String(profile.contextLength));
     }
-    if (profile?.kvCacheDtype) args.push("--kv-cache-dtype", profile.kvCacheDtype);
+    if (profile?.kvCacheDtype) {
+      args.push("--kv-cache-dtype", kvCacheDtypeArg(profile.kvCacheDtype));
+    }
     if (profile?.maxNumSeqs !== undefined) {
       args.push("--max-num-seqs", String(profile.maxNumSeqs));
     }
@@ -367,16 +639,34 @@ export function createVllmAdapter(deps: LocalAiDeps): EngineAdapter {
     if (profile?.pipelineParallelSize !== undefined) {
       args.push("--pipeline-parallel-size", String(profile.pipelineParallelSize));
     }
-    if (profile?.gpuMemoryUtilization !== undefined) {
+    // An explicit KV cache size overrides utilization sizing upstream, so the utilization
+    // flag is omitted when one is saved rather than passed as a dead second signal.
+    if (profile?.kvCacheMemoryBytes !== undefined) {
+      args.push(`--kv-cache-memory-bytes=${profile.kvCacheMemoryBytes}`);
+    } else if (profile?.gpuMemoryUtilization !== undefined) {
       args.push("--gpu-memory-utilization", String(profile.gpuMemoryUtilization));
     }
-    // Recipe-specific flags (remote code, logits processors, ...) come last so they win.
+    // Custom-code execution is the owner's deliberate per-model choice (confirmed in the load
+    // dialog); unset/false launches exactly as before, without the flag.
+    if (profile?.trustRemoteCode === true) args.push("--trust-remote-code");
+    // Classic KV sizing is the Radium default: the extensible cache's fixed post-warmup
+    // margin can leave a tight GPU with zero KV blocks at any utilization, which the fit
+    // meter (budget-minus-footprint arithmetic) cannot predict. Only an explicit saved
+    // `false` keeps the engine's growable cache; absent (older profiles) reads as disabled.
+    if (profile?.disableExtensibleKvCache !== false) {
+      args.push("--no-enable-extensible-kv-cache");
+    }
+    // Eager execution is opt-in only: unset/false keeps compiled graphs, `true` skips
+    // compilation/capture for models whose capture misbehaves.
+    if (profile?.enforceEager === true) args.push("--enforce-eager");
+    // Recipe-specific flags (logits processors, ...) come last so they win.
     if (profile?.extraArgs) args.push(...profile.extraArgs);
     return args;
   }
 
   async function detect(signal?: AbortSignal): Promise<EngineDetection> {
     try {
+      await ensureKnownLoaded();
       const availability = await runner.available(signal);
       if (!availability.ok) {
         return {
@@ -423,6 +713,7 @@ export function createVllmAdapter(deps: LocalAiDeps): EngineAdapter {
   }
 
   async function list(signal?: AbortSignal): Promise<ModelInfo[]> {
+    await ensureKnownLoaded();
     let containers: DockerContainerInfo[] = [];
     try {
       containers = await runner.listContainers(CONTAINER_PREFIX, { signal });
@@ -488,12 +779,14 @@ export function createVllmAdapter(deps: LocalAiDeps): EngineAdapter {
       request.onProgress?.({ state: "failed" });
       throw error instanceof LocalAiError ? error : new LocalAiError("LOCAL_AI_DOWNLOAD_FAILED");
     }
+    await ensureKnownLoaded();
     const slug = dockerContainerSlug(modelId);
     const entry: KnownModel = known.get(slug) ?? { modelId };
     entry.modelId = modelId;
     entry.reference = modelId;
     if (request.contextLength !== undefined) entry.contextLength = request.contextLength;
     known.set(slug, entry);
+    await persistKnown();
     request.onProgress?.({ state: "succeeded" });
     const info = infoForKnown(entry);
     if (request.storeRoot !== undefined) info.storeRoot = request.storeRoot;
@@ -510,8 +803,19 @@ export function createVllmAdapter(deps: LocalAiDeps): EngineAdapter {
     }
     const profile = options?.profile?.engine === ENGINE_ID ? options.profile : undefined;
     const port = profile?.bindPort ?? overridePort ?? DEFAULT_PORT;
+    await ensureKnownLoaded();
     const slug = dockerContainerSlug(modelId);
     const existing = known.get(slug);
+    await pruneVanishedLocalWeights(existing);
+    if (isUnrecordedHubSlug(existing, profile?.storeRoot !== undefined, modelId)) {
+      // No recorded reference or local directory stands behind this slug (an instance from
+      // before known models were persisted): refuse here with the remedy, rather than
+      // launching a container that dies resolving the slug as a hub repository.
+      reportOperationProgress(options, "failed");
+      throw new LocalAiError("LOCAL_AI_FAILED", [
+        `${modelId} has no recorded repository or local weights on this Worker (it is a container-derived slug from before model records were kept): remove this vLLM (Docker) instance and load the model again so its weights import or download by repository id`,
+      ]);
+    }
     reportOperationProgress(options, "running");
     try {
       const args = await runArgsFor(modelId, port, profile, existing);
@@ -551,6 +855,16 @@ export function createVllmAdapter(deps: LocalAiDeps): EngineAdapter {
         );
       }
     } catch (error) {
+      // The loader prints its measured size before profiling/KV allocation, so a load that
+      // failed on a budget below its real footprint still has the number in its log: record
+      // it before reporting, so the next fit sizes from reality instead of failing the
+      // same way again. Best effort only — the failure below is reported unchanged.
+      const failedEntry: KnownModel = known.get(slug) ?? { modelId };
+      failedEntry.modelId = modelId;
+      if (profile?.contextLength !== undefined) {
+        failedEntry.contextLength = profile.contextLength;
+      }
+      await measureStartLogs(failedEntry, slug, options?.signal);
       reportOperationProgress(options, "failed");
       throw error instanceof LocalAiError
         ? error
@@ -563,7 +877,11 @@ export function createVllmAdapter(deps: LocalAiDeps): EngineAdapter {
     entry.modelId = modelId;
     if (profile?.contextLength !== undefined) entry.contextLength = profile.contextLength;
     entry.maxNumSeqs = profile?.maxNumSeqs;
+    // Measure once per healthy start, over the full log: the loader line sits near its
+    // start and a tail read loses it under later boot output.
+    await measureStartLogs(entry, slug, options?.signal);
     known.set(slug, entry);
+    await persistKnown();
     started.add(slug);
     reportOperationProgress(options, "succeeded");
     return loadedInfoFor(modelId, port, profile, entry);
@@ -597,10 +915,12 @@ export function createVllmAdapter(deps: LocalAiDeps): EngineAdapter {
       throw error instanceof LocalAiError ? error : new LocalAiError("LOCAL_AI_FAILED");
     }
     started.delete(slug);
+    await ensureKnownLoaded();
     const entry: KnownModel = known.get(slug) ?? { modelId };
     entry.modelId = modelId;
     if (profile?.contextLength !== undefined) entry.contextLength = profile.contextLength;
     known.set(slug, entry);
+    await persistKnown();
     reportOperationProgress(options, "succeeded");
     const info = infoForKnown(entry);
     info.state = "stopped";
@@ -608,6 +928,7 @@ export function createVllmAdapter(deps: LocalAiDeps): EngineAdapter {
   }
 
   async function remove(modelId: string, options?: OperationOptions): Promise<void> {
+    await ensureKnownLoaded();
     const slug = dockerContainerSlug(modelId);
     const name = containerNameFor(modelId);
     try {
@@ -623,6 +944,7 @@ export function createVllmAdapter(deps: LocalAiDeps): EngineAdapter {
     await runner.removeContainer(name, { signal: options?.signal });
     started.delete(slug);
     known.delete(slug);
+    await persistKnown();
   }
 
   async function health(signal?: AbortSignal): Promise<boolean> {
@@ -646,7 +968,7 @@ export function createVllmAdapter(deps: LocalAiDeps): EngineAdapter {
     try {
       const result = await runner.logs(container.name, lines, { signal });
       if (result.exitCode !== 0) return [];
-      return boundedLogLines(result.stdout, lines);
+      return boundedDockerLogLines(result, lines);
     } catch {
       return [];
     }
@@ -669,7 +991,9 @@ export function createVllmAdapter(deps: LocalAiDeps): EngineAdapter {
       ...(request.sourceDir !== undefined ? { weightsDir: request.sourceDir } : {}),
       ...(request.digest ? { digest: request.digest } : {}),
     };
+    await ensureKnownLoaded();
     known.set(slug, entry);
+    await persistKnown();
     return infoForKnown(entry);
   }
 

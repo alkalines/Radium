@@ -66,6 +66,15 @@ function summaryLines(profile: LocalAiTuningProfile): SummaryLine[] {
         value: `Up to ${profile.maxNumSeqs} at once`,
       });
     }
+    if (profile.trustRemoteCode === true) {
+      lines.push({ label: "Trust remote code", value: "Custom code allowed" });
+    }
+    if (profile.enforceEager === true) {
+      lines.push({ label: "Enforce eager", value: "On — no compiled graphs" });
+    }
+    if (profile.disableExtensibleKvCache === false) {
+      lines.push({ label: "Extensible KV cache", value: "Enabled (growable)" });
+    }
     if (profile.image) lines.push({ label: "Image", value: profile.image, mono: true });
   }
   if (profile.engine === "ollama" && profile.keepAlive) {
@@ -399,6 +408,7 @@ export function LocalAiLoadDialog({
               }
               trainedMaxContext={effectiveFacts.trainedMaxContext}
               weightsBytes={effectiveFacts.weightsBytes}
+              measuredFootprintBytes={effectiveFacts.measuredFootprintBytes}
               kv={effectiveFacts.kv}
               declaration={effectiveModel.declaration}
               hardware={hardware}

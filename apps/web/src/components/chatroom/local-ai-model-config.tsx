@@ -10,6 +10,16 @@ import {
   type LocalAiResidentBudget,
   type LocalAiTuningProfile,
 } from "contracts/local-ai/profiles";
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+} from "@/components/ui/alert-dialog";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
@@ -31,16 +41,20 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { Slider } from "@/components/ui/slider";
+import { Switch } from "@/components/ui/switch";
 import { Textarea } from "@/components/ui/textarea";
 import { cn } from "@/lib/utils";
 import { LocalAiFitMeter } from "./local-ai-meter";
 import {
+  KV_CACHE_DTYPE_VALUES,
   concurrencyCue,
   configFieldsFor,
   estimateFootprint,
   formatBytes,
   formatContextLength,
   loadFit,
+  migrateLaunchSwitches,
+  normalizeKvCacheDtype,
   sizingContextFor,
   type GpuDeviceFigure,
   type GpuDistributionMethod,
@@ -94,6 +108,7 @@ export function LocalAiModelConfig({
   currentContextLength,
   trainedMaxContext,
   weightsBytes,
+  measuredFootprintBytes,
   kv,
   declaration,
   hardware,
@@ -115,6 +130,8 @@ export function LocalAiModelConfig({
   currentContextLength?: number;
   trainedMaxContext?: number;
   weightsBytes?: number;
+  /** This instance's engine-measured non-KV footprint from its last start, when reported. */
+  measuredFootprintBytes?: number;
   kv?: { layers: number; kvHeads: number; headDim: number };
   /** Custom-image declaration carried on the model report, round-tripped on save. */
   declaration?: CustomImageDeclaration;
@@ -151,7 +168,11 @@ export function LocalAiModelConfig({
     initialContext !== undefined ? String(initialContext) : "",
   );
   const [experimental, setExperimental] = useState(false);
-  const [kvCacheDtype, setKvCacheDtype] = useState(saved?.kvCacheDtype ?? "");
+  // A legacy saved spelling (`fp16`, `q4_0`, …) opens in its normalized valid form, so the
+  // next save migrates it visibly instead of re-saving a value vLLM refuses at launch.
+  const [kvCacheDtype, setKvCacheDtype] = useState(() =>
+    normalizeKvCacheDtype(saved?.kvCacheDtype),
+  );
   const [device, setDevice] = useState(saved?.device ?? "");
   const [image, setImage] = useState(
     saved !== undefined &&
@@ -162,8 +183,19 @@ export function LocalAiModelConfig({
   const [gpuFlagsInput, setGpuFlagsInput] = useState(() =>
     saved?.engine === "vllm-docker" ? (saved.gpuFlags ?? []).join(", ") : "",
   );
+  // Hand-typed copies of the launch-switch flags in a saved profile open in their Advanced
+  // Options switches instead of duplicated here, so the next save migrates them visibly.
+  const migratedSwitches = migrateLaunchSwitches(
+    saved?.engine === "vllm-docker"
+      ? {
+          disableExtensibleKvCache: saved.disableExtensibleKvCache,
+          enforceEager: saved.enforceEager,
+          extraArgs: saved.extraArgs,
+        }
+      : {},
+  );
   const [extraArgsInput, setExtraArgsInput] = useState(() =>
-    saved?.engine === "vllm-docker" ? (saved.extraArgs ?? []).join("\n") : "",
+    saved?.engine === "vllm-docker" ? migratedSwitches.extraArgs.join("\n") : "",
   );
   const [maxNumSeqsInput, setMaxNumSeqsInput] = useState(() =>
     saved?.engine === "vllm-docker" && saved.maxNumSeqs !== undefined
@@ -220,6 +252,26 @@ export function LocalAiModelConfig({
   const [gpuMemoryUtilization, setGpuMemoryUtilization] = useState<number | undefined>(
     savedVllm?.gpuMemoryUtilization,
   );
+  const [kvCacheMemoryBytesInput, setKvCacheMemoryBytesInput] = useState(() =>
+    savedVllm?.kvCacheMemoryBytes !== undefined ? String(savedVllm.kvCacheMemoryBytes) : "",
+  );
+  // Executing a repository's custom code is a deliberate choice: turning the switch on asks
+  // first (the confirmation below); turning it off never does.
+  const [trustRemoteCode, setTrustRemoteCode] = useState(savedVllm?.trustRemoteCode === true);
+  const [trustConfirmOpen, setTrustConfirmOpen] = useState(false);
+  // Launch-behaviour switches: classic KV sizing on by Radium default, eager off (upstream).
+  const [disableExtensibleKvCache, setDisableExtensibleKvCache] = useState(
+    migratedSwitches.disableExtensibleKvCache,
+  );
+  const [enforceEager, setEnforceEager] = useState(migratedSwitches.enforceEager);
+
+  function onTrustRemoteCodeChange(checked: boolean) {
+    if (checked) {
+      setTrustConfirmOpen(true);
+      return;
+    }
+    setTrustRemoteCode(false);
+  }
 
   const busy = pending || disabled === true;
   const nonLoopback = bindHost.trim() !== "" && !isLoopbackHost(bindHost);
@@ -241,6 +293,7 @@ export function LocalAiModelConfig({
   });
   const estimate = estimateFootprint({
     weightsBytes,
+    measuredFootprintBytes,
     kv,
     contextLength: sizingContextLength,
     kvCacheDtype: kvCacheDtype.trim() || undefined,
@@ -257,7 +310,18 @@ export function LocalAiModelConfig({
     gpuIndexes: knownDevices.length > 0 ? selectedGpuIndexes : [],
     ...(knownDevices.length > 0 ? {} : { manualCount: gpuCount }),
   };
-  const fit = scope === "model" ? loadFit({ estimate, hardware, distribution }) : undefined;
+  // An explicit KV cache size overrides utilization sizing when the engine launches, so the
+  // fit budgets by utilization only while no explicit size is being saved.
+  const fit =
+    scope === "model"
+      ? loadFit({
+          estimate,
+          hardware,
+          distribution,
+          gpuMemoryUtilization:
+            kvCacheMemoryBytesInput.trim() === "" ? gpuMemoryUtilization : undefined,
+        })
+      : undefined;
 
   /** Select a reported GPU for the distribution, keeping at least one selected. */
   function toggleGpu(index: number, checked: boolean) {
@@ -291,6 +355,13 @@ export function LocalAiModelConfig({
     if (maxModels.error) return { error: maxModels.error };
     const maxNumSeqs = parseBoundedInt(maxNumSeqsInput, "maxNumSeqs", 1, 4096);
     if (maxNumSeqs.error) return { error: maxNumSeqs.error };
+    const kvCacheMemoryBytes = parseBoundedInt(
+      kvCacheMemoryBytesInput,
+      "kvCacheMemoryBytes",
+      1,
+      1_099_511_627_776,
+    );
+    if (kvCacheMemoryBytes.error) return { error: kvCacheMemoryBytes.error };
 
     let residency: LocalAiResidency | undefined;
     if (residencyMode === "manual") residency = { mode: "manual" };
@@ -348,6 +419,14 @@ export function LocalAiModelConfig({
               ? { pipelineParallelSize: gpuCount }
               : {}),
             ...(gpuMemoryUtilization !== undefined ? { gpuMemoryUtilization } : {}),
+            ...(fields.kvCacheMemoryBytes && kvCacheMemoryBytes.value !== undefined
+              ? { kvCacheMemoryBytes: kvCacheMemoryBytes.value }
+              : {}),
+            ...(fields.trustRemoteCode && trustRemoteCode
+              ? { trustRemoteCode: true as const }
+              : {}),
+            ...(fields.disableExtensibleKvCache ? { disableExtensibleKvCache } : {}),
+            ...(fields.enforceEager && enforceEager ? { enforceEager: true as const } : {}),
           },
         };
       }
@@ -437,6 +516,65 @@ export function LocalAiModelConfig({
     });
   });
 
+  const trustRemoteCodeField = (
+    <Field orientation="horizontal">
+      <Switch
+        id="local-ai-config-trust-remote-code"
+        checked={trustRemoteCode}
+        disabled={busy}
+        onCheckedChange={onTrustRemoteCodeChange}
+      />
+      <div className="flex flex-col gap-1">
+        <FieldLabel htmlFor="local-ai-config-trust-remote-code">Trust remote code</FieldLabel>
+        <FieldDescription>
+          {trustRemoteCode
+            ? `On — this repository's custom code runs inside vLLM on ${workerName}.`
+            : "Allow this repository's custom modeling code to run inside vLLM."}
+        </FieldDescription>
+      </div>
+    </Field>
+  );
+
+  const disableExtensibleKvCacheField = (
+    <Field orientation="horizontal">
+      <Switch
+        id="local-ai-config-disable-extensible-kv-cache"
+        checked={disableExtensibleKvCache}
+        disabled={busy}
+        onCheckedChange={(value) => setDisableExtensibleKvCache(value === true)}
+      />
+      <div className="flex flex-col gap-1">
+        <FieldLabel htmlFor="local-ai-config-disable-extensible-kv-cache">
+          Disable extensible KV cache
+        </FieldLabel>
+        <FieldDescription>
+          {disableExtensibleKvCache
+            ? "On — vLLM sizes KV the classic way, from what the budget leaves after the weights."
+            : "Off — vLLM keeps its growable KV cache (its fixed safety margin can refuse tight GPUs any KV blocks)."}
+        </FieldDescription>
+      </div>
+    </Field>
+  );
+
+  const enforceEagerField = (
+    <Field orientation="horizontal">
+      <Switch
+        id="local-ai-config-enforce-eager"
+        checked={enforceEager}
+        disabled={busy}
+        onCheckedChange={(value) => setEnforceEager(value === true)}
+      />
+      <div className="flex flex-col gap-1">
+        <FieldLabel htmlFor="local-ai-config-enforce-eager">Enforce eager</FieldLabel>
+        <FieldDescription>
+          {enforceEager
+            ? "On — vLLM skips compilation and CUDA-graph capture for this model."
+            : "Skip compilation and CUDA-graph capture (slower serving; for models whose capture misbehaves)."}
+        </FieldDescription>
+      </div>
+    </Field>
+  );
+
   return (
     <FieldGroup>
       {scope === "model" && contextApplies ? (
@@ -510,15 +648,17 @@ export function LocalAiModelConfig({
             </SelectTrigger>
             <SelectContent>
               <SelectItem value="auto">Engine default</SelectItem>
-              <SelectItem value="fp16">fp16</SelectItem>
-              <SelectItem value="bf16">bf16</SelectItem>
-              <SelectItem value="fp8">fp8 (half the KV bytes)</SelectItem>
-              <SelectItem value="q8_0">q8_0</SelectItem>
-              <SelectItem value="q4_0">q4_0</SelectItem>
+              {KV_CACHE_DTYPE_VALUES.map((value) => (
+                <SelectItem key={value} value={value}>
+                  {value === "fp8" ? "fp8 (half the KV bytes)" : value}
+                </SelectItem>
+              ))}
             </SelectContent>
           </Select>
         </Field>
       ) : null}
+
+      {scope === "model" && fields.trustRemoteCode ? trustRemoteCodeField : null}
 
       {scope === "model" && engine === "vllm-docker" ? (
         <Field>
@@ -603,6 +743,53 @@ export function LocalAiModelConfig({
         </Field>
       ) : null}
 
+      {scope === "model" && engine === "vllm-docker" ? (
+        <>
+          <Field>
+            <FieldLabel>GPU memory utilization</FieldLabel>
+            <div className="flex items-center gap-3">
+              <Slider
+                aria-label="GPU memory utilization"
+                min={0.05}
+                max={1}
+                step={0.05}
+                value={[gpuMemoryUtilization ?? 1]}
+                disabled={busy}
+                onValueChange={(values) => setGpuMemoryUtilization(values[0] ?? 1)}
+                className="min-w-0 flex-1"
+              />
+              <span className="w-16 shrink-0 text-sm tabular-nums">
+                {gpuMemoryUtilization !== undefined
+                  ? `${Math.round(gpuMemoryUtilization * 100)}%`
+                  : "Default"}
+              </span>
+            </div>
+            <FieldDescription>
+              Share of each selected GPU&apos;s memory vLLM may reserve. The engine fills up to this
+              share — weights first, then a KV cache sized into the rest of the budget — so the card
+              reads full even when the estimate is smaller. A lower share leaves the remainder
+              spare. Until you move the slider, the engine default applies (current CUDA/ROCm builds
+              default to the whole card). On current builds the KV cache is sized from memory
+              measured after warmup, with a fixed safety margin kept free beside the model, so on a
+              tight card a lower share can still leave no room for KV blocks at all — a failed
+              load&apos;s guidance names the remedy.
+            </FieldDescription>
+            {gpuMemoryUtilization !== undefined ? (
+              <div>
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  disabled={busy}
+                  onClick={() => setGpuMemoryUtilization(undefined)}
+                >
+                  Use engine default
+                </Button>
+              </div>
+            ) : null}
+          </Field>
+        </>
+      ) : null}
+
       {scope === "model" && engine !== "vllm-docker" && knownDevices.length > 1 ? (
         <p className="text-xs text-muted-foreground">
           This engine manages GPU placement itself — distribution choices apply to vLLM (Docker).
@@ -630,44 +817,31 @@ export function LocalAiModelConfig({
           </CollapsibleTrigger>
           <CollapsibleContent>
             <FieldGroup>
-              {engine === "vllm-docker" ? (
+              {fields.kvCacheMemoryBytes ? (
                 <Field>
-                  <FieldLabel>GPU memory utilization</FieldLabel>
-                  <div className="flex items-center gap-3">
-                    <Slider
-                      aria-label="GPU memory utilization"
-                      min={0.05}
-                      max={1}
-                      step={0.05}
-                      value={[gpuMemoryUtilization ?? 0.9]}
-                      disabled={busy}
-                      onValueChange={(values) => setGpuMemoryUtilization(values[0] ?? 0.9)}
-                      className="min-w-0 flex-1"
-                    />
-                    <span className="w-16 shrink-0 text-sm tabular-nums">
-                      {gpuMemoryUtilization !== undefined
-                        ? `${Math.round(gpuMemoryUtilization * 100)}%`
-                        : "Default"}
-                    </span>
-                  </div>
+                  <FieldLabel htmlFor="local-ai-config-kv-cache-memory">
+                    KV cache memory (bytes)
+                  </FieldLabel>
+                  <Input
+                    id="local-ai-config-kv-cache-memory"
+                    inputMode="numeric"
+                    className="font-mono tabular-nums"
+                    placeholder="Automatic"
+                    value={kvCacheMemoryBytesInput}
+                    disabled={busy}
+                    onChange={(event) => setKvCacheMemoryBytesInput(event.target.value)}
+                  />
                   <FieldDescription>
-                    Share of each selected GPU's memory the engine may use. The engine default
-                    applies until you move the slider.
+                    Exact KV cache size in bytes. Overrides GPU memory utilization above and
+                    automatic sizing: a smaller value leaves VRAM spare, a value above what fits
+                    fails allocation at startup. Use the byte count vLLM&apos;s own startup log
+                    suggests for this GPU, and remove it if the hardware or co-running load changes.
                   </FieldDescription>
-                  {gpuMemoryUtilization !== undefined ? (
-                    <div>
-                      <Button
-                        variant="ghost"
-                        size="sm"
-                        disabled={busy}
-                        onClick={() => setGpuMemoryUtilization(undefined)}
-                      >
-                        Use engine default
-                      </Button>
-                    </div>
-                  ) : null}
                 </Field>
               ) : null}
+
+              {fields.disableExtensibleKvCache ? disableExtensibleKvCacheField : null}
+              {fields.enforceEager ? enforceEagerField : null}
 
               {fields.device ? (
                 <Field>
@@ -920,6 +1094,9 @@ export function LocalAiModelConfig({
               ) : null}
             </>
           ) : null}
+          {fields.trustRemoteCode ? trustRemoteCodeField : null}
+          {fields.disableExtensibleKvCache ? disableExtensibleKvCacheField : null}
+          {fields.enforceEager ? enforceEagerField : null}
           <Field>
             <FieldLabel htmlFor="local-ai-defaults-store-root">Store root</FieldLabel>
             <Input
@@ -988,6 +1165,30 @@ export function LocalAiModelConfig({
           </Field>
         </>
       ) : null}
+
+      <AlertDialog open={trustConfirmOpen} onOpenChange={(open) => setTrustConfirmOpen(open)}>
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>Run this model&apos;s custom code?</AlertDialogTitle>
+            <AlertDialogDescription>
+              vLLM will execute Python code shipped in the model repository, inside its container on{" "}
+              {workerName}. That code runs with the container&apos;s access to this machine, so only
+              enable this for repositories you trust.
+              {scope === "engine"
+                ? " As an engine default it applies to every vLLM (Docker) model without its own saved settings."
+                : " It applies to this model's saved settings and every later load of it."}
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel>Cancel</AlertDialogCancel>
+            <AlertDialogAction asChild>
+              <Button type="button" variant="destructive" onClick={() => setTrustRemoteCode(true)}>
+                Trust remote code
+              </Button>
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
 
       {saveError ? (
         <p role="alert" className="text-sm text-destructive">

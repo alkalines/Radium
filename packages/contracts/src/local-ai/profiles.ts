@@ -135,6 +135,30 @@ export const localAiTuningProfileSchema = z.discriminatedUnion("engine", [
       pipelineParallelSize: z.number().int().min(1).max(256).optional(),
       /** Fraction of each selected GPU's memory the engine may use (`--gpu-memory-utilization`, 0–1); unset is the engine default. */
       gpuMemoryUtilization: z.number().min(0.01).max(1).optional(),
+      /**
+       * Allow the repository's own custom modeling code to execute (`--trust-remote-code`).
+       * Unset/false never passes the flag; enabling it is a deliberate per-model (or
+       * engine-default) owner choice, confirmed in the load dialog.
+       */
+      trustRemoteCode: z.boolean().optional(),
+      /**
+       * Exact KV cache size in bytes (`--kv-cache-memory-bytes`); when set it overrides
+       * `gpuMemoryUtilization` and automatic sizing entirely. Unset is automatic sizing.
+       */
+      kvCacheMemoryBytes: z.number().int().min(1).max(1_099_511_627_776).optional(),
+      /**
+       * Disable vLLM's extensible KV cache (`--no-enable-extensible-kv-cache`), sizing KV the
+       * classic way from what the budget leaves after the weights. Unset reads as the Radium
+       * default (disabled, so the fit meter's budget arithmetic holds and tight GPUs are not
+       * refused zero blocks by the extensible margin); explicit `false` keeps the engine's
+       * growable cache.
+       */
+      disableExtensibleKvCache: z.boolean().optional(),
+      /**
+       * Skip compilation and CUDA-graph capture (`--enforce-eager`). Unset/false is the engine
+       * default (compiled graphs on); turn it on for models whose capture misbehaves.
+       */
+      enforceEager: z.boolean().optional(),
     })
     .strict(),
   z

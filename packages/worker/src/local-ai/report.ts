@@ -69,6 +69,9 @@ function modelReport(model: ModelInfo) {
     ...(model.name !== undefined ? { name: model.name } : {}),
     ...(model.digest !== undefined ? { digest: model.digest } : {}),
     ...(model.sizeBytes !== undefined ? { sizeBytes: model.sizeBytes } : {}),
+    ...(model.measuredFootprintBytes !== undefined
+      ? { measuredFootprintBytes: model.measuredFootprintBytes }
+      : {}),
     ...(model.format !== undefined ? { format: model.format } : {}),
     ...(model.architecture !== undefined ? { architecture: model.architecture } : {}),
     ...(model.quantVariant !== undefined ? { quantVariant: model.quantVariant } : {}),

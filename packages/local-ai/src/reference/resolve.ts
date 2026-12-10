@@ -199,7 +199,13 @@ function parseHfSegments(segments: readonly string[]): ParsedReference {
   const owner = decodeSegment(ownerSegment);
   const decodedRepo = decodeSegment(repoSegment);
   const atIndex = decodedRepo.indexOf("@");
-  const repoName = atIndex > 0 ? decodedRepo.slice(0, atIndex) : decodedRepo;
+  const beforeRevision = atIndex > 0 ? decodedRepo.slice(0, atIndex) : decodedRepo;
+  // A Docker-style `:tag` suffix (Docker Model Runner names hub pulls
+  // `huggingface.co/<owner>/<repo>:latest`) is not part of a hub repo id — hub ids cannot
+  // contain a colon — so it is stripped here. Bare engine-tag references never reach this
+  // parser branch and keep their tag semantics.
+  const colonIndex = beforeRevision.indexOf(":");
+  const repoName = colonIndex > 0 ? beforeRevision.slice(0, colonIndex) : beforeRevision;
   let revision = atIndex > 0 ? decodedRepo.slice(atIndex + 1) : undefined;
   if (revision === "") {
     revision = undefined;
@@ -518,10 +524,14 @@ function architectureField(record: Record<string, unknown>): string | undefined 
 
 /**
  * KV sizing evidence, present only when layers, KV heads, and head dimension are all derivable.
- * The head dimension falls back to `hidden_size / num_attention_heads` when exact.
+ * The head dimension falls back to `hidden_size / num_attention_heads` when exact. Looped
+ * architectures re-apply their physical layers once per loop with a distinct KV cache per
+ * loop (the model's own attention classes register one cache index per loop-applied layer),
+ * so the layer count KV sizing uses is physical layers × loops.
  */
 function kvEvidenceField(record: Record<string, unknown>): KvEvidence | undefined {
-  const layers = positiveIntField(record, ["num_hidden_layers", "num_layers"]);
+  const physicalLayers = positiveIntField(record, ["num_hidden_layers", "num_layers"]);
+  const layers = physicalLayers === undefined ? undefined : physicalLayers * loopCountField(record);
   const kvHeads = positiveIntField(record, ["num_key_value_heads", "num_attention_heads"]);
   let headDim = positiveIntField(record, ["head_dim"]);
   if (headDim === undefined) {
@@ -539,6 +549,21 @@ function kvEvidenceField(record: Record<string, unknown>): KvEvidence | undefine
     return undefined;
   }
   return { layers, kvHeads, headDim };
+}
+
+/**
+ * The loop count a config declares for a looped/recurrent architecture, mirroring the model
+ * code's own derivation: `loop_loss_weights` length + 1 when that list is non-empty, else
+ * `num_loops`. Only a sane 1–16 count is evidence; anything else (absent, malformed, absurd)
+ * sizes per physical layer, exactly as configs without loop evidence always have.
+ */
+function loopCountField(record: Record<string, unknown>): number {
+  const loopLossWeights = record.loop_loss_weights;
+  const declared =
+    Array.isArray(loopLossWeights) && loopLossWeights.length > 0
+      ? loopLossWeights.length + 1
+      : positiveIntField(record, ["num_loops"]);
+  return declared !== undefined && declared >= 1 && declared <= 16 ? declared : 1;
 }
 
 /** Candidate variants from validated siblings: one per GGUF file, one per safetensors repo set. */

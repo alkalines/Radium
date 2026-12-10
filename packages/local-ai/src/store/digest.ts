@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { createReadStream } from "node:fs";
-import { readdir, lstat } from "node:fs/promises";
+import { readdir, lstat, stat } from "node:fs/promises";
 import { basename, dirname, extname, join } from "node:path";
 
 import { LocalAiError } from "../errors.js";
@@ -84,7 +84,10 @@ function blobDigestOf(path: string): string | undefined {
 }
 
 /**
- * Walk one store root collecting files (bounded entry count, no symlink following). The
+ * Walk one store root collecting files (bounded entry count; directory symlinks are never
+ * followed, so a store linking a parent back into itself cannot loop the walk — but *file*
+ * symlinks are followed, since a content-addressed bundle links its model files to blobs
+ * under the same root and those targets' bytes are the directory's fileset content). The
  * `incomplete/` staging area and Ollama `manifests/` metadata are skipped entirely: staged
  * bytes are never runnable weights, and manifests are descriptors whose digests the adapter
  * listing already supplies — hashing a manifest JSON would fabricate a weights entry.
@@ -114,6 +117,17 @@ async function scanRootFiles(
           .catch(() => undefined);
         if (sizeBytes !== undefined) {
           files.push({ path: entryPath, sizeBytes, blobDigest: blobDigestOf(entryPath) });
+        }
+      } else if (entry.isSymbolicLink()) {
+        // A linked file's target bytes are this directory's content (see the scan contract
+        // above); a link to a directory or a dangling link contributes nothing.
+        const target = await stat(entryPath).catch(() => undefined);
+        if (target?.isFile()) {
+          files.push({
+            path: entryPath,
+            sizeBytes: target.size,
+            blobDigest: blobDigestOf(entryPath),
+          });
         }
       }
     }
