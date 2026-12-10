@@ -12,9 +12,11 @@ import {
   UsersIcon,
 } from "lucide-react";
 
+import type { ImportModel } from "contracts/gateway/models";
 import type {
   LocalAiCommandKind,
   LocalAiCommandPayload,
+  LocalAiEndpoint,
   LocalAiEngineReport,
   LocalAiModelReport,
   LocalAiOperationReport,
@@ -84,19 +86,24 @@ import {
   groupModelInstances,
   installHintFor,
   isRegisterable,
-  modelSlugFor,
+  LOCAL_AI_CATALOGUE_PROVIDER,
+  LOCAL_AI_PROVIDER_NAME,
   modelStatus,
   operationCoveredByModelRow,
   operationStatus,
+  primaryInstanceForGroup,
   providerSlugFor,
+  registrationSlugFor,
   showInstallFor,
   sizingContextFor,
   extensibleKvCacheHint,
+  invalidParserHint,
   kvCacheSpaceHint,
   trustRemoteCodeHint,
   vramPressure,
   type BackendChip,
   type LocalAiHardwareFigures,
+  type LocalAiProviderScope,
 } from "./local-ai-preflight";
 import { LocalAiBackendDialog } from "./local-ai-backend-dialog";
 import { LocalAiBackendsDialog } from "./local-ai-backends-dialog";
@@ -105,6 +112,7 @@ import { LocalAiLoadDialog } from "./local-ai-load-dialog";
 import { LocalAiMeter } from "./local-ai-meter";
 import { LocalAiOutputDialog } from "./local-ai-output-dialog";
 import { LocalAiPullDialog, type QueueLocalAiCommand } from "./local-ai-pull-dialog";
+import { LocalAiRegisterDialog } from "./local-ai-register-dialog";
 
 type WorkerSummary = RouterOutputs["workers"]["list"][number];
 type LocalAiStateRow = RouterOutputs["workers"]["localAi"]["state"][number];
@@ -124,7 +132,7 @@ type InstallTarget = {
 type BackendInstallTarget = { modelId: string; label: string };
 
 type ModelDialogTarget = {
-  mode: "load" | "configure";
+  mode: "load" | "configure" | "unload";
   workerId: string;
   workerName: string;
   model: LocalAiModelReport;
@@ -159,6 +167,62 @@ type BackendDialogTarget = {
   modelId?: string;
   label?: string;
 };
+
+/**
+ * The Gateway import entry one local registration offers: catalogue identity from the owner's
+ * registered ID (flavor or custom), the offer priced explicit zero at the effective served
+ * context, and the engine-reported upstream id sent upstream unchanged.
+ */
+function registrationEntryFor(
+  model: LocalAiModelReport,
+  endpoint: LocalAiEndpoint,
+  registeredId: string,
+  savedProfile: LocalAiTuningProfile | undefined,
+): ImportModel {
+  const catalogueSlug = registrationSlugFor(registeredId);
+  // A saved vLLM reasoning parser means this model thinks out loud in a separate field;
+  // advertise it so the picker offers thinking levels (global rows are set once, on
+  // first registration of the slug).
+  const reasoning =
+    savedProfile?.engine === "vllm-docker" && savedProfile.reasoningParser !== undefined;
+  // A saved vLLM tool-call parser means the engine returns structured calls; advertise
+  // tool support on the offer (the offer snapshot updates on re-register, unlike globals).
+  const toolCalling =
+    savedProfile?.engine === "vllm-docker" && savedProfile.toolCallParser !== undefined;
+  return {
+    global: {
+      name: registeredId,
+      slug: catalogueSlug,
+      launch_date: Date.now(),
+      type: "chat",
+      description: "",
+      reasoning,
+      features: {},
+      architecture: {
+        input_modalities: ["text"],
+        output_modalities: ["text"],
+        tokenizer: "other",
+      },
+      author: authorForUpstream(registeredId),
+    },
+    provider: {
+      model: catalogueSlug,
+      upstream_model_id: endpoint.upstreamModelId ?? model.modelId,
+      context: effectiveContextFor(model, endpoint),
+      // Unknown output limit, mirroring models.dev imports (`0`).
+      max_output: 0,
+      pricing: {
+        input: "0",
+        output: "0",
+        cache_read: "0",
+        cache_write: "0",
+        cache_write_1h: "0",
+      },
+      supported_parameters: toolCalling ? ["tools", "tool_choice", "parallel_tool_calls"] : [],
+      moderated: false,
+    },
+  };
+}
 
 /** The saved profile for one (worker, engine, model), falling back to the engine-level profile. */
 function profileFor(
@@ -197,6 +261,28 @@ type RemoveTarget = {
   workerName: string;
   model: LocalAiModelReport;
 };
+
+type RegisterTarget = {
+  workerId: string;
+  workerName: string;
+  model: LocalAiModelReport;
+  engineReport?: LocalAiEngineReport;
+};
+
+type GatewayProviderRow = RouterOutputs["gateway"]["providers"]["list"][number];
+
+/**
+ * Whether registering under the per-Worker scope would add an offer to a provider that
+ * already points at a different backend's endpoint — an offer that endpoint can never reach.
+ */
+function workerScopeEndpointConflict(
+  existing: GatewayProviderRow | undefined,
+  scope: LocalAiProviderScope,
+  endpointUrl: string,
+): boolean {
+  if (existing === undefined || scope !== "worker") return false;
+  return existing.api !== endpointUrl;
+}
 
 /** The unsigned engine hint a queue call carries beside the sealed payload, when it has one. */
 function commandEngineHint(command: LocalAiCommandPayload): LocalAiEngine | undefined {
@@ -246,9 +332,9 @@ function sentenceCase(value: string): string {
  * Install…/Default loads… open pop-ups. Terminal operation outcomes arrive as notifications;
  * this surface shows lifecycle in place.
  * Commands are signed install/load/unload/
- * remove; chat-capable OpenAI-compatible endpoints register as ordinary Gateway providers in
- * one click. Nothing registers automatically; drift shown here is a saved profile's context
- * differing from the context the Worker currently reports running.
+ * remove; chat-capable OpenAI-compatible endpoints register under the Radium Local AI Gateway
+ * provider from the Register pop-up. Nothing registers automatically; drift shown here is a
+ * saved profile's context differing from the context the Worker currently reports running.
  */
 export function LocalAiPanel() {
   const { workspaceId, workspace } = useWorkspace();
@@ -271,6 +357,9 @@ export function LocalAiPanel() {
   const credentialsQuery = useQuery(
     trpc.gateway.credentials.list.queryOptions(ownerInput, { enabled: canManage }),
   );
+  const providersQuery = useQuery(
+    trpc.gateway.providers.list.queryOptions(ownerInput, { enabled: canManage }),
+  );
 
   const queueMutation = useMutation(
     trpc.workers.localAi.queue.mutationOptions({
@@ -283,6 +372,12 @@ export function LocalAiPanel() {
     }),
   );
   const importProvider = useMutation(trpc.gateway.providers.import.mutationOptions(gatewayRefresh));
+  const addProviderModels = useMutation(
+    trpc.gateway.providers.addModels.mutationOptions(gatewayRefresh),
+  );
+  const setProviderEnabled = useMutation(
+    trpc.gateway.providers.setEnabled.mutationOptions(gatewayRefresh),
+  );
   const createCredential = useMutation(
     trpc.gateway.credentials.create.mutationOptions(gatewayRefresh),
   );
@@ -293,6 +388,7 @@ export function LocalAiPanel() {
   const [removeTarget, setRemoveTarget] = useState<RemoveTarget | null>(null);
   const [pendingAction, setPendingAction] = useState<string | null>(null);
   const [registeringKey, setRegisteringKey] = useState<string | null>(null);
+  const [registerTarget, setRegisterTarget] = useState<RegisterTarget | null>(null);
   const [modelDialogTarget, setModelDialogTarget] = useState<ModelDialogTarget | null>(null);
   const [backendDialogTarget, setBackendDialogTarget] = useState<BackendDialogTarget | null>(null);
   const [backendsOpen, setBackendsOpen] = useState(false);
@@ -473,73 +569,79 @@ export function LocalAiPanel() {
   }
 
   /**
-   * One-click registration through the ordinary Gateway provider path: an OpenAI-compatible
-   * provider at the reported endpoint plus the dummy credential local unauthenticated engines
-   * require, offering the catalogue slug at the effective served context with explicit zero
-   * pricing. Re-registering updates the offer (the import upserts by slug).
+   * Confirmed registration from the Register pop-up, through the ordinary Gateway provider
+   * path: an offer at the reported endpoint on the Radium Local AI provider, plus the dummy
+   * credential local unauthenticated engines require, at the effective served context with
+   * explicit zero pricing. The provider merges (`addModels`) when it exists — provider
+   * `import` replaces the whole snapshot, which used to delete earlier offers when a second
+   * model registered — and imports only when creating it. The catalogue slug and display
+   * name derive from the owner's registered ID (a `:flavor` or custom ID); the upstream id
+   * sent to the engine is unchanged. A per-Worker provider already pointing at another
+   * backend's endpoint refuses the registration instead of adding an unreachable offer.
    */
-  async function registerModel(
-    workerId: string,
-    workerName: string,
-    model: LocalAiModelReport,
-    engineReport?: LocalAiEngineReport,
-  ) {
-    if (!workspaceId || registeringKey || pendingAction) return;
+  async function registerModel(registeredId: string, scope: LocalAiProviderScope) {
+    const target = registerTarget;
+    if (!workspaceId || !target || registeringKey || pendingAction) return;
+    const { workerId, model, engineReport } = target;
     const endpoint = model.endpoint ?? engineReport?.endpoint;
     if (!endpoint || endpoint.kind !== "openai-compatible" || !endpoint.url) return;
     const key = `${workerId}:${model.engine}:${model.modelId}`;
-    const slug = providerSlugFor(model.engine, workerId);
-    const upstreamModelId = endpoint.upstreamModelId ?? model.modelId;
-    const catalogueSlug = modelSlugFor(upstreamModelId);
-    const displayName = model.name ?? upstreamModelId;
+    const slug = providerSlugFor(model.engine, workerId, scope);
+    const displayName = registeredId;
+    // Decide merge-vs-create from a fresh provider list: a stale or still-loading cache
+    // must never make a merge look like a create (import replaces the whole snapshot).
+    const providersResult = await providersQuery.refetch();
+    if (providersResult.data === undefined) {
+      showCardNotification({
+        title: "Could not register this model",
+        body: "Could not load the workspace providers to check for an existing Radium Local AI provider. Try again.",
+        tone: "error",
+      });
+      return;
+    }
+    const existing = providersResult.data.find((provider) => provider.slug === slug);
+    if (workerScopeEndpointConflict(existing, scope, endpoint.url)) {
+      // `existing` is defined whenever the conflict helper matched.
+      const conflictApi = existing?.api ?? "another endpoint";
+      showCardNotification({
+        title: "Could not register this model",
+        body: `The per-Worker Radium Local AI provider on ${target.workerName} already points at ${conflictApi}; register per backend instead, or remove that provider first.`,
+        tone: "error",
+      });
+      return;
+    }
     setRegisteringKey(key);
     try {
-      await importProvider.mutateAsync({
-        workspace: workspaceId,
-        provider: {
+      const entry = registrationEntryFor(
+        model,
+        endpoint,
+        registeredId,
+        profileFor(profiles, workerId, model.engine, model.modelId),
+      );
+      if (existing) {
+        await addProviderModels.mutateAsync({
+          workspace: workspaceId,
           slug,
-          name: `${engineDisplayName(model.engine)} on ${workerName}`.slice(0, 128),
-          npm: "@ai-sdk/openai-compatible",
-          env: ["API_KEY"],
-          api: endpoint.url,
-          enabled: true,
-        },
-        models: [
-          {
-            global: {
-              name: displayName,
-              slug: catalogueSlug,
-              launch_date: Date.now(),
-              type: "chat",
-              description: "",
-              reasoning: false,
-              features: {},
-              architecture: {
-                input_modalities: ["text"],
-                output_modalities: ["text"],
-                tokenizer: "other",
-              },
-              author: authorForUpstream(upstreamModelId, model.engine),
-            },
-            provider: {
-              model: catalogueSlug,
-              upstream_model_id: upstreamModelId,
-              context: effectiveContextFor(model, endpoint),
-              // Unknown output limit, mirroring models.dev imports (`0`).
-              max_output: 0,
-              pricing: {
-                input: "0",
-                output: "0",
-                cache_read: "0",
-                cache_write: "0",
-                cache_write_1h: "0",
-              },
-              supported_parameters: [],
-              moderated: false,
-            },
+          models: [entry],
+        });
+        if (!existing.enabled) {
+          await setProviderEnabled.mutateAsync({ workspace: workspaceId, slug, enabled: true });
+        }
+      } else {
+        await importProvider.mutateAsync({
+          workspace: workspaceId,
+          provider: {
+            slug,
+            name: LOCAL_AI_PROVIDER_NAME,
+            catalogue_provider: LOCAL_AI_CATALOGUE_PROVIDER,
+            npm: "@ai-sdk/openai-compatible",
+            env: ["API_KEY"],
+            api: endpoint.url,
+            enabled: true,
           },
-        ],
-      });
+          models: [entry],
+        });
+      }
       const hasCredential = (credentialsQuery.data ?? []).some(
         (credential) => credential.provider === slug && credential.enabled,
       );
@@ -556,14 +658,16 @@ export function LocalAiPanel() {
             body: `Registered ${displayName}, but its dummy credential could not be created: ${errorMessage(credentialError, "unknown error")}`,
             tone: "error",
           });
+          setRegisterTarget(null);
           return;
         }
       }
       showCardNotification({
         title: "Registered",
-        body: `${displayName} is now a local provider.`,
+        body: `${displayName} is now offered by Radium Local AI.`,
         tone: "success",
       });
+      setRegisterTarget(null);
     } catch (error) {
       showCardNotification({
         title: "Could not register this model",
@@ -678,13 +782,14 @@ export function LocalAiPanel() {
               void toggleModelState(row.workerId, model, engineReport)
             }
             onRegister={(model, engineReport) =>
-              void registerModel(
-                row.workerId,
-                workers.find((entry) => entry.workerId === row.workerId)?.name ??
+              setRegisterTarget({
+                workerId: row.workerId,
+                workerName:
+                  workers.find((entry) => entry.workerId === row.workerId)?.name ??
                   row.workerId.slice(0, 8),
                 model,
-                engineReport,
-              )
+                ...(engineReport ? { engineReport } : {}),
+              })
             }
             onInstallBackend={(engineReport, target) =>
               setInstallTarget({
@@ -731,9 +836,9 @@ export function LocalAiPanel() {
                 image: preset.image,
               })
             }
-            onOpenGroupDialog={(model, group) =>
+            onOpenGroupDialog={(mode, model, group) =>
               setModelDialogTarget({
-                mode: "load",
+                mode,
                 workerId: row.workerId,
                 workerName:
                   workers.find((entry) => entry.workerId === row.workerId)?.name ??
@@ -858,6 +963,22 @@ export function LocalAiPanel() {
           }
           onOpenChange={(open) => {
             if (!open) setModelDialogTarget(null);
+          }}
+        />
+      ) : null}
+
+      {registerTarget ? (
+        <LocalAiRegisterDialog
+          workerName={registerTarget.workerName}
+          model={registerTarget.model}
+          {...(registerTarget.engineReport ? { engineReport: registerTarget.engineReport } : {})}
+          registering={
+            registeringKey ===
+            `${registerTarget.workerId}:${registerTarget.model.engine}:${registerTarget.model.modelId}`
+          }
+          onConfirm={(registeredId, scope) => void registerModel(registeredId, scope)}
+          onOpenChange={(open) => {
+            if (!open) setRegisterTarget(null);
           }}
         />
       ) : null}
@@ -1030,8 +1151,12 @@ function WorkerGroup({
   ) => void;
   /** Opens one backend's install pop-up (from its error notes), optionally for one declaration. */
   onInstallBackend: (engineReport: LocalAiEngineReport, target?: BackendInstallTarget) => void;
-  /** Open the group load pop-up (engine selector inside) for one folded entry. */
-  onOpenGroupDialog: (model: LocalAiModelReport, group: readonly LocalAiModelReport[]) => void;
+  /** Open the group pop-up (engine selector inside) for one folded entry, to load or unload. */
+  onOpenGroupDialog: (
+    mode: "load" | "unload",
+    model: LocalAiModelReport,
+    group: readonly LocalAiModelReport[],
+  ) => void;
 }) {
   const workerName = worker?.name ?? stateRow.workerId.slice(0, 8);
   const offline = now > 0 && worker !== undefined && !isWorkerOnline(worker.lastSeenAt, now);
@@ -1185,6 +1310,7 @@ function WorkerGroup({
                   : null) ??
                 trustRemoteCodeHint(operation.detail) ??
                 extensibleKvCacheHint(operation.detail) ??
+                invalidParserHint(operation.detail) ??
                 kvCacheSpaceHint(operation.detail) ??
                 undefined
               }
@@ -1218,10 +1344,11 @@ function WorkerGroup({
       {groupModelInstances(sortedModels).map((group) => {
         const [first] = group;
         if (first === undefined) return null;
-        // One entry per weights: the loaded instance is primary when one is loaded, else the
-        // first listed; folded siblings surface through chips, and several serving backends put
-        // an engine selector inside the load pop-up the button opens.
-        const model = group.find((entry) => entry.state === "loaded") ?? first;
+        // One entry per weights: the loaded instance is primary when one is loaded, else a
+        // known-state instance, else the first listed; folded siblings surface through chips,
+        // and several serving backends put an engine selector inside the pop-up the button opens.
+        const model = primaryInstanceForGroup(group) ?? first;
+        const loadedCopies = group.filter((entry) => entry.state === "loaded").length;
         const engineReport = report.engines.find((entry) => entry.engine === model.engine);
         const chips = backendChipsForGroup(model, group, report.engines, report.models);
         const multipleEngines =
@@ -1268,7 +1395,8 @@ function WorkerGroup({
             backendChips={chips}
             failedOperation={failedOperation}
             multipleEngines={multipleEngines}
-            onOpenGroupDialog={() => onOpenGroupDialog(model, group)}
+            loadedCopies={loadedCopies}
+            onOpenGroupDialog={(mode) => onOpenGroupDialog(mode, model, group)}
             sudoCredentialStored={report.sudoCredentialStored ?? false}
             onToggleLoad={() => onToggleModel(model, engineReport)}
             onInstallBackend={
@@ -1429,6 +1557,7 @@ function ModelRow({
   backendChips,
   failedOperation,
   multipleEngines,
+  loadedCopies,
   onOpenGroupDialog,
   sudoCredentialStored,
   onToggleLoad,
@@ -1452,7 +1581,9 @@ function ModelRow({
   failedOperation?: LocalAiOperationReport;
   /** More than one backend can serve this entry: its Load… pop-up carries an engine selector. */
   multipleEngines?: boolean;
-  onOpenGroupDialog?: () => void;
+  /** Loaded copies of these weights on this Worker; several open the unload selector instead. */
+  loadedCopies?: number;
+  onOpenGroupDialog?: (mode: "load" | "unload") => void;
   /** The Worker reports a stored sudo password (names it in sudo hints when it evidently failed). */
   sudoCredentialStored?: boolean;
   onToggleLoad: () => void;
@@ -1532,6 +1663,7 @@ function ModelRow({
     ) ??
     trustRemoteCodeHint(failedOperation?.detail) ??
     extensibleKvCacheHint(failedOperation?.detail) ??
+    invalidParserHint(failedOperation?.detail) ??
     kvCacheSpaceHint(failedOperation?.detail) ??
     undefined;
   const errorInstall =
@@ -1630,7 +1762,7 @@ function ModelRow({
       }
     >
       <AgentStatus state={status.state} label={status.label} />
-      {loaded && multipleEngines !== true ? (
+      {loaded && (loadedCopies ?? 1) <= 1 ? (
         <Button
           variant="outline"
           size="sm"
@@ -1640,13 +1772,25 @@ function ModelRow({
         >
           Unload
         </Button>
+      ) : loaded ? (
+        <Button
+          variant="outline"
+          size="sm"
+          disabled={busy || inFlight}
+          title="Choose a backend to unload"
+          onClick={() => onOpenGroupDialog?.("unload")}
+        >
+          Unload…
+        </Button>
       ) : (
         <Button
           variant="outline"
           size="sm"
           disabled={busy || inFlight}
           title={loadTitle}
-          onClick={() => (multipleEngines === true ? onOpenGroupDialog?.() : onOpenDialog("load"))}
+          onClick={() =>
+            multipleEngines === true ? onOpenGroupDialog?.("load") : onOpenDialog("load")
+          }
         >
           Load…
         </Button>
@@ -1674,7 +1818,7 @@ function ModelRow({
               onSelect={onRegister}
             >
               {registering ? <Spinner /> : <GlobeIcon />}
-              Register
+              Register…
             </DropdownMenuItem>
           ) : null}
           <DropdownMenuSeparator />

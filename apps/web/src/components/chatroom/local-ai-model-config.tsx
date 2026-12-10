@@ -55,6 +55,8 @@ import {
   loadFit,
   migrateLaunchSwitches,
   normalizeKvCacheDtype,
+  REASONING_PARSERS,
+  TOOL_CALL_PARSERS,
   sizingContextFor,
   type GpuDeviceFigure,
   type GpuDistributionMethod,
@@ -190,6 +192,8 @@ export function LocalAiModelConfig({
       ? {
           disableExtensibleKvCache: saved.disableExtensibleKvCache,
           enforceEager: saved.enforceEager,
+          reasoningParser: saved.reasoningParser,
+          toolCallParser: saved.toolCallParser,
           extraArgs: saved.extraArgs,
         }
       : {},
@@ -264,6 +268,10 @@ export function LocalAiModelConfig({
     migratedSwitches.disableExtensibleKvCache,
   );
   const [enforceEager, setEnforceEager] = useState(migratedSwitches.enforceEager);
+  // Reasoning separation: "" is the engine default (no parser flag, thinking stays inline).
+  const [reasoningParser, setReasoningParser] = useState(migratedSwitches.reasoningParser ?? "");
+  // Structured tool calls: "" passes neither auto-tool-choice flag.
+  const [toolCallParser, setToolCallParser] = useState(migratedSwitches.toolCallParser ?? "");
 
   function onTrustRemoteCodeChange(checked: boolean) {
     if (checked) {
@@ -402,6 +410,20 @@ export function LocalAiModelConfig({
           .split("\n")
           .map((line) => line.trim())
           .filter(Boolean);
+        const reasoningParserValue = reasoningParser.trim();
+        if (reasoningParserValue && !/^[a-z0-9_]+$/.test(reasoningParserValue)) {
+          return {
+            error:
+              "Invalid field: reasoningParser must use lowercase letters, digits, and underscores.",
+          };
+        }
+        const toolCallParserValue = toolCallParser.trim();
+        if (toolCallParserValue && !/^[a-z0-9_]+$/.test(toolCallParserValue)) {
+          return {
+            error:
+              "Invalid field: toolCallParser must use lowercase letters, digits, and underscores.",
+          };
+        }
         return {
           profile: {
             engine,
@@ -427,6 +449,12 @@ export function LocalAiModelConfig({
               : {}),
             ...(fields.disableExtensibleKvCache ? { disableExtensibleKvCache } : {}),
             ...(fields.enforceEager && enforceEager ? { enforceEager: true as const } : {}),
+            ...(fields.reasoningParser && reasoningParserValue
+              ? { reasoningParser: reasoningParserValue }
+              : {}),
+            ...(fields.toolCallParser && toolCallParserValue
+              ? { toolCallParser: toolCallParserValue }
+              : {}),
           },
         };
       }
@@ -575,6 +603,59 @@ export function LocalAiModelConfig({
     </Field>
   );
 
+  // Parser names are per-model-family plugins in floating vLLM builds (a model can ship
+  // its own, e.g. `nanbeige`), so both fields are free name inputs with datalist
+  // suggestions rather than closed dropdowns that rot as builds add parsers.
+  const reasoningParserField = (
+    <Field>
+      <FieldLabel htmlFor="local-ai-config-reasoning-parser">Reasoning parser</FieldLabel>
+      <Input
+        id="local-ai-config-reasoning-parser"
+        className="font-mono text-[13px]"
+        placeholder="Engine default (thinking stays inline)"
+        list="local-ai-reasoning-parsers"
+        autoComplete="off"
+        value={reasoningParser}
+        disabled={busy}
+        onChange={(event) => setReasoningParser(event.target.value)}
+      />
+      <datalist id="local-ai-reasoning-parsers">
+        {REASONING_PARSERS.map((name) => (
+          <option key={name} value={name} />
+        ))}
+      </datalist>
+      <FieldDescription>
+        Split this reasoning model&apos;s thinking from its answer so chats show them apart. Pick
+        the parser for the model&apos;s family — the wrong one can swallow the answer.
+      </FieldDescription>
+    </Field>
+  );
+
+  const toolCallParserField = (
+    <Field>
+      <FieldLabel htmlFor="local-ai-config-tool-call-parser">Tool call parser</FieldLabel>
+      <Input
+        id="local-ai-config-tool-call-parser"
+        className="font-mono text-[13px]"
+        placeholder="Engine default (tool markup stays text)"
+        list="local-ai-tool-call-parsers"
+        autoComplete="off"
+        value={toolCallParser}
+        disabled={busy}
+        onChange={(event) => setToolCallParser(event.target.value)}
+      />
+      <datalist id="local-ai-tool-call-parsers">
+        {TOOL_CALL_PARSERS.map((name) => (
+          <option key={name} value={name} />
+        ))}
+      </datalist>
+      <FieldDescription>
+        Parse this model&apos;s tool calls into structured calls (enables auto tool choice). Pick
+        the parser for the model&apos;s family — its card names the exact one.
+      </FieldDescription>
+    </Field>
+  );
+
   return (
     <FieldGroup>
       {scope === "model" && contextApplies ? (
@@ -659,6 +740,10 @@ export function LocalAiModelConfig({
       ) : null}
 
       {scope === "model" && fields.trustRemoteCode ? trustRemoteCodeField : null}
+
+      {scope === "model" && fields.reasoningParser ? reasoningParserField : null}
+
+      {scope === "model" && fields.toolCallParser ? toolCallParserField : null}
 
       {scope === "model" && engine === "vllm-docker" ? (
         <Field>
@@ -1095,6 +1180,8 @@ export function LocalAiModelConfig({
             </>
           ) : null}
           {fields.trustRemoteCode ? trustRemoteCodeField : null}
+          {fields.reasoningParser ? reasoningParserField : null}
+          {fields.toolCallParser ? toolCallParserField : null}
           {fields.disableExtensibleKvCache ? disableExtensibleKvCacheField : null}
           {fields.enforceEager ? enforceEagerField : null}
           <Field>

@@ -533,6 +533,65 @@ describe("vllm-docker start", () => {
     }
   });
 
+  test("reasoningParser appends --reasoning-parser before extra args; unset adds nothing", async () => {
+    const server = await startStubServer(() => 200);
+    try {
+      const stub = createStubDocker();
+      await makeAdapter(stub).start("org/model", {
+        profile: {
+          engine: "vllm-docker",
+          bindPort: server.port,
+          reasoningParser: "deepseek_r1",
+          extraArgs: ["--generation-config", "vllm"],
+        },
+      });
+      const args = runCall(stub)?.args ?? [];
+      expect(args[args.indexOf("--reasoning-parser") + 1]).toBe("deepseek_r1");
+      // The dedicated choice lands with the managed flags, before raw extra arguments.
+      expect(args.indexOf("--reasoning-parser")).toBeLessThan(args.indexOf("--generation-config"));
+
+      const plainStub = createStubDocker();
+      await makeAdapter(plainStub).start("org/model", {
+        profile: { engine: "vllm-docker", bindPort: server.port },
+      });
+      expect(runCall(plainStub)?.args ?? []).not.toContain("--reasoning-parser");
+    } finally {
+      await server.close();
+    }
+  });
+
+  test("toolCallParser launches auto tool choice with its parser; unset adds neither", async () => {
+    const server = await startStubServer(() => 200);
+    try {
+      const stub = createStubDocker();
+      await makeAdapter(stub).start("org/model", {
+        profile: {
+          engine: "vllm-docker",
+          bindPort: server.port,
+          toolCallParser: "nanbeige",
+          extraArgs: ["--generation-config", "vllm"],
+        },
+      });
+      const args = runCall(stub)?.args ?? [];
+      expect(args).toContain("--enable-auto-tool-choice");
+      expect(args[args.indexOf("--tool-call-parser") + 1]).toBe("nanbeige");
+      // Both launch flags land with the managed flags, before raw extra arguments.
+      expect(args.indexOf("--enable-auto-tool-choice")).toBeLessThan(
+        args.indexOf("--generation-config"),
+      );
+
+      const plainStub = createStubDocker();
+      await makeAdapter(plainStub).start("org/model", {
+        profile: { engine: "vllm-docker", bindPort: server.port },
+      });
+      const plainArgs = runCall(plainStub)?.args ?? [];
+      expect(plainArgs).not.toContain("--enable-auto-tool-choice");
+      expect(plainArgs).not.toContain("--tool-call-parser");
+    } finally {
+      await server.close();
+    }
+  });
+
   test("pipeline parallel appends its flag; unset distribution adds neither", async () => {
     const server = await startStubServer(() => 200);
     try {

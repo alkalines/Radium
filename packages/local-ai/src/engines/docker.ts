@@ -163,6 +163,7 @@ export function dockerStatusState(status: string): ModelState {
   const normalized = status.trim().toLowerCase();
   if (normalized.startsWith("up")) return "loaded";
   if (normalized.startsWith("restarting")) return "starting";
+  if (normalized.startsWith("removing")) return "removing";
   if (
     normalized.startsWith("exited") ||
     normalized.startsWith("created") ||

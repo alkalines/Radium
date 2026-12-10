@@ -29,6 +29,7 @@ import {
   installHintFor,
   installMayNeedSudo,
   extensibleKvCacheHint,
+  invalidParserHint,
   kvCacheSpaceHint,
   loadFit,
   endpointIsLoopback,
@@ -47,7 +48,9 @@ import {
   operationCoveredByModelRow,
   operationStatus,
   preflightNeedsPullAnyway,
+  primaryInstanceForGroup,
   providerSlugFor,
+  registrationSlugFor,
   showUninstallFor,
   sizingContextFor,
   slugifyModelId,
@@ -94,18 +97,40 @@ describe("slug recipes", () => {
     expect(modelSlugFor("owner/repo:Q8_0", "Pretty Name")).toBe("owner-repo-q8-0");
     expect(modelSlugFor("", "Pretty Name")).toBe("pretty-name");
   });
-  test("providerSlugFor scopes the slug to one Worker and engine", () => {
+  test("providerSlugFor scopes the slug per backend by default, per Worker on request", () => {
     expect(providerSlugFor("ollama", "550e8400-e29b-41d4-a716-446655440000")).toBe(
-      "local-ollama-550e8400",
+      "radium-local-ai-550e8400-ollama",
     );
-    expect(providerSlugFor("docker-model-runner", "abc")).toBe("local-docker-model-runner-abc");
+    expect(providerSlugFor("docker-model-runner", "abc")).toBe(
+      "radium-local-ai-abc-docker-model-runner",
+    );
+    expect(providerSlugFor("vllm-docker", "550e8400-e29b-41d4-a716-446655440000", "worker")).toBe(
+      "radium-local-ai-550e8400",
+    );
   });
-  test("authors follow the upstream owner segment", () => {
-    expect(authorForUpstream("Qwen/Qwen2.5-7B", "ollama")).toEqual({
+  test("authors follow the upstream owner segment, else Radium Local AI", () => {
+    expect(authorForUpstream("Qwen/Qwen2.5-7B")).toEqual({
       name: "Qwen",
       slug: "qwen",
     });
-    expect(authorForUpstream("llama3.2", "ollama")).toEqual({ name: "Ollama", slug: "local-ai" });
+    expect(authorForUpstream("llama3.2")).toEqual({
+      name: "Radium Local AI",
+      slug: "radium-local-ai",
+    });
+    expect(authorForUpstream("nanbeige/nanbeige4.3-3b:Testing3")).toEqual({
+      name: "nanbeige",
+      slug: "nanbeige",
+    });
+  });
+  test("registrationSlugFor derives the catalogue slug from the registered ID", () => {
+    expect(registrationSlugFor("nanbeige/nanbeige4.3-3b:Testing3")).toBe(
+      "nanbeige-nanbeige4-3-3b-testing3",
+    );
+    expect(registrationSlugFor("my custom model")).toBe("my-custom-model");
+    // The base registration and its flavor are distinct catalogue models.
+    expect(registrationSlugFor("nanbeige/nanbeige4.3-3b")).not.toBe(
+      registrationSlugFor("nanbeige/nanbeige4.3-3b:Testing3"),
+    );
   });
 });
 
@@ -524,6 +549,16 @@ describe("footprint estimate", () => {
     expect(configFieldsFor.hipfire.enforceEager).toBe(false);
     expect(configFieldsFor["custom-image"].disableExtensibleKvCache).toBe(false);
     expect(configFieldsFor["custom-image"].enforceEager).toBe(false);
+    expect(configFieldsFor["vllm-docker"].reasoningParser).toBe(true);
+    expect(configFieldsFor["docker-model-runner"].reasoningParser).toBe(false);
+    expect(configFieldsFor.ollama.reasoningParser).toBe(false);
+    expect(configFieldsFor.hipfire.reasoningParser).toBe(false);
+    expect(configFieldsFor["custom-image"].reasoningParser).toBe(false);
+    expect(configFieldsFor["vllm-docker"].toolCallParser).toBe(true);
+    expect(configFieldsFor["docker-model-runner"].toolCallParser).toBe(false);
+    expect(configFieldsFor.ollama.toolCallParser).toBe(false);
+    expect(configFieldsFor.hipfire.toolCallParser).toBe(false);
+    expect(configFieldsFor["custom-image"].toolCallParser).toBe(false);
   });
 
   test("saved launch-switch flags migrate out of extra arguments into their switches", () => {
@@ -531,6 +566,8 @@ describe("footprint estimate", () => {
     expect(migrateLaunchSwitches({})).toEqual({
       disableExtensibleKvCache: true,
       enforceEager: false,
+      reasoningParser: undefined,
+      toolCallParser: undefined,
       extraArgs: [],
     });
     // Hand-typed copies (the reported profile) open in their switches, stripped from extra args.
@@ -541,6 +578,8 @@ describe("footprint estimate", () => {
     ).toEqual({
       disableExtensibleKvCache: true,
       enforceEager: true,
+      reasoningParser: undefined,
+      toolCallParser: undefined,
       extraArgs: ["--max-num-seqs", "4"],
     });
     // Explicit saved choices win; a hand-typed positive extensible flag saves off too.
@@ -550,11 +589,70 @@ describe("footprint estimate", () => {
         enforceEager: true,
         extraArgs: ["--enable-extensible-kv-cache"],
       }),
-    ).toEqual({ disableExtensibleKvCache: false, enforceEager: true, extraArgs: [] });
+    ).toEqual({
+      disableExtensibleKvCache: false,
+      enforceEager: true,
+      reasoningParser: undefined,
+      toolCallParser: undefined,
+      extraArgs: [],
+    });
+    // A hand-typed reasoning parser (pair or `=` form) migrates into the parser choice;
+    // a saved field wins over the hand-typed copy.
+    expect(
+      migrateLaunchSwitches({ extraArgs: ["--reasoning-parser", "qwen3", "--max-num-seqs", "4"] }),
+    ).toMatchObject({ reasoningParser: "qwen3", extraArgs: ["--max-num-seqs", "4"] });
+    expect(migrateLaunchSwitches({ extraArgs: ["--reasoning-parser=deepseek_r1"] })).toMatchObject({
+      reasoningParser: "deepseek_r1",
+      extraArgs: [],
+    });
+    expect(
+      migrateLaunchSwitches({
+        reasoningParser: "granite",
+        extraArgs: ["--reasoning-parser", "qwen3"],
+      }),
+    ).toMatchObject({ reasoningParser: "granite", extraArgs: [] });
+    // A hand-typed tool-call parser migrates with its mandatory auto-tool-choice companion;
+    // the companion alone (no parser) stays in Extra arguments, launching as hand-typed.
+    expect(
+      migrateLaunchSwitches({
+        extraArgs: [
+          "--enable-auto-tool-choice",
+          "--tool-call-parser",
+          "nanbeige",
+          "--reasoning-parser",
+          "nanbeige",
+        ],
+      }),
+    ).toMatchObject({
+      reasoningParser: "nanbeige",
+      toolCallParser: "nanbeige",
+      extraArgs: [],
+    });
+    expect(migrateLaunchSwitches({ extraArgs: ["--enable-auto-tool-choice"] })).toMatchObject({
+      toolCallParser: undefined,
+      extraArgs: ["--enable-auto-tool-choice"],
+    });
+    expect(
+      migrateLaunchSwitches({
+        toolCallParser: "hermes",
+        extraArgs: ["--enable-auto-tool-choice", "--tool-call-parser=nanbeige"],
+      }),
+    ).toMatchObject({ toolCallParser: "hermes", extraArgs: [] });
     expect(migrateLaunchSwitches({ extraArgs: ["--enable-extensible-kv-cache"] })).toMatchObject({
       disableExtensibleKvCache: false,
       enforceEager: false,
     });
+  });
+
+  test("an invalid-parser refusal in engine output names the format substitutions", () => {
+    expect(invalidParserHint(undefined)).toBeNull();
+    expect(invalidParserHint(["Model loading took 2 GiB"])).toBeNull();
+    const hint = invalidParserHint([
+      "KeyError: 'invalid tool call parser: nanbeige (chose from { hermes, qwen3_xml })'",
+    ]);
+    expect(hint).toContain("deepseek_r1");
+    expect(hint).toContain("qwen3_xml");
+    expect(invalidParserHint(["invalid reasoning parser: nanbeige"])?.length).toBeGreaterThan(0);
   });
 
   test("a trust-remote-code refusal in engine output points at vLLM (Docker)", () => {
@@ -686,6 +784,12 @@ describe("backend chips", () => {
     expect(hipfire?.label).toContain("Not installed");
   });
 
+  test("an unknown-state present instance chips as Present, not Unknown", () => {
+    const unknownModel = { ...model, state: "unknown" as const };
+    const chips = backendChipsFor(unknownModel, engines, [unknownModel]);
+    expect(chips.find((chip) => chip.engine === "ollama")?.label).toBe("Ollama · Present");
+  });
+
   test("a same-name different-digest copy is not presence, and unknown formats never guess", () => {
     const other = { ...model, engine: "docker-model-runner" as const, digest: "b".repeat(64) };
     const chips = backendChipsFor(model, engines, [model, other]);
@@ -807,6 +911,63 @@ describe("same-weights grouping", () => {
     expect(modelsRepresentSameWeights(catalog, instance({ ...hub, sizeBytes: 9 * gib }))).toBe(
       false,
     );
+  });
+
+  test("a sizeless DMR/vLLM pair folds by repository segment; quant segments need matching sizes", () => {
+    const gib = 1024 * 1024 * 1024;
+    const onDmr = instance({
+      engine: "docker-model-runner",
+      modelId: "ai/nanbeige4.3-3b",
+      sizeBytes: 2 * gib,
+    });
+    // The vLLM instance reports no size (known entry before any measured load): the shared
+    // repository segment still folds it into DMR's catalog tag as one entry.
+    const hubSizeless = instance({ engine: "vllm-docker", modelId: "nanbeige/nanbeige4.3-3b" });
+    expect(modelsRepresentSameWeights(onDmr, hubSizeless)).toBe(true);
+    // The container-slug form after a Worker restart folds the same way.
+    const containerSlug = instance({
+      engine: "vllm-docker",
+      modelId: "hf-co-nanbeige-nanbeige4-3-3b",
+    });
+    expect(modelsRepresentSameWeights(onDmr, containerSlug)).toBe(true);
+    // Genuinely different reported sizes still separate a same-segment pair.
+    expect(
+      modelsRepresentSameWeights(
+        onDmr,
+        instance({
+          engine: "vllm-docker",
+          modelId: "nanbeige/nanbeige4.3-3b",
+          sizeBytes: 3 * gib,
+        }),
+      ),
+    ).toBe(false);
+    // A quant-suffixed segment folds with its bare repository segment only at matching
+    // reported sizes — never on spelling alone when a size is unreported.
+    const quant = instance({
+      engine: "docker-model-runner",
+      modelId: "ai/nanbeige4.3-3b:Q4_K_M",
+      sizeBytes: 2 * gib,
+    });
+    expect(
+      modelsRepresentSameWeights(
+        quant,
+        instance({
+          engine: "vllm-docker",
+          modelId: "nanbeige/nanbeige4.3-3b",
+          sizeBytes: 2 * gib,
+        }),
+      ),
+    ).toBe(true);
+    expect(modelsRepresentSameWeights(quant, hubSizeless)).toBe(false);
+  });
+
+  test("primary instance prefers loaded, then a known state, over unknown", () => {
+    const unknown = instance({ modelId: "a", state: "unknown" });
+    const unloaded = instance({ modelId: "b", state: "unloaded" });
+    const loaded = instance({ modelId: "c", state: "loaded" });
+    expect(primaryInstanceForGroup([unknown, unloaded])).toBe(unloaded);
+    expect(primaryInstanceForGroup([unknown, loaded])).toBe(loaded);
+    expect(primaryInstanceForGroup([unknown])).toBe(unknown);
   });
 
   test("groups preserve order and fold only proven matches", () => {

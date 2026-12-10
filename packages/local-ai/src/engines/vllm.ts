@@ -659,6 +659,15 @@ export function createVllmAdapter(deps: LocalAiDeps): EngineAdapter {
     // Eager execution is opt-in only: unset/false keeps compiled graphs, `true` skips
     // compilation/capture for models whose capture misbehaves.
     if (profile?.enforceEager === true) args.push("--enforce-eager");
+    // Reasoning separation is opt-in only: a saved parser name splits thinking from the
+    // answer into separate response fields; unset launches exactly as before (thinking
+    // inline), because a parser on a non-reasoning model can swallow its whole output.
+    if (profile?.reasoningParser) args.push("--reasoning-parser", profile.reasoningParser);
+    // Structured tool calls likewise: vLLM loads a tool parser only alongside auto tool
+    // choice, so a saved name passes both flags; unset adds neither.
+    if (profile?.toolCallParser) {
+      args.push("--enable-auto-tool-choice", "--tool-call-parser", profile.toolCallParser);
+    }
     // Recipe-specific flags (logits processors, ...) come last so they win.
     if (profile?.extraArgs) args.push(...profile.extraArgs);
     return args;

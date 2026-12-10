@@ -72,6 +72,12 @@ function summaryLines(profile: LocalAiTuningProfile): SummaryLine[] {
     if (profile.enforceEager === true) {
       lines.push({ label: "Enforce eager", value: "On — no compiled graphs" });
     }
+    if (profile.reasoningParser) {
+      lines.push({ label: "Reasoning parser", value: profile.reasoningParser, mono: true });
+    }
+    if (profile.toolCallParser) {
+      lines.push({ label: "Tool call parser", value: profile.toolCallParser, mono: true });
+    }
     if (profile.disableExtensibleKvCache === false) {
       lines.push({ label: "Extensible KV cache", value: "Enabled (growable)" });
     }
@@ -103,7 +109,8 @@ function instanceInFlight(model: LocalAiModelReport | undefined): boolean {
 }
 
 /**
- * Load-time configuration for one model, as a two-step wizard in the shape LM Studio uses:
+ * Load-time configuration for one model (or, in unload mode, the engine selector alone with
+ * a per-backend Unload), as a two-step wizard in the shape LM Studio uses:
  * Configure (engine selector first when several backends can serve these weights — each row
  * naming its state and VRAM fit — then context, KV dtype, GPU distribution, and the live fit,
  * starting from the chosen backend's saved settings of its last load, secondary knobs under
@@ -132,7 +139,7 @@ export function LocalAiLoadDialog({
   onQueuePull,
   onOpenChange,
 }: {
-  mode: "load" | "configure";
+  mode: "load" | "configure" | "unload";
   workerName: string;
   model: LocalAiModelReport;
   /** Every folded instance of these weights; with `engines`, enables the engine selector. */
@@ -180,7 +187,7 @@ export function LocalAiLoadDialog({
   // here, importable, or missing with its reason). Without a group the dialog is single-engine
   // (Default loads…), and the selector never renders.
   const candidates: EngineLoadCandidate[] =
-    mode === "load" && group !== undefined && engines !== undefined
+    mode !== "configure" && group !== undefined && engines !== undefined
       ? engineLoadCandidates(model, group, engines, allModels ?? group)
       : [
           {
@@ -260,9 +267,13 @@ export function LocalAiLoadDialog({
   const lines = draft?.profile ? summaryLines(draft.profile) : [];
   const blocked = draft?.error !== null && draft !== null;
   let stepLabel = "Review";
-  if (step === 0) stepLabel = mode === "load" ? "Configure" : "Default loads";
+  if (step === 0 && mode === "load") stepLabel = "Configure";
+  else if (step === 0 && mode === "unload") stepLabel = "Unload";
+  else if (step === 0) stepLabel = "Default loads";
   let description: string;
-  if (showSelector && mode === "load") {
+  if (mode === "unload") {
+    description = `Choose the backend running ${title} on ${workerName} to unload.`;
+  } else if (showSelector && mode === "load") {
     description = `Choose the engine to load ${title} on ${workerName}, check its fit, then review.`;
   } else if (savedProfile) {
     description = "Reusing your saved settings from the last load — adjust anything, then review.";
@@ -278,7 +289,9 @@ export function LocalAiLoadDialog({
     confirmNote = "Confirming saves these settings, then queues the load.";
   }
   let footerAction: ReactNode;
-  if (step === 1) {
+  if (mode === "unload") {
+    footerAction = <span />;
+  } else if (step === 1) {
     footerAction = (
       <Button disabled={blocked || disabled === true} onClick={() => submitRef.current?.()}>
         {mode === "load" ? "Save & load" : "Save default loads"}
@@ -293,6 +306,10 @@ export function LocalAiLoadDialog({
       </Button>
     );
   }
+  let dialogTitle: string;
+  if (mode === "load") dialogTitle = `Load ${title}`;
+  else if (mode === "unload") dialogTitle = `Unload ${title}`;
+  else dialogTitle = `Default loads for ${title}`;
   const loadedModel = candidateLoaded ? candidate.model : undefined;
   const loadedFitText =
     loadedModel !== undefined
@@ -304,14 +321,86 @@ export function LocalAiLoadDialog({
           effectiveFacts,
         )
       : undefined;
+  const loadedPanel = loadedModel ? (
+    <div className="flex flex-col gap-2">
+      <p className="text-sm text-muted-foreground">
+        Already loaded on {engineDisplayName(candidate.engine)}.
+        {loadedFitText ? ` ${loadedFitText} reserved.` : ""}
+      </p>
+      <div>
+        <Button
+          variant="outline"
+          disabled={disabled === true}
+          onClick={() => {
+            void (async () => {
+              const queued = await onQueueLoad(loadedModel, candidate.engineReport);
+              if (queued) onOpenChange(false);
+            })();
+          }}
+        >
+          Unload
+        </Button>
+      </div>
+    </div>
+  ) : null;
+  const configureBody =
+    mode === "unload" ? (
+      <p className="text-sm text-muted-foreground">
+        Not loaded on {engineDisplayName(candidate.engine)}.
+      </p>
+    ) : (
+      <LocalAiModelConfig
+        key={`${candidate.engine}:${effectiveModel.modelId}`}
+        scope="model"
+        engine={candidate.engine}
+        workerName={workerName}
+        initialProfile={savedProfile}
+        currentContextLength={
+          effectiveModel.endpoint?.contextLength ??
+          candidate.engineReport.endpoint?.contextLength ??
+          effectiveModel.contextLength
+        }
+        trainedMaxContext={effectiveFacts.trainedMaxContext}
+        weightsBytes={effectiveFacts.weightsBytes}
+        measuredFootprintBytes={effectiveFacts.measuredFootprintBytes}
+        kv={effectiveFacts.kv}
+        declaration={effectiveModel.declaration}
+        hardware={hardware}
+        activeRequests={effectiveModel.activeRequests}
+        waitingRequests={effectiveModel.waitingRequests}
+        maxConcurrent={effectiveModel.maxConcurrent}
+        disabled={disabled}
+        hideSubmit
+        submitRef={submitRef}
+        onDraftChange={handleDraftChange}
+        onSave={(profile) =>
+          onSaveConfig(candidate.engine, candidate.model?.modelId ?? candidate.reference, profile)
+        }
+        onSaved={() => {
+          void (async () => {
+            if (mode === "load") {
+              if (candidate.kind === "import" && candidate.reference && onQueuePull) {
+                const pulled = await onQueuePull(
+                  candidate.engineReport,
+                  candidate.reference,
+                  model,
+                );
+                if (!pulled) return;
+              }
+              const queued = await onQueueLoad(effectiveModel, candidate.engineReport);
+              if (!queued) return;
+            }
+            onOpenChange(false);
+          })();
+        }}
+      />
+    );
 
   return (
     <Dialog open onOpenChange={onOpenChange}>
       <DialogContent className="max-h-[90dvh] overflow-y-auto sm:max-w-lg">
         <DialogHeader>
-          <DialogTitle>
-            {mode === "load" ? `Load ${title}` : `Default loads for ${title}`}
-          </DialogTitle>
+          <DialogTitle>{dialogTitle}</DialogTitle>
           <DialogDescription>{description}</DialogDescription>
         </DialogHeader>
         <div className="flex flex-wrap items-center gap-1.5">
@@ -373,78 +462,7 @@ export function LocalAiLoadDialog({
         ) : null}
 
         <div className={cn(step === 1 && "hidden")}>
-          {loadedModel ? (
-            <div className="flex flex-col gap-2">
-              <p className="text-sm text-muted-foreground">
-                Already loaded on {engineDisplayName(candidate.engine)}.
-                {loadedFitText ? ` ${loadedFitText} reserved.` : ""}
-              </p>
-              <div>
-                <Button
-                  variant="outline"
-                  disabled={disabled === true}
-                  onClick={() => {
-                    void (async () => {
-                      const queued = await onQueueLoad(loadedModel, candidate.engineReport);
-                      if (queued) onOpenChange(false);
-                    })();
-                  }}
-                >
-                  Unload
-                </Button>
-              </div>
-            </div>
-          ) : (
-            <LocalAiModelConfig
-              key={`${candidate.engine}:${effectiveModel.modelId}`}
-              scope="model"
-              engine={candidate.engine}
-              workerName={workerName}
-              initialProfile={savedProfile}
-              currentContextLength={
-                effectiveModel.endpoint?.contextLength ??
-                candidate.engineReport.endpoint?.contextLength ??
-                effectiveModel.contextLength
-              }
-              trainedMaxContext={effectiveFacts.trainedMaxContext}
-              weightsBytes={effectiveFacts.weightsBytes}
-              measuredFootprintBytes={effectiveFacts.measuredFootprintBytes}
-              kv={effectiveFacts.kv}
-              declaration={effectiveModel.declaration}
-              hardware={hardware}
-              activeRequests={effectiveModel.activeRequests}
-              waitingRequests={effectiveModel.waitingRequests}
-              maxConcurrent={effectiveModel.maxConcurrent}
-              disabled={disabled}
-              hideSubmit
-              submitRef={submitRef}
-              onDraftChange={handleDraftChange}
-              onSave={(profile) =>
-                onSaveConfig(
-                  candidate.engine,
-                  candidate.model?.modelId ?? candidate.reference,
-                  profile,
-                )
-              }
-              onSaved={() => {
-                void (async () => {
-                  if (mode === "load") {
-                    if (candidate.kind === "import" && candidate.reference && onQueuePull) {
-                      const pulled = await onQueuePull(
-                        candidate.engineReport,
-                        candidate.reference,
-                        model,
-                      );
-                      if (!pulled) return;
-                    }
-                    const queued = await onQueueLoad(effectiveModel, candidate.engineReport);
-                    if (!queued) return;
-                  }
-                  onOpenChange(false);
-                })();
-              }}
-            />
-          )}
+          {loadedModel ? loadedPanel : configureBody}
         </div>
 
         {step === 1 ? (

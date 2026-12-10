@@ -318,6 +318,16 @@ Each engine/model SHALL accept a tuning profile validated against its engine's s
 - **WHEN** the owner opens the load settings for a vLLM (Docker) model, including one whose saved profile predates these fields
 - **THEN** Advanced Options offers a Disable extensible KV cache switch (on unless explicitly saved off, passing the classic-sizing flag at launch) and an Enforce eager switch (off unless saved on, passing the no-compile/no-graph-capture flag at launch), a hand-typed copy of either flag saved in Extra launch arguments opens in its switch instead of duplicated, and saving any other engine's model carries neither field
 
+#### Scenario: A reasoning parser separates thinking from the answer on vLLM
+
+- **WHEN** the owner picks a reasoning parser for a vLLM (Docker) model in its load settings (or the engine defaults), including a hand-typed `--reasoning-parser` previously saved in Extra launch arguments, which opens in the parser choice instead of duplicated
+- **THEN** that model's launch passes the parser flag so the engine returns thinking and final answer as separate fields, the Review summary names the parser, and the chat surface renders the thinking apart from the answer; with no parser saved the launch is byte-identical to before (thinking stays inline in the answer text), and saving any other engine's model carries no parser field
+
+#### Scenario: A tool-call parser makes vLLM return structured tool calls
+
+- **WHEN** the owner saves a tool-call parser name for a vLLM (Docker) model in its load settings (or the engine defaults), including hand-typed `--tool-call-parser` / `--enable-auto-tool-choice` previously saved in Extra launch arguments, which open in the parser choice instead of duplicated
+- **THEN** that model's launch enables auto tool choice and passes the parser so the engine returns structured tool calls instead of tool markup as answer text, the Review summary names the parser, and registration advertises tool support for the offer; with no parser saved the launch is byte-identical to before, and saving any other engine's model carries no parser field
+
 ### Requirement: Custom images declare their own contract
 
 An operator MAY register a custom engine image by declaring on the machine its image, launch command, endpoint, health probe, and capability kinds. It SHALL be managed like any engine but MUST NOT be required to speak the OpenAI chat-completions API, and its secret values MUST NEVER reach the server.
@@ -595,6 +605,26 @@ The settings surface SHALL list models as primary entries, backends behind the B
 
 - **WHEN** only one backend can serve a model entry's weights
 - **THEN** the Load… pop-up shows no engine selector and configures that backend directly, exactly as a single-backend entry does today
+
+#### Scenario: A loaded model shows Unload even when another backend could serve it
+
+- **WHEN** a model entry is loaded on one backend and another backend on the same Worker could also serve (or import) these weights
+- **THEN** the entry's visible action is Unload for the loaded backend, not Load… with the unload buried inside the load pop-up
+
+#### Scenario: Several loaded copies unload through the selector
+
+- **WHEN** the same weights are loaded on two backends of one Worker at once
+- **THEN** the entry's visible action is Unload… opening the pop-up's engine selector, which names each backend's state, and confirming unloads only the backend the owner picked — no loaded copy is unloaded implicitly with another
+
+#### Scenario: A sizeless DMR and vLLM pair is still one entry
+
+- **WHEN** the same weights are present on Docker Model Runner (named by its `ai/<repo>` catalog tag) and on vLLM (Docker) (named by hub repository, or by container slug after a Worker restart with no size reported)
+- **THEN** the surface shows one model entry for them with a present chip per backend, and no second entry for the other runner stands beside it
+
+#### Scenario: An instance of unknown residency chips as present, not as a backend state
+
+- **WHEN** a folded instance's lifecycle state is unknown (for example a catalogue-only backend that reports no residency)
+- **THEN** its chip names the backend as present without presenting "unknown" as the backend's state, and the entry's primary instance prefers a loaded or otherwise known-state sibling where one exists
 
 #### Scenario: A sizeless instance still sizes its fit from its sibling
 

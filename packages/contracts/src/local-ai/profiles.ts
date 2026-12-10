@@ -159,6 +159,29 @@ export const localAiTuningProfileSchema = z.discriminatedUnion("engine", [
        * default (compiled graphs on); turn it on for models whose capture misbehaves.
        */
       enforceEager: z.boolean().optional(),
+      /**
+       * vLLM reasoning parser name (`--reasoning-parser <name>`), splitting the model's
+       * thinking from its final answer into separate response fields. Unset passes no flag
+       * (the engine default: thinking stays inline in the answer text). Deliberately a name
+       * token rather than a closed enum — floating engine images add parser names.
+       */
+      reasoningParser: boundedString(64)
+        .regex(
+          /^[a-z0-9_]+$/,
+          "Reasoning parser names use lowercase letters, digits, and underscores.",
+        )
+        .optional(),
+      /**
+       * vLLM tool-call parser name (`--tool-call-parser <name>` with auto tool choice), so
+       * the engine returns structured tool calls instead of tool markup as answer text.
+       * Unset passes neither flag. Same free name-token shape as `reasoningParser`.
+       */
+      toolCallParser: boundedString(64)
+        .regex(
+          /^[a-z0-9_]+$/,
+          "Tool call parser names use lowercase letters, digits, and underscores.",
+        )
+        .optional(),
     })
     .strict(),
   z

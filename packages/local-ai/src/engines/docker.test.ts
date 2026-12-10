@@ -454,6 +454,7 @@ describe("docker helpers", () => {
     expect(dockerStatusState("Exited (0) 3 minutes ago")).toBe("stopped");
     expect(dockerStatusState("Created")).toBe("stopped");
     expect(dockerStatusState("Restarting (1) 5 seconds ago")).toBe("starting");
+    expect(dockerStatusState("Removing")).toBe("removing");
     expect(dockerStatusState("")).toBe("unknown");
   });
 });

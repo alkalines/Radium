@@ -142,6 +142,8 @@ function toManagerProfile(profile: LocalAiTuningProfile): EngineProfile {
         kvCacheMemoryBytes: profile.kvCacheMemoryBytes,
         disableExtensibleKvCache: profile.disableExtensibleKvCache,
         enforceEager: profile.enforceEager,
+        reasoningParser: profile.reasoningParser,
+        toolCallParser: profile.toolCallParser,
       };
     case "ollama":
       return {

@@ -190,6 +190,10 @@ export type EngineProfile =
       disableExtensibleKvCache?: boolean;
       /** Skip compilation/CUDA-graph capture (`--enforce-eager`); unset/false is the engine default. */
       enforceEager?: boolean;
+      /** Reasoning parser name (`--reasoning-parser <name>`); unset passes no flag (thinking stays inline). */
+      reasoningParser?: string;
+      /** Tool-call parser name (`--enable-auto-tool-choice --tool-call-parser <name>`); unset passes neither flag. */
+      toolCallParser?: string;
     })
   | (BaseProfile & {
       engine: "ollama";
