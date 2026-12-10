@@ -18,7 +18,22 @@ class FakeCliManager implements CliManager {
   uninstalled: { engine: EngineId; req: unknown }[] = [];
   started: { engine: EngineId; modelId?: string; opts?: unknown }[] = [];
   closed = false;
+  snapshotCalls = 0;
 
+  async snapshot() {
+    this.snapshotCalls += 1;
+    return {
+      engines: [
+        { engine: "custom-image" as const, available: true, unloadSupport: "stop-mapped" as const },
+      ],
+      models: [model],
+      presets: [],
+      operations: [],
+      actions: [],
+      resolutions: [],
+      preflights: [],
+    };
+  }
   async detectAll(): Promise<EngineDetection[]> {
     return [{ engine: "custom-image", available: true, unloadSupport: "stop-mapped" }];
   }
@@ -93,6 +108,19 @@ async function runCaptured(args: string[]): Promise<CapturedCliRun> {
 }
 
 describe("local-ai CLI", () => {
+  test("status prints one fresh snapshot document", async () => {
+    const { manager, output } = await runCaptured(["status"]);
+    expect(manager.snapshotCalls).toBe(1);
+    const parsed = JSON.parse(output.join("\n")) as {
+      engines: { engine: string; available: boolean; unloadSupport?: string }[];
+      models: { modelId: string }[];
+    };
+    expect(parsed.engines).toEqual([
+      { engine: "custom-image", available: true, unloadSupport: "stop-mapped" },
+    ]);
+    expect(parsed.models.map((entry) => entry.modelId)).toEqual(["unlimited-ocr"]);
+  });
+
   test("presets lists the Unlimited-OCR recipe with its launch facts", async () => {
     const { manager, output } = await runCaptured(["presets"]);
     const parsed = JSON.parse(output.join("\n")) as { id: string; image: string }[];

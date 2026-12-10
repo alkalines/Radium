@@ -73,19 +73,29 @@ const INITIAL_CHECK_RETRY_MS = 5_000;
 const MAX_CHECK_RETRY_MS = 60_000;
 /** Pause before subscribing to the downlink again after the server ended it with an error. */
 const DOWNLINK_RETRY_MS = 5_000;
+const DOWNLINK_RETRY_MAX_MS = 30_000;
+/**
+ * Socket liveness tolerance: a pong may lag this long (a busy host mid-scan or mid-task) before
+ * either side drops the socket. The server uses the same window, so a brief stall on a loaded
+ * machine no longer reads as a disconnect.
+ */
+const PONG_TIMEOUT_MS = 20_000;
 
 /**
  * Start the one control connection of the saved machine identity: a tRPC client whose socket
  * (`/api/ws`) carries the `worker.downlink` subscription and whose HTTP calls carry the access
  * token. Tokens come from the Worker's key (proof exchange) and are cached until shortly before
- * they expire; the server closes the socket with 4401 when its token expires or the Worker is
- * revoked, and the client reconnects with a fresh one, resuming the downlink.
+ * they expire. Ahead of expiry the server asks the client to rotate to a fresh-token socket
+ * (make-before-break: subscriptions hand off without a disconnect); the client also reconnects
+ * with a fresh token if the socket is ever closed (4401 on revocation, expiry fallback, or
+ * transport loss), resuming the downlink.
  *
  * `worker.current` separately verifies that this identity is still authorized: an open socket or a
  * valid token alone does not establish active authority. Reports connected only when the socket is
  * open and matching active metadata was read; refused tokens, stale or foreign metadata and
- * transport loss report disconnected. This module reports identity/control availability; it does
- * not execute jobs.
+ * transport loss report disconnected. Once verified, a transiently failed recheck keeps reporting
+ * the last verified identity and retries, so one transport hiccup never flaps hosts offline.
+ * This module reports identity/control availability; it does not execute jobs.
  */
 export function connectWorkerControl(
   state: WorkerState,
@@ -162,10 +172,17 @@ export function connectWorkerControl(
       checkRetryDelay = INITIAL_CHECK_RETRY_MS;
       reportConnected();
     } catch (error) {
-      lastWorker = undefined;
-      // A failed token exchange was already reported by `token()`.
-      if (trpcErrorCode(error) === "UNAUTHORIZED") disconnected("verifier_auth_rejected");
-      else if (!tokenFailed) disconnected("transport");
+      if (trpcErrorCode(error) === "UNAUTHORIZED") {
+        lastWorker = undefined;
+        disconnected("verifier_auth_rejected");
+      } else if (!tokenFailed && !lastWorker) {
+        // No verified identity to keep reporting yet. A failed token exchange was already
+        // reported by `token()`, which also cleared any verified identity.
+        disconnected("transport");
+      }
+      // A transient failure after a successful verification keeps the last verified identity
+      // and the connected report: flapping every host offline for one transport hiccup is
+      // worse than retrying the check, and every real call still rechecks server-side.
       scheduleCheckRetry();
     }
   };
@@ -233,7 +250,11 @@ export function connectWorkerControl(
     },
     connectionParams: async () => ({ token: await token() }),
     // Detects a dead connection (sleep, network change) so the client reconnects and resumes.
-    keepAlive: { enabled: true, intervalMs: 30_000, pongTimeoutMs: 5_000 },
+    keepAlive: { enabled: true, intervalMs: 30_000, pongTimeoutMs: PONG_TIMEOUT_MS },
+    // Recover promptly once the server answers again instead of the library's 30 s cap; the
+    // first retry is immediate (the common case is a rotation or a brief network blip).
+    retryDelayMs: (attemptIndex) =>
+      attemptIndex === 0 ? 0 : Math.min(1_000 * 2 ** attemptIndex, 10_000),
     onClose: (cause) => {
       if (cause?.code === WORKER_SOCKET_CLOSE_CODE) tokens.invalidate();
     },
@@ -277,6 +298,7 @@ export function connectWorkerControl(
   };
 
   let downlink: { unsubscribe: () => void } | undefined;
+  let downlinkRetryDelay = DOWNLINK_RETRY_MS;
   const subscribeDownlink = () => {
     downlinkRetryTimer = undefined;
     if (closed) return;
@@ -284,13 +306,18 @@ export function connectWorkerControl(
       {},
       {
         onData: ({ data: event }) => {
+          downlinkRetryDelay = DOWNLINK_RETRY_MS;
           emit(event.type === "sync" ? "sync" : event.data.notice);
         },
         onError: (error) => {
           // The server ended the subscription; the socket stays up. A refused socket token is
           // replaced by reconnecting, which sends fresh `connectionParams`.
           if (trpcErrorCode(error) === "UNAUTHORIZED") socket.connection?.ws.close();
-          if (!closed) downlinkRetryTimer = setTimeout(subscribeDownlink, DOWNLINK_RETRY_MS);
+          if (!closed) {
+            const delay = downlinkRetryDelay * (0.75 + Math.random() * 0.5);
+            downlinkRetryDelay = Math.min(downlinkRetryDelay * 2, DOWNLINK_RETRY_MAX_MS);
+            downlinkRetryTimer = setTimeout(subscribeDownlink, delay);
+          }
         },
       },
     );

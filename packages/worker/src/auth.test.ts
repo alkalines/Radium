@@ -364,12 +364,14 @@ describe("Worker machine authentication", () => {
         return { challengeId: `c-${exchanges}`, expiresAt: now + 60_000, audience: serverUrl };
       }
       exchanges += 1;
-      return { token: `token-${exchanges}`, expiresAt: now + 60_000 };
+      // Real server tokens live five minutes; the cache refreshes 120 s before expiry (the skew
+      // must exceed the server's 60 s socket-rotation lead so a rotated socket mints afresh).
+      return { token: `token-${exchanges}`, expiresAt: now + 300_000 };
     });
 
     const tokens = createMachineTokenFetcher(state, { fetchImpl, now: () => now });
     expect(await Promise.all([tokens.token(), tokens.token()])).toEqual(["token-1", "token-1"]);
-    now += 29_000;
+    now += 179_000;
     expect(await tokens.token()).toBe("token-1");
     now += 2_000;
     expect(await tokens.token()).toBe("token-2");

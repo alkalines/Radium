@@ -61,6 +61,7 @@ class FakeManager implements LocalAiManagerLike {
   resolveCalls: { reference: string; clientId?: string }[] = [];
   preflights: ManagerPreflightInput[] = [];
   residencyDesiredCalls: ResidencyDesired[] = [];
+  snapshotCalls = 0;
   closeCount = 0;
   pullProgress: OperationProgress[] = [];
   pullHook: ((request: PullRequest & { clientId?: string }) => Promise<void>) | undefined;
@@ -76,6 +77,7 @@ class FakeManager implements LocalAiManagerLike {
   };
 
   async snapshot(): Promise<LocalAiSnapshot> {
+    this.snapshotCalls += 1;
     return structuredClone(this.snapshotData);
   }
   setResidencyDesired(desired: ResidencyDesired): void {
@@ -592,6 +594,46 @@ describe("LocalAiHost", () => {
         report.preflights.some((entry) => entry.clientId === preflight.clientId),
       ),
     );
+  });
+
+  it("a signed refresh re-scans and reports fresh state with no engine action", async () => {
+    const { env, transport, manager, host } = await setup();
+    await start(transport, host);
+    const snapshotsBefore = manager.snapshotCalls;
+    const reportsBefore = transport.reports.length;
+
+    const claim = await signedClaim(env, { kind: "refresh" });
+    transport.add(claim);
+    await until(() => transport.receipts.has(claim.commandId));
+    expect(transport.receipts.get(claim.commandId)).toMatchObject({ status: "done" });
+    // The terminal report rebuilt the snapshot (a fresh scan) and was delivered…
+    expect(manager.snapshotCalls).toBeGreaterThan(snapshotsBefore);
+    await until(() => transport.reports.length > reportsBefore);
+    const fresh = transport.reports.at(-1);
+    expect(fresh?.engines).toEqual([
+      { engine: "ollama", available: true, storeRoot: "/models/ollama" },
+    ]);
+    // …with no mutating engine operation behind it.
+    expect(manager.pulls).toEqual([]);
+    expect(manager.loads).toEqual([]);
+    expect(manager.installs).toEqual([]);
+    expect(manager.uninstalls).toEqual([]);
+  });
+
+  it("a forged refresh is refused with no scan", async () => {
+    const { env, transport, manager, host } = await setup();
+    await start(transport, host);
+    const snapshotsBefore = manager.snapshotCalls;
+
+    const claim = await signedClaim(env, { kind: "refresh" });
+    claim.signed.signature = toBase64Url(await sign(env.member.sign.seed, utf8("forged")));
+    transport.add(claim);
+    await until(() => transport.receipts.has(claim.commandId));
+    expect(transport.receipts.get(claim.commandId)).toMatchObject({
+      status: "failed",
+      error: "LOCAL_AI_UNSIGNED",
+    });
+    expect(manager.snapshotCalls).toBe(snapshotsBefore);
   });
 });
 

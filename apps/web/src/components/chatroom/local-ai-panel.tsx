@@ -5,6 +5,7 @@ import {
   GlobeIcon,
   MoreHorizontalIcon,
   PlusIcon,
+  RefreshCwIcon,
   ServerIcon,
   SlidersHorizontalIcon,
   Trash2Icon,
@@ -292,6 +293,7 @@ function commandEngineHint(command: LocalAiCommandPayload): LocalAiEngine | unde
       return command.profile.engine;
     case "set-sudo-credential":
     case "clear-sudo-credential":
+    case "refresh":
     case "resolve":
     case "preflight":
       return undefined;
@@ -450,6 +452,16 @@ export function LocalAiPanel() {
       setPendingAction(null);
     }
   };
+
+  /**
+   * Queue a signed refresh for every online Worker: each re-scans its engines/models/hardware
+   * and reports back at once, instead of the panel waiting out the periodic report cadence.
+   */
+  async function refreshWorkers() {
+    for (const worker of onlineWorkers) {
+      await queueCommand(worker.workerId, { kind: "refresh" });
+    }
+  }
 
   /**
    * Save a desired profile (model-scoped or engine defaults) and queue its signed retune,
@@ -728,6 +740,16 @@ export function LocalAiPanel() {
         description="Engines and models on your Workers. Install pulls what needs no sudo; pulling never registers a model."
         action={
           <span className="flex items-center gap-2">
+            <Button
+              variant="outline"
+              size="sm"
+              disabled={!canManage || onlineWorkers.length === 0 || pendingAction !== null}
+              title={onlineWorkers.length === 0 ? "No online Worker" : undefined}
+              onClick={() => void refreshWorkers()}
+            >
+              <RefreshCwIcon data-icon="inline-start" />
+              Refresh
+            </Button>
             <Button
               variant="outline"
               size="sm"

@@ -12,8 +12,8 @@ and reports through the Worker integration in `packages/worker/src/local-ai/`. T
 schemas live in `packages/contracts/src/local-ai/`; this package deliberately imports no
 server, platform, contracts, or gateway code, only platform-neutral inputs (filesystem paths,
 fetch, child processes) injected via `LocalAiDeps`. The host-local CLI (`bun run cli …`) drives
-the same manager operations — detect, models, presets, install, uninstall, resolve, preflight,
-pull, start, stop, remove — with bounded JSON output, so an operator or agent already on the machine
+the same manager operations — status (one fresh snapshot), detect, models, presets, install,
+uninstall, resolve, preflight, pull, start, stop, remove — with bounded JSON output, so an operator or agent already on the machine
 can run a preset end to end without a server; it never prompts for sudo (privileged install
 steps fail `LOCAL_AI_SUDO_REQUIRED` and print instructions instead).
 

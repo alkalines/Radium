@@ -550,6 +550,11 @@ export class LocalAiHost {
         });
         return;
       }
+      case "refresh":
+        // No engine action: `execute` sends the terminal report right after this branch, and
+        // building that report re-detects every engine and re-lists models/hardware — the
+        // fresh scan is the result, so the receipt that follows it means "reported".
+        return;
       case "resolve":
         await this.manager.resolveReference(payload.reference, claim.clientId);
         return;

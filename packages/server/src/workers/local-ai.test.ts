@@ -258,6 +258,43 @@ describe("local-ai commands", () => {
     ]);
   });
 
+  test("owner queues a signed refresh the Worker claims once and receipts done", async () => {
+    const { setup, worker } = await localTeam();
+    const link = downlink(worker.token);
+    await link.ready;
+
+    const signed = await signedCommand(setup.owner, {
+      workspaceId: setup.workspace,
+      workerId: worker.id,
+      kind: "refresh",
+    });
+    // No engine hint: refresh spans every engine on the Worker.
+    const queued = await setup.owner.caller.workers.localAi.queue({
+      workspace: setup.workspace,
+      workerId: worker.id,
+      kind: "refresh",
+      signed,
+    });
+    expect(queued).toMatchObject({ created: true });
+    const { id: commandId } = queued;
+    await link.until(() => link.notices.includes("local-ai"));
+    link.close();
+
+    const claim = await worker.caller.worker.localAi.claim({ commandId });
+    expect(claim).toMatchObject({ commandId, kind: "refresh", clientId: signed.clientId });
+    expect(await worker.caller.worker.localAi.claim({ commandId })).toBeNull();
+
+    await worker.caller.worker.localAi.finish({ commandId, status: "done" });
+    expect(
+      await setup.owner.caller.workers.localAi.commands({
+        workspace: setup.workspace,
+        workerId: worker.id,
+      }),
+    ).toMatchObject([
+      { id: commandId, clientId: signed.clientId, kind: "refresh", engine: null, status: "done" },
+    ]);
+  });
+
   test("a failed receipt stores the bounded engine excerpt and the owner reads it back", async () => {
     const { setup, worker } = await localTeam();
     const { id: commandId } = await setup.owner.caller.workers.localAi.queue({

@@ -1,5 +1,5 @@
 import { LocalAiError } from "../errors.js";
-import { LocalAiManager, type ManagerPreflightInput } from "../manager.js";
+import { LocalAiManager, type LocalAiSnapshot, type ManagerPreflightInput } from "../manager.js";
 import { presetDeclarations, LOCAL_AI_PRESETS } from "../presets.js";
 import { selectVariant } from "../reference/resolve.js";
 import type { PreflightVerdict } from "../preflight.js";
@@ -18,6 +18,7 @@ import type {
 const HELP = `local-ai — host-local engine management (no server required)
 
 Usage:
+  bun run cli status                                 Print the full current snapshot as JSON.
   bun run cli detect [--engine <id>]                 Report each engine's availability as JSON.
   bun run cli models [--engine <id>]                 List managed models as JSON.
   bun run cli presets                                List built-in serving presets as JSON.
@@ -42,6 +43,7 @@ starts shows up identically in the Worker report afterwards.`;
 
 /** The manager surface the CLI drives; the real `LocalAiManager` satisfies it structurally. */
 export interface CliManager {
+  snapshot(opts?: { signal?: AbortSignal }): Promise<LocalAiSnapshot>;
   detectAll(signal?: AbortSignal): Promise<EngineDetection[]>;
   listModels(engine?: EngineId, signal?: AbortSignal): Promise<ModelInfo[]>;
   install(
@@ -151,6 +153,12 @@ export async function runCli(args: string[], manager?: CliManager): Promise<void
   try {
     const { positionals, flags } = parseArgs(rest);
     switch (command) {
+      case "status": {
+        // One fresh scan: detections, models, hardware, and tracked operations as one document —
+        // the same snapshot a Worker report is built from, refreshed at call time.
+        printJson(await cliManager.snapshot());
+        return;
+      }
       case "detect": {
         const engineFlag = flags.get("--engine");
         const detections = await cliManager.detectAll();

@@ -73,7 +73,7 @@ export const localAiCommands = pgTable(
     index("local_ai_commands_status_finished_at_idx").on(table.status, table.finishedAt),
     check(
       "local_ai_commands_kind_check",
-      sql`${table.kind} in ('pull', 'load', 'unload', 'remove', 'start', 'stop', 'retune', 'configure', 'relocate', 'install', 'uninstall', 'set-sudo-credential', 'clear-sudo-credential', 'resolve', 'preflight')`,
+      sql`${table.kind} in ('pull', 'load', 'unload', 'remove', 'start', 'stop', 'retune', 'configure', 'relocate', 'install', 'uninstall', 'set-sudo-credential', 'clear-sudo-credential', 'refresh', 'resolve', 'preflight')`,
     ),
     check(
       "local_ai_commands_engine_check",

@@ -32,7 +32,9 @@ state file and says so. Run `radium-worker forget --yes`, then `setup` with a ne
 
 For development, root `bun run dev` also starts the Worker using Bun's `--watch`
 mode in its own pane. Imported file changes restart the process. Use
-`bun run dev:worker` to run only this watcher after enrollment. Without local
+`bun run dev:worker` to run only this watcher after enrollment. For a long-lived Worker that
+must not restart on source changes — any use other than developing the Worker/local-ai/contracts
+sources themselves — run standalone `start` in its own terminal instead. Without local
 enrollment, or without pairing, the Worker reports a startup error; the root command's
 other processes continue.
 Restarts discard in-memory edit snapshots and previews, and claimed tasks with
@@ -101,13 +103,19 @@ logs a fixed reason; pair it again with a new code.
 
 `start` creates one tRPC client of the server. Access tokens (5 minutes) come from
 challenge/proof exchanges (`worker.auth.challenge` / `worker.auth.complete`) and are cached
-until 30 seconds before they expire. Queries and mutations go over batched HTTP with
+until 120 seconds before they expire. Queries and mutations go over batched HTTP with
 `Authorization: Bearer`; the `worker.downlink` subscription goes over the `/api/ws` socket,
-which sends the token as `connectionParams`. The server closes the socket with code 4401 when
-the token expires or the Worker is revoked; the client then reconnects with a fresh token and
-resumes the downlink. The Worker reports `connected` only when the socket is open and
+which sends the token as `connectionParams`. Ahead of token expiry the server asks the client
+to rotate to a fresh-token socket (make-before-break: the replacement opens while the old socket
+still serves, subscriptions hand off, and the old socket drains), so a healthy Worker never
+visibly disconnects on the 5-minute cadence. The server still closes the socket with code 4401
+when the Worker is revoked, and as a fallback at expiry if rotation could not complete; the
+client then reconnects with a fresh token and resumes the downlink either way. The Worker
+reports `connected` only when the socket is open and
 `worker.current` returns active metadata matching the saved identity, re-read on every downlink
-`sync` and `worker` notice. Disconnected status includes a fixed, sanitized reason code:
+`sync` and `worker` notice. Once verified, a transiently failed recheck keeps reporting the last
+verified identity and retries with backoff instead of flapping offline; refused tokens and stale
+or foreign metadata still disconnect at once. Disconnected status includes a fixed, sanitized reason code:
 
 | Reason                   | Meaning and next check                                                                                    |
 | ------------------------ | --------------------------------------------------------------------------------------------------------- |

@@ -1,0 +1,1 @@
+ALTER TABLE "local_ai_commands" DROP CONSTRAINT "local_ai_commands_kind_check", ADD CONSTRAINT "local_ai_commands_kind_check" CHECK ("kind" in ('pull', 'load', 'unload', 'remove', 'start', 'stop', 'retune', 'configure', 'relocate', 'install', 'uninstall', 'set-sudo-credential', 'clear-sudo-credential', 'refresh', 'resolve', 'preflight'));

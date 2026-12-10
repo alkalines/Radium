@@ -255,6 +255,11 @@ export const localAiCommandPayloadSchema = z.discriminatedUnion("kind", [
       /** Removes the stored sudo credential from this Worker's machine-local credential storage. */
     })
     .strict(),
+  /**
+   * Ask the Worker to re-scan now: re-detect engines, re-list models/hardware, and send a fresh
+   * report (the report that follows every command). Takes no engine action and mutates nothing.
+   */
+  z.object({ kind: z.literal("refresh") }).strict(),
   z.object({ kind: z.literal("resolve"), reference: referenceSchema }).strict(),
   z
     .object({
@@ -284,6 +289,7 @@ export const LOCAL_AI_COMMAND_KINDS = [
   "uninstall",
   "set-sudo-credential",
   "clear-sudo-credential",
+  "refresh",
   "resolve",
   "preflight",
 ] as const satisfies readonly LocalAiCommandPayload["kind"][];
