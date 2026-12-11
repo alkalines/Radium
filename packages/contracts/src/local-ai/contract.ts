@@ -497,6 +497,8 @@ export const localAiModelReportSchema = z
     trainedMaxContext: z.number().int().min(1).max(10_000_000).optional(),
     /** KV-cache sizing evidence (from preset, pull resolution, or engine metadata) for footprint estimates. */
     kv: localAiKvEvidenceSchema.optional(),
+    /** The KV cache mode/dtype the engine itself reports serving this model with (e.g. Hipfire `q8`), when it reports one; sizes the KV term of footprint estimates. */
+    kvCacheDtype: z.string().trim().min(1).max(32).optional(),
     storeRoot: storeRootSchema.optional(),
     storePath: z.string().trim().min(1).max(512).optional(),
     endpoint: localAiEndpointSchema.optional(),

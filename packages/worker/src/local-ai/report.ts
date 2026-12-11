@@ -83,6 +83,7 @@ function modelReport(model: ModelInfo) {
       ? { trainedMaxContext: model.trainedMaxContext }
       : {}),
     ...(model.kv !== undefined ? { kv: model.kv } : {}),
+    ...(model.kvCacheDtype !== undefined ? { kvCacheDtype: model.kvCacheDtype } : {}),
     ...(model.storeRoot !== undefined ? { storeRoot: model.storeRoot } : {}),
     ...(model.storePath !== undefined ? { storePath: model.storePath } : {}),
     ...(model.endpoint !== undefined ? { endpoint: endpointReport(model.endpoint) } : {}),

@@ -56,6 +56,11 @@ import {
  * (resident/loading model, served context) overlaid on the store list, and a load switches
  * residency with a one-token chat probe naming the model (upstream reloads on a model
  * switch; there is no load endpoint) after waiting out an in-flight load of the same model.
+ * Models carry the `hipfire` format: upstream MQ/HFQ files are converted bytes no other
+ * engine serves. The daemon also unloads its model after its own idle timeout (`serve`
+ * config, 300s unconfigured) while staying up; a profile's `idleTimeoutSeconds` sets it
+ * explicitly at spawn, and the resident model's KV mode is reported from the daemon where
+ * it answers (`/stats` loaded config / load summary), never guessed.
  */
 
 const ENGINE_ID = "hipfire" as const;
@@ -84,19 +89,43 @@ const STOP_ARGS = ["stop"];
 
 type ProcessOutcome = { stdout: string; stderr: string; exitCode: number };
 
+/**
+ * The Hipfire quant label a file/tag name carries (`qwen3.5-9b.mq4` → `mq4`), when the last
+ * extension reads as one (letters then a digit); anything else names no quant.
+ */
+function quantVariantOf(name: string): string | undefined {
+  const file = name.split("/").at(-1) ?? name;
+  const dot = file.lastIndexOf(".");
+  if (dot < 0) return undefined;
+  const extension = file.slice(dot + 1).toLowerCase();
+  return /^[a-z]{2,}\d[a-z0-9-]*$/.test(extension) ? extension : undefined;
+}
+
+/** A daemon-reported KV mode token, bounded for reporting; anything unreadable stays unknown. */
+function kvModeToken(value: unknown): string | undefined {
+  const mode = typeof value === "string" ? value : stringOf(recordOf(value)?.mode);
+  const token = mode?.trim().toLowerCase();
+  return token === undefined || token === "" ? undefined : token.slice(0, 32);
+}
+
 function makeHipfireModel(
   modelId: string,
   sizeBytes: number | undefined,
   state: ModelState,
 ): ModelInfo {
+  // Hipfire's MQ/HFQ files are its own converted format: no other engine serves these bytes,
+  // so the format is stated on every model (never the GGUF/safetensors source it came from).
   const info: ModelInfo = {
     engine: ENGINE_ID,
     modelId,
+    format: "hipfire",
     capabilities: ["chat"],
     capabilitiesKnown: true,
     state,
   };
   if (sizeBytes !== undefined) info.sizeBytes = sizeBytes;
+  const quantVariant = quantVariantOf(modelId);
+  if (quantVariant !== undefined) info.quantVariant = quantVariant;
   return info;
 }
 
@@ -166,7 +195,17 @@ function parseListValue(value: unknown): ModelInfo[] {
           numberOf(entryRecord.size));
     const model = makeHipfireModel(name, sizeBytes, "unknown");
     const path = entryRecord === null ? undefined : stringOf(entryRecord.path);
-    if (path !== undefined) model.storePath = path;
+    if (path !== undefined) {
+      model.storePath = path;
+      // The store file's own extension names the quant (`…/qwen3.5-9b.mq4` → `mq4`) more
+      // reliably than the registry tag does.
+      const quantVariant = quantVariantOf(path);
+      if (quantVariant !== undefined) model.quantVariant = quantVariant;
+    }
+    // The resident entry's load summary names the KV mode it loaded with, when reported.
+    const loadSummary = entryRecord === null ? null : recordOf(entryRecord.load_summary);
+    const kvMode = loadSummary === null ? undefined : kvModeToken(loadSummary.kv);
+    if (kvMode !== undefined) model.kvCacheDtype = kvMode;
     // HTTP lists mark the resident model alone with meta/load_summary (upstream contract);
     // the daemon-health overlay in `list` refines this, but the marker alone proves residency.
     if (
@@ -217,6 +256,16 @@ export function createHipfireAdapter(deps: LocalAiDeps): EngineAdapter {
   /** The profile's effective run mode; unset is binary, preserving today's behavior. */
   function profileRunMode(profile?: EngineProfile): "binary" | "docker" {
     return profile?.engine === ENGINE_ID ? (profile.runMode ?? "binary") : "binary";
+  }
+
+  /**
+   * The saved idle-unload flag for this daemon start, when the profile sets one: upstream
+   * unloads the resident model after this many idle seconds (`0` = never) while the daemon
+   * stays up. Unset passes nothing, so the owner's own Hipfire configuration still governs.
+   */
+  function idleTimeoutArgs(profile?: EngineProfile): string[] {
+    if (profile?.engine !== ENGINE_ID || profile.idleTimeoutSeconds === undefined) return [];
+    return ["--idle-timeout", String(profile.idleTimeoutSeconds)];
   }
 
   /** Host port the Docker container publishes: the profile bind port, else the base URL's. */
@@ -462,6 +511,27 @@ export function createHipfireAdapter(deps: LocalAiDeps): EngineAdapter {
     return parseListOutput(result.stdout);
   }
 
+  /**
+   * What the daemon loaded the resident model with, from `/stats` (`loaded_config`) when the
+   * running build answers it: the KV mode and the served context. Older daemons 404 here and
+   * report nothing — the estimate then keeps its defaults rather than inventing a mode.
+   */
+  async function daemonLoadedConfig(
+    signal?: AbortSignal,
+  ): Promise<{ kvMode?: string; maxSeq?: number } | undefined> {
+    if (!loopback) return undefined;
+    const response = await fetchJson(fetchFn, `${base}/stats`, { signal });
+    if (!response.ok) return undefined;
+    const loaded = recordOf(recordOf(response.value)?.loaded_config);
+    if (loaded === null) return undefined;
+    const kvMode = kvModeToken(loaded.kv_mode) ?? kvModeToken(loaded.kv);
+    const maxSeq = numberOf(loaded.max_seq);
+    return {
+      ...(kvMode !== undefined ? { kvMode } : {}),
+      ...(maxSeq !== undefined && maxSeq > 0 ? { maxSeq: Math.trunc(maxSeq) } : {}),
+    };
+  }
+
   async function list(signal?: AbortSignal): Promise<ModelInfo[]> {
     assertLoopback();
     let models: ModelInfo[] | undefined;
@@ -471,7 +541,23 @@ export function createHipfireAdapter(deps: LocalAiDeps): EngineAdapter {
       // CLI unavailable: fall back to the daemon's OpenAI-compatible listing below.
     }
     models ??= await listFromHttp(signal);
-    return withDaemonState(models, await daemonResidency(signal));
+    const stated = withDaemonState(models, await daemonResidency(signal));
+    // The resident model's KV mode/context are daemon truth where it reports them (`/stats`
+    // loaded config); they size its footprint estimate instead of the generic defaults.
+    const resident = stated.find((model) => model.state === "loaded");
+    if (
+      resident !== undefined &&
+      (resident.kvCacheDtype === undefined || resident.contextLength === undefined)
+    ) {
+      const loaded = await daemonLoadedConfig(signal).catch(() => undefined);
+      if (loaded?.kvMode !== undefined && resident.kvCacheDtype === undefined) {
+        resident.kvCacheDtype = loaded.kvMode;
+      }
+      if (loaded?.maxSeq !== undefined && resident.contextLength === undefined) {
+        resident.contextLength = loaded.maxSeq;
+      }
+    }
+    return stated;
   }
 
   async function inspect(modelId: string, signal?: AbortSignal): Promise<ModelInfo | null> {
@@ -525,6 +611,10 @@ export function createHipfireAdapter(deps: LocalAiDeps): EngineAdapter {
           "-v",
           `${KERNELS_VOLUME}:/var/cache/hipfire`,
           (profile?.engine === ENGINE_ID ? profile.image : undefined) ?? DOCKER_DEFAULT_IMAGE,
+          // A saved idle timeout rides the serve command (the image default is a bare
+          // `serve`); unset launches the image exactly as before. An already-created
+          // container keeps the command it was created with until it is recreated.
+          ...(idleTimeoutArgs(profile).length > 0 ? ["serve", ...idleTimeoutArgs(profile)] : []),
         ],
         { signal },
       );
@@ -546,7 +636,7 @@ export function createHipfireAdapter(deps: LocalAiDeps): EngineAdapter {
     const binary = binaryPath();
     if (binary === null) throw new LocalAiError("LOCAL_AI_ENGINE_UNAVAILABLE");
     if (ownedChild === undefined) {
-      const child = resolved.spawnOwned(binary, [...DAEMON_ARGS]);
+      const child = resolved.spawnOwned(binary, [...DAEMON_ARGS, ...idleTimeoutArgs(profile)]);
       ownedChild = child;
       child.onExit(() => {
         if (ownedChild === child) ownedChild = undefined;

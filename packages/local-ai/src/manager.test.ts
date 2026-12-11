@@ -709,6 +709,38 @@ describe("LocalAiManager model facts and hardware", () => {
     expect(model?.kv).toEqual({ layers: 12, kvHeads: 10, headDim: 128 });
   });
 
+  test("a daemon-reported KV mode learned in a snapshot persists as a fact", async () => {
+    const resident: ModelInfo = {
+      engine: "hipfire",
+      modelId: "qwen3.5:9b-mq4",
+      format: "hipfire",
+      capabilities: ["chat"],
+      capabilitiesKnown: true,
+      state: "loaded",
+      kvCacheDtype: "q8",
+    };
+    const saved: ModelFacts[] = [];
+    const hipfire = new FakeAdapter({ models: [resident] }, "hipfire");
+    const manager = makeManager(hipfire, {
+      saveModelFacts: (facts) => saved.push(...facts),
+    });
+    await manager.snapshot();
+    expect(
+      saved.some((fact) => fact.modelId === "qwen3.5:9b-mq4" && fact.kvCacheDtype === "q8"),
+    ).toBe(true);
+    // After a restart the model is unloaded and reports no mode; the learned fact fills it.
+    const unloaded = new FakeAdapter(
+      { models: [{ ...resident, state: "unloaded", kvCacheDtype: undefined }] },
+      "hipfire",
+    );
+    const restarted = makeManager(unloaded, {
+      loadModelFacts: async () => saved.filter((fact) => fact.engine === "hipfire"),
+    });
+    const model = (await restarted.snapshot()).models.find((entry) => entry.engine === "hipfire");
+    expect(model?.kvCacheDtype).toBe("q8");
+    expect(model?.format).toBe("hipfire");
+  });
+
   test("a hardware snapshot rides along; absent hardware stays absent", async () => {
     const withHardware = makeManager(new FakeAdapter(), {
       hardware: async () => ({ vramBytes: 24_000, freeRamBytes: 60_000 }),

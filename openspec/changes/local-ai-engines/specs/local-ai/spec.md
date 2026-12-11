@@ -328,6 +328,11 @@ Each engine/model SHALL accept a tuning profile validated against its engine's s
 - **WHEN** the owner saves a tool-call parser name for a vLLM (Docker) model in its load settings (or the engine defaults), including hand-typed `--tool-call-parser` / `--enable-auto-tool-choice` previously saved in Extra launch arguments, which open in the parser choice instead of duplicated
 - **THEN** that model's launch enables auto tool choice and passes the parser so the engine returns structured tool calls instead of tool markup as answer text, the Review summary names the parser, and registration advertises tool support for the offer; with no parser saved the launch is byte-identical to before, and saving any other engine's model carries no parser field
 
+#### Scenario: Hipfire's idle unload is a named, owner-settable choice
+
+- **WHEN** the owner opens the load settings for a Hipfire model (or Hipfire's Default loads…)
+- **THEN** the surface names Hipfire's own idle unload — its daemon unloads a model after idle time (300 seconds by an unconfigured Hipfire, `0` = never) while the daemon stays up and the next request reloads it — and offers the idle-unload seconds as a Hipfire-only field whose saved value the next Hipfire (re)start carries (`--idle-timeout` to the owned daemon or the Radium container's serve command); with no value saved, no flag is passed and Hipfire's own configuration governs, and saving any other engine's model carries no such field
+
 ### Requirement: Custom images declare their own contract
 
 An operator MAY register a custom engine image by declaring on the machine its image, launch command, endpoint, health probe, and capability kinds. It SHALL be managed like any engine but MUST NOT be required to speak the OpenAI chat-completions API, and its secret values MUST NEVER reach the server.
@@ -514,6 +519,11 @@ The package SHALL index local weights by content digest (per file, or per file-s
 - **WHEN** the existing copy and the target engine's store root are on different filesystems where linking is impossible
 - **THEN** preflight counts the full imported copy against the target root's free space before queueing, instead of claiming zero added bytes
 
+#### Scenario: Hipfire's converted weights share nothing with other engines
+
+- **WHEN** a model exists on a Worker only as Hipfire's converted weights (its MQ/HFQ files), and the owner views its entry or opens its load selector
+- **THEN** the model reports the Hipfire format and no other backend is offered as holding or importable for those weights — Docker Model Runner and vLLM (Docker) can serve the same base model only from their own GGUF/safetensors bytes, which a pull downloads separately; and the reverse holds for a GGUF/safetensors entry, which never offers Hipfire as a local import
+
 ### Requirement: Context length is sized against the model's limit and the estimate
 
 The resolved reference SHALL expose the model's trained maximum context when its metadata provides one, and preflight SHALL size the footprint at the owner's chosen context length — recomputed live as the choice changes, including the KV-cache term and its dtype where the engine exposes them. Choices beyond the trained maximum SHALL be labelled experimental (rope scaling), never a silent default, and the effective served context SHALL be the profile value, reported back after load.
@@ -541,7 +551,12 @@ The resolved reference SHALL expose the model's trained maximum context when its
 #### Scenario: A context the engine cannot apply is not offered as working
 
 - **WHEN** a model's engine has no load-time context knob
-- **THEN** its configuration does not present a context field as effective, and the fit still shows sized at the context the engine actually serves — or at the trained maximum when no served context is reported, labelled with that sizing context — as a banded meter whose wording matches the evidence behind it
+- **THEN** its configuration does not present a context field as effective, and the fit still shows sized at the context the engine actually serves — or, where the engine has its own documented default served context (Hipfire's 32,768), at that default, else at the trained maximum when no served context is reported, labelled with that sizing context — as a banded meter whose wording matches the evidence behind it
+
+#### Scenario: A hybrid model's KV sizes only its full-attention layers, from its nested config
+
+- **WHEN** a resolved model's config nests the decoder settings (for example under `text_config`) and declares most layers linear/recurrent attention with only every Nth layer full attention, and a footprint is estimated
+- **THEN** the trained maximum and KV evidence come from the nested decoder config, and the KV term counts only the full-attention layers at the engine's cache element size (Hipfire's default 8-bit KV counts its documented bytes per element, not the generic two-byte default), instead of every physical layer at the trained maximum in the generic dtype
 
 ### Requirement: Residency can be automatic without evicting what matters
 
@@ -556,6 +571,11 @@ Owners SHALL be able to set per-model residency (pinned manual, on-demand engine
 
 - **WHEN** loading a desired model would exceed the engine's resident budget and an idle, non-pinned model holds the space
 - **THEN** that model is unloaded first and reported as evicted; a pinned model is skipped even if it is the least recently used
+
+#### Scenario: Hipfire's self-unload is named where the model flips state
+
+- **WHEN** a Hipfire model leaves the loaded state on its own (the daemon's idle timeout, with no Radium action), or is shown loaded on Hipfire
+- **THEN** its row names the mechanism in plain words — Hipfire unloads idle models automatically after the configured idle time (its 300-second default when unset, never when set to 0), the daemon stays up and the next request reloads the model — instead of the row simply flipping to Unloaded with no cause, and a Radium-side residency idle TTL is never presented as the cause of Hipfire's own unload
 
 ### Requirement: The settings surface is model-focused and names backend usability per model
 
@@ -851,3 +871,8 @@ Worker local-AI reports SHALL be bounded (engine list, model list with sizes and
 
 - **WHEN** a Worker is revoked and later submits a local-AI report or tries to claim a queued command
 - **THEN** both are refused and no engine action results
+
+#### Scenario: Panel Refresh queues for offline Workers too
+
+- **WHEN** the owner clicks Refresh while some or all enrolled Workers are offline
+- **THEN** the click still queues a signed refresh for every enrolled (non-revoked) Worker — online Workers re-scan now, offline Workers claim theirs on reconnect — instead of the button dying/disabling the moment no Worker is online; the button disables only when no enrolled Worker remains to queue for

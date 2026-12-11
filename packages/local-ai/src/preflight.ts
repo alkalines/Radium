@@ -132,9 +132,11 @@ interface EvidenceInput {
 
 /**
  * KV-cache bytes per token: layers × KV heads × head dimension × 2 (K and V) × dtype bytes.
- * The `fp8` family counts one byte per element; `float16`/`bfloat16`/`auto`, an omitted
- * dtype, and any unrecognized name count the conservative two bytes. (The GGUF quant names
- * `q8_0`/`q4_0` are not vLLM cache dtypes and size conservatively like any unknown name.)
+ * Documented element sizes count exactly: the `fp8` family one byte, Hipfire's 8-bit KV
+ * modes (`q8`/`q8_0`/`int8`, Q8_0 groups of 32 = 34 bytes) 34/32 bytes, and `f32` four
+ * bytes. `float16`/`bfloat16`/`auto`, an omitted dtype, and any unrecognized name (Hipfire
+ * compressed-K modes carry no documented per-element layout here) count the conservative
+ * two bytes.
  */
 export function kvBytesPerToken(kv: KvEvidence, kvCacheDtype?: string): number {
   return kvCacheBytes(kv, 1, kvCacheDtype);
@@ -254,6 +256,14 @@ function kvDtypeMultiplier(kvCacheDtype: string | undefined): number {
     case "fp8_e4m3":
     case "fp8_e5m2":
       return 1;
+    case "q8":
+    case "q8_0":
+    case "int8":
+      // Q8_0 stores a group of 32 elements in 34 bytes (data plus scale).
+      return 34 / 32;
+    case "f32":
+    case "float32":
+      return 4;
     default:
       return 2;
   }

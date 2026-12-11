@@ -1,6 +1,7 @@
 import { useState, type ReactNode } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
+  ClockIcon,
   CpuIcon,
   GlobeIcon,
   MoreHorizontalIcon,
@@ -78,6 +79,7 @@ import {
   concurrencyCue,
   describeLocalAiError,
   effectiveContextFor,
+  effectiveKvCacheDtype,
   endpointIsLoopback,
   engineDisplayName,
   engineLoadCandidates,
@@ -85,6 +87,7 @@ import {
   formatBytes,
   formatContextLength,
   groupModelInstances,
+  hipfireIdleCue,
   installHintFor,
   isRegisterable,
   LOCAL_AI_CATALOGUE_PROVIDER,
@@ -98,6 +101,7 @@ import {
   showInstallFor,
   showUninstallFor,
   sizingContextFor,
+  sizingTrainedContextFor,
   extensibleKvCacheHint,
   invalidParserHint,
   kvCacheSpaceHint,
@@ -401,6 +405,9 @@ export function LocalAiPanel() {
   const onlineWorkers = workers.filter(
     (worker) => worker.status === "active" && now > 0 && isWorkerOnline(worker.lastSeenAt, now),
   );
+  // Every enrolled (non-revoked) Worker: a refresh queued while one is offline is claimed
+  // on reconnect, so Refresh targets enrollment, not the presence clock.
+  const enrolledWorkers = workers.filter((worker) => worker.status === "active");
   const stateRows = stateQuery.data ?? [];
   const profiles = profilesQuery.data ?? [];
 
@@ -454,12 +461,24 @@ export function LocalAiPanel() {
   };
 
   /**
-   * Queue a signed refresh for every online Worker: each re-scans its engines/models/hardware
-   * and reports back at once, instead of the panel waiting out the periodic report cadence.
+   * Queue a signed refresh for every enrolled Worker: online ones re-scan their
+   * engines/models/hardware and report back at once (instead of the panel waiting out the
+   * periodic report cadence), and offline ones claim theirs on reconnect — queued commands
+   * survive a Worker being offline, so Refresh must not die with presence.
    */
   async function refreshWorkers() {
-    for (const worker of onlineWorkers) {
-      await queueCommand(worker.workerId, { kind: "refresh" });
+    const onlineIds = new Set(onlineWorkers.map((worker) => worker.workerId));
+    let queuedForOffline = false;
+    for (const worker of enrolledWorkers) {
+      const queued = await queueCommand(worker.workerId, { kind: "refresh" });
+      if (queued && !onlineIds.has(worker.workerId)) queuedForOffline = true;
+    }
+    if (queuedForOffline) {
+      showCardNotification({
+        title: "Refresh queued",
+        body: "Offline Workers will re-scan and report as soon as they reconnect.",
+        tone: "success",
+      });
     }
   }
 
@@ -725,6 +744,12 @@ export function LocalAiPanel() {
   const uninstallName =
     uninstallTarget?.label ??
     (uninstallTarget ? engineDisplayName(uninstallTarget.engine) : "this backend");
+  let refreshTitle: string | undefined;
+  if (enrolledWorkers.length === 0) {
+    refreshTitle = "No enrolled Worker";
+  } else if (enrolledWorkers.length > onlineWorkers.length) {
+    refreshTitle = "Queues a refresh for every Worker; offline Workers run it on reconnect";
+  }
   let uninstallDescription =
     "This removes only the backend's own install on that machine — its runtime image or user-space binary. Model weights stay on the machine, and the backend can be installed again any time.";
   if (uninstallTarget?.modelId !== undefined) {
@@ -743,8 +768,8 @@ export function LocalAiPanel() {
             <Button
               variant="outline"
               size="sm"
-              disabled={!canManage || onlineWorkers.length === 0 || pendingAction !== null}
-              title={onlineWorkers.length === 0 ? "No online Worker" : undefined}
+              disabled={!canManage || enrolledWorkers.length === 0 || pendingAction !== null}
+              title={refreshTitle}
               onClick={() => void refreshWorkers()}
             >
               <RefreshCwIcon data-icon="inline-start" />
@@ -1469,14 +1494,18 @@ function estimateBasisFor(
   const context = sizingContextFor({
     chosenContextLength: endpoint?.contextLength ?? savedProfile?.contextLength,
     servedContextLength: model.contextLength,
-    trainedMaxContext: model.trainedMaxContext,
+    trainedMaxContext: sizingTrainedContextFor(model.engine, model.trainedMaxContext),
   });
   const estimate = estimateFootprint({
     weightsBytes: model.sizeBytes,
     measuredFootprintBytes: model.measuredFootprintBytes,
     kv: model.kv,
     contextLength: context,
-    kvCacheDtype: savedProfile?.kvCacheDtype,
+    kvCacheDtype: effectiveKvCacheDtype(
+      model.engine,
+      savedProfile?.kvCacheDtype,
+      model.kvCacheDtype,
+    ),
   });
   return estimate.maxBytes ?? estimate.minBytes;
 }
@@ -1684,6 +1713,15 @@ function ModelRow({
           };
   }
   const loadCue = loaded ? concurrencyCue(model) : null;
+  // Hipfire's daemon unloads idle models itself; name it on the row so the flip to
+  // Unloaded (or a short-lived Loaded) has a visible cause and a place to change it.
+  const idleCue = hipfireIdleCue({
+    engine: model.engine,
+    state: model.state,
+    engineAvailable: engineReport?.available,
+    idleTimeoutSeconds:
+      savedProfile?.engine === "hipfire" ? savedProfile.idleTimeoutSeconds : undefined,
+  });
   // The newest failed operation against this entry is the failure to show — its code wins over
   // any stale model-reported code — with its captured engine output riding the same note.
   const effectiveErrorCode = failedOperation?.errorCode ?? model.errorCode;
@@ -1779,6 +1817,12 @@ function ModelRow({
             >
               <UsersIcon className="size-3.5 shrink-0" />
               {loadCue.text}
+            </span>
+          ) : null}
+          {idleCue ? (
+            <span className="flex items-center gap-1 text-xs text-muted-foreground">
+              <ClockIcon className="size-3.5 shrink-0" />
+              {idleCue} Change it under Load… → Advanced Options.
             </span>
           ) : null}
           {nonLoopback ? <span className="text-xs">Non-loopback bind (owner opt-in)</span> : null}

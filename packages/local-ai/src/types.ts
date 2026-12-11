@@ -92,6 +92,12 @@ export interface ModelInfo {
   trainedMaxContext?: number;
   /** KV-cache sizing evidence (preset, pull resolution, or engine metadata) for footprint estimates. */
   kv?: KvEvidence;
+  /**
+   * The KV cache mode/dtype the engine itself reports serving this model with (for example
+   * Hipfire `q8`), when it reports one. Sizes the KV term of footprint estimates; absent
+   * keeps the estimator's conservative default.
+   */
+  kvCacheDtype?: string;
   storeRoot?: string;
   storePath?: string;
   endpoint?: EngineEndpoint;
@@ -209,6 +215,12 @@ export type EngineProfile =
       runMode?: "binary" | "docker";
       /** Docker mode image override; unset is the published Hipfire image. */
       image?: string;
+      /**
+       * Hipfire's idle-unload timeout in seconds, passed as `--idle-timeout` to the owned
+       * daemon spawn / the Docker container's serve command. `0` is never unload; unset
+       * passes no flag and Hipfire's own configuration governs (300s unconfigured).
+       */
+      idleTimeoutSeconds?: number;
     })
   | (BaseProfile & { engine: "custom-image"; declaration: CustomImageDeclaration });
 
@@ -321,6 +333,8 @@ export interface ModelFacts {
   quantVariant?: string;
   trainedMaxContext?: number;
   kv?: KvEvidence;
+  /** KV cache mode/dtype the engine reported for this model, learned while resident. */
+  kvCacheDtype?: string;
 }
 
 /** Create a model in this engine from weights already on the machine (no download). */

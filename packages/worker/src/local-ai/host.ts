@@ -154,7 +154,13 @@ function toManagerProfile(profile: LocalAiTuningProfile): EngineProfile {
         image: profile.image,
       };
     case "hipfire":
-      return { ...base, engine: profile.engine, runMode: profile.runMode, image: profile.image };
+      return {
+        ...base,
+        engine: profile.engine,
+        runMode: profile.runMode,
+        image: profile.image,
+        idleTimeoutSeconds: profile.idleTimeoutSeconds,
+      };
     case "custom-image":
       return {
         ...base,

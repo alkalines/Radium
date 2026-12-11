@@ -230,6 +230,53 @@ describe("resolveReference (Hugging Face)", () => {
     expect(weighted.kv).toEqual({ layers: 66, kvHeads: 8, headDim: 128 });
   });
 
+  test("a hybrid config nested under text_config sizes KV at its full-attention layers only", async () => {
+    // Qwen3.5-family shape: decoder settings live under text_config, and only every fourth
+    // layer is full attention (the rest hold fixed-size recurrent state, not a KV cache).
+    const layerTypes = Array.from({ length: 32 }, (_, index) =>
+      (index + 1) % 4 === 0 ? "full_attention" : "linear_attention",
+    );
+    const hybridConfig = {
+      architectures: ["Qwen3_5ForConditionalGeneration"],
+      model_type: "qwen3_5",
+      text_config: {
+        model_type: "qwen3_5_text",
+        max_position_embeddings: 262144,
+        num_hidden_layers: 32,
+        num_attention_heads: 16,
+        num_key_value_heads: 4,
+        head_dim: 256,
+        hidden_size: 4096,
+        full_attention_interval: 4,
+        layer_types: layerTypes,
+      },
+    };
+    const fetchHybrid = stubFetch((url) => {
+      if (url.includes("/api/models/")) {
+        return jsonResponse(ggufModelInfo());
+      }
+      return jsonResponse(hybridConfig);
+    }, []);
+    const resolution = await resolveReference("hf.co/owner/model", { fetch: fetchHybrid });
+    expect(resolution.trainedMaxContext).toBe(262144);
+    // 8 of 32 layers carry KV — not all 32 physical layers.
+    expect(resolution.kv).toEqual({ layers: 8, kvHeads: 4, headDim: 256 });
+    expect(resolution.architecture).toBe("Qwen3_5ForConditionalGeneration");
+
+    // Without an explicit layout, the interval alone declares the same full-attention subset.
+    const intervalFetch = stubFetch((url) => {
+      if (url.includes("/api/models/")) {
+        return jsonResponse(ggufModelInfo());
+      }
+      return jsonResponse({
+        ...hybridConfig,
+        text_config: { ...hybridConfig.text_config, layer_types: undefined },
+      });
+    }, []);
+    const byInterval = await resolveReference("hf.co/owner/model", { fetch: intervalFetch });
+    expect(byInterval.kv).toEqual({ layers: 8, kvHeads: 4, headDim: 256 });
+  });
+
   test("a specified file filters variants to that file, and a missing file to none", async () => {
     const calls: RecordedCall[] = [];
     const fetchFn = stubFetch((url) => {

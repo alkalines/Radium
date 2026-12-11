@@ -67,6 +67,11 @@ describe("kv cache sizing", () => {
     expect(kvBytesPerToken(KV, "fp8_e4m3")).toBe(65536);
     // GGUF quant names are not vLLM cache dtypes: sized conservatively, never at a fantasy ½ byte.
     expect(kvBytesPerToken(KV, "q4_0")).toBe(131072);
+    // Hipfire's 8-bit KV modes store Q8_0 groups (34 bytes per 32 elements): the documented
+    // 34/32 bytes per element, and f32 counts its full four bytes.
+    expect(kvBytesPerToken(KV, "q8")).toBe(69632);
+    expect(kvBytesPerToken(KV, "q8_0")).toBe(69632);
+    expect(kvBytesPerToken(KV, "f32")).toBe(262144);
     expect(kvCacheBytes(KV, 8192)).toBe(1024 * 1024 * 1024);
     expect(kvCacheBytes(KV, 131072)).toBe(16 * GIB);
     expect(kvCacheBytes(KV, 131072, "fp8")).toBe(8 * GIB);

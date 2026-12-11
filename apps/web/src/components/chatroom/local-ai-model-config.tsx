@@ -49,6 +49,7 @@ import {
   KV_CACHE_DTYPE_VALUES,
   concurrencyCue,
   configFieldsFor,
+  effectiveKvCacheDtype,
   estimateFootprint,
   formatBytes,
   formatContextLength,
@@ -58,6 +59,7 @@ import {
   REASONING_PARSERS,
   TOOL_CALL_PARSERS,
   sizingContextFor,
+  sizingTrainedContextFor,
   type GpuDeviceFigure,
   type GpuDistributionMethod,
   type LoadDistribution,
@@ -112,6 +114,7 @@ export function LocalAiModelConfig({
   weightsBytes,
   measuredFootprintBytes,
   kv,
+  kvCacheDtype: reportedKvCacheDtype,
   declaration,
   hardware,
   activeRequests,
@@ -135,6 +138,8 @@ export function LocalAiModelConfig({
   /** This instance's engine-measured non-KV footprint from its last start, when reported. */
   measuredFootprintBytes?: number;
   kv?: { layers: number; kvHeads: number; headDim: number };
+  /** KV cache mode/dtype the engine itself reported for this model, when it reports one. */
+  kvCacheDtype?: string;
   /** Custom-image declaration carried on the model report, round-tripped on save. */
   declaration?: CustomImageDeclaration;
   hardware?: LocalAiHardwareFigures;
@@ -208,6 +213,11 @@ export function LocalAiModelConfig({
   );
   const [keepAlive, setKeepAlive] = useState(
     saved?.engine === "ollama" ? (saved.keepAlive ?? "") : "",
+  );
+  const [idleTimeoutInput, setIdleTimeoutInput] = useState(() =>
+    saved?.engine === "hipfire" && saved.idleTimeoutSeconds !== undefined
+      ? String(saved.idleTimeoutSeconds)
+      : "",
   );
   const [runMode, setRunMode] = useState<"binary" | "docker">(
     saved?.engine === "ollama" || saved?.engine === "hipfire"
@@ -297,14 +307,17 @@ export function LocalAiModelConfig({
   const sizingContextLength = sizingContextFor({
     chosenContextLength: contextApplies && contextValid ? contextNumber : undefined,
     servedContextLength: currentContextLength,
-    trainedMaxContext,
+    trainedMaxContext: sizingTrainedContextFor(engine, trainedMaxContext),
   });
   const estimate = estimateFootprint({
     weightsBytes,
     measuredFootprintBytes,
     kv,
     contextLength: sizingContextLength,
-    kvCacheDtype: kvCacheDtype.trim() || undefined,
+    // The form's own dtype choice (vLLM) wins, then the engine-reported mode, then the
+    // engine's documented default (Hipfire's 8-bit KV) — never an unexamined generic.
+    kvCacheDtype:
+      kvCacheDtype.trim() || effectiveKvCacheDtype(engine, undefined, reportedKvCacheDtype),
   });
   const manualGpuCount = (() => {
     const parsed = Number(manualGpuCountInput);
@@ -363,6 +376,8 @@ export function LocalAiModelConfig({
     if (maxModels.error) return { error: maxModels.error };
     const maxNumSeqs = parseBoundedInt(maxNumSeqsInput, "maxNumSeqs", 1, 4096);
     if (maxNumSeqs.error) return { error: maxNumSeqs.error };
+    const idleTimeout = parseBoundedInt(idleTimeoutInput, "idleTimeoutSeconds", 0, 86_400);
+    if (idleTimeout.error) return { error: idleTimeout.error };
     const kvCacheMemoryBytes = parseBoundedInt(
       kvCacheMemoryBytesInput,
       "kvCacheMemoryBytes",
@@ -483,6 +498,9 @@ export function LocalAiModelConfig({
             ...base,
             ...(fields.runMode ? { runMode } : {}),
             ...(fields.image && image.trim() ? { image: image.trim() } : {}),
+            ...(fields.idleTimeout && idleTimeout.value !== undefined
+              ? { idleTimeoutSeconds: idleTimeout.value }
+              : {}),
           },
         };
       case "docker-model-runner":
@@ -652,6 +670,29 @@ export function LocalAiModelConfig({
       <FieldDescription>
         Parse this model&apos;s tool calls into structured calls (enables auto tool choice). Pick
         the parser for the model&apos;s family — its card names the exact one.
+      </FieldDescription>
+    </Field>
+  );
+
+  const idleTimeoutField = (
+    <Field>
+      <FieldLabel htmlFor="local-ai-config-idle-timeout">Idle unload (seconds)</FieldLabel>
+      <Input
+        id="local-ai-config-idle-timeout"
+        type="number"
+        min={0}
+        max={86_400}
+        inputMode="numeric"
+        className="tabular-nums"
+        placeholder="Hipfire default (300)"
+        value={idleTimeoutInput}
+        disabled={busy}
+        onChange={(event) => setIdleTimeoutInput(event.target.value)}
+      />
+      <FieldDescription>
+        Hipfire unloads the model itself after this long idle; its daemon stays up and the next
+        request reloads it. 0 = never unload. Blank keeps Hipfire&apos;s own setting (300 seconds in
+        an unconfigured Hipfire). Applies on the next Hipfire (re)start.
       </FieldDescription>
     </Field>
   );
@@ -1087,6 +1128,8 @@ export function LocalAiModelConfig({
                 </Field>
               ) : null}
 
+              {scope === "model" && fields.idleTimeout ? idleTimeoutField : null}
+
               {scope === "model" && fields.keepAlive ? (
                 <Field>
                   <FieldLabel htmlFor="local-ai-config-keep-alive">Keep alive</FieldLabel>
@@ -1233,6 +1276,7 @@ export function LocalAiModelConfig({
               onChange={(event) => setBindPortInput(event.target.value)}
             />
           </Field>
+          {fields.idleTimeout ? idleTimeoutField : null}
           <Field>
             <FieldLabel htmlFor="local-ai-defaults-max-models">Max resident models</FieldLabel>
             <Input

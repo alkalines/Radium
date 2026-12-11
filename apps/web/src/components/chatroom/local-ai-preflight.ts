@@ -412,13 +412,21 @@ export function normalizeKvCacheDtype(value: string | undefined): string {
   return (KV_CACHE_DTYPE_VALUES as readonly string[]).includes(normalized) ? normalized : "";
 }
 
-/** Bytes per KV element for a cache dtype name; mirrors the Worker's conservative mapping. */
+/** Bytes per KV element for a cache dtype name; mirrors the Worker's mapping. */
 function kvDtypeMultiplier(kvCacheDtype: string | undefined): number {
   switch (kvCacheDtype?.trim().toLowerCase()) {
     case "fp8":
     case "fp8_e4m3":
     case "fp8_e5m2":
       return 1;
+    case "q8":
+    case "q8_0":
+    case "int8":
+      // Q8_0 stores a group of 32 elements in 34 bytes (data plus scale).
+      return 34 / 32;
+    case "f32":
+    case "float32":
+      return 4;
     default:
       return 2;
   }
@@ -496,6 +504,85 @@ export function sizingContextFor(input: {
     if (candidate !== undefined && candidate > 0) return candidate;
   }
   return undefined;
+}
+
+/**
+ * Hipfire's own default served context (`memory.max_seq`'s schema default): its daemon loads
+ * models at 32,768 tokens unless configured otherwise, whatever the checkpoint trained.
+ * Sizing an unloaded Hipfire estimate at the trained maximum (262,144 on Qwen3.5-family
+ * models) overstates its KV cache roughly eightfold before the dtype is even considered.
+ */
+export const HIPFIRE_DEFAULT_CONTEXT_LENGTH = 32768;
+
+/** Hipfire's default KV mode upstream (`auto` resolves to 8-bit Q8 KV on most GPUs). */
+export const HIPFIRE_DEFAULT_KV_CACHE_DTYPE = "q8";
+
+/** Hipfire's unconfigured idle-unload timeout, for naming the default on its model rows. */
+export const HIPFIRE_DEFAULT_IDLE_TIMEOUT_SECONDS = 300;
+
+/**
+ * The trained-maximum candidate a sizing context falls back to, per engine: Hipfire sizes
+ * at its own default served context (capped by a smaller trained maximum) instead of the
+ * trained window; every other engine keeps the trained maximum as before.
+ */
+export function sizingTrainedContextFor(
+  engine: LocalAiEngine,
+  trainedMaxContext: number | undefined,
+): number | undefined {
+  if (engine !== "hipfire") return trainedMaxContext;
+  return trainedMaxContext === undefined
+    ? HIPFIRE_DEFAULT_CONTEXT_LENGTH
+    : Math.min(trainedMaxContext, HIPFIRE_DEFAULT_CONTEXT_LENGTH);
+}
+
+/**
+ * The KV cache dtype an estimate sizes at, in precedence order: the saved profile's choice,
+ * then the dtype the engine itself reported for the model, then Hipfire's default 8-bit KV
+ * (its `auto` resolution on most GPUs). `undefined` keeps the conservative two-byte sizing.
+ */
+export function effectiveKvCacheDtype(
+  engine: LocalAiEngine,
+  savedDtype: string | undefined,
+  reportedDtype: string | undefined,
+): string | undefined {
+  const saved = savedDtype?.trim();
+  if (saved) return saved;
+  const reported = reportedDtype?.trim();
+  if (reported) return reported;
+  return engine === "hipfire" ? HIPFIRE_DEFAULT_KV_CACHE_DTYPE : undefined;
+}
+
+/** An idle span in plain words: `45s`, `5 min`, `2 hr`. */
+export function formatIdleSpan(seconds: number): string {
+  if (seconds < 60) return `${seconds}s`;
+  if (seconds % 3600 === 0) return `${seconds / 3600} hr`;
+  if (seconds % 60 === 0) return `${seconds / 60} min`;
+  return `${seconds}s`;
+}
+
+/**
+ * The cue naming Hipfire's own idle unload on a Hipfire model's row: shown while it is
+ * loaded, and while the (available) daemon no longer holds it resident — the state its
+ * self-unload leaves behind, which otherwise reads as an unexplained flip to Unloaded.
+ * `null` for other engines and states, and never for a Radium-side residency action.
+ */
+export function hipfireIdleCue(input: {
+  engine: LocalAiEngine;
+  state: LocalAiModelReport["state"];
+  engineAvailable: boolean | undefined;
+  idleTimeoutSeconds: number | undefined;
+}): string | null {
+  if (input.engine !== "hipfire") return null;
+  const daemonUpUnloaded = input.state === "unloaded" && input.engineAvailable === true;
+  if (input.state !== "loaded" && !daemonUpUnloaded) return null;
+  if (input.idleTimeoutSeconds === 0) {
+    return "Hipfire idle unload is off (saved setting) — this model stays resident until it is unloaded or Hipfire stops.";
+  }
+  const span =
+    input.idleTimeoutSeconds === undefined
+      ? `after ${formatIdleSpan(HIPFIRE_DEFAULT_IDLE_TIMEOUT_SECONDS)} idle by default`
+      : `after ${formatIdleSpan(input.idleTimeoutSeconds)} idle (saved setting)`;
+  return `Hipfire unloads idle models itself, ${span}; its daemon stays up and the next request reloads the model.`;
 }
 
 /** One GPU a Worker report enumerates, behind the aggregate VRAM figure. */
@@ -881,6 +968,10 @@ function sizesApproximatelyEqual(a: number, b: number): boolean {
 export function modelsRepresentSameWeights(a: LocalAiModelReport, b: LocalAiModelReport): boolean {
   if (a.digest !== undefined && b.digest !== undefined && a.digest === b.digest) return true;
   if (a.storePath !== undefined && a.storePath === b.storePath) return true;
+  // Hipfire serves its own converted MQ/HFQ bytes, never the GGUF/safetensors source another
+  // engine serves: folding one into the other's entry would promise the byte sharing those
+  // engines do not have (serving the base model elsewhere is a separate pull of its own bytes).
+  if ((a.engine === "hipfire") !== (b.engine === "hipfire")) return false;
   const sizesKnown = a.sizeBytes !== undefined && b.sizeBytes !== undefined;
   const sizesMatch = sizesKnown && sizesApproximatelyEqual(a.sizeBytes ?? 0, b.sizeBytes ?? 0);
   // Genuinely different reported sizes separate any later rule: differing bytes are a
@@ -1053,14 +1144,21 @@ export function candidateFitText(
   const context = sizingContextFor({
     chosenContextLength: endpoint?.contextLength ?? savedProfile?.contextLength,
     servedContextLength: model.contextLength,
-    trainedMaxContext: facts?.trainedMaxContext ?? model.trainedMaxContext,
+    trainedMaxContext: sizingTrainedContextFor(
+      engineReport.engine,
+      facts?.trainedMaxContext ?? model.trainedMaxContext,
+    ),
   });
   const estimate = estimateFootprint({
     weightsBytes: facts?.weightsBytes ?? model.sizeBytes,
     measuredFootprintBytes: facts?.measuredFootprintBytes ?? model.measuredFootprintBytes,
     kv: facts?.kv ?? model.kv,
     contextLength: context,
-    kvCacheDtype: savedProfile?.kvCacheDtype,
+    kvCacheDtype: effectiveKvCacheDtype(
+      engineReport.engine,
+      savedProfile?.kvCacheDtype,
+      facts?.kvCacheDtype ?? model.kvCacheDtype,
+    ),
   });
   const basis = estimate.maxBytes ?? estimate.minBytes;
   if (basis === undefined || hardware?.vramBytes === undefined) return undefined;
@@ -1077,6 +1175,8 @@ export interface EffectiveModelFacts {
    * backend's fit would price that backend with this one's loader.
    */
   measuredFootprintBytes?: number;
+  /** The chosen instance's own daemon-reported KV mode, when reported (never a sibling's). */
+  kvCacheDtype?: string;
   kv?: EstimateKvEvidence;
   trainedMaxContext?: number;
 }
@@ -1099,6 +1199,7 @@ export function effectiveModelFacts(
   return {
     weightsBytes: firstKnown("sizeBytes"),
     measuredFootprintBytes: model.measuredFootprintBytes,
+    kvCacheDtype: model.kvCacheDtype,
     kv: firstKnown("kv"),
     trainedMaxContext: firstKnown("trainedMaxContext"),
   };
@@ -1773,6 +1874,8 @@ export interface LocalAiConfigFields {
   keepAlive: boolean;
   /** Binary-or-Docker run-mode choice exists (Ollama, Hipfire; Docker is their only other mode). */
   runMode: boolean;
+  /** Idle-unload timeout choice exists (Hipfire only; its daemon unloads idle models itself). */
+  idleTimeout: boolean;
   /** Per-model `--trust-remote-code` choice exists (vLLM (Docker) only; DMR removed the override upstream). */
   trustRemoteCode: boolean;
   /** Explicit KV cache size in bytes exists (vLLM (Docker) only). */
@@ -1802,6 +1905,7 @@ export const configFieldsFor: Record<LocalAiEngine, LocalAiConfigFields> = {
     maxNumSeqs: false,
     keepAlive: false,
     runMode: false,
+    idleTimeout: false,
     trustRemoteCode: false,
     kvCacheMemoryBytes: false,
     disableExtensibleKvCache: false,
@@ -1819,6 +1923,7 @@ export const configFieldsFor: Record<LocalAiEngine, LocalAiConfigFields> = {
     maxNumSeqs: true,
     keepAlive: false,
     runMode: false,
+    idleTimeout: false,
     trustRemoteCode: true,
     kvCacheMemoryBytes: true,
     disableExtensibleKvCache: true,
@@ -1836,6 +1941,7 @@ export const configFieldsFor: Record<LocalAiEngine, LocalAiConfigFields> = {
     maxNumSeqs: false,
     keepAlive: true,
     runMode: true,
+    idleTimeout: false,
     trustRemoteCode: false,
     kvCacheMemoryBytes: false,
     disableExtensibleKvCache: false,
@@ -1853,6 +1959,7 @@ export const configFieldsFor: Record<LocalAiEngine, LocalAiConfigFields> = {
     maxNumSeqs: false,
     keepAlive: false,
     runMode: true,
+    idleTimeout: true,
     trustRemoteCode: false,
     kvCacheMemoryBytes: false,
     disableExtensibleKvCache: false,
@@ -1870,6 +1977,7 @@ export const configFieldsFor: Record<LocalAiEngine, LocalAiConfigFields> = {
     maxNumSeqs: false,
     keepAlive: false,
     runMode: false,
+    idleTimeout: false,
     trustRemoteCode: false,
     kvCacheMemoryBytes: false,
     disableExtensibleKvCache: false,

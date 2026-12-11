@@ -249,7 +249,27 @@ export class LocalAiManager {
       quantVariant: model.quantVariant ?? facts.quantVariant,
       trainedMaxContext: model.trainedMaxContext ?? facts.trainedMaxContext,
       kv: model.kv ?? (facts.kv !== undefined ? { ...facts.kv } : undefined),
+      kvCacheDtype: model.kvCacheDtype ?? facts.kvCacheDtype,
     };
+  }
+
+  /**
+   * Learn a daemon-reported KV mode sighted in a snapshot (a resident Hipfire model reporting
+   * how it was loaded) into the persisted facts, so the model's unloaded estimates keep
+   * sizing its KV at the real mode across restarts. Change-only: an unchanged mode writes
+   * nothing, and a sighting with no mode yet learned never displaces a stored one.
+   */
+  private async learnReportedKvModes(models: ModelInfo[]): Promise<void> {
+    for (const model of models) {
+      if (model.kvCacheDtype === undefined) continue;
+      const key = this.factsKey(model.engine, model.modelId);
+      const existing = this.factsByKey.get(key);
+      if (existing?.kvCacheDtype === model.kvCacheDtype) continue;
+      await this.rememberFacts({
+        ...(existing ?? { engine: model.engine, modelId: model.modelId }),
+        kvCacheDtype: model.kvCacheDtype,
+      });
+    }
   }
 
   /** Record estimate facts for a model and persist the full set through the host seam. */
@@ -283,6 +303,7 @@ export class LocalAiManager {
     if (trainedMaxContext !== undefined) facts.trainedMaxContext = trainedMaxContext;
     const kv = model.kv ?? resolution.kv;
     if (kv !== undefined) facts.kv = { ...kv };
+    if (model.kvCacheDtype !== undefined) facts.kvCacheDtype = model.kvCacheDtype;
     return facts;
   }
 
@@ -308,6 +329,7 @@ export class LocalAiManager {
       this.deps.hardware ? this.deps.hardware().catch(() => null) : Promise.resolve(null),
     ]);
     const models = listed.map((model) => this.mergeFacts(model));
+    await this.learnReportedKvModes(models).catch(() => undefined);
     const hasHardware =
       hardware !== null &&
       (hardware.vramBytes !== undefined ||

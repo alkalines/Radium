@@ -206,6 +206,13 @@ export const localAiTuningProfileSchema = z.discriminatedUnion("engine", [
       runMode: z.enum(["binary", "docker"]).optional(),
       /** Docker image for Docker mode; unset is the published Hipfire image. */
       image: boundedString(256).optional(),
+      /**
+       * Hipfire's own idle-unload timeout in seconds (`--idle-timeout` on the owned daemon /
+       * the Radium container's serve command): the daemon unloads its model after this long
+       * idle while staying up to reload on the next request. `0` disables it (never unload);
+       * unset passes no flag and Hipfire's own configuration governs (300s unconfigured).
+       */
+      idleTimeoutSeconds: z.number().int().min(0).max(86_400).optional(),
     })
     .strict(),
   z

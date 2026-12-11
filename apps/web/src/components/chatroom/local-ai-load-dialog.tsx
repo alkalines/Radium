@@ -86,6 +86,15 @@ function summaryLines(profile: LocalAiTuningProfile): SummaryLine[] {
   if (profile.engine === "ollama" && profile.keepAlive) {
     lines.push({ label: "Keep alive", value: profile.keepAlive, mono: true });
   }
+  if (profile.engine === "hipfire" && profile.idleTimeoutSeconds !== undefined) {
+    lines.push({
+      label: "Idle unload",
+      value:
+        profile.idleTimeoutSeconds === 0
+          ? "Never (0s)"
+          : `After ${profile.idleTimeoutSeconds.toLocaleString("en-US")}s idle`,
+    });
+  }
   if (profile.residency) {
     lines.push({
       label: "Residency",
@@ -230,6 +239,7 @@ export function LocalAiLoadDialog({
     sizeBytes: effectiveFacts.weightsBytes,
     trainedMaxContext: effectiveFacts.trainedMaxContext,
     kv: effectiveFacts.kv,
+    kvCacheDtype: effectiveFacts.kvCacheDtype,
   };
   const savedProfile = profileFor(
     candidate.engine,
@@ -364,6 +374,7 @@ export function LocalAiLoadDialog({
         weightsBytes={effectiveFacts.weightsBytes}
         measuredFootprintBytes={effectiveFacts.measuredFootprintBytes}
         kv={effectiveFacts.kv}
+        kvCacheDtype={effectiveFacts.kvCacheDtype}
         declaration={effectiveModel.declaration}
         hardware={hardware}
         activeRequests={effectiveModel.activeRequests}

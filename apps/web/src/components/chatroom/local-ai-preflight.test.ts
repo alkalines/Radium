@@ -18,6 +18,7 @@ import {
   describeLocalAiError,
   candidateFitText,
   effectiveContextFor,
+  effectiveKvCacheDtype,
   effectiveModelFacts,
   engineLoadCandidates,
   estimateFootprint,
@@ -36,7 +37,9 @@ import {
   engineStatus,
   formatBytes,
   formatContextLength,
+  formatIdleSpan,
   groupModelInstances,
+  hipfireIdleCue,
   isRegisterable,
   latestPreflight,
   latestResolution,
@@ -53,6 +56,7 @@ import {
   registrationSlugFor,
   showUninstallFor,
   sizingContextFor,
+  sizingTrainedContextFor,
   slugifyModelId,
   sufficiencyLabel,
   trustRemoteCodeHint,
@@ -364,6 +368,12 @@ describe("footprint estimate", () => {
       estimateFootprint({ weightsBytes: 1000, kv, contextLength: 8192, kvCacheDtype: "q4_0" })
         .kvBytes,
     ).toBe(480 * 1024 * 1024);
+    // Hipfire's 8-bit KV (Q8_0 groups: 34 bytes per 32 elements) sizes at 34/32 bytes:
+    // 8192 * 12 * 10 * 128 * 2 * 34/32 = 255 MiB, between fp8 and fp16.
+    expect(
+      estimateFootprint({ weightsBytes: 1000, kv, contextLength: 8192, kvCacheDtype: "q8" })
+        .kvBytes,
+    ).toBe(255 * 1024 * 1024);
     // A measured footprint replaces the weights term and drops the overhead multiplier:
     // the basis is the measured total + one request's KV + the fixed margin only.
     const measured = estimateFootprint({
@@ -443,6 +453,83 @@ describe("footprint estimate", () => {
     expect(footprintFitLine(big, undefined)).toContain("estimated footprint");
   });
 
+  test("hipfire sizes at its default context and 8-bit KV, not the trained maximum in fp16", () => {
+    // Hipfire has no context knob: an unloaded estimate must not size KV at the checkpoint's
+    // 262,144-token trained window with the generic two-byte element.
+    expect(sizingTrainedContextFor("hipfire", 262144)).toBe(32768);
+    expect(sizingTrainedContextFor("hipfire", 8192)).toBe(8192);
+    expect(sizingTrainedContextFor("hipfire", undefined)).toBe(32768);
+    expect(sizingTrainedContextFor("ollama", 262144)).toBe(262144);
+    expect(
+      sizingContextFor({
+        servedContextLength: 16384,
+        trainedMaxContext: sizingTrainedContextFor("hipfire", 262144),
+      }),
+    ).toBe(16384);
+    // Precedence: saved choice, then daemon-reported mode, then Hipfire's q8 default.
+    expect(effectiveKvCacheDtype("hipfire", "bf16", "q8")).toBe("bf16");
+    expect(effectiveKvCacheDtype("hipfire", undefined, "fwht3")).toBe("fwht3");
+    expect(effectiveKvCacheDtype("hipfire", undefined, undefined)).toBe("q8");
+    expect(effectiveKvCacheDtype("ollama", undefined, undefined)).toBeUndefined();
+    expect(effectiveKvCacheDtype("ollama", undefined, "q8")).toBe("q8");
+  });
+
+  test("the hipfire idle cue names the mechanism, the saved value, and the off state", () => {
+    expect(formatIdleSpan(45)).toBe("45s");
+    expect(formatIdleSpan(300)).toBe("5 min");
+    expect(formatIdleSpan(7200)).toBe("2 hr");
+    const cue = (over: Parameters<typeof hipfireIdleCue>[0]) => hipfireIdleCue(over);
+    expect(
+      cue({
+        engine: "hipfire",
+        state: "loaded",
+        engineAvailable: true,
+        idleTimeoutSeconds: undefined,
+      }),
+    ).toContain("5 min idle by default");
+    expect(
+      cue({
+        engine: "hipfire",
+        state: "loaded",
+        engineAvailable: true,
+        idleTimeoutSeconds: 600,
+      }),
+    ).toContain("10 min idle (saved setting)");
+    expect(
+      cue({
+        engine: "hipfire",
+        state: "loaded",
+        engineAvailable: true,
+        idleTimeoutSeconds: 0,
+      }),
+    ).toContain("idle unload is off");
+    // The daemon-up unloaded state its self-unload leaves behind still names the cause.
+    expect(
+      cue({
+        engine: "hipfire",
+        state: "unloaded",
+        engineAvailable: true,
+        idleTimeoutSeconds: undefined,
+      }),
+    ).not.toBeNull();
+    expect(
+      cue({
+        engine: "hipfire",
+        state: "unloaded",
+        engineAvailable: false,
+        idleTimeoutSeconds: undefined,
+      }),
+    ).toBeNull();
+    expect(
+      cue({
+        engine: "ollama",
+        state: "loaded",
+        engineAvailable: true,
+        idleTimeoutSeconds: undefined,
+      }),
+    ).toBeNull();
+  });
+
   test("every fixed error code is described in plain language, never a bare token", () => {
     const codes = [
       "LOCAL_AI_UNSIGNED",
@@ -518,6 +605,12 @@ describe("footprint estimate", () => {
     // DMR configures a per-model context on both its backends (`_configure` context-size).
     expect(configFieldsFor["docker-model-runner"].context).toBe(true);
     expect(configFieldsFor.hipfire.context).toBe(false);
+    // Only Hipfire unloads idle models itself, so only it offers the idle-unload choice.
+    expect(configFieldsFor.hipfire.idleTimeout).toBe(true);
+    expect(configFieldsFor.ollama.idleTimeout).toBe(false);
+    expect(configFieldsFor["vllm-docker"].idleTimeout).toBe(false);
+    expect(configFieldsFor["docker-model-runner"].idleTimeout).toBe(false);
+    expect(configFieldsFor["custom-image"].idleTimeout).toBe(false);
   });
 
   test("legacy KV dtype spellings normalize to values vLLM accepts", () => {
@@ -791,6 +884,43 @@ describe("backend chips", () => {
     expect(chips.find((chip) => chip.engine === "ollama")?.label).toBe("Ollama · Present");
   });
 
+  test("a Hipfire-format model chips no other backend, and a GGUF model never chips Hipfire", () => {
+    const enginesAll: LocalAiEngineReport[] = [
+      { engine: "hipfire", available: true, formats: ["hipfire"] },
+      { engine: "docker-model-runner", available: true, formats: ["gguf"] },
+      { engine: "vllm-docker", available: true, formats: ["safetensors"] },
+      { engine: "ollama", available: true, formats: ["gguf"] },
+    ];
+    const converted: LocalAiModelReport = {
+      engine: "hipfire",
+      modelId: "qwen3.5:9b-mq4",
+      format: "hipfire",
+      capabilities: ["chat"],
+      capabilitiesKnown: true,
+      state: "loaded",
+    };
+    // Only Hipfire itself chips: DMR/vLLM/Ollama cannot serve MQ bytes, so none of them is
+    // offered as holding or available for these weights (no silent duplication-by-import).
+    expect(backendChipsFor(converted, enginesAll, [converted]).map((chip) => chip.engine)).toEqual([
+      "hipfire",
+    ]);
+    const gguf = {
+      ...converted,
+      engine: "ollama" as const,
+      format: "gguf",
+      state: "unloaded" as const,
+    };
+    expect(
+      backendChipsFor(gguf, enginesAll, [gguf]).some((chip) => chip.engine === "hipfire"),
+    ).toBe(false);
+    // And no backend can import the converted weights: its only candidate is itself.
+    expect(
+      engineLoadCandidates(converted, [converted], enginesAll, [converted]).map(
+        (entry) => entry.engine,
+      ),
+    ).toEqual(["hipfire"]);
+  });
+
   test("a same-name different-digest copy is not presence, and unknown formats never guess", () => {
     const other = { ...model, engine: "docker-model-runner" as const, digest: "b".repeat(64) };
     const chips = backendChipsFor(model, engines, [model, other]);
@@ -960,6 +1090,33 @@ describe("same-weights grouping", () => {
       ),
     ).toBe(true);
     expect(modelsRepresentSameWeights(quant, hubSizeless)).toBe(false);
+  });
+
+  test("a Hipfire instance never folds into a non-Hipfire entry, whatever the name or size", () => {
+    const gib = 1024 * 1024 * 1024;
+    // Same base model, slug, and reported size — but Hipfire's MQ bytes are converted bytes,
+    // not the GGUF/safetensors weights the other engine serves.
+    const converted = instance({
+      engine: "hipfire",
+      modelId: "qwen3.5:9b-mq4",
+      format: "hipfire",
+      sizeBytes: 5 * gib,
+    });
+    const source = instance({
+      engine: "docker-model-runner",
+      modelId: "ai/qwen3.5:9b-mq4",
+      format: "gguf",
+      sizeBytes: 5 * gib,
+    });
+    expect(modelsRepresentSameWeights(converted, source)).toBe(false);
+    expect(modelsRepresentSameWeights(source, converted)).toBe(false);
+    // Two Hipfire instances of the same converted weights still group together.
+    expect(
+      modelsRepresentSameWeights(
+        converted,
+        instance({ engine: "hipfire", modelId: "qwen3.5:9b-mq4", sizeBytes: 5 * gib }),
+      ),
+    ).toBe(true);
   });
 
   test("primary instance prefers loaded, then a known state, over unknown", () => {

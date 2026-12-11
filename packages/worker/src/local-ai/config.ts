@@ -54,6 +54,7 @@ const modelFactsEntrySchema = z
     architecture: z.string().trim().min(1).max(128).optional(),
     quantVariant: z.string().trim().min(1).max(128).optional(),
     trainedMaxContext: z.number().int().min(1).max(10_000_000).optional(),
+    kvCacheDtype: z.string().trim().min(1).max(32).optional(),
     kv: z
       .object({
         layers: z.number().int().min(1).max(100_000),

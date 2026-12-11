@@ -139,6 +139,12 @@ describe("hipfire adapter", () => {
     expect(models[0]?.sizeBytes).toBe(15_230_000_000);
     expect(models[1]?.modelId).toBe("custom-local.mq4");
     expect(models[1]?.sizeBytes).toBe(42);
+    // Hipfire's MQ files are converted bytes no other engine serves: the format is stated,
+    // and the store file's extension names the quant.
+    expect(models[0]?.format).toBe("hipfire");
+    expect(models[0]?.quantVariant).toBe("mq4-xts");
+    expect(models[1]?.format).toBe("hipfire");
+    expect(models[1]?.quantVariant).toBe("mq4");
     expect(calls).toEqual([{ file: "/fake/hipfire", args: ["list", "-j"] }]);
   });
 
@@ -241,6 +247,87 @@ describe("hipfire adapter", () => {
     expect(models[0]?.contextLength).toBe(32768);
   });
 
+  test("list overlays the daemon-reported KV mode from /stats onto the resident model", async () => {
+    const adapter = createHipfireAdapter({
+      fetch: (async (input: unknown) => {
+        const url = String(input);
+        if (url.endsWith("/health")) {
+          return new Response(JSON.stringify({ status: "ok", model: "qwen3.5:9b", token: "t" }), {
+            status: 200,
+          });
+        }
+        if (url.endsWith("/stats")) {
+          return new Response(
+            JSON.stringify({
+              loaded_config: { model: "qwen3.5:9b", kv_mode: "q8", max_seq: 32768 },
+            }),
+            { status: 200 },
+          );
+        }
+        return new Response(JSON.stringify({ data: [] }), { status: 200 });
+      }) as unknown as typeof fetch,
+      which: () => "/fake/hipfire",
+      process: recordingProcess(
+        () => ({
+          stdout: JSON.stringify({
+            models: [
+              {
+                name: "qwen3.5-9b.mq4",
+                path: "/home/hipfire/.hipfire/models/qwen3.5-9b.mq4",
+                size_bytes: 5_400_000_000,
+                registry_tag: "qwen3.5:9b",
+              },
+            ],
+            registry: [],
+            registry_source: "bundled",
+          }),
+          stderr: "",
+          exitCode: 0,
+        }),
+        [],
+      ),
+    });
+    const models = await adapter.list();
+    expect(models[0]?.state).toBe("loaded");
+    expect(models[0]?.kvCacheDtype).toBe("q8");
+    expect(models[0]?.contextLength).toBe(32768);
+  });
+
+  test("list reads the KV mode from the resident entry's load summary when /stats is absent", async () => {
+    const adapter = createHipfireAdapter({
+      fetch: (async (input: unknown) => {
+        const url = String(input);
+        if (url.endsWith("/stats")) {
+          return new Response("not found", { status: 404 });
+        }
+        return new Response(JSON.stringify({ data: [] }), { status: 200 });
+      }) as unknown as typeof fetch,
+      which: () => "/fake/hipfire",
+      process: recordingProcess(
+        () => ({
+          stdout: JSON.stringify({
+            models: [
+              {
+                name: "qwen3.5-9b.mq4",
+                path: "/home/hipfire/.hipfire/models/qwen3.5-9b.mq4",
+                size_bytes: 5_400_000_000,
+                registry_tag: "qwen3.5:9b",
+                load_summary: { kv: "fwht3", context: 32768 },
+              },
+            ],
+            registry: [],
+            registry_source: "bundled",
+          }),
+          stderr: "",
+          exitCode: 0,
+        }),
+        [],
+      ),
+    });
+    const models = await adapter.list();
+    expect(models[0]?.kvCacheDtype).toBe("fwht3");
+  });
+
   test("pull runs the CLI argv and returns the listed model", async () => {
     const calls: ProcessCall[] = [];
     const adapter = createHipfireAdapter({
@@ -296,6 +383,41 @@ describe("hipfire adapter", () => {
     await adapter.close();
     await adapter.close();
     expect(stops).toBe(1);
+  });
+
+  test("start passes a saved idle timeout to the owned daemon, and nothing when unset", async () => {
+    let daemonUp = false;
+    const spawns: Array<{ file: string; args: string[] }> = [];
+    const child: OwnedChild = {
+      pid: 778,
+      async stop() {
+        daemonUp = false;
+      },
+      onExit() {},
+    };
+    const adapter = createHipfireAdapter({
+      endpoints: { hipfire: "http://127.0.0.1:18000" },
+      which: () => "/fake/hipfire",
+      fetch: (async () =>
+        daemonUp
+          ? new Response(JSON.stringify({ data: [] }), { status: 200 })
+          : new Response("down", { status: 503 })) as unknown as typeof fetch,
+      spawnOwned: (file, args) => {
+        spawns.push({ file, args });
+        daemonUp = true;
+        return child;
+      },
+    });
+    // A saved value (0 = never unload) rides the spawn as upstream's own flag.
+    await adapter.start(undefined, {
+      profile: { engine: "hipfire", idleTimeoutSeconds: 0 },
+    });
+    expect(spawns).toEqual([{ file: "/fake/hipfire", args: ["serve", "--idle-timeout", "0"] }]);
+    await adapter.close();
+    // Unset passes no flag: Hipfire's own configuration governs, exactly as before.
+    await adapter.start(undefined);
+    expect(spawns[1]).toEqual({ file: "/fake/hipfire", args: ["serve"] });
+    await adapter.close();
   });
 
   // A fetch stub routing by path: /health answers the given sequence, /v1/models is up,
@@ -455,6 +577,33 @@ describe("hipfire adapter", () => {
     expect(run?.args).toContain("radium-hipfire-models:/home/hipfire/.hipfire/models");
     expect(run?.args).toContain("radium-hipfire-config:/home/hipfire/.hipfire");
     expect(run?.args).toContain("ghcr.io/warpfront/hipfire:latest");
+    // Unset idle timeout: no serve command at all, the image default launches as before.
+    expect(run?.args).not.toContain("--idle-timeout");
+  });
+
+  test("docker mode carries a saved idle timeout on the container serve command", async () => {
+    let daemonUp = false;
+    const stub = createStubDocker();
+    stub.on(stubDockerCommand("run"), () => {
+      daemonUp = true;
+      return { stdout: "container-id\n", stderr: "", exitCode: 0 };
+    });
+    const adapter = createHipfireAdapter({
+      endpoints: { hipfire: "http://127.0.0.1:18000" },
+      process: stub.process,
+      which: stub.which,
+      fetch: (async () =>
+        daemonUp
+          ? new Response(JSON.stringify({ data: [] }), { status: 200 })
+          : new Response("down", { status: 503 })) as unknown as typeof fetch,
+    });
+    await adapter.start(undefined, {
+      profile: { engine: "hipfire", runMode: "docker", idleTimeoutSeconds: 600 },
+    });
+    const run = stub.calls.find((call) => call.args[0] === "run");
+    const imageAt = run?.args.indexOf("ghcr.io/warpfront/hipfire:latest") ?? -1;
+    expect(imageAt).toBeGreaterThan(-1);
+    expect(run?.args.slice(imageAt + 1)).toEqual(["serve", "--idle-timeout", "600"]);
   });
 
   test("docker mode pulls and removes inside the container via docker exec", async () => {

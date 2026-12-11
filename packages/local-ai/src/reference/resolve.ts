@@ -478,23 +478,29 @@ function parseHfSibling(value: unknown): HfSibling | null {
  * object, validating every field's type. KV evidence exists only when layers, KV heads, and a
  * head dimension are all derivable; the head dimension falls back to
  * `hidden_size / num_attention_heads` when that division is exact, and is otherwise unknown.
+ *
+ * Multimodal checkpoints nest the decoder settings under `text_config` (or
+ * `language_config`) with little at the top level, so evidence is read from that nested
+ * record first and the top level only as fallback — a Qwen3.5-family config otherwise
+ * yields no trained maximum and no KV evidence at all.
  */
 function extractConfigEvidence(value: unknown): ConfigEvidence {
   const record = objectRecord(value);
   if (record === null) {
     return {};
   }
+  const nested = objectRecord(record.text_config) ?? objectRecord(record.language_config);
+  const source = nested ?? record;
 
-  const trainedMaxContext = positiveIntField(record, [
-    "max_position_embeddings",
-    "max_sequence_length",
-    "n_positions",
-  ]);
+  const trainedMaxContext =
+    positiveIntField(source, ["max_position_embeddings", "max_sequence_length", "n_positions"]) ??
+    positiveIntField(record, ["max_position_embeddings", "max_sequence_length", "n_positions"]);
 
-  const architecture = architectureField(record);
-  const kv = kvEvidenceField(record);
+  const architecture = architectureField(record) ?? architectureField(source);
+  const kv = kvEvidenceField(source) ?? kvEvidenceField(record);
 
-  const quantization = objectRecord(record.quantization_config);
+  const quantization =
+    objectRecord(record.quantization_config) ?? objectRecord(source.quantization_config);
   const quantMethodRaw = quantization?.quant_method;
 
   return {
@@ -523,15 +529,49 @@ function architectureField(record: Record<string, unknown>): string | undefined 
 }
 
 /**
+ * The layers that actually carry a KV cache, when the config declares a hybrid layout:
+ * only full-attention layers grow a context-length cache (linear/recurrent layers hold a
+ * fixed-size state instead), so `layer_types` counts its `full_attention` entries, and a
+ * `full_attention_interval` counts every Nth layer — exactly the layouts hybrid-attention
+ * configs (Qwen3.5-family and kin) declare. A layout in any other vocabulary, or one
+ * counting no full-attention layer, is not evidence and sizes per physical layer.
+ */
+function kvLayerCountField(record: Record<string, unknown>, physicalLayers: number): number {
+  const layerTypes = record.layer_types;
+  if (
+    Array.isArray(layerTypes) &&
+    layerTypes.length > 0 &&
+    layerTypes.every((entry) => entry === "full_attention" || entry === "linear_attention")
+  ) {
+    const fullCount = layerTypes.filter((entry) => entry === "full_attention").length;
+    if (fullCount > 0 && fullCount <= physicalLayers) {
+      return fullCount;
+    }
+  }
+  const interval = positiveIntField(record, ["full_attention_interval"]);
+  if (interval !== undefined && interval > 1) {
+    let fullCount = 0;
+    for (let index = 1; index <= physicalLayers; index += 1) {
+      if (index % interval === 0) fullCount += 1;
+    }
+    if (fullCount > 0) return fullCount;
+  }
+  return physicalLayers;
+}
+
+/**
  * KV sizing evidence, present only when layers, KV heads, and head dimension are all derivable.
  * The head dimension falls back to `hidden_size / num_attention_heads` when exact. Looped
  * architectures re-apply their physical layers once per loop with a distinct KV cache per
  * loop (the model's own attention classes register one cache index per loop-applied layer),
- * so the layer count KV sizing uses is physical layers × loops.
+ * so the layer count KV sizing uses is KV-carrying layers × loops.
  */
 function kvEvidenceField(record: Record<string, unknown>): KvEvidence | undefined {
   const physicalLayers = positiveIntField(record, ["num_hidden_layers", "num_layers"]);
-  const layers = physicalLayers === undefined ? undefined : physicalLayers * loopCountField(record);
+  const layers =
+    physicalLayers === undefined
+      ? undefined
+      : kvLayerCountField(record, physicalLayers) * loopCountField(record);
   const kvHeads = positiveIntField(record, ["num_key_value_heads", "num_attention_heads"]);
   let headDim = positiveIntField(record, ["head_dim"]);
   if (headDim === undefined) {
