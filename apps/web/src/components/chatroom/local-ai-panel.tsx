@@ -30,7 +30,7 @@ import type {
   LocalAiEngine,
   LocalAiTuningProfile,
 } from "contracts/local-ai/profiles";
-import { isWorkerOnline } from "contracts/worker/presence";
+import { isWorkerOnline, WORKER_HEARTBEAT_INTERVAL_MS } from "contracts/worker/presence";
 import { showCardNotification } from "@/components/notifications/notification-toast";
 import { AgentStatus } from "@/components/agentic/agent-status";
 import { EncryptionNotice } from "@/components/auth/encryption-notice";
@@ -346,7 +346,14 @@ export function LocalAiPanel() {
   const profilesQuery = useQuery(
     trpc.workers.localAi.profiles.queryOptions(ownerInput, { enabled: canManage }),
   );
-  const workersQuery = useQuery(trpc.workers.list.queryOptions(ownerInput, { enabled: canManage }));
+  // Polls on the heartbeat cadence: the server announces a Worker's return from offline, and
+  // this refetch heals within one beat if that announcement was lost.
+  const workersQuery = useQuery(
+    trpc.workers.list.queryOptions(ownerInput, {
+      enabled: canManage,
+      refetchInterval: WORKER_HEARTBEAT_INTERVAL_MS,
+    }),
+  );
   const credentialsQuery = useQuery(
     trpc.gateway.credentials.list.queryOptions(ownerInput, { enabled: canManage }),
   );

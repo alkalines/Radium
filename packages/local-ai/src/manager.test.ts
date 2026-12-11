@@ -8,6 +8,7 @@ import { describe, expect, test } from "bun:test";
 import { LocalAiError } from "./errors.js";
 import { LocalAiManager } from "./manager.js";
 import type {
+  CatalogueEntry,
   EngineAdapter,
   EngineId,
   HardwareSnapshot,
@@ -19,6 +20,8 @@ import type {
 
 interface FakeOptions {
   models?: ModelInfo[];
+  catalogue?: CatalogueEntry[];
+  catalogueThrows?: boolean;
   listThrows?: boolean;
   storeBytesSequence?: number[];
   formats?: string[];
@@ -34,6 +37,7 @@ class FakeAdapter implements EngineAdapter {
   unloadCalls: string[] = [];
   closeCalls = 0;
   importLocal?: EngineAdapter["importLocal"];
+  catalogue?: EngineAdapter["catalogue"];
 
   constructor(options: FakeOptions = {}, id: EngineId = "ollama") {
     this.id = id;
@@ -41,6 +45,12 @@ class FakeAdapter implements EngineAdapter {
     if (options.importLocalImpl) {
       const impl = options.importLocalImpl;
       this.importLocal = async (request) => impl(request);
+    }
+    if (options.catalogue !== undefined || options.catalogueThrows) {
+      this.catalogue = async () => {
+        if (options.catalogueThrows) throw new Error("catalogue boom");
+        return options.catalogue ?? [];
+      };
     }
   }
 
@@ -433,6 +443,44 @@ describe("LocalAiManager.snapshot", () => {
       { index: 0, name: "GPU A", vramTotalBytes: 24_000 },
     ]);
     expect(snapshot.presets.map((preset) => preset.id)).toEqual(["unlimited-ocr"]);
+  });
+
+  test("snapshot carries catalogue entries; a throwing catalogue contributes none", async () => {
+    const hipfire = new FakeAdapter(
+      {
+        catalogue: [
+          { engine: "hipfire", tag: "qwen3.5:9b", sizeBytes: 5_310_000_000, downloaded: true },
+          { engine: "hipfire", tag: "bonsai:27b-tq2", downloaded: false },
+        ],
+      },
+      "hipfire",
+    );
+    const broken = new FakeAdapter({ catalogueThrows: true }, "vllm-docker");
+    const manager = new LocalAiManager({
+      adapters: {
+        "docker-model-runner": new FakeAdapter({}, "docker-model-runner"),
+        "vllm-docker": broken,
+        ollama: new FakeAdapter(),
+        hipfire,
+        "custom-image": new FakeAdapter({}, "custom-image"),
+      },
+      now: () => 1_700_000_000_000,
+    });
+
+    const snapshot = await manager.snapshot();
+
+    expect(snapshot.catalogue).toEqual([
+      { engine: "hipfire", tag: "qwen3.5:9b", sizeBytes: 5_310_000_000, downloaded: true },
+      { engine: "hipfire", tag: "bonsai:27b-tq2", downloaded: false },
+    ]);
+    // The snapshot still reports the broken adapter's engine and models (isolation).
+    expect(snapshot.engines.find((entry) => entry.engine === "vllm-docker")?.available).toBe(true);
+    expect(snapshot.models.some((model) => model.engine === "vllm-docker")).toBe(true);
+  });
+
+  test("snapshot catalogue is empty when no adapter reports one", async () => {
+    const snapshot = await makeManager(new FakeAdapter()).snapshot();
+    expect(snapshot.catalogue).toEqual([]);
   });
 });
 

@@ -76,15 +76,157 @@ export function sufficiencyLabel(sufficiency: LocalAiSufficiency): string {
 /**
  * Whether pulling against this verdict needs the explicit "Pull anyway" confirmation. Unknown
  * hardware never blocks a pull (the verdict degrades, it does not refuse); the hard
- * insufficiencies do, until the owner confirms.
+ * insufficiencies do, until the owner confirms. `unsupported_format` is deliberately absent:
+ * no confirmation makes a backend serve a format outside its matrix, so the pull pop-up blocks
+ * that pairing outright instead (see {@link pullFormatBlock}).
  */
 export function preflightNeedsPullAnyway(preflight: LocalAiPreflight): boolean {
   return (
     preflight.sufficiency === "insufficient_memory" ||
     preflight.sufficiency === "insufficient_disk" ||
-    preflight.sufficiency === "engine_missing" ||
-    preflight.sufficiency === "unsupported_format"
+    preflight.sufficiency === "engine_missing"
   );
+}
+
+/** How a reported backend stands for one model format: serving it, provably not, or unknown. */
+export type BackendFormatSupport = "serves" | "cannot-serve" | "unknown";
+
+/**
+ * Whether one reported backend can serve a format, from the format list its report carries.
+ * Unknown format, an unreported format list, and an empty list all read `unknown` — only a
+ * reported non-empty list missing the format proves `cannot-serve`, so older Workers that
+ * report no formats never block a pull here (the Worker's own pull-time refusal still applies).
+ */
+export function backendFormatSupport(
+  engineReport: LocalAiEngineReport,
+  format: string | undefined,
+): BackendFormatSupport {
+  if (format === undefined || format === "") return "unknown";
+  const formats = engineReport.formats;
+  if (formats === undefined || formats.length === 0) return "unknown";
+  return formats.includes(format) ? "serves" : "cannot-serve";
+}
+
+/** Display names of the reported backends that can serve a format, in report order. */
+export function servingBackendNames(
+  format: string | undefined,
+  engines: readonly LocalAiEngineReport[],
+): string[] {
+  if (format === undefined || format === "") return [];
+  return engines
+    .filter((entry) => backendFormatSupport(entry, format) === "serves")
+    .map((entry) => engineDisplayName(entry.engine));
+}
+
+/**
+ * The support line a pull variant row carries: the backends serving its format, or — only when
+ * every reported backend's format list is known and none serves it — that no backend here
+ * serves it. `null` whenever the format or the lists are unknown, so nothing is claimed.
+ */
+export function variantSupportText(
+  format: string | undefined,
+  engines: readonly LocalAiEngineReport[],
+): string | null {
+  if (format === undefined || format === "") return null;
+  const serving = servingBackendNames(format, engines);
+  if (serving.length > 0) return `Serves on ${serving.join(", ")}`;
+  const everyListKnown =
+    engines.length > 0 && engines.every((entry) => (entry.formats?.length ?? 0) > 0);
+  return everyListKnown ? `No backend here serves ${format}` : null;
+}
+
+/** The backend-choice suffix naming format support (` — serves gguf`), or `""` when unknown. */
+export function backendChoiceSuffix(
+  engineReport: LocalAiEngineReport,
+  format: string | undefined,
+): string {
+  if (format === undefined || format === "") return "";
+  const support = backendFormatSupport(engineReport, format);
+  if (support === "serves") return ` — serves ${format}`;
+  if (support === "cannot-serve") return ` — can't serve ${format}`;
+  return "";
+}
+
+/**
+ * The pull pop-up's default backend: an available backend that serves the known format first
+ * (Docker Model Runner preferred among those, as before), else the previous fallback —
+ * Docker Model Runner when available, then any available backend, else `null`.
+ */
+export function defaultPullEngine(
+  engines: readonly LocalAiEngineReport[],
+  format: string | undefined,
+): LocalAiEngine | null {
+  const available = engines.filter((entry) => entry.available);
+  if (format !== undefined && format !== "") {
+    const serving = available.filter((entry) => backendFormatSupport(entry, format) === "serves");
+    const preferred = serving.find((entry) => entry.engine === "docker-model-runner") ?? serving[0];
+    if (preferred !== undefined) return preferred.engine;
+  }
+  const fallback =
+    available.find((entry) => entry.engine === "docker-model-runner") ?? available[0];
+  return fallback?.engine ?? null;
+}
+
+/**
+ * Why the chosen backend cannot pull the chosen variant, or `null` when nothing proves it
+ * cannot. The preview Worker's reported format lists decide first; each selected Worker's
+ * preflight verdict cross-checks after (a non-empty serving list excluding the chosen backend,
+ * or an `unsupported_format` verdict for a known format). Unknown formats and unreported
+ * lists never block. Hipfire's wording names its registry-only path: it serves its own
+ * converted MQ/HFQ bytes and never converts GGUF or safetensors weights.
+ */
+export function pullFormatBlock(input: {
+  engine: LocalAiEngine | null;
+  format: string | undefined;
+  engines: readonly LocalAiEngineReport[];
+  verdicts: readonly { workerName: string; preflight: LocalAiPreflight }[];
+}): string | null {
+  const { engine, format, engines, verdicts } = input;
+  if (engine !== null && format !== undefined && format !== "") {
+    const report = engines.find((entry) => entry.engine === engine);
+    if (report !== undefined && backendFormatSupport(report, format) === "cannot-serve") {
+      const serving = servingBackendNames(format, engines).join(", ");
+      const instead = serving === "" ? "" : ` Pull this with ${serving} instead.`;
+      const name = engineDisplayName(engine);
+      if (engine === "hipfire") {
+        return `${name} can't serve ${format} models — it pulls only its own registry models (MQ/HFQ builds) and never converts GGUF or safetensors weights.${instead}`;
+      }
+      return `${name} can't serve ${format} models.${instead}`;
+    }
+  }
+  for (const { workerName, preflight } of verdicts) {
+    if (
+      engine !== null &&
+      preflight.servingEngines.length > 0 &&
+      !preflight.servingEngines.some((entry) => entry.engine === engine)
+    ) {
+      const serving = preflight.servingEngines
+        .map((entry) => engineDisplayName(entry.engine))
+        .join(", ");
+      return `${engineDisplayName(engine)} is not a serving backend for this format on ${workerName} — its verdict names ${serving}.`;
+    }
+    if (format !== undefined && format !== "" && preflight.sufficiency === "unsupported_format") {
+      return `No backend on ${workerName} serves ${format} models.`;
+    }
+  }
+  return null;
+}
+
+/**
+ * Whether a catalogue entry matches a search query: every whitespace-separated query term must
+ * appear (case-insensitively) in at least one of the entry's texts — its tag, file name, quant,
+ * label, or description. An empty query matches everything, so the catalogue starts unfiltered.
+ */
+export function catalogueMatchesQuery(
+  query: string,
+  texts: readonly (string | undefined)[],
+): boolean {
+  const terms = query.trim().toLowerCase().split(/\s+/).filter(Boolean);
+  if (terms.length === 0) return true;
+  const haystacks = texts
+    .filter((text) => text !== undefined && text !== "")
+    .map((text) => text.toLowerCase());
+  return terms.every((term) => haystacks.some((haystack) => haystack.includes(term)));
 }
 
 /** Display names for engine ids, as the Worker reports them. */

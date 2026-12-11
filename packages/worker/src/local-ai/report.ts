@@ -2,6 +2,7 @@ import {
   LOCAL_AI_COMMAND_KINDS,
   LOCAL_AI_ERROR_DETAIL_MAX_LINE_CHARS,
   LOCAL_AI_MAX_ACTIONS,
+  LOCAL_AI_MAX_CATALOGUE,
   LOCAL_AI_MAX_ENGINES,
   LOCAL_AI_MAX_ERROR_DETAIL_LINES,
   LOCAL_AI_MAX_MODELS,
@@ -9,6 +10,7 @@ import {
   LOCAL_AI_MAX_PREFLIGHTS,
   LOCAL_AI_MAX_RESOLUTIONS,
   LOCAL_AI_MAX_VARIANTS,
+  localAiCatalogueEntrySchema,
   localAiEngineReportSchema,
   localAiModelReportSchema,
   localAiOperationReportSchema,
@@ -19,6 +21,7 @@ import {
   type LocalAiReport,
 } from "contracts/local-ai/contract";
 import type {
+  CatalogueEntry,
   EngineDetection,
   EngineEndpoint,
   LocalAiSnapshot,
@@ -119,6 +122,19 @@ function modelReport(model: ModelInfo) {
         }
       : {}),
     ...(model.lastUsedAt !== undefined ? { lastUsedAt: model.lastUsedAt } : {}),
+  };
+}
+
+function catalogueReport(entry: CatalogueEntry) {
+  return {
+    engine: entry.engine,
+    tag: entry.tag.slice(0, 128),
+    ...(entry.name !== undefined ? { name: entry.name.slice(0, 256) } : {}),
+    ...(entry.sizeBytes !== undefined ? { sizeBytes: entry.sizeBytes } : {}),
+    ...(entry.quantVariant !== undefined ? { quantVariant: entry.quantVariant.slice(0, 64) } : {}),
+    ...(entry.description !== undefined ? { description: entry.description.slice(0, 512) } : {}),
+    ...(entry.minVramBytes !== undefined ? { minVramBytes: entry.minVramBytes } : {}),
+    ...(entry.downloaded !== undefined ? { downloaded: entry.downloaded } : {}),
   };
 }
 
@@ -295,6 +311,11 @@ export function buildLocalAiReport(
           },
         }
       : {}),
+    catalogue: boundedEntries(
+      snapshot.catalogue.map(catalogueReport),
+      localAiCatalogueEntrySchema,
+      LOCAL_AI_MAX_CATALOGUE,
+    ),
     engines: boundedEntries(
       snapshot.engines.map(engineReport),
       localAiEngineReportSchema,

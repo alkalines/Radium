@@ -20,6 +20,7 @@ import {
 import { detectStoreRoots, relocateStore } from "./store/roots.js";
 import { indexEngineStores, planImport, type ImportPlan } from "./store/digest.js";
 import type {
+  CatalogueEntry,
   EngineAdapter,
   EngineCapabilityMatrix,
   EngineDetection,
@@ -92,6 +93,8 @@ export interface LocalAiSnapshot {
   models: ModelInfo[];
   /** Built-in serving presets offered as pull options; never listed as models until pulled. */
   presets: ModelPreset[];
+  /** Pullable catalogue offerings adapters report without downloading (Hipfire's registry). */
+  catalogue: CatalogueEntry[];
   /** Machine memory snapshot when the deps hardware seam produced one; absent stays unknown. */
   hardware?: HardwareSnapshot;
   operations: OperationReport[];
@@ -128,6 +131,8 @@ export interface LocalImportResult {
   addedBytes: number;
 }
 
+/** Catalogue entries one snapshot carries at most; mirrors the wire report bound. */
+const MAX_CATALOGUE_ENTRIES = 128;
 const MAX_RECENT_RESOLUTIONS = 16;
 const MAX_RECENT_PREFLIGHTS = 16;
 const MAX_FINISHED_OPERATIONS = 64;
@@ -203,6 +208,25 @@ export class LocalAiManager {
       }),
     );
     return lists.flat();
+  }
+
+  /**
+   * Pullable catalogue offerings from every adapter that reports one, isolated like listings:
+   * an adapter without the operation, or one whose listing fails, contributes no entries and
+   * never rejects the snapshot. Capped at the wire bound in adapter order.
+   */
+  private async catalogueEntries(signal?: AbortSignal): Promise<CatalogueEntry[]> {
+    const lists = await Promise.all(
+      Object.values(this.adaptersRecord).map(async (adapter) => {
+        if (!adapter?.catalogue) return [];
+        try {
+          return await adapter.catalogue(signal);
+        } catch {
+          return [];
+        }
+      }),
+    );
+    return lists.flat().slice(0, MAX_CATALOGUE_ENTRIES);
   }
 
   /**
@@ -323,9 +347,10 @@ export class LocalAiManager {
       await this.reconcile(opts.signal).catch(() => undefined);
     }
     await this.ensureFactsLoaded();
-    const [engines, listed, hardware] = await Promise.all([
+    const [engines, listed, catalogue, hardware] = await Promise.all([
       this.detectAll(opts?.signal),
       this.listModels(undefined, opts?.signal),
+      this.catalogueEntries(opts?.signal),
       this.deps.hardware ? this.deps.hardware().catch(() => null) : Promise.resolve(null),
     ]);
     const models = listed.map((model) => this.mergeFacts(model));
@@ -341,6 +366,7 @@ export class LocalAiManager {
       engines,
       models,
       presets: [...LOCAL_AI_PRESETS],
+      catalogue,
       ...(hasHardware ? { hardware: hardware ?? undefined } : {}),
       operations: this.operations(),
       actions: this.actionRecords.map((record) => ({ ...record })),

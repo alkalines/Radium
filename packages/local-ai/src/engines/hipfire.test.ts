@@ -148,6 +148,153 @@ describe("hipfire adapter", () => {
     expect(calls).toEqual([{ file: "/fake/hipfire", args: ["list", "-j"] }]);
   });
 
+  test("catalogue parses the JSON registry with sizes, quants, and downloaded flags", async () => {
+    const calls: ProcessCall[] = [];
+    const adapter = createHipfireAdapter({
+      fetch: unreachableFetch,
+      which: () => "/fake/hipfire",
+      process: recordingProcess(
+        () => ({
+          stdout: JSON.stringify({
+            models: [],
+            registry: [
+              {
+                tag: "qwen3.5:9b",
+                name: "qwen3.5-9b.mq4",
+                size_bytes: 5_310_000_000,
+                quant: "mq4",
+                downloaded: true,
+              },
+              {
+                tag: "bonsai:27b-tq2",
+                name: "bonsai-27b.tq2",
+                size_bytes: 7_160_000_000,
+                downloaded: false,
+              },
+              {
+                tag: "qwen3.5:9b-draft",
+                name: "qwen35-9b-dflash-mq4.hfq",
+                size_bytes: 550_000_000,
+                downloaded: false,
+              },
+            ],
+            registry_source: "bundled",
+          }),
+          stderr: "",
+          exitCode: 0,
+        }),
+        calls,
+      ),
+    });
+    const entries = await adapter.catalogue?.();
+    // The draft sidecar tag is not offered standalone: the base pull already fetches it.
+    expect(entries).toEqual([
+      {
+        engine: "hipfire",
+        tag: "qwen3.5:9b",
+        name: "qwen3.5-9b.mq4",
+        sizeBytes: 5_310_000_000,
+        quantVariant: "mq4",
+        downloaded: true,
+      },
+      {
+        engine: "hipfire",
+        tag: "bonsai:27b-tq2",
+        name: "bonsai-27b.tq2",
+        sizeBytes: 7_160_000_000,
+        quantVariant: "tq2",
+        downloaded: false,
+      },
+    ]);
+    expect(calls).toEqual([{ file: "/fake/hipfire", args: ["list", "-r", "-j"] }]);
+  });
+
+  test("catalogue falls back to the text listing when JSON carries no registry", async () => {
+    const calls: ProcessCall[] = [];
+    const adapter = createHipfireAdapter({
+      fetch: unreachableFetch,
+      which: () => "/fake/hipfire",
+      process: recordingProcess(
+        (args) =>
+          args.includes("-j")
+            ? {
+                stdout: JSON.stringify({ models: [], registry_source: "bundled" }),
+                stderr: "",
+                exitCode: 0,
+              }
+            : {
+                stdout:
+                  "Local models:\n\nAvailable models:\n\n qwen3.5:9b            5.31 GB MQ4; common default\n qwen3.5:27b-draft      0.92 GB draft [downloaded]\n",
+                stderr: "",
+                exitCode: 0,
+              },
+        calls,
+      ),
+    });
+    const entries = await adapter.catalogue?.();
+    expect(entries).toEqual([
+      {
+        engine: "hipfire",
+        tag: "qwen3.5:9b",
+        sizeBytes: 5_310_000_000,
+        downloaded: false,
+        description: "MQ4; common default",
+      },
+    ]);
+    expect(calls).toEqual([
+      { file: "/fake/hipfire", args: ["list", "-r", "-j"] },
+      { file: "/fake/hipfire", args: ["list", "-r"] },
+    ]);
+  });
+
+  test("catalogue is empty when no Hipfire CLI answers", async () => {
+    const adapter = createHipfireAdapter({
+      fetch: unreachableFetch,
+      which: () => null,
+      process: recordingProcess(
+        () => ({ stdout: "", stderr: "docker: command not found", exitCode: 1 }),
+        [],
+      ),
+    });
+    expect(await adapter.catalogue?.()).toEqual([]);
+  });
+
+  test("catalogue reads the container CLI JSON when no host binary exists", async () => {
+    const stub = createStubDocker();
+    stub.on(stubDockerCommand("ps"), { stdout: "radium-hipfire Up 2 hours\n" });
+    stub.on(stubDockerCommand("exec"), {
+      stdout: JSON.stringify({
+        models: [],
+        registry: [
+          {
+            tag: "qwen3.5:4b",
+            name: "qwen3.5-4b.mq4",
+            size_bytes: 2_590_000_000,
+            downloaded: false,
+          },
+        ],
+      }),
+      stderr: "",
+      exitCode: 0,
+    });
+    const adapter = createHipfireAdapter({
+      fetch: unreachableFetch,
+      process: stub.process,
+      which: stub.which,
+    });
+    const entries = await adapter.catalogue?.();
+    expect(entries).toEqual([
+      {
+        engine: "hipfire",
+        tag: "qwen3.5:4b",
+        name: "qwen3.5-4b.mq4",
+        sizeBytes: 2_590_000_000,
+        quantVariant: "mq4",
+        downloaded: false,
+      },
+    ]);
+  });
+
   test("list reads the container CLI JSON when no host binary exists", async () => {
     const stub = createStubDocker();
     stub.on(stubDockerCommand("ps"), { stdout: "radium-hipfire Up 2 hours\n" });

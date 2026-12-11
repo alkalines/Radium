@@ -44,6 +44,7 @@ import { useWorkerPresenceClock } from "@/components/workspaces/worker-presence"
 import { DataSection } from "./data-section";
 import { formatCurrency } from "./telemetry-utils";
 import type { ProjectSummary } from "contracts/projects/project";
+import { WORKER_HEARTBEAT_INTERVAL_MS } from "contracts/worker/presence";
 
 const NO_PROJECTS: ProjectSummary[] = [];
 
@@ -386,7 +387,12 @@ function LocalUsageStatus({ workspaceId }: { workspaceId: string }) {
   const now = useWorkerPresenceClock();
   const trpc = useTRPC();
   const { data: syncs } = useQuery(trpc.usage.localSyncs.queryOptions({ workspace: workspaceId }));
-  const { data: workers } = useQuery(trpc.workers.list.queryOptions({ workspace: workspaceId }));
+  const { data: workers } = useQuery(
+    trpc.workers.list.queryOptions(
+      { workspace: workspaceId },
+      { refetchInterval: WORKER_HEARTBEAT_INTERVAL_MS },
+    ),
+  );
   if (!syncs || now === 0) return null;
   const names = new Map((workers ?? []).map((worker) => [worker.workerId, worker.name]));
 

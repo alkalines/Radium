@@ -28,6 +28,7 @@ class FakeCliManager implements CliManager {
       ],
       models: [model],
       presets: [],
+      catalogue: [],
       operations: [],
       actions: [],
       resolutions: [],

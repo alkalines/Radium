@@ -10,13 +10,17 @@ import type {
 
 import {
   authorForUpstream,
+  backendChoiceSuffix,
+  backendFormatSupport,
   backendChipsFor,
   backendChipsForGroup,
   backendListEntries,
   concurrencyCue,
   configFieldsFor,
+  defaultPullEngine,
   describeLocalAiError,
   candidateFitText,
+  catalogueMatchesQuery,
   effectiveContextFor,
   effectiveKvCacheDtype,
   effectiveModelFacts,
@@ -53,14 +57,17 @@ import {
   preflightNeedsPullAnyway,
   LOCAL_AI_PROVIDER_SLUG,
   primaryInstanceForGroup,
+  pullFormatBlock,
   registrationSlugFor,
   showUninstallFor,
+  servingBackendNames,
   sizingContextFor,
   sizingTrainedContextFor,
   slugifyModelId,
   sufficiencyLabel,
   trustRemoteCodeHint,
   unavailableReasonLabel,
+  variantSupportText,
   vramPressure,
 } from "./local-ai-preflight";
 
@@ -153,10 +160,164 @@ describe("sufficiency labels", () => {
     expect(preflightNeedsPullAnyway(verdict("insufficient_memory"))).toBe(true);
     expect(preflightNeedsPullAnyway(verdict("insufficient_disk"))).toBe(true);
     expect(preflightNeedsPullAnyway(verdict("engine_missing"))).toBe(true);
-    expect(preflightNeedsPullAnyway(verdict("unsupported_format"))).toBe(true);
+    // An unsupported format is blocked outright instead: no confirmation makes a backend
+    // serve a format outside its matrix.
+    expect(preflightNeedsPullAnyway(verdict("unsupported_format"))).toBe(false);
     expect(preflightNeedsPullAnyway(verdict("fits_gpu"))).toBe(false);
     expect(preflightNeedsPullAnyway(verdict("fits_with_offload"))).toBe(false);
     expect(preflightNeedsPullAnyway(verdict("unknown"))).toBe(false);
+  });
+});
+
+describe("pull format support", () => {
+  const engineReport = (
+    engine: LocalAiEngineReport["engine"],
+    formats?: string[],
+    available = true,
+  ): LocalAiEngineReport => ({
+    engine,
+    available,
+    ...(formats === undefined ? {} : { formats }),
+  });
+  const engines: LocalAiEngineReport[] = [
+    engineReport("docker-model-runner", ["gguf", "safetensors"]),
+    engineReport("vllm-docker", ["safetensors", "safetensors-awq"]),
+    engineReport("ollama", ["gguf"]),
+    engineReport("hipfire", ["hipfire"]),
+    engineReport("custom-image", ["custom"]),
+  ];
+  const verdict = (over: Partial<LocalAiPreflight>): LocalAiPreflight => ({
+    reference: "hf.co/owner/repo",
+    servingEngines: [
+      { engine: "docker-model-runner", available: true },
+      { engine: "ollama", available: true },
+    ],
+    footprintKnown: false,
+    hardwareKnown: true,
+    sufficiency: "fits_gpu",
+    evidence: [],
+    ...over,
+  });
+
+  test("a GGUF variant names Docker Model Runner and Ollama, not Hipfire or vLLM", () => {
+    expect(servingBackendNames("gguf", engines)).toEqual(["Docker Model Runner", "Ollama"]);
+    expect(variantSupportText("gguf", engines)).toBe("Serves on Docker Model Runner, Ollama");
+    expect(backendFormatSupport(engines[3]!, "gguf")).toBe("cannot-serve");
+    expect(backendChoiceSuffix(engines[3]!, "gguf")).toBe(" — can't serve gguf");
+    expect(backendChoiceSuffix(engines[0]!, "gguf")).toBe(" — serves gguf");
+  });
+
+  test("unknown formats and unreported lists claim nothing", () => {
+    const unreported = [engineReport("docker-model-runner"), engineReport("ollama", [])];
+    expect(backendFormatSupport(engines[0]!, undefined)).toBe("unknown");
+    expect(backendFormatSupport(unreported[0]!, "gguf")).toBe("unknown");
+    expect(backendFormatSupport(unreported[1]!, "gguf")).toBe("unknown");
+    expect(variantSupportText(undefined, engines)).toBeNull();
+    expect(variantSupportText("gguf", unreported)).toBeNull();
+    expect(backendChoiceSuffix(engines[0]!, undefined)).toBe("");
+  });
+
+  test("a format no reported backend serves says so", () => {
+    expect(variantSupportText("hipfire", engines)).toBe("Serves on Hipfire");
+    expect(variantSupportText("onnx", engines)).toBe("No backend here serves onnx");
+  });
+
+  test("Hipfire with a GGUF file is blocked with its registry-only reason", () => {
+    const block = pullFormatBlock({ engine: "hipfire", format: "gguf", engines, verdicts: [] });
+    expect(block).toContain("Hipfire can't serve gguf models");
+    expect(block).toContain("only its own registry models");
+    expect(block).toContain("never converts GGUF or safetensors weights");
+    expect(block).toContain("Pull this with Docker Model Runner, Ollama instead");
+  });
+
+  test("a serving backend and an unknown format are never blocked", () => {
+    expect(pullFormatBlock({ engine: "ollama", format: "gguf", engines, verdicts: [] })).toBeNull();
+    expect(
+      pullFormatBlock({ engine: "hipfire", format: undefined, engines, verdicts: [] }),
+    ).toBeNull();
+    const unreported = [engineReport("hipfire")];
+    expect(
+      pullFormatBlock({ engine: "hipfire", format: "gguf", engines: unreported, verdicts: [] }),
+    ).toBeNull();
+  });
+
+  test("a verdict naming other serving engines blocks the chosen backend, per Worker", () => {
+    expect(
+      pullFormatBlock({
+        engine: "hipfire",
+        format: undefined,
+        engines: [engineReport("hipfire")],
+        verdicts: [{ workerName: "Desk", preflight: verdict({}) }],
+      }),
+    ).toBe(
+      "Hipfire is not a serving backend for this format on Desk — its verdict names Docker Model Runner, Ollama.",
+    );
+    expect(
+      pullFormatBlock({
+        engine: "ollama",
+        format: undefined,
+        engines: [engineReport("ollama")],
+        verdicts: [{ workerName: "Desk", preflight: verdict({}) }],
+      }),
+    ).toBeNull();
+  });
+
+  test("an unsupported-format verdict blocks only for a known format", () => {
+    const unsupported = verdict({ sufficiency: "unsupported_format", servingEngines: [] });
+    expect(
+      pullFormatBlock({
+        engine: "ollama",
+        format: "onnx",
+        engines: [engineReport("ollama")],
+        verdicts: [{ workerName: "Desk", preflight: unsupported }],
+      }),
+    ).toBe("No backend on Desk serves onnx models.");
+    // A bare engine tag has no format evidence: the same verdict must not block it.
+    expect(
+      pullFormatBlock({
+        engine: "ollama",
+        format: undefined,
+        engines: [engineReport("ollama")],
+        verdicts: [{ workerName: "Desk", preflight: unsupported }],
+      }),
+    ).toBeNull();
+  });
+
+  test("the default backend prefers an available serving backend, DMR first among them", () => {
+    expect(defaultPullEngine(engines, "gguf")).toBe("docker-model-runner");
+    const noDmr = engines.map((entry) =>
+      entry.engine === "docker-model-runner" ? { ...entry, available: false } : entry,
+    );
+    expect(defaultPullEngine(noDmr, "gguf")).toBe("ollama");
+    expect(defaultPullEngine(noDmr, "safetensors-awq")).toBe("vllm-docker");
+    // Unknown format keeps the previous preference; nothing available resolves null.
+    expect(defaultPullEngine(noDmr, undefined)).toBe("vllm-docker");
+    expect(
+      defaultPullEngine(
+        engines.map((entry) => ({ ...entry, available: false })),
+        "gguf",
+      ),
+    ).toBeNull();
+    expect(defaultPullEngine([], "gguf")).toBeNull();
+  });
+});
+
+describe("catalogue search", () => {
+  const entry = ["qwen3.5:9b", "qwen3.5-9b.mq4", "mq4", undefined];
+  test("empty and whitespace queries match everything", () => {
+    expect(catalogueMatchesQuery("", entry)).toBe(true);
+    expect(catalogueMatchesQuery("   ", entry)).toBe(true);
+    expect(catalogueMatchesQuery("  ", [])).toBe(true);
+  });
+  test("matches case-insensitively across tag, file, and quant texts", () => {
+    expect(catalogueMatchesQuery("QWEN3.5:9B", entry)).toBe(true);
+    expect(catalogueMatchesQuery("mq4", entry)).toBe(true);
+    expect(catalogueMatchesQuery("bonsai", entry)).toBe(false);
+  });
+  test("every term must match some text", () => {
+    expect(catalogueMatchesQuery("qwen mq4", entry)).toBe(true);
+    expect(catalogueMatchesQuery("qwen draft", entry)).toBe(false);
+    expect(catalogueMatchesQuery("9b mq4", ["bonsai:27b-tq2", "tq2"])).toBe(false);
   });
 });
 

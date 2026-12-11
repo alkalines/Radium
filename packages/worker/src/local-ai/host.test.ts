@@ -70,6 +70,7 @@ class FakeManager implements LocalAiManagerLike {
     engines: [{ engine: "ollama", available: true, storeRoot: "/models/ollama" }],
     models: [],
     presets: [],
+    catalogue: [],
     operations: [],
     actions: [],
     resolutions: [],

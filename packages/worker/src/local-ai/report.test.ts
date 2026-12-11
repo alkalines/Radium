@@ -44,6 +44,7 @@ function snapshot(overrides: Partial<LocalAiSnapshot> = {}): LocalAiSnapshot {
     ],
     models: [model(0)],
     presets: [],
+    catalogue: [],
     operations: [
       {
         clientId: "client-1",
@@ -305,6 +306,38 @@ describe("buildLocalAiReport amendment fields", () => {
         capabilities: ["ocr"],
       },
     ]);
+    expect(localAiReportSchema.safeParse(report).success).toBe(true);
+  });
+
+  it("carries catalogue entries bounded, dropping malformed ones without sinking the report", () => {
+    const entries = Array.from({ length: 140 }, (_, index) => ({
+      engine: "hipfire" as const,
+      tag: `qwen3.5:${index}b`,
+      sizeBytes: 1_000_000 * (index + 1),
+      downloaded: index % 2 === 0,
+    }));
+    const report = buildLocalAiReport(
+      "worker-1",
+      snapshot({
+        catalogue: [
+          // Oversized strings slice down instead of dropping; a negative size drops the entry.
+          { engine: "hipfire", tag: "x".repeat(200), description: "y".repeat(600) },
+          { engine: "hipfire", tag: "bad-size", sizeBytes: -1 },
+          ...entries,
+        ],
+      }),
+      1234,
+    );
+    expect(report).not.toBeNull();
+    expect(report?.catalogue).toHaveLength(128);
+    expect(report?.catalogue?.[0]?.tag).toHaveLength(128);
+    expect(report?.catalogue?.[0]?.description).toHaveLength(512);
+    expect(report?.catalogue?.[1]).toEqual({
+      engine: "hipfire",
+      tag: "qwen3.5:0b",
+      sizeBytes: 1_000_000,
+      downloaded: true,
+    });
     expect(localAiReportSchema.safeParse(report).success).toBe(true);
   });
 });

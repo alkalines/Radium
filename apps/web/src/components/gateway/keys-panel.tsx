@@ -2,6 +2,7 @@ import { useState, type FormEvent } from "react";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { CheckIcon, CopyIcon, KeySquareIcon, PencilIcon, PlusIcon, Trash2Icon } from "lucide-react";
 import { toast } from "sonner";
+import { WORKER_HEARTBEAT_INTERVAL_MS } from "contracts/worker/presence";
 
 import { GroupList, Row, RowBlock } from "@/components/harness/group-list";
 import { WorkspacePageHeader } from "@/components/settings/workspace-page-header";
@@ -58,7 +59,7 @@ export function KeysPanel() {
   const { data: workers } = useQuery(
     trpc.workers.list.queryOptions(
       { workspace: workspaceId ?? "" },
-      { enabled: workspaceId !== undefined },
+      { enabled: workspaceId !== undefined, refetchInterval: WORKER_HEARTBEAT_INTERVAL_MS },
     ),
   );
   const workerNames = new Map(workers?.map((worker) => [worker.workerId, worker.name]));

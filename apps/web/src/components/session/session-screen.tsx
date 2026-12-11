@@ -17,6 +17,7 @@ import * as m from "motion/react-m";
 import { RotateCcwIcon, Undo2Icon } from "lucide-react";
 import { toast } from "sonner";
 import { legacyAad } from "contracts/e2ee/keys";
+import { WORKER_HEARTBEAT_INTERVAL_MS } from "contracts/worker/presence";
 import { fromBase64Url, openBox, toBase64Url } from "radium-crypto";
 
 import type { AcpCommandPayload, AcpDraftConfig } from "contracts/acp/contract";
@@ -502,7 +503,10 @@ export const SessionScreen = memo(function SessionScreen({
   const workerToolDefaults = workspaceDefaults?.workerTools;
   // Owner-only; the same query the Session context uses, so it is fetched once.
   const { data: workers } = useQuery(
-    trpc.workers.list.queryOptions(settingsInput, { enabled: hasSettingsWorkspace && isOwner }),
+    trpc.workers.list.queryOptions(settingsInput, {
+      enabled: hasSettingsWorkspace && isOwner,
+      refetchInterval: WORKER_HEARTBEAT_INTERVAL_MS,
+    }),
   );
   const { data: agentRows } = useQuery(
     trpc.acp.agents.queryOptions(settingsInput, {

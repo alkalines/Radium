@@ -62,6 +62,7 @@ import {
   type WorkerPairingState,
 } from "@/lib/crypto/workers";
 import type { LocalAiCommandPayload } from "contracts/local-ai/contract";
+import { WORKER_HEARTBEAT_INTERVAL_MS } from "contracts/worker/presence";
 
 import { signLocalAiCommand } from "@/components/chatroom/local-ai-crypto";
 import { KeysLockedError } from "@/lib/crypto/key-manager";
@@ -108,7 +109,10 @@ export function WorkerManagement() {
   const ownerInput = { workspace: workspaceId ?? "" };
   const isOwnerWorkspace = isOwner && workspaceId !== undefined;
   const { data, error } = useQuery(
-    trpc.workers.list.queryOptions(ownerInput, { enabled: isOwnerWorkspace }),
+    trpc.workers.list.queryOptions(ownerInput, {
+      enabled: isOwnerWorkspace,
+      refetchInterval: WORKER_HEARTBEAT_INTERVAL_MS,
+    }),
   );
   const { data: keyState } = useQuery(
     trpc.e2ee.workspaceKeyState.queryOptions(ownerInput, { enabled: isOwnerWorkspace }),

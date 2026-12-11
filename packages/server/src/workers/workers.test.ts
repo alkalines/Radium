@@ -28,6 +28,9 @@ import { apiKeys } from "gateway/db/schema/gateway";
 import { workers as workersTable } from "platform/db/schema/workers";
 import { workspaces } from "platform/db/schema/workspaces";
 import { trackSocketLifecycle, type Services } from "../http/services";
+import { invalidationFeed } from "platform/live/invalidations";
+import { readLog } from "platform/live/log";
+import { clearPresence } from "agent-runtime/workers/presence";
 import type { LiveEvent } from "platform/live/subscription";
 import type { Database } from "platform/ports/types";
 import { createTestContext, getTestServices } from "../test/auth";
@@ -306,6 +309,42 @@ describe("enrollment and machine authentication", () => {
     await expect(
       setup.member.caller.workers.list({ workspace: setup.workspace }),
     ).rejects.toMatchObject({ code: "FORBIDDEN" });
+  });
+
+  test("returning from offline announces workers.list to the owner once", async () => {
+    const setup = await keyedTeam();
+    const worker = await enroll(setup);
+    // The owner's invalidation feed entries naming `workers.list`, oldest first.
+    const listAnnouncements = async () => {
+      const page = await readLog(services.ports.kv, invalidationFeed(setup.owner.id), {
+        after: null,
+        from: "start",
+        count: 200,
+      });
+      return page.entries.flatMap((entry) => {
+        const parsed = JSON.parse(entry.data) as {
+          keys: { path: string[]; input?: { workspace?: string } }[];
+        };
+        return parsed.keys.filter((key) => key.path.join(".") === "workers.list");
+      });
+    };
+
+    await worker.caller.worker.reportPresence({ tempDirectory: "/tmp/radium" });
+    const afterFirst = await listAnnouncements();
+    expect(afterFirst.length).toBeGreaterThan(0);
+    expect(afterFirst.at(-1)?.input).toEqual({ workspace: setup.workspace });
+
+    // A steady-state heartbeat inside the presence window announces nothing new.
+    await worker.caller.worker.reportPresence({ tempDirectory: "/tmp/radium" });
+    expect(await listAnnouncements()).toHaveLength(afterFirst.length);
+
+    // The presence key lapsing (offline past the window) makes the next report a return:
+    // exactly one more announcement, so open tabs refetch presence without a reload.
+    await clearPresence(services.ports.kv, worker.id);
+    await worker.caller.worker.reportPresence({ tempDirectory: "/tmp/radium" });
+    const afterReturn = await listAnnouncements();
+    expect(afterReturn).toHaveLength(afterFirst.length + 1);
+    expect(afterReturn.at(-1)?.input).toEqual({ workspace: setup.workspace });
   });
 });
 

@@ -4,6 +4,12 @@ import { TriangleAlertIcon } from "lucide-react";
 
 import type { LocalAiCommandPayload, LocalAiPreflight } from "contracts/local-ai/contract";
 import type { LocalAiEngine } from "contracts/local-ai/profiles";
+import {
+  Accordion,
+  AccordionContent,
+  AccordionItem,
+  AccordionTrigger,
+} from "@/components/ui/accordion";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
@@ -28,10 +34,12 @@ import {
 import { Spinner } from "@/components/ui/spinner";
 import { showCardNotification } from "@/components/notifications/notification-toast";
 import { Tag } from "@/components/harness/group-list";
-import { cn } from "@/lib/utils";
 import { useTRPC } from "@/lib/use-trpc";
 import {
+  backendChoiceSuffix,
   capabilityLabel,
+  catalogueMatchesQuery,
+  defaultPullEngine,
   describeLocalAiError,
   engineDisplayName,
   evidenceLabel,
@@ -41,7 +49,9 @@ import {
   latestResolution,
   localAiEngineIds,
   preflightNeedsPullAnyway,
+  pullFormatBlock,
   sufficiencyLabel,
+  variantSupportText,
 } from "./local-ai-preflight";
 
 /** Queues one signed command on a Worker; resolves `true` when the server accepted it. */
@@ -54,18 +64,23 @@ export type QueueLocalAiCommand = (
 const wizardStepLabels = ["Model", "Configure", "Workers", "Review"] as const;
 
 /** How the owner sources the model in the pull wizard's first step. */
-type PullSourceChoice = "preset" | "custom";
+type PullSourceChoice = "catalogue" | "custom";
 
 /** One online Worker the pull can target. */
 export type LocalAiPullWorker = { workerId: string; name: string };
 
 /**
- * Pull wizard: first ask preset or custom model (the chosen path expands inline), configure
- * variant/context/backend (or review the preset's facts), then select one or more Workers near
- * the end, and confirm at Review where each selected Worker's preflight verdict is shown for
- * custom pulls. Resolution previews against the first selected Worker; confirming queues one
- * pull (or preset image pull) per selected Worker. Results arrive through bounded reports,
- * matched back by generated `clientId`s; while a Worker is silent the wizard waits honestly.
+ * Pull wizard: first pick from the catalogue (presets and the preview Worker's Hipfire
+ * registry) or open the Custom model accordion to paste a reference, configure
+ * variant/context/backend (or review the catalogue entry's facts), then select one or more
+ * Workers near the end, and confirm at Review where each selected Worker's preflight verdict
+ * is shown for custom pulls. Resolution previews against the first selected Worker; confirming
+ * queues one pull (or preset image pull) per selected Worker. Results arrive through bounded
+ * reports, matched back by generated `clientId`s; while a Worker is silent the wizard waits
+ * honestly.
+ * For custom pulls the resolved variant's format support is named on the variant and backend
+ * choices from the preview Worker's reported format lists, and a backend proven unable to
+ * serve that format (Hipfire with a GGUF file, for example) blocks instead of queueing.
  */
 export function LocalAiPullDialog({
   workspaceId,
@@ -81,6 +96,8 @@ export function LocalAiPullDialog({
   const trpc = useTRPC();
   const [sourceChoice, setSourceChoice] = useState<PullSourceChoice | null>(null);
   const [selectedPresetId, setSelectedPresetId] = useState<string | null>(null);
+  const [selectedHipfireTag, setSelectedHipfireTag] = useState<string | null>(null);
+  const [catalogueQuery, setCatalogueQuery] = useState("");
   const [rawSelectedWorkerIds, setRawSelectedWorkerIds] = useState<string[]>(() =>
     onlineWorkers[0] ? [onlineWorkers[0].workerId] : [],
   );
@@ -121,14 +138,26 @@ export function LocalAiPullDialog({
   const presets =
     stateQuery.data?.find((row) => (row.report?.presets?.length ?? 0) > 0)?.report?.presets ?? [];
   const selectedPreset = presets.find((preset) => preset.id === selectedPresetId);
-
-  const defaultEngine = report?.engines.find(
-    (engine) => engine.available && engine.engine === "docker-model-runner",
-  )
-    ? "docker-model-runner"
-    : (report?.engines.find((engine) => engine.available)?.engine ?? null);
-  const effectiveEngine = engineId ?? defaultEngine;
-  const engineReport = report?.engines.find((engine) => engine.engine === effectiveEngine);
+  // Hipfire's registry previews against the same first selected Worker as resolution does.
+  const hipfireCatalogue = (report?.catalogue ?? []).filter((entry) => entry.engine === "hipfire");
+  const selectedHipfireEntry = hipfireCatalogue.find((entry) => entry.tag === selectedHipfireTag);
+  const filteredPresets = presets.filter((preset) =>
+    catalogueMatchesQuery(catalogueQuery, [
+      preset.id,
+      preset.label,
+      preset.description,
+      preset.image,
+      ...preset.capabilities,
+    ]),
+  );
+  const filteredHipfire = hipfireCatalogue.filter((entry) =>
+    catalogueMatchesQuery(catalogueQuery, [
+      entry.tag,
+      entry.name,
+      entry.quantVariant,
+      entry.description,
+    ]),
+  );
 
   const trimmedReference = reference.trim();
   const resolution = latestResolution(
@@ -138,6 +167,13 @@ export function LocalAiPullDialog({
   );
   const variants = resolution?.variants ?? [];
   const effectiveVariantId = selectedVariantId ?? variants[0]?.id ?? null;
+  const selectedVariant = variants.find((variant) => variant.id === effectiveVariantId);
+  const selectedFormat = selectedVariant?.format ?? resolution?.format;
+
+  // The default backend prefers one that serves the resolved format; an explicit choice stands.
+  const defaultEngine = defaultPullEngine(report?.engines ?? [], selectedFormat);
+  const effectiveEngine = engineId ?? defaultEngine;
+  const engineReport = report?.engines.find((engine) => engine.engine === effectiveEngine);
 
   const contextNumber = contextInput.trim() === "" ? null : Number(contextInput);
   const contextInvalid =
@@ -169,6 +205,21 @@ export function LocalAiPullDialog({
   const needsConfirmation = verdicts.some(
     (verdict) => verdict.preflight !== null && preflightNeedsPullAnyway(verdict.preflight),
   );
+  // A backend proven unable to serve the chosen variant's format blocks the pull outright —
+  // no "Pull anyway" confirmation overrides a format the backend's matrix excludes.
+  const formatBlock =
+    sourceChoice === "custom"
+      ? pullFormatBlock({
+          engine: effectiveEngine,
+          format: selectedFormat,
+          engines: report?.engines ?? [],
+          verdicts: verdicts.flatMap((verdict) =>
+            verdict.preflight === null
+              ? []
+              : [{ workerName: verdict.workerName, preflight: verdict.preflight }],
+          ),
+        })
+      : null;
   const storeRoot = storeRootOverride.trim() || undefined;
 
   function resetPreflight() {
@@ -234,22 +285,28 @@ export function LocalAiPullDialog({
   }
 
   const canContinueFromModel =
-    sourceChoice === "preset"
-      ? selectedPreset !== undefined
+    sourceChoice === "catalogue"
+      ? selectedPreset !== undefined || selectedHipfireEntry !== undefined
       : Boolean(workerId && trimmedReference && !resolution?.errorCode);
   let continueFromModelTitle: string | undefined;
-  if (sourceChoice === "preset" && !selectedPreset) {
-    continueFromModelTitle = "Choose a preset, or pull a custom model instead.";
+  if (
+    sourceChoice === "catalogue" &&
+    selectedPreset === undefined &&
+    selectedHipfireEntry === undefined
+  ) {
+    continueFromModelTitle = "Choose a catalogue entry, or open Custom model instead.";
   } else if (sourceChoice === "custom" && resolution?.errorCode) {
     continueFromModelTitle = "Fix the resolution error above first.";
   } else if (sourceChoice === "custom" && !trimmedReference) {
     continueFromModelTitle = "Enter a model reference.";
   } else if (sourceChoice === null) {
-    continueFromModelTitle = "Choose a preset, or pull a custom model.";
+    continueFromModelTitle = "Choose a catalogue entry, or open Custom model.";
   }
   let configureBlockedReason: string | null = null;
   if (sourceChoice === "custom") {
-    if (contextInvalid) {
+    if (formatBlock !== null) {
+      configureBlockedReason = formatBlock;
+    } else if (contextInvalid) {
       configureBlockedReason = "Enter a context length between 1 and 10,000,000 tokens.";
     } else if (beyondTrained && !experimental) {
       configureBlockedReason = "Beyond the trained maximum needs the experimental acknowledgement.";
@@ -266,16 +323,20 @@ export function LocalAiPullDialog({
     else setStep(0);
   }
 
+  const catalogueReference = selectedPreset?.id ?? selectedHipfireEntry?.tag ?? "";
+  const catalogueEngine: LocalAiEngine =
+    selectedHipfireEntry !== undefined ? "hipfire" : "custom-image";
   const pullBlockedReason = pullBlockedReasonFor({
     workerCount: selectedWorkerIds.length,
-    reference: sourceChoice === "preset" ? (selectedPreset?.id ?? "") : trimmedReference,
-    engine: sourceChoice === "preset" ? "custom-image" : effectiveEngine,
+    reference: sourceChoice === "catalogue" ? catalogueReference : trimmedReference,
+    engine: sourceChoice === "catalogue" ? catalogueEngine : effectiveEngine,
     needsVariant: sourceChoice === "custom" && variants.length > 0 && !effectiveVariantId,
     contextInvalid: sourceChoice === "custom" && contextInvalid,
     beyondTrained: sourceChoice === "custom" && beyondTrained,
     experimental,
     resolutionErrorCode: sourceChoice === "custom" ? resolution?.errorCode : undefined,
-    hasPreflight: sourceChoice === "preset" ? true : !awaitingVerdicts && verdicts.length > 0,
+    formatBlock,
+    hasPreflight: sourceChoice === "catalogue" ? true : !awaitingVerdicts && verdicts.length > 0,
     needsConfirmation: needsConfirmation && !pullAnyway,
   });
 
@@ -348,8 +409,9 @@ export function LocalAiPullDialog({
   ]);
 
   /**
-   * Confirm at Review: queue one pull (custom reference/variant/context) — or one preset image
-   * install — per selected Worker. Partial failures are reported per count, never hidden.
+   * Confirm at Review: queue one pull (custom reference/variant/context, or a Hipfire catalogue
+   * tag) — or one preset image install — per selected Worker. Partial failures are reported
+   * per count, never hidden.
    */
   async function pull() {
     if (pullBlockedReason || pendingAction || selectedWorkerIds.length === 0) return;
@@ -357,7 +419,13 @@ export function LocalAiPullDialog({
     let failures = 0;
     for (const target of selectedWorkerIds) {
       let queued: boolean;
-      if (sourceChoice === "preset") {
+      if (sourceChoice === "catalogue" && selectedHipfireEntry !== undefined) {
+        queued = await queueCommand(
+          target,
+          { kind: "pull", engine: "hipfire", reference: selectedHipfireEntry.tag },
+          { engine: "hipfire" },
+        );
+      } else if (sourceChoice === "catalogue") {
         if (!selectedPreset) {
           failures += 1;
           continue;
@@ -408,8 +476,8 @@ export function LocalAiPullDialog({
         <DialogHeader>
           <DialogTitle>Pull model</DialogTitle>
           <DialogDescription>
-            Pick a preset or paste a reference, configure it, choose Workers, then review the fit
-            before anything downloads.
+            Pick from the catalogue or paste a custom reference, configure it, choose Workers, then
+            review the fit before anything downloads.
           </DialogDescription>
         </DialogHeader>
         <p className="text-xs text-muted-foreground tabular-nums">
@@ -418,142 +486,253 @@ export function LocalAiPullDialog({
 
         {step === 0 ? (
           <FieldGroup>
-            <button
-              type="button"
-              aria-expanded={sourceChoice === "preset"}
-              onClick={() => setSourceChoice("preset")}
-              className={cn(
-                "flex w-full flex-col gap-1 rounded-md border px-3 py-2.5 text-left",
-                sourceChoice === "preset" && "border-primary/60 bg-accent",
-              )}
-            >
-              <span className="text-sm font-medium">Use a preset</span>
-              <span className="text-xs text-muted-foreground">
-                A known serving recipe with its dedicated image — pulled only if you choose it.
-              </span>
-            </button>
-            {sourceChoice === "preset" && presets.length === 0 ? (
-              <FieldDescription>No presets reported by an online Worker yet.</FieldDescription>
-            ) : null}
-            {sourceChoice === "preset" && presets.length > 0 ? (
-              <RadioGroup
-                value={selectedPresetId ?? ""}
-                onValueChange={(value) => setSelectedPresetId(value)}
-              >
-                {presets.map((preset) => (
-                  <div key={preset.id} className="flex items-start gap-3 rounded-md px-1 py-1.5">
-                    <RadioGroupItem
-                      id={`local-ai-preset-${preset.id}`}
-                      value={preset.id}
-                      className="mt-1"
-                    />
-                    <label
-                      htmlFor={`local-ai-preset-${preset.id}`}
-                      className="flex min-w-0 flex-1 flex-col gap-1"
-                    >
-                      <span className="flex flex-wrap items-center gap-1.5">
-                        <span className="font-medium">{preset.label ?? preset.id}</span>
-                        {preset.capabilities.map((capability) => (
-                          <Tag key={capability}>{capabilityLabel(capability)}</Tag>
-                        ))}
-                      </span>
-                      {preset.description ? (
-                        <span className="text-xs text-muted-foreground">{preset.description}</span>
-                      ) : null}
-                      <span
-                        className="truncate font-mono text-[13px] text-muted-foreground"
-                        title={preset.image}
-                      >
-                        {preset.image}
-                      </span>
-                    </label>
-                  </div>
-                ))}
-              </RadioGroup>
-            ) : null}
-
-            <button
-              type="button"
-              aria-expanded={sourceChoice === "custom"}
-              onClick={() => setSourceChoice("custom")}
-              className={cn(
-                "flex w-full flex-col gap-1 rounded-md border px-3 py-2.5 text-left",
-                sourceChoice === "custom" && "border-primary/60 bg-accent",
-              )}
-            >
-              <span className="text-sm font-medium">Pull a custom model</span>
-              <span className="text-xs text-muted-foreground">
-                Paste a Hugging Face or engine reference; it resolves on a Worker before anything
-                downloads.
-              </span>
-            </button>
-            {sourceChoice === "custom" ? (
-              <>
-                <Field>
-                  <FieldLabel htmlFor="local-ai-reference">Model reference</FieldLabel>
-                  <Input
-                    id="local-ai-reference"
-                    className="font-mono"
-                    placeholder="hf.co/owner/repo, engine tag, or URL"
-                    value={reference}
-                    disabled={pendingAction !== null}
-                    onChange={(event) => {
-                      setReference(event.target.value);
-                      resetPreflight();
+            <Field>
+              <FieldLabel htmlFor="local-ai-catalogue-search">Catalogue</FieldLabel>
+              <Input
+                id="local-ai-catalogue-search"
+                placeholder="Search tag, file, or quant"
+                value={catalogueQuery}
+                onChange={(event) => setCatalogueQuery(event.target.value)}
+              />
+            </Field>
+            {presets.length === 0 && hipfireCatalogue.length === 0 ? (
+              <FieldDescription>
+                No catalogue entries reported by an online Worker yet — open Custom model below to
+                paste a reference.
+              </FieldDescription>
+            ) : (
+              <div className="flex max-h-72 flex-col gap-1 overflow-y-auto pr-1">
+                {filteredPresets.length > 0 ? (
+                  <RadioGroup
+                    value={selectedHipfireTag ? "" : (selectedPresetId ?? "")}
+                    onValueChange={(value) => {
+                      setSourceChoice("catalogue");
+                      setSelectedPresetId(value);
+                      setSelectedHipfireTag(null);
                     }}
-                  />
-                </Field>
-                {resolveClientId && !resolution ? (
-                  <span className="flex items-center gap-2 text-sm text-muted-foreground">
-                    <Spinner /> Resolving on the preview Worker…
-                  </span>
+                  >
+                    {filteredPresets.map((preset) => (
+                      <div
+                        key={preset.id}
+                        className="flex items-start gap-3 rounded-md px-1 py-1.5"
+                      >
+                        <RadioGroupItem
+                          id={`local-ai-preset-${preset.id}`}
+                          value={preset.id}
+                          className="mt-1"
+                        />
+                        <label
+                          htmlFor={`local-ai-preset-${preset.id}`}
+                          className="flex min-w-0 flex-1 flex-col gap-1"
+                        >
+                          <span className="flex flex-wrap items-center gap-1.5">
+                            <span className="font-medium">{preset.label ?? preset.id}</span>
+                            <Tag>Preset</Tag>
+                            {preset.capabilities.map((capability) => (
+                              <Tag key={capability}>{capabilityLabel(capability)}</Tag>
+                            ))}
+                          </span>
+                          {preset.description ? (
+                            <span className="text-xs text-muted-foreground">
+                              {preset.description}
+                            </span>
+                          ) : null}
+                          <span
+                            className="truncate font-mono text-[13px] text-muted-foreground"
+                            title={preset.image}
+                          >
+                            {preset.image}
+                          </span>
+                        </label>
+                      </div>
+                    ))}
+                  </RadioGroup>
                 ) : null}
-                {resolution?.errorCode ? (
-                  <Alert variant="destructive">
-                    <TriangleAlertIcon />
-                    <AlertTitle>{describeLocalAiError(resolution.errorCode).title}</AlertTitle>
-                    <AlertDescription className="flex flex-col gap-1">
-                      <span>{describeLocalAiError(resolution.errorCode).detail}</span>
-                      <span className="font-mono text-[11px] text-subtle-foreground">
-                        {resolution.errorCode}
+                {filteredHipfire.length > 0 ? (
+                  <RadioGroup
+                    value={selectedPresetId ? "" : (selectedHipfireTag ?? "")}
+                    onValueChange={(value) => {
+                      setSourceChoice("catalogue");
+                      setSelectedHipfireTag(value);
+                      setSelectedPresetId(null);
+                    }}
+                  >
+                    {filteredHipfire.map((entry) => (
+                      <div
+                        key={entry.tag}
+                        className="flex items-start gap-3 rounded-md px-1 py-1.5"
+                      >
+                        <RadioGroupItem
+                          id={`local-ai-catalogue-hipfire-${entry.tag}`}
+                          value={entry.tag}
+                          className="mt-1"
+                        />
+                        <label
+                          htmlFor={`local-ai-catalogue-hipfire-${entry.tag}`}
+                          className="flex min-w-0 flex-1 flex-col gap-1"
+                        >
+                          <span className="flex flex-wrap items-center gap-1.5">
+                            <span className="font-mono text-[13px] font-medium">{entry.tag}</span>
+                            <Tag>Hipfire</Tag>
+                            {entry.downloaded ? <Tag>Pulled</Tag> : null}
+                          </span>
+                          {entry.description ? (
+                            <span
+                              className="line-clamp-2 text-xs text-muted-foreground"
+                              title={entry.description}
+                            >
+                              {entry.description}
+                            </span>
+                          ) : null}
+                          <span className="text-xs text-muted-foreground tabular-nums">
+                            {[
+                              entry.name,
+                              entry.quantVariant,
+                              entry.sizeBytes !== undefined
+                                ? formatBytes(entry.sizeBytes)
+                                : undefined,
+                              entry.minVramBytes !== undefined
+                                ? `needs ≥ ${formatBytes(entry.minVramBytes)} VRAM`
+                                : undefined,
+                            ]
+                              .filter(Boolean)
+                              .join(" · ")}
+                          </span>
+                        </label>
+                      </div>
+                    ))}
+                  </RadioGroup>
+                ) : null}
+                {filteredPresets.length === 0 && filteredHipfire.length === 0 ? (
+                  <FieldDescription>
+                    No catalogue entries match “{catalogueQuery}”.
+                  </FieldDescription>
+                ) : null}
+              </div>
+            )}
+
+            <Accordion
+              type="single"
+              collapsible
+              value={sourceChoice === "custom" ? "custom-model" : ""}
+              onValueChange={(value) => {
+                if (value === "custom-model") {
+                  setSourceChoice("custom");
+                  setSelectedPresetId(null);
+                  setSelectedHipfireTag(null);
+                }
+              }}
+            >
+              <AccordionItem value="custom-model">
+                <AccordionTrigger className="hover:no-underline">Custom model</AccordionTrigger>
+                <AccordionContent>
+                  <div className="flex flex-col gap-3">
+                    <FieldDescription>
+                      Find a GGUF, safetensors repo, or engine tag yourself and paste its reference;
+                      it resolves on a Worker before anything downloads.
+                    </FieldDescription>
+                    <Field>
+                      <FieldLabel htmlFor="local-ai-reference">Model reference</FieldLabel>
+                      <Input
+                        id="local-ai-reference"
+                        className="font-mono"
+                        placeholder="hf.co/owner/repo, engine tag, or URL"
+                        value={reference}
+                        disabled={pendingAction !== null}
+                        onChange={(event) => {
+                          setReference(event.target.value);
+                          resetPreflight();
+                        }}
+                      />
+                    </Field>
+                    {resolveClientId && !resolution ? (
+                      <span className="flex items-center gap-2 text-sm text-muted-foreground">
+                        <Spinner /> Resolving on the preview Worker…
                       </span>
-                    </AlertDescription>
-                  </Alert>
-                ) : null}
-                {resolution && resolution.gated !== "public" && resolution.gated !== "unknown" ? (
-                  <Alert>
-                    <TriangleAlertIcon />
-                    <AlertTitle>
-                      {resolution.gated === "private" ? "Private repository" : "Gated repository"}
-                    </AlertTitle>
-                    <AlertDescription>
-                      Needs {resolution.authRequired ?? "a Hugging Face token"} on the Worker
-                      machine.
-                    </AlertDescription>
-                  </Alert>
-                ) : null}
-              </>
-            ) : null}
+                    ) : null}
+                    {resolution?.errorCode ? (
+                      <Alert variant="destructive">
+                        <TriangleAlertIcon />
+                        <AlertTitle>{describeLocalAiError(resolution.errorCode).title}</AlertTitle>
+                        <AlertDescription className="flex flex-col gap-1">
+                          <span>{describeLocalAiError(resolution.errorCode).detail}</span>
+                          <span className="font-mono text-[11px] text-subtle-foreground">
+                            {resolution.errorCode}
+                          </span>
+                        </AlertDescription>
+                      </Alert>
+                    ) : null}
+                    {resolution &&
+                    resolution.gated !== "public" &&
+                    resolution.gated !== "unknown" ? (
+                      <Alert>
+                        <TriangleAlertIcon />
+                        <AlertTitle>
+                          {resolution.gated === "private"
+                            ? "Private repository"
+                            : "Gated repository"}
+                        </AlertTitle>
+                        <AlertDescription>
+                          Needs {resolution.authRequired ?? "a Hugging Face token"} on the Worker
+                          machine.
+                        </AlertDescription>
+                      </Alert>
+                    ) : null}
+                  </div>
+                </AccordionContent>
+              </AccordionItem>
+            </Accordion>
           </FieldGroup>
         ) : null}
 
-        {step === 1 && sourceChoice === "preset" ? (
+        {step === 1 && sourceChoice === "catalogue" && selectedPreset !== undefined ? (
           <div className="flex flex-col gap-2 text-sm">
             <span className="flex flex-wrap items-center gap-1.5">
-              <span className="font-medium">{selectedPreset?.label ?? selectedPresetId}</span>
-              {selectedPreset?.capabilities.map((capability) => (
+              <span className="font-medium">{selectedPreset.label ?? selectedPreset.id}</span>
+              {selectedPreset.capabilities.map((capability) => (
                 <Tag key={capability}>{capabilityLabel(capability)}</Tag>
               ))}
             </span>
-            {selectedPreset?.description ? (
+            {selectedPreset.description ? (
               <span className="text-muted-foreground">{selectedPreset.description}</span>
             ) : null}
             <span className="font-mono text-[13px] text-muted-foreground">
-              {selectedPreset?.image}
+              {selectedPreset.image}
             </span>
             <span className="text-muted-foreground">
               No variant or context to choose — the preset recipe carries its launch settings. Its
               image pulls to every Worker you select next.
+            </span>
+          </div>
+        ) : null}
+
+        {step === 1 && sourceChoice === "catalogue" && selectedHipfireEntry !== undefined ? (
+          <div className="flex flex-col gap-2 text-sm">
+            <span className="flex flex-wrap items-center gap-1.5">
+              <span className="font-mono text-[13px] font-medium">{selectedHipfireEntry.tag}</span>
+              <Tag>Hipfire</Tag>
+              {selectedHipfireEntry.downloaded ? <Tag>Pulled</Tag> : null}
+            </span>
+            {selectedHipfireEntry.description ? (
+              <span className="text-muted-foreground">{selectedHipfireEntry.description}</span>
+            ) : null}
+            <span className="text-xs text-muted-foreground tabular-nums">
+              {[
+                selectedHipfireEntry.name,
+                selectedHipfireEntry.quantVariant,
+                selectedHipfireEntry.sizeBytes !== undefined
+                  ? formatBytes(selectedHipfireEntry.sizeBytes)
+                  : undefined,
+                selectedHipfireEntry.minVramBytes !== undefined
+                  ? `needs ≥ ${formatBytes(selectedHipfireEntry.minVramBytes)} VRAM`
+                  : undefined,
+              ]
+                .filter(Boolean)
+                .join(" · ")}
+            </span>
+            <span className="text-muted-foreground">
+              No variant or context to choose — Hipfire pulls this registry build as-is, with its
+              declared sidecars, to every Worker you select next.
             </span>
           </div>
         ) : null}
@@ -578,6 +757,7 @@ export function LocalAiPullDialog({
                     return (
                       <SelectItem key={engine} value={engine}>
                         {engineDisplayName(engine)}
+                        {found ? backendChoiceSuffix(found, selectedFormat) : ""}
                         {found && !found.available ? " — unavailable" : ""}
                       </SelectItem>
                     );
@@ -588,6 +768,20 @@ export function LocalAiPullDialog({
                 <FieldDescription>No engine report from this Worker yet.</FieldDescription>
               ) : null}
             </Field>
+            {formatBlock !== null ? (
+              <Alert variant="destructive">
+                <TriangleAlertIcon />
+                <AlertTitle>This backend can't serve that format</AlertTitle>
+                <AlertDescription>{formatBlock}</AlertDescription>
+              </Alert>
+            ) : null}
+            {effectiveEngine === "hipfire" && formatBlock === null ? (
+              <FieldDescription>
+                Hipfire pulls only models from its own registry (its MQ/HFQ builds) — it doesn't
+                convert GGUF or safetensors weights, and a registry name it doesn't know fails at
+                pull time.
+              </FieldDescription>
+            ) : null}
 
             {resolution && variants.length > 0 ? (
               <Field>
@@ -618,7 +812,11 @@ export function LocalAiPullDialog({
                           {variant.id}
                         </span>
                         <span className="text-xs text-muted-foreground tabular-nums">
-                          {[variant.format, formatBytes(variant.sizeBytes)]
+                          {[
+                            variant.format,
+                            formatBytes(variant.sizeBytes),
+                            variantSupportText(variant.format, report?.engines ?? []),
+                          ]
                             .filter(Boolean)
                             .join(" · ")}
                         </span>
@@ -733,18 +931,42 @@ export function LocalAiPullDialog({
           </FieldGroup>
         ) : null}
 
-        {step === 3 && sourceChoice === "preset" ? (
+        {step === 3 && sourceChoice === "catalogue" && selectedPreset !== undefined ? (
           <div className="flex flex-col gap-1.5 text-sm">
             <span>
               <span className="text-muted-foreground">Preset · </span>
-              {selectedPreset?.label ?? selectedPresetId}
+              {selectedPreset.label ?? selectedPreset.id}
             </span>
             <span className="min-w-0">
               <span className="text-muted-foreground">Image · </span>
-              <span className="font-mono text-[13px]" title={selectedPreset?.image}>
-                {selectedPreset?.image}
+              <span className="font-mono text-[13px]" title={selectedPreset.image}>
+                {selectedPreset.image}
               </span>
             </span>
+            <span className="tabular-nums">
+              <span className="text-muted-foreground">Workers · </span>
+              {selectedWorkerIds.length} {selectedWorkerIds.length === 1 ? "Worker" : "Workers"}
+            </span>
+          </div>
+        ) : null}
+
+        {step === 3 && sourceChoice === "catalogue" && selectedHipfireEntry !== undefined ? (
+          <div className="flex flex-col gap-1.5 text-sm">
+            <span className="min-w-0">
+              <span className="text-muted-foreground">Catalogue · </span>
+              <span className="font-mono text-[13px]" title={selectedHipfireEntry.tag}>
+                {selectedHipfireEntry.tag}
+              </span>
+            </span>
+            <span>
+              <span className="text-muted-foreground">Backend · </span>Hipfire
+            </span>
+            {selectedHipfireEntry.sizeBytes !== undefined ? (
+              <span className="tabular-nums">
+                <span className="text-muted-foreground">Size · </span>
+                {formatBytes(selectedHipfireEntry.sizeBytes)}
+              </span>
+            ) : null}
             <span className="tabular-nums">
               <span className="text-muted-foreground">Workers · </span>
               {selectedWorkerIds.length} {selectedWorkerIds.length === 1 ? "Worker" : "Workers"}
@@ -799,6 +1021,14 @@ export function LocalAiPullDialog({
               </div>
             ))
           : null}
+
+        {step === 3 && formatBlock !== null ? (
+          <Alert variant="destructive">
+            <TriangleAlertIcon />
+            <AlertTitle>This backend can't serve that format</AlertTitle>
+            <AlertDescription>{formatBlock}</AlertDescription>
+          </Alert>
+        ) : null}
 
         {step === 3 && needsConfirmation ? (
           <Field orientation="horizontal">
@@ -870,7 +1100,9 @@ export function LocalAiPullDialog({
               onClick={() => void pull()}
             >
               {pendingAction === "pull" ? <Spinner data-icon="inline-start" /> : null}
-              {sourceChoice === "preset" ? "Pull preset" : "Pull model"}
+              {sourceChoice === "catalogue" && selectedHipfireEntry === undefined
+                ? "Pull preset"
+                : "Pull model"}
             </Button>
           ) : null}
         </DialogFooter>
@@ -889,6 +1121,7 @@ function pullBlockedReasonFor(input: {
   beyondTrained: boolean;
   experimental: boolean;
   resolutionErrorCode: string | undefined;
+  formatBlock: string | null;
   hasPreflight: boolean;
   needsConfirmation: boolean;
 }): string | null {
@@ -905,6 +1138,7 @@ function pullBlockedReasonFor(input: {
   if (input.resolutionErrorCode) {
     return `Resolution failed: ${describeLocalAiError(input.resolutionErrorCode).title}.`;
   }
+  if (input.formatBlock !== null) return input.formatBlock;
   if (!input.hasPreflight) return "Waiting for the fit verdict…";
   if (input.needsConfirmation) return "Confirm “Pull anyway” against this verdict first.";
   return null;

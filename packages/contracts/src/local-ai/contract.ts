@@ -597,12 +597,40 @@ export const localAiPresetSchema = z
   .strict();
 export type LocalAiPreset = z.infer<typeof localAiPresetSchema>;
 
+/** Catalogue entries one report may carry (a Hipfire registry runs to roughly a hundred tags). */
+export const LOCAL_AI_MAX_CATALOGUE = 128;
+
+/**
+ * One pullable catalogue offering a Worker reports without downloading: its pull reference and
+ * the facts the pull flow shows beside it. A catalogue entry is not a model — nothing is
+ * installed until it is pulled, and `downloaded` only mirrors what this Worker already holds.
+ */
+export const localAiCatalogueEntrySchema = z
+  .object({
+    engine: localAiEngineSchema,
+    /** The exact reference a pull queues with (a Hipfire registry tag, for example). */
+    tag: z.string().trim().min(1).max(128),
+    /** Engine-reported display/file name when it differs from the tag. */
+    name: z.string().trim().min(1).max(256).optional(),
+    sizeBytes: z.number().int().nonnegative().optional(),
+    quantVariant: z.string().trim().min(1).max(64).optional(),
+    description: z.string().trim().min(1).max(512).optional(),
+    /** Declared minimum VRAM to serve it, when the engine reports one. */
+    minVramBytes: z.number().int().nonnegative().optional(),
+    /** Whether this Worker already holds the entry (the engine's own report). */
+    downloaded: z.boolean().optional(),
+  })
+  .strict();
+export type LocalAiCatalogueEntry = z.infer<typeof localAiCatalogueEntrySchema>;
+
 export const localAiReportSchema = z
   .object({
     workerId: workerIdSchema,
     observedAt: z.number().int().nonnegative(),
     /** Built-in presets this Worker can pull from, offered in the pull flow — never listed as models until pulled. */
     presets: z.array(localAiPresetSchema).max(LOCAL_AI_MAX_PRESETS).optional(),
+    /** Pullable catalogue offerings this Worker reports without downloading (a Hipfire registry). */
+    catalogue: z.array(localAiCatalogueEntrySchema).max(LOCAL_AI_MAX_CATALOGUE).optional(),
     /** The machine's memory snapshot at report time; absent when no snapshot was available. */
     hardware: localAiHardwareSchema.optional(),
     /** Whether this Worker holds an owner-stored sudo credential locally; presence only, never a value. */

@@ -112,6 +112,27 @@ export interface ModelInfo {
   lastUsedAt?: number;
 }
 
+/**
+ * One pullable catalogue offering an engine reports without downloading: its pull reference
+ * (for Hipfire, a registry tag), display facts where the engine reports them, and whether this
+ * machine already holds it. A catalogue entry is not a model: nothing is installed until pulled.
+ */
+export interface CatalogueEntry {
+  engine: EngineId;
+  /** The exact reference a pull queues with (a Hipfire registry tag, for example). */
+  tag: string;
+  /** Engine-reported display/file name when it differs from the tag. */
+  name?: string;
+  sizeBytes?: number;
+  quantVariant?: string;
+  /** The engine's own one-line description of the offering, when reported. */
+  description?: string;
+  /** Declared minimum VRAM to serve it, when the engine reports one. */
+  minVramBytes?: number;
+  /** Whether this machine already holds the entry (the engine's own report). */
+  downloaded?: boolean;
+}
+
 /** Per-model residency policy: pinned manual, or on-demand with an optional idle TTL. */
 export interface ResidencyPolicy {
   mode: "manual" | "on_demand";
@@ -371,6 +392,12 @@ export interface EngineAdapter {
   /** The capability matrix preflight routes formats through, detected or not. */
   capabilityMatrix(): EngineCapabilityMatrix;
   list(signal?: AbortSignal): Promise<ModelInfo[]>;
+  /**
+   * Pullable offerings this engine reports without downloading (Hipfire's registry, today).
+   * Optional: adapters with no such listing omit it, and the manager then contributes no
+   * catalogue entries for that engine. Reporting only — installs and downloads nothing.
+   */
+  catalogue?(signal?: AbortSignal): Promise<CatalogueEntry[]>;
   inspect(modelId: string, signal?: AbortSignal): Promise<ModelInfo | null>;
   pull(request: PullRequest): Promise<ModelInfo>;
   remove(modelId: string, options?: OperationOptions): Promise<void>;

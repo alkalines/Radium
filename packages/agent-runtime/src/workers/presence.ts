@@ -29,14 +29,19 @@ function sandboxKey(workerId: string) {
  * Records a heartbeat of `workerId` and, when it changed, its temp directory. The directory write
  * touches no row in the steady state. When `sandbox` is reported it replaces any stored sandbox
  * capability under the same window; an absent capability clears it (an older Worker, or one that
- * stopped reporting `sbx`, must not leave a stale available capability behind).
+ * stopped reporting `sbx`, must not leave a stale available capability behind). Resolves whether
+ * the presence key was absent before this write — the Worker is returning from offline past the
+ * online window — so the caller can announce the transition; steady-state beats resolve `false`.
+ * Two heartbeats racing the same expiry may both resolve `true`; the duplicate announcement is
+ * harmless.
  */
 export async function reportPresence(
   deps: { db: Database; kv: Kv },
   workerId: string,
   tempDirectory: string,
   sandbox?: WorkerSandboxCapability,
-): Promise<void> {
+): Promise<boolean> {
+  const wasPresent = (await deps.kv.get(presenceKey(workerId))) !== null;
   await Promise.all([
     deps.kv.set(presenceKey(workerId), String(Date.now()), { ttlMs: WORKER_ONLINE_WINDOW_MS }),
     sandbox !== undefined
@@ -54,6 +59,7 @@ export async function reportPresence(
         ),
       ),
   ]);
+  return !wasPresent;
 }
 
 /**

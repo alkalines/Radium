@@ -287,7 +287,18 @@ export const workerRouter = router({
       }),
     )
     .mutation(async ({ ctx, input }) => {
-      await reportPresence(ctx, ctx.worker.id, input.tempDirectory, input.sandbox);
+      const returned = await reportPresence(ctx, ctx.worker.id, input.tempDirectory, input.sandbox);
+      // A Worker returning from offline announces once, so the owner's open tabs refetch
+      // `workers.list` and show it online again without a reload; steady-state beats announce
+      // nothing. Best-effort like presence itself: a lost announcement must not fail the
+      // heartbeat, and the web poll on the heartbeat cadence heals it within one beat.
+      if (returned) {
+        await invalidate(
+          ctx.kv,
+          [ctx.worker.ownerId],
+          [{ path: ["workers", "list"], input: { workspace: ctx.worker.workspaceId } }],
+        ).catch(() => undefined);
+      }
     }),
 
   /**

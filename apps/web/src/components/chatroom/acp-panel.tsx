@@ -17,7 +17,7 @@ import {
   type AcpAgentDefinition,
 } from "contracts/acp/contract";
 import { ACP_GATEWAY_TEMPLATES } from "contracts/acp/gateway";
-import { isWorkerOnline } from "contracts/worker/presence";
+import { isWorkerOnline, WORKER_HEARTBEAT_INTERVAL_MS } from "contracts/worker/presence";
 import { AgentStatus, type RunState } from "@/components/agentic/agent-status";
 import { GroupList, Row, RowBlock, Tag } from "@/components/harness/group-list";
 import { AcpMark } from "@/components/icons/acp-mark";
@@ -142,7 +142,10 @@ export function AcpPanel() {
     trpc.acp.definitions.queryOptions(ownerInput, { enabled: canManage }),
   );
   const { data: workers, error: workerError } = useQuery(
-    trpc.workers.list.queryOptions(ownerInput, { enabled: canManage }),
+    trpc.workers.list.queryOptions(ownerInput, {
+      enabled: canManage,
+      refetchInterval: WORKER_HEARTBEAT_INTERVAL_MS,
+    }),
   );
   const { data: reports, error: reportError } = useQuery(
     trpc.acp.agents.queryOptions(ownerInput, { enabled: canManage }),

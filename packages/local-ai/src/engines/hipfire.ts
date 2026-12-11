@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { resolveDeps } from "../defaults.js";
 import { errorDetailFromText, LocalAiError } from "../errors.js";
 import type {
+  CatalogueEntry,
   EngineAdapter,
   EngineDetection,
   EngineProfile,
@@ -57,7 +58,10 @@ import {
  * residency with a one-token chat probe naming the model (upstream reloads on a model
  * switch; there is no load endpoint) after waiting out an in-flight load of the same model.
  * Models carry the `hipfire` format: upstream MQ/HFQ files are converted bytes no other
- * engine serves. The daemon also unloads its model after its own idle timeout (`serve`
+ * engine serves. The pullable registry comes from the same CLI (`list -r`): tags Hipfire
+ * would accept a pull for, reported as catalogue entries with draft sidecar tags excluded
+ * (a base pull already fetches its declared drafts). The daemon also unloads its model
+ * after its own idle timeout (`serve`
  * config, 300s unconfigured) while staying up; a profile's `idleTimeoutSeconds` sets it
  * explicitly at spawn, and the resident model's KV mode is reported from the daemon where
  * it answers (`/stats` loaded config / load summary), never guessed.
@@ -83,6 +87,11 @@ const DAEMON_ARGS = ["serve"];
 const VERSION_ARGS = ["--version"];
 /** JSON list: local entries carry real byte sizes and their registry tag (text is a fallback). */
 const LIST_ARGS = ["list", "-j"];
+/** Remote listing: `-r` also lists pullable registry tags beside the local entries. */
+const REMOTE_LIST_ARGS = ["list", "-r", "-j"];
+const REMOTE_LIST_TEXT_ARGS = ["list", "-r"];
+/** Catalogue entries one listing returns at most; mirrors the wire report bound. */
+const MAX_CATALOGUE_ENTRIES = 128;
 const PULL_ARGS = ["pull"];
 const REMOVE_ARGS = ["remove"];
 const STOP_ARGS = ["stop"];
@@ -230,6 +239,129 @@ function parseListOutput(stdout: string): ModelInfo[] {
     }
   }
   return parseListText(stdout);
+}
+
+/**
+ * Whether a registry entry names a draft sidecar rather than a servable model. Drafts are
+ * pulled beside their base model by the registry itself, so offering one as a standalone
+ * catalogue entry would promise a model Hipfire does not sell that way.
+ */
+function isDraftSidecar(tag: string, file: string | undefined): boolean {
+  const haystack = `${tag} ${file ?? ""}`.toLowerCase();
+  return haystack.includes("draft") || haystack.includes("dflash");
+}
+
+/** Decimal-GB figure to bytes, the unit the registry's `size_gb` fields declare. */
+function gbToBytes(value: number | undefined): number | undefined {
+  return value !== undefined && Number.isFinite(value) && value > 0
+    ? Math.round(value * 1e9)
+    : undefined;
+}
+
+/** One catalogue entry from a JSON registry value, or `null` when it names no pullable tag. */
+function catalogueEntryFromValue(value: unknown, tagHint?: string): CatalogueEntry | null {
+  const record = recordOf(value);
+  const tag =
+    (record === null ? undefined : (stringOf(record.tag) ?? stringOf(record.registry_tag))) ??
+    tagHint ??
+    stringOf(value);
+  if (tag === undefined || tag === "") return null;
+  const name =
+    record === null ? undefined : (stringOf(record.name) ?? stringOf(record.file) ?? undefined);
+  if (isDraftSidecar(tag, name)) return null;
+  const entry: CatalogueEntry = { engine: ENGINE_ID, tag: tag.slice(0, 128) };
+  if (name !== undefined && name !== tag) entry.name = name.slice(0, 256);
+  const sizeBytes =
+    record === null
+      ? undefined
+      : (numberOf(record.size_bytes) ??
+        numberOf(record.sizeBytes) ??
+        gbToBytes(numberOf(record.size_gb)));
+  if (sizeBytes !== undefined) entry.sizeBytes = sizeBytes;
+  const quantVariant =
+    (record === null ? undefined : (stringOf(record.quant) ?? stringOf(record.quantVariant))) ??
+    quantVariantOf(name ?? tag);
+  if (quantVariant !== undefined) entry.quantVariant = quantVariant.slice(0, 64);
+  const description =
+    record === null ? undefined : (stringOf(record.desc) ?? stringOf(record.description));
+  if (description !== undefined && description !== "")
+    entry.description = description.slice(0, 512);
+  const minVramBytes =
+    record === null
+      ? undefined
+      : (numberOf(record.min_vram_bytes) ??
+        numberOf(record.minVramBytes) ??
+        gbToBytes(numberOf(record.min_vram_gb)));
+  if (minVramBytes !== undefined) entry.minVramBytes = minVramBytes;
+  if (record !== null && typeof record.downloaded === "boolean") {
+    entry.downloaded = record.downloaded;
+  }
+  return entry;
+}
+
+/**
+ * Catalogue entries from a `list -r -j` payload: the `registry` array (or tag→entry map) it
+ * carries beside the local models. `undefined` when the payload carries no registry listing
+ * at all (an older binary), so the caller can fall back to the text listing.
+ */
+function parseCatalogueJson(value: unknown): CatalogueEntry[] | undefined {
+  const record = recordOf(value);
+  let values: unknown[] | undefined;
+  if (Array.isArray(value)) {
+    values = value;
+  } else if (record !== null && "registry" in record) {
+    const registry = record.registry;
+    const registryRecord = recordOf(registry);
+    values = Array.isArray(registry)
+      ? registry
+      : registryRecord === null
+        ? undefined
+        : Object.entries(registryRecord).map(([tag, entry]) => ({
+            tag,
+            ...(recordOf(entry) ?? {}),
+          }));
+  }
+  if (values === undefined) return undefined;
+  const entries: CatalogueEntry[] = [];
+  for (const item of values) {
+    if (entries.length >= MAX_CATALOGUE_ENTRIES) break;
+    const entry = catalogueEntryFromValue(item);
+    if (entry !== null) entries.push(entry);
+  }
+  return entries;
+}
+
+/**
+ * Catalogue entries from `list -r` text: under "Available models:", one `tag size desc` line
+ * per pullable entry, with `[downloaded]` marking those already on this machine.
+ */
+function parseCatalogueText(text: string): CatalogueEntry[] {
+  const entries: CatalogueEntry[] = [];
+  let available = false;
+  for (const rawLine of text.split(/\r?\n/)) {
+    const line = rawLine.trim();
+    if (line.startsWith("Available models")) {
+      available = true;
+      continue;
+    }
+    if (!available) continue;
+    const match = line.match(/^(\S+)\s+(\d+(?:\.\d+)?)\s*GB\b\s*(.*)$/);
+    if (match === null) continue;
+    const [, tag, gb, rest = ""] = match;
+    if (tag === undefined || gb === undefined) continue;
+    if (isDraftSidecar(tag, undefined)) continue;
+    const downloaded = rest.includes("[downloaded]");
+    const description = rest.replace("[downloaded]", "").trim();
+    const entry: CatalogueEntry = { engine: ENGINE_ID, tag: tag.slice(0, 128), downloaded };
+    const sizeBytes = gbToBytes(Number(gb));
+    if (sizeBytes !== undefined) entry.sizeBytes = sizeBytes;
+    const quantVariant = quantVariantOf(tag);
+    if (quantVariant !== undefined) entry.quantVariant = quantVariant;
+    if (description !== "") entry.description = description.slice(0, 512);
+    entries.push(entry);
+    if (entries.length >= MAX_CATALOGUE_ENTRIES) break;
+  }
+  return entries;
 }
 
 /** Create the Hipfire adapter; all host access goes through the injected deps. */
@@ -512,6 +644,50 @@ export function createHipfireAdapter(deps: LocalAiDeps): EngineAdapter {
   }
 
   /**
+   * One remote-listing invocation in the same transport as the store listing (host binary, else
+   * `docker exec` in the Radium container). `undefined` when no CLI answers or the run fails, so
+   * a machine without a working Hipfire simply reports no catalogue.
+   */
+  async function runRemoteList(args: string[], signal?: AbortSignal): Promise<string | undefined> {
+    try {
+      const binary = binaryPath();
+      let result: ProcessOutcome;
+      if (binary !== null) {
+        result = await resolved.process.run(binary, args, { signal });
+      } else if (await containerExists(signal)) {
+        result = await runner.run(["exec", CONTAINER_NAME, "hipfire", ...args], { signal });
+      } else {
+        return undefined;
+      }
+      appendBoundedLines(logLines, result.stderr);
+      return result.exitCode === 0 ? result.stdout : undefined;
+    } catch {
+      return undefined;
+    }
+  }
+
+  /**
+   * The pullable registry this machine's Hipfire resolves tags through, read live: JSON first
+   * (`list -r -j` carries each entry's size, quant, and downloaded flag), text as the fallback
+   * for binaries whose JSON carries no registry array. Draft sidecar tags are excluded — the
+   * base model's own pull already fetches them.
+   */
+  async function catalogue(signal?: AbortSignal): Promise<CatalogueEntry[]> {
+    assertLoopback();
+    const jsonText = await runRemoteList([...REMOTE_LIST_ARGS], signal);
+    if (jsonText !== undefined) {
+      try {
+        const parsed = parseCatalogueJson(JSON.parse(jsonText.trim()) as unknown);
+        if (parsed !== undefined) return parsed;
+      } catch {
+        // Malformed JSON: fall through to the text listing below.
+      }
+    }
+    const text = await runRemoteList([...REMOTE_LIST_TEXT_ARGS], signal);
+    return text === undefined ? [] : parseCatalogueText(text);
+  }
+
+  /**
    * What the daemon loaded the resident model with, from `/stats` (`loaded_config`) when the
    * running build answers it: the KV mode and the served context. Older daemons 404 here and
    * report nothing — the estimate then keeps its defaults rather than inventing a mode.
@@ -730,6 +906,8 @@ export function createHipfireAdapter(deps: LocalAiDeps): EngineAdapter {
     list,
 
     inspect,
+
+    catalogue,
 
     async install(request) {
       // Docker mode installs by pulling the published image (the shared helper owns the

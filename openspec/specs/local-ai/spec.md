@@ -62,3 +62,83 @@ An owner SHALL be able to queue a signed `refresh` command for a certified Worke
 
 - **WHEN** the owner queues a refresh and the Worker is offline, then the Worker reconnects
 - **THEN** the queued refresh is claimed on the reconnect `sync`, a fresh report follows, and the command receipts `done`
+
+### Requirement: The pull pop-up names which backends can serve the chosen variant
+
+When a custom pull has a resolved variant whose format is known, the pop-up SHALL name, from the format lists the preview Worker reports per engine, which backends can serve that format and which cannot — on the variant choices and on the backend choices — and SHALL NOT claim a verdict for a backend whose format list is unreported or for a variant whose format is unknown.
+
+#### Scenario: A GGUF variant names its serving backends
+
+- **WHEN** the owner resolves a Hugging Face reference whose chosen variant is a GGUF file and the preview Worker reports Docker Model Runner and Ollama serving `gguf` while Hipfire and vLLM (Docker) do not
+- **THEN** the variant row names Docker Model Runner and Ollama as serving it, and the backend choices mark Hipfire and vLLM (Docker) as not serving GGUF
+
+#### Scenario: Hipfire's registry-only path is explained in words
+
+- **WHEN** the owner chooses Hipfire for a pull whose variant format is `gguf` or a safetensors format
+- **THEN** the pop-up explains that Hipfire does not convert GGUF or safetensors weights into its own shape and pulls only models from its own registry, and names a backend that can serve the variant instead
+
+#### Scenario: Unknown format claims nothing
+
+- **WHEN** the resolved reference carries no format evidence (for example a bare engine tag)
+- **THEN** the pop-up shows no serving or not-serving verdict for any backend and the pull proceeds on the Worker's own checks
+
+### Requirement: A proven-incompatible backend and variant pairing cannot queue a pull
+
+When the preview Worker's report (or a selected Worker's preflight verdict) proves the chosen backend cannot serve the chosen variant's known format, the pop-up SHALL block continuing past Configure and block the Pull action with that reason named, and SHALL NOT offer "Pull anyway" for it; an unknown format or an unreported format list SHALL NOT block.
+
+#### Scenario: GGUF paired with Hipfire is refused before anything downloads
+
+- **WHEN** the owner chooses Hipfire and a GGUF variant on a Worker whose report proves Hipfire serves only its own format
+- **THEN** the pop-up names Hipfire as unable to serve GGUF, disables continuing and pulling with that reason, and no pull command is queued
+
+#### Scenario: Pull anyway never overrides a format refusal
+
+- **WHEN** a preflight verdict names serving backends that exclude the chosen backend for the variant's known format
+- **THEN** "Pull anyway" is not offered for that pairing, while hard insufficiencies that a pull could still survive (memory, disk, a missing engine) keep their existing confirmation
+
+#### Scenario: The default backend prefers one that serves the format
+
+- **WHEN** the owner has not chosen a backend and the resolved variant's format is known
+- **THEN** the default backend is an available backend that serves that format when one exists, falling back to the previous preference (Docker Model Runner first, then any available backend) only when none is proven to serve it
+
+### Requirement: The pull pop-up offers a searchable catalogue
+
+The pull pop-up's first step SHALL present a Catalogue holding the built-in serving presets and, when the preview Worker reports one, Hipfire's pullable registry entries. Hipfire entries SHALL show tag, size and quant when known, whether that Worker already has the entry pulled, and Hipfire as their backend. The catalogue SHALL be searchable by tag, file name, or quant.
+
+#### Scenario: Hipfire registry tags are browsable and searchable
+
+- **WHEN** the owner opens Pull model and the preview Worker reports Hipfire installed with registry entries such as `qwen3.5:9b`
+- **THEN** the catalogue lists the entry with its tag, size, and quant, marked pulled only when the preview Worker reports it downloaded, and typing `bonsai` in the search narrows the list to matching tags
+
+### Requirement: The custom path lives in an accordion below the catalogue
+
+Below the catalogue, a collapsed-by-default Accordion titled "Custom model" SHALL hold the custom-reference path. Opening it SHALL select that path, and selecting a catalogue entry SHALL select the catalogue path. When no Worker reports any catalogue entries, the catalogue area SHALL say so honestly and point at the accordion instead of showing an empty list.
+
+#### Scenario: The custom path lives in the accordion below
+
+- **WHEN** the owner opens the "Custom model" accordion and pastes a Hugging Face reference
+- **THEN** it resolves on the preview Worker exactly as the custom path did before, and the catalogue entries above are no longer the selection
+
+#### Scenario: No catalogue reported yet
+
+- **WHEN** no online Worker reports presets or a Hipfire registry
+- **THEN** the catalogue area states that no catalogue entries were reported yet and points at the custom model accordion instead of rendering an empty choice list
+
+### Requirement: A catalogue Hipfire entry pulls its registry tag with Hipfire
+
+Selecting a Hipfire catalogue entry and confirming through Workers and Review SHALL queue one pull per selected Worker with Hipfire as the backend and the entry's tag as the reference, with no variant or context to choose. Draft sidecar tags that the Hipfire registry pulls alongside a base model SHALL NOT be offered as catalogue entries. A Worker whose Hipfire cannot answer the registry listing contributes no catalogue entries and the rest of the pull flow is unaffected.
+
+#### Scenario: Pulling a catalogue entry queues a Hipfire pull per Worker
+
+- **WHEN** the owner selects `qwen3.5:9b` from the catalogue, picks two Workers, and confirms at Review
+- **THEN** each selected Worker receives one signed pull naming Hipfire and `qwen3.5:9b`, and the Review summary names Hipfire as the backend
+
+#### Scenario: Draft sidecars are not catalogue entries
+
+- **WHEN** the Worker's Hipfire registry listing includes a draft tag such as `qwen3.5:9b-draft`
+- **THEN** the catalogue does not offer it as a standalone entry, because the base model's pull already fetches its declared sidecars
+
+#### Scenario: A silent Hipfire leaves the catalogue to the presets
+
+- **WHEN** the preview Worker's Hipfire binary and container both fail to answer the registry listing
+- **THEN** the catalogue shows the presets (or the honest empty state) with no Hipfire entries, and the custom accordion path works unchanged

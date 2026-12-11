@@ -83,6 +83,7 @@ export {
 } from "./store/digest.js";
 export type {
   CapabilityKind,
+  CatalogueEntry,
   CustomImageDeclaration,
   EngineAdapter,
   EngineDetection,
