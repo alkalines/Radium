@@ -1,3 +1,4 @@
+import { RADIUM_LOCAL_AI_SLUG } from "contracts/gateway/provider";
 import type {
   LocalAiCapability,
   LocalAiEndpoint,
@@ -135,30 +136,18 @@ export function modelSlugFor(upstreamId: string, name?: string): string {
   return slugifyModelId(upstreamId.trim() ? upstreamId : (name ?? ""));
 }
 
-/** Display name every local registration is offered under: one logical Radium Local AI provider. */
+/** Display name every local registration is offered under: the one Radium Local AI provider. */
 export const LOCAL_AI_PROVIDER_NAME = "Radium Local AI";
 
-/** Catalogue-provider identity every local provider snapshot carries, so the picker shows one logo. */
+/** Catalogue-provider identity the local provider snapshot carries, so the picker shows one logo. */
 export const LOCAL_AI_CATALOGUE_PROVIDER = "radium-local-ai";
 
-/** How a local registration scopes its physical Gateway provider (see the registration amendment). */
-export type LocalAiProviderScope = "backend" | "worker";
-
 /**
- * Provider slug a local registration uses: per backend (default) scopes to one Worker+engine —
- * `radium-local-ai-<workerId prefix>-<engine>` — because a provider snapshot carries exactly one
- * endpoint URL and each engine listens on its own; per Worker scopes to the Worker alone
- * (`radium-local-ai-<workerId prefix>`) for single-engine Workers.
+ * Slug of the workspace's single physical Radium Local AI provider. Every engine offer on
+ * every Worker registers into this one provider; each offer records its own engine endpoint
+ * and the server's custom local-AI provider dispatches to it.
  */
-export function providerSlugFor(
-  engine: LocalAiEngine,
-  workerId: string,
-  scope: LocalAiProviderScope = "backend",
-): string {
-  return scope === "worker"
-    ? slugifyModelId(`radium-local-ai-${workerId.slice(0, 8)}`)
-    : slugifyModelId(`radium-local-ai-${workerId.slice(0, 8)}-${engine}`);
-}
+export const LOCAL_AI_PROVIDER_SLUG = RADIUM_LOCAL_AI_SLUG;
 
 /**
  * Global author for a registered local model: the upstream id's owner segment (`owner/repo`)

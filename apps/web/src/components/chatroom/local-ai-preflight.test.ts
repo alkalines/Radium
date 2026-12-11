@@ -51,8 +51,8 @@ import {
   operationCoveredByModelRow,
   operationStatus,
   preflightNeedsPullAnyway,
+  LOCAL_AI_PROVIDER_SLUG,
   primaryInstanceForGroup,
-  providerSlugFor,
   registrationSlugFor,
   showUninstallFor,
   sizingContextFor,
@@ -101,16 +101,8 @@ describe("slug recipes", () => {
     expect(modelSlugFor("owner/repo:Q8_0", "Pretty Name")).toBe("owner-repo-q8-0");
     expect(modelSlugFor("", "Pretty Name")).toBe("pretty-name");
   });
-  test("providerSlugFor scopes the slug per backend by default, per Worker on request", () => {
-    expect(providerSlugFor("ollama", "550e8400-e29b-41d4-a716-446655440000")).toBe(
-      "radium-local-ai-550e8400-ollama",
-    );
-    expect(providerSlugFor("docker-model-runner", "abc")).toBe(
-      "radium-local-ai-abc-docker-model-runner",
-    );
-    expect(providerSlugFor("vllm-docker", "550e8400-e29b-41d4-a716-446655440000", "worker")).toBe(
-      "radium-local-ai-550e8400",
-    );
+  test("every local registration targets the one workspace Radium Local AI provider slug", () => {
+    expect(LOCAL_AI_PROVIDER_SLUG).toBe("radium-local-ai");
   });
   test("authors follow the upstream owner segment, else Radium Local AI", () => {
     expect(authorForUpstream("Qwen/Qwen2.5-7B")).toEqual({

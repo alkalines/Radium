@@ -645,13 +645,19 @@ export const localAiCommandSummarySchema = z
   .strict();
 export type LocalAiCommandSummary = z.infer<typeof localAiCommandSummarySchema>;
 
-/** Valkey key the Gateway reads for the within-tier loaded preference (advisory only). */
+/**
+ * Valkey key the Gateway reads for the within-tier loaded preference (advisory only). The
+ * one Radium Local AI provider passes its offer key (`localAiOfferKey`), so markers stay
+ * per-engine-offer under the shared provider slug; other providers keep the plain key.
+ */
 export function localAiLoadedKey(
   workspaceId: string,
   providerSlug: string,
   modelSlug: string,
+  offerKey?: string,
 ): string {
-  return `routing:${workspaceId}:local-loaded:${providerSlug}/${modelSlug}`;
+  const owner = offerKey ? `${providerSlug}~${offerKey}` : providerSlug;
+  return `routing:${workspaceId}:local-loaded:${owner}/${modelSlug}`;
 }
 
 /** A loaded marker older than this is neutral (cold); stale reports never pin traffic. */

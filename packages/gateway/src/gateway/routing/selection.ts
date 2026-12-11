@@ -1,11 +1,24 @@
 import type { RoutingStrategy } from "contracts/routing/settings";
 
-/** An eligible provider as seen by the selection strategies. */
+/**
+ * An eligible candidate as seen by the selection strategies. `provider` is the public
+ * provider slug (pins, ordering and metrics key on it); `id` is the routing identity,
+ * distinct only for sibling offers of one provider (Radium Local AI engine offers), and
+ * absent reads as `provider`.
+ */
 export type SelectionCandidate = {
   provider: string;
+  id?: string;
+  /** Local offer key, when this candidate is one Radium Local AI engine offer. */
+  offerKey?: string;
   priority: number;
   weight: number;
 };
+
+/** Routing identity of a selection candidate: its explicit id, else its provider slug. */
+export function selectionCandidateId(candidate: SelectionCandidate): string {
+  return candidate.id ?? candidate.provider;
+}
 
 /** Map supported upstream mode body controls to their common routing tier. */
 export function inferenceModeTier(body?: {
@@ -66,7 +79,7 @@ export function providersForServiceTier<
   });
 }
 
-/** Persisted smooth weighted round-robin credits, keyed by provider. */
+/** Persisted smooth weighted round-robin credits, keyed by candidate id (`provider`). */
 export type WeightedState = Array<{ provider: string; current: number; weight: number }>;
 
 /** Per workspace+model cursor shared by round-robin and weighted round-robin. */
@@ -84,21 +97,21 @@ export function highestPriorityTier<T extends SelectionCandidate>(candidates: T[
   const top = Math.max(...candidates.map((candidate) => candidate.priority));
   return candidates
     .filter((candidate) => candidate.priority === top)
-    .sort((left, right) => left.provider.localeCompare(right.provider));
+    .sort((left, right) => selectionCandidateId(left).localeCompare(selectionCandidateId(right)));
 }
 
 /**
- * The loaded members of a tier, in tier order. Within one model pick the provider slug
- * identifies loaded-ness (markers are per provider+model), so the strategy still rotates
+ * The loaded members of a tier, in tier order. Within one model pick the candidate id
+ * identifies loaded-ness (markers are per candidate offer), so the strategy still rotates
  * among loaded members exactly as it would among the whole tier. When no member is loaded
  * the tier is returned unchanged, so stale or absent reports stay neutral and the existing
  * strategy decides.
  */
-export function loadedSubset<T extends { provider: string }>(
+export function loadedSubset<T extends SelectionCandidate>(
   tier: readonly T[],
-  loadedProviders: ReadonlySet<string>,
+  loadedCandidates: ReadonlySet<string>,
 ): T[] {
-  const loaded = tier.filter((candidate) => loadedProviders.has(candidate.provider));
+  const loaded = tier.filter((candidate) => loadedCandidates.has(selectionCandidateId(candidate)));
   return loaded.length > 0 ? loaded : [...tier];
 }
 
@@ -122,17 +135,19 @@ export function pickFromTier<T extends SelectionCandidate>(
   if (strategy === "round-robin") {
     const picked = roundRobinSuccessor(
       tier,
-      (candidate) => candidate.provider,
+      (candidate) => selectionCandidateId(candidate),
       cursor.lastProvider,
     );
-    return picked ? { picked, cursor: { ...cursor, lastProvider: picked.provider } } : undefined;
+    return picked
+      ? { picked, cursor: { ...cursor, lastProvider: selectionCandidateId(picked) } }
+      : undefined;
   }
 
   const weighted = tier.filter((candidate) => candidate.weight > 0);
   if (weighted.length === 0) return undefined;
   const result = smoothWeightedStep(
     weighted,
-    (candidate) => candidate.provider,
+    (candidate) => selectionCandidateId(candidate),
     cursor.weighted.map(({ provider, ...credit }) => ({ key: provider, ...credit })),
   );
   const state = result.credits.map(({ key, ...credit }) => ({ provider: key, ...credit }));

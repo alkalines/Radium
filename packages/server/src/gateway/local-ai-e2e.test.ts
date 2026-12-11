@@ -1,5 +1,6 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import type { Server } from "bun";
+import { localAiOfferKey } from "contracts/gateway/provider";
 import { localAiLoadedKey } from "contracts/local-ai/contract";
 import { DEFAULT_ROUTING_SETTINGS } from "contracts/routing/settings";
 import { eq } from "drizzle-orm";
@@ -208,6 +209,43 @@ async function registerLocalProvider(
     values: { API_KEY: "local" },
   });
   return id;
+}
+
+/** One Radium Local AI offer entry: the catalogue slug at zero pricing, served by `endpoint`. */
+function localOfferEntry(endpoint: string) {
+  return {
+    global: {
+      name: UPSTREAM_MODEL_ID,
+      slug: CATALOGUE_SLUG,
+      launch_date: Date.now(),
+      type: "chat" as const,
+      description: "",
+      reasoning: false,
+      features: {},
+      architecture: {
+        input_modalities: ["text"],
+        output_modalities: ["text"],
+        tokenizer: "other",
+      },
+      author: { name: "Ollama", slug: "local-ai" },
+    },
+    provider: {
+      model: CATALOGUE_SLUG,
+      upstream_model_id: UPSTREAM_MODEL_ID,
+      endpoint,
+      context: CONTEXT,
+      max_output: 0,
+      pricing: {
+        input: "0",
+        output: "0",
+        cache_read: "0",
+        cache_write: "0",
+        cache_write_1h: "0",
+      },
+      supported_parameters: [],
+      moderated: false,
+    },
+  };
 }
 
 /** Report-then-register setup for the completion cases. */
@@ -423,5 +461,131 @@ describe("fake-engine local AI registration", () => {
       cost: 0,
       estimatedCost: 0,
     });
+  });
+
+  test("two engine endpoints, one catalogue model: one provider, sibling failover, per-offer markers", async () => {
+    const { setup, worker, apiKey, workspace } = await localSetup();
+    const downEndpoint = `http://127.0.0.1:${peer.port}/v1`;
+    const upEndpoint = `http://127.0.0.1:${upstream.port}/v1`;
+    const slug = "radium-local-ai";
+
+    await setup.owner.caller.gateway.providers.import({
+      workspace,
+      provider: {
+        slug,
+        name: "Radium Local AI",
+        catalogue_provider: slug,
+        npm: "radium-local-ai",
+        env: ["API_KEY"],
+        enabled: true,
+      },
+      models: [localOfferEntry(downEndpoint)],
+    });
+    const { id: credentialId } = await setup.owner.caller.gateway.credentials.create({
+      workspace,
+      provider: slug,
+      values: { API_KEY: "local" },
+    });
+    // The second engine's offer of the same catalogue model merges beside the first.
+    await setup.owner.caller.gateway.providers.addModels({
+      workspace,
+      slug,
+      models: [localOfferEntry(upEndpoint)],
+    });
+    await setup.owner.caller.gateway.routing.setSettings({
+      workspace,
+      settings: { ...DEFAULT_ROUTING_SETTINGS, strategy: "fill-first", requestRetry: 0 },
+    });
+
+    const providers = await setup.owner.caller.gateway.providers.list({ workspace });
+    expect(providers.filter((provider) => provider.slug === slug)).toHaveLength(1);
+    expect(providers.find((provider) => provider.slug === slug)?.models).toHaveLength(2);
+
+    // The picker names the one provider once, and never sees offer endpoints.
+    const available = await setup.owner.caller.gateway.models.available({ workspace });
+    expect(available).toHaveLength(1);
+    expect(available[0]?.providers).toHaveLength(1);
+    expect(available[0]?.providers[0]).toMatchObject({ id: slug, model: CATALOGUE_SLUG });
+    expect(available[0]?.providers[0]).not.toHaveProperty("endpoint");
+
+    // The loaded report marks only the offer whose endpoint it came from.
+    await reportLoaded(worker);
+    const upOffer = localOfferEntry(upEndpoint).provider;
+    const downOffer = localOfferEntry(downEndpoint).provider;
+    expect(
+      await services.ports.kv.get(
+        localAiLoadedKey(workspace, slug, CATALOGUE_SLUG, localAiOfferKey(upOffer)),
+      ),
+    ).not.toBeNull();
+    expect(
+      await services.ports.kv.get(
+        localAiLoadedKey(workspace, slug, CATALOGUE_SLUG, localAiOfferKey(downOffer)),
+      ),
+    ).toBeNull();
+
+    // Whichever sibling fill-first tries first, the dead engine fails over to its sibling
+    // under the same provider slug and dummy credential, with one zero-cost usage row.
+    peerHits = 0;
+    const response = await call(apiKey.key, hello);
+    expect(response.status).toBe(200);
+    const body = (await response.json()) as ChatCompletions_NotStreaming_ResponseBody_Type;
+    expect(body.provider).toBe(slug);
+    expect(body.choices[0]?.message.content).toBe(LOCAL_TEXT);
+
+    const rows = await completionsOf(apiKey.id);
+    expect(rows).toHaveLength(1);
+    expect(rows[0]).toMatchObject({
+      provider: slug,
+      credentialId,
+      cost: 0,
+      estimatedCost: 0,
+    });
+  });
+
+  test("local provider writes refuse unreachable offers", async () => {
+    const { setup, workspace } = await localSetup();
+    const baseProvider = {
+      name: "Radium Local AI",
+      catalogue_provider: "radium-local-ai",
+      env: ["API_KEY"],
+      enabled: true,
+    };
+
+    // A second local provider under another slug.
+    await expect(
+      setup.owner.caller.gateway.providers.import({
+        workspace,
+        provider: { ...baseProvider, slug: "radium-local-ai-extra", npm: "radium-local-ai" },
+        models: [localOfferEntry(`http://127.0.0.1:${upstream.port}/v1`)],
+      }),
+    ).rejects.toMatchObject({ code: "BAD_REQUEST" });
+
+    // A local offer with no endpoint of its own.
+    const { endpoint: _endpoint, ...withoutEndpoint } = localOfferEntry(
+      `http://127.0.0.1:${upstream.port}/v1`,
+    ).provider;
+    await expect(
+      setup.owner.caller.gateway.providers.import({
+        workspace,
+        provider: { ...baseProvider, slug: "radium-local-ai", npm: "radium-local-ai" },
+        models: [
+          { ...localOfferEntry(`http://127.0.0.1:${upstream.port}/v1`), provider: withoutEndpoint },
+        ],
+      }),
+    ).rejects.toMatchObject({ code: "BAD_REQUEST" });
+
+    // An endpoint on an ordinary OpenAI-compatible provider's offer.
+    await expect(
+      setup.owner.caller.gateway.providers.import({
+        workspace,
+        provider: {
+          ...baseProvider,
+          slug: "local-plain",
+          npm: "@ai-sdk/openai-compatible",
+          api: `http://127.0.0.1:${upstream.port}/v1`,
+        },
+        models: [localOfferEntry(`http://127.0.0.1:${upstream.port}/v1`)],
+      }),
+    ).rejects.toMatchObject({ code: "BAD_REQUEST" });
   });
 });

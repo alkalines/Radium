@@ -1,4 +1,7 @@
 import {
+  localAiCandidateId,
+  localAiOfferKey,
+  RADIUM_LOCAL_AI_NPM,
   type InferenceMode,
   type ProviderModel,
   type ProviderNpm,
@@ -50,6 +53,16 @@ export type RoutableProvider = {
   env: string[];
   doc?: string;
   baseURL?: string;
+  /**
+   * Routing identity of this candidate: the provider slug for ordinary providers, or
+   * `slug~offerKey` for one engine offer of the Radium Local AI provider (whose offers share
+   * the slug). Absent reads as the slug. User-facing surfaces keep using `slug`.
+   */
+  candidateId?: string;
+  /** Engine endpoint serving this offer (Radium Local AI offers only); see `candidateId`. */
+  endpoint?: string;
+  /** Offer key of this candidate (Radium Local AI offers only), for loaded-marker reads. */
+  offerKey?: string;
   credentialType?: ProviderSnapshot["credential_type"];
   /** Provider `oauth_flow`; identifies subscription limit adapters. */
   oauthFlow?: string;
@@ -66,6 +79,13 @@ export type RoutableProvider = {
 };
 
 type ProviderInfo = Omit<ProviderSnapshot, "models">;
+
+/** Routing identity of a routable candidate: its explicit candidate id, else its slug. */
+export function routableCandidateId(
+  provider: Pick<RoutableProvider, "candidateId" | "slug">,
+): string {
+  return provider.candidateId ?? provider.slug;
+}
 
 /**
  * Enabled, non-tombstoned providers of the workspace that offer `modelSlug`, with their enabled
@@ -87,6 +107,10 @@ export async function resolveRoutableProviders(
     .select({
       slug: workspaceProviders.slug,
       info: sql<ProviderInfo>`${workspaceProviders.snapshot} - 'models'`,
+      // The one Radium Local AI provider carries several offers of one catalogue model (one
+      // per engine endpoint), which the scalar extraction below cannot return; its full
+      // snapshot ships only for that adapter and is expanded into candidates in JS.
+      snapshot: sql<ProviderSnapshot | null>`case when ${workspaceProviders.snapshot}->>'npm' = ${RADIUM_LOCAL_AI_NPM} then ${workspaceProviders.snapshot} else null end`,
       model: offered,
       routing: workspaceProviders.routing,
       credentialId: workspaceCredentials.id,
@@ -120,8 +144,36 @@ export async function resolveRoutableProviders(
     );
 
   const bySlug = new Map<string, RoutableProvider>();
+  const localBySlug = new Map<string, LocalProviderAccumulator>();
+  const order: string[] = [];
   for (const row of rows) {
     if (!row.model) continue;
+    if (!order.includes(row.slug)) order.push(row.slug);
+    const credential: RoutableCredential | undefined = row.credentialId
+      ? {
+          id: row.credentialId,
+          priority: row.priority!,
+          weight: row.weight!,
+          secretName: row.secretName!,
+        }
+      : undefined;
+
+    if (row.info.npm === RADIUM_LOCAL_AI_NPM && row.snapshot) {
+      let local = localBySlug.get(row.slug);
+      if (!local) {
+        local = {
+          slug: row.slug,
+          info: row.info,
+          snapshot: row.snapshot,
+          routing: row.routing ?? DEFAULT_PROVIDER_ROUTING,
+          credentials: [],
+        };
+        localBySlug.set(row.slug, local);
+      }
+      if (credential) local.credentials.push(credential);
+      continue;
+    }
+
     let provider = bySlug.get(row.slug);
     if (!provider) {
       provider = {
@@ -144,21 +196,27 @@ export async function resolveRoutableProviders(
       };
       bySlug.set(row.slug, provider);
     }
-    if (row.credentialId) {
-      provider.credentials.push({
-        id: row.credentialId,
-        priority: row.priority!,
-        weight: row.weight!,
-        secretName: row.secretName!,
-      });
-    }
+    if (credential) provider.credentials.push(credential);
   }
 
-  const candidates = [...bySlug.values()].filter((provider) => provider.credentials.length > 0);
+  // Assemble in configuration order: ordinary providers as-is, the local provider expanded
+  // to one candidate per matching engine offer (all sharing its credentials and routing).
+  const assembled: RoutableProvider[] = [];
+  for (const slug of order) {
+    const local = localBySlug.get(slug);
+    if (local) {
+      assembled.push(...localOfferCandidates(local, workspaceId, modelSlug));
+      continue;
+    }
+    const provider = bySlug.get(slug);
+    if (provider) assembled.push(provider);
+  }
+
+  const candidates = assembled.filter((provider) => provider.credentials.length > 0);
   if (candidates.length > 0) return candidates;
 
   // Error path only: tell the caller which part of the configuration is missing.
-  if (bySlug.size > 0) {
+  if (order.length > 0) {
     throw new GatewayRequestError(`No BYOK credentials configured for model ${modelSlug}.`);
   }
   const [known] = await db
@@ -168,6 +226,50 @@ export async function resolveRoutableProviders(
     .limit(1);
   if (!known) throw new GatewayRequestError(`Unknown model: ${modelSlug}`, 404);
   throw new GatewayRequestError(`Model ${modelSlug} has no configured providers.`);
+}
+
+/** Credentials gathered for the Radium Local AI provider while its offers expand. */
+type LocalProviderAccumulator = {
+  slug: string;
+  info: ProviderInfo;
+  snapshot: ProviderSnapshot;
+  routing: ProviderRouting;
+  credentials: RoutableCredential[];
+};
+
+/** One candidate per matching engine offer of the local provider, in snapshot order. */
+function localOfferCandidates(
+  local: LocalProviderAccumulator,
+  workspaceId: string,
+  modelSlug: string,
+): RoutableProvider[] {
+  const candidates: RoutableProvider[] = [];
+  for (const offer of local.snapshot.models) {
+    if (offer.model !== modelSlug) continue;
+    const offerKey = localAiOfferKey(offer);
+    candidates.push({
+      workspaceId,
+      slug: local.slug,
+      name: local.info.name,
+      npm: local.info.npm,
+      env: local.info.env,
+      doc: local.info.doc,
+      baseURL: local.info.api,
+      endpoint: offer.endpoint ?? local.info.api,
+      candidateId: localAiCandidateId(local.slug, offerKey),
+      offerKey,
+      credentialType: local.info.credential_type,
+      oauthFlow: local.info.oauth_flow,
+      modelId: offer.upstream_model_id ?? modelSlug,
+      model: offer,
+      pricing: offer.pricing,
+      service_tiers: offer.service_tiers,
+      inference_modes: offer.inference_modes,
+      routing: local.routing,
+      credentials: local.credentials,
+    });
+  }
+  return candidates;
 }
 
 /** A global model and the routable providers offering it, in configuration order. */
@@ -219,12 +321,16 @@ export async function listRoutableModels(
   for (const provider of providers) {
     for (const offer of provider.snapshot.models) {
       const offers = offersBySlug.get(offer.model) ?? [];
-      offers.push({
-        slug: provider.slug,
-        name: provider.snapshot.name,
-        logo: provider.snapshot.catalogue_provider ?? provider.slug,
-        offer,
-      });
+      // The Radium Local AI provider may offer one catalogue model from several engines;
+      // the listing names providers, so its sibling offers collapse to the first entry.
+      if (!offers.some((existing) => existing.slug === provider.slug)) {
+        offers.push({
+          slug: provider.slug,
+          name: provider.snapshot.name,
+          logo: provider.snapshot.catalogue_provider ?? provider.slug,
+          offer,
+        });
+      }
       offersBySlug.set(offer.model, offers);
     }
   }

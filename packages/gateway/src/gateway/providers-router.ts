@@ -1,11 +1,15 @@
 import { TRPCError } from "@trpc/server";
 import { importModelSchema, type ImportModel } from "contracts/gateway/models";
 import {
+  localAiOfferKey,
   MAX_PROVIDER_MODELS,
   normalizeProviderSnapshot,
   providerInfoSchema,
   providerSnapshotSchema,
+  RADIUM_LOCAL_AI_NPM,
+  RADIUM_LOCAL_AI_SLUG,
   serviceTierSchema,
+  type ProviderModel,
 } from "contracts/gateway/provider";
 import { and, count, eq, inArray, isNull, sql } from "drizzle-orm";
 import { z } from "zod";
@@ -28,6 +32,30 @@ import {
 
 /** Models per import or add call; bounded like the snapshot itself. */
 const importModelsSchema = z.array(importModelSchema).max(MAX_PROVIDER_MODELS);
+
+/**
+ * Offer endpoints belong to the Radium Local AI provider alone: its offers each name the
+ * engine endpoint serving them, while every other provider's snapshot-level `api` names its
+ * one endpoint. An endpoint stored anywhere else could never be reached, so refuse it (and
+ * refuse a local offer that lacks one) instead of storing an unreachable offer.
+ */
+function assertOfferEndpoints(npm: string, models: ProviderModel[]): void {
+  for (const model of models) {
+    if (npm === RADIUM_LOCAL_AI_NPM) {
+      if (!model.endpoint) {
+        throw new TRPCError({
+          code: "BAD_REQUEST",
+          message: `Radium Local AI offer ${model.model} requires the endpoint of the engine serving it.`,
+        });
+      }
+    } else if (model.endpoint) {
+      throw new TRPCError({
+        code: "BAD_REQUEST",
+        message: `Offer endpoints belong to the Radium Local AI provider only (${model.model} names an endpoint).`,
+      });
+    }
+  }
+}
 
 const providerSlugInput = z.object({ slug: providerInfoSchema.shape.slug });
 
@@ -118,6 +146,16 @@ export const providersRouter = router({
           message: "OpenAI-compatible providers require an api base URL.",
         });
       }
+      if (info.npm === RADIUM_LOCAL_AI_NPM && info.slug !== RADIUM_LOCAL_AI_SLUG) {
+        throw new TRPCError({
+          code: "BAD_REQUEST",
+          message: `The Radium Local AI provider always uses the slug ${RADIUM_LOCAL_AI_SLUG}: one local provider per workspace.`,
+        });
+      }
+      assertOfferEndpoints(
+        info.npm,
+        input.models.map((entry) => entry.provider),
+      );
       const snapshot = normalizeProviderSnapshot({
         ...info,
         models: input.models.map((entry) => entry.provider),
@@ -186,10 +224,30 @@ export const providersRouter = router({
         const row = await requireWorkspaceProvider(tx, ctx.workspace.id, input.slug, {
           lock: true,
         });
+        assertOfferEndpoints(
+          row.snapshot.npm,
+          input.models.map((entry) => entry.provider),
+        );
         await ensureGlobalModels(tx, input.models);
 
-        const byModel = new Map(row.snapshot.models.map((model) => [model.model, model]));
-        for (const entry of input.models) byModel.set(entry.provider.model, entry.provider);
+        // Ordinary providers merge by catalogue model; the Radium Local AI provider merges
+        // by offer identity, so sibling offers of one model from different engines coexist
+        // and re-registering one offer replaces only itself.
+        const local = row.snapshot.npm === RADIUM_LOCAL_AI_NPM;
+        const byModel = new Map(
+          row.snapshot.models.map((model) => [
+            local ? `${model.model}::${localAiOfferKey(model)}` : model.model,
+            model,
+          ]),
+        );
+        for (const entry of input.models) {
+          byModel.set(
+            local
+              ? `${entry.provider.model}::${localAiOfferKey(entry.provider)}`
+              : entry.provider.model,
+            entry.provider,
+          );
+        }
         const merged = [...byModel.values()];
         if (merged.length > MAX_PROVIDER_MODELS) {
           throw new TRPCError({ code: "PRECONDITION_FAILED", message: "Model limit reached." });

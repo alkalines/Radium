@@ -38,6 +38,8 @@ import { Spinner } from "@/components/ui/spinner";
 import { Switch } from "@/components/ui/switch";
 import { useWorkspace } from "@/components/workspaces/workspace-provider";
 import { useTRPC } from "@/lib/use-trpc";
+import { RADIUM_LOCAL_AI_SLUG } from "contracts/gateway/provider";
+
 import { ImportProviderDialog } from "./import-provider-dialog";
 import { ModelManagerDialog, type WorkspaceProviderView } from "./model-manager-dialog";
 import { ProviderLogo } from "./provider-logo";
@@ -178,7 +180,10 @@ export function ProvidersPanel() {
                 description={
                   <>
                     <span className="font-mono text-xs">{provider.slug}</span> ·{" "}
-                    {provider.models.length} models
+                    {provider.slug === RADIUM_LOCAL_AI_SLUG
+                      ? new Set(provider.models.map((model) => model.model)).size
+                      : provider.models.length}{" "}
+                    models
                   </>
                 }
               >

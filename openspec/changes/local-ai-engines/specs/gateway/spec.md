@@ -16,10 +16,10 @@ A model reported from a Worker SHALL become routable only when the workspace own
 - **WHEN** the owner tombstones or disables a registered local provider
 - **THEN** its models disappear from the model lists and completions to them fail as unroutable, like any provider
 
-#### Scenario: Local models register under the Radium Local AI provider
+#### Scenario: Local models register under the one Radium Local AI provider
 
 - **WHEN** the owner registers a reported local model
-- **THEN** it is offered by a provider named Radium Local AI (one shared catalogue identity across local registrations), physically one provider per Worker and backend by default — each engine endpoint is a different URL, and a provider snapshot carries exactly one — or one provider per Worker when the owner picks that scope at registration
+- **THEN** it is offered by the workspace's single provider named Radium Local AI (slug `radium-local-ai`), created once and merged into thereafter — one physical provider for every Worker, engine and model in the workspace, carrying the shared `radium-local-ai` catalogue identity. Each offer records the endpoint of the engine serving it, and the server's custom local-AI provider dispatches the upstream model id to that endpoint. Providers registered under the earlier per-Worker/per-backend scheme keep their offers untouched until the owner removes them; nothing is rewritten automatically
 
 #### Scenario: A flavor or custom ID registers as its own catalogue model
 
@@ -31,10 +31,15 @@ A model reported from a Worker SHALL become routable only when the workspace own
 - **WHEN** the owner registers a second model or flavor under a Radium Local AI provider that already offers a local model
 - **THEN** the earlier offer remains on the provider beside the new one, instead of the new registration replacing the provider's whole model set
 
-#### Scenario: A per-Worker provider serving another backend's endpoint refuses the registration
+#### Scenario: The same catalogue model from two engines coexists under the one provider
 
-- **WHEN** the owner picks the per-Worker provider scope for a Worker whose Radium Local AI provider already points at a different backend's endpoint
-- **THEN** the registration is refused naming that remedy (register per backend, or remove the per-Worker provider first), instead of adding an offer the provider's endpoint can never reach
+- **WHEN** the owner registers the same catalogue model from two engines on one Worker (for example Docker Model Runner and vLLM (Docker), on different endpoints)
+- **THEN** the Radium Local AI provider carries two offers of that model, one per engine endpoint; routing prefers the offer whose engine reports the model loaded within its tier, a failed attempt fails over to the sibling offer, and a cooldown taken against one engine's offer does not cool down the other. The picker and usage records still name the one provider
+
+#### Scenario: A local offer without its engine endpoint is refused
+
+- **WHEN** an import or merge adds a Radium Local AI offer carrying no endpoint, an endpoint on any other provider's offer, or a second local provider under a different slug
+- **THEN** the write is refused, so no offer can be stored that the provider's endpoint selection could never reach
 
 ### Requirement: Local offers register their effective context, not the model's maximum
 
@@ -47,7 +52,7 @@ A provider registered from a local engine SHALL record the profile's effective s
 
 ### Requirement: The same local model on many Workers distributes by existing routing, residency-aware
 
-When several registered local providers offer the same catalogue model, selection SHALL use the existing routing machinery unchanged, with one addition: within an equal tier, offers whose Worker reports the model loaded SHALL be preferred over unloaded ones. Local signals MUST NOT override an explicit provider pin.
+When several registered local offers offer the same catalogue model — sibling offers of the one Radium Local AI provider on different engine endpoints, or offers of several local providers — selection SHALL use the existing routing machinery unchanged, with one addition: within an equal tier, offers whose Worker reports the model loaded SHALL be preferred over unloaded ones. Local signals MUST NOT override an explicit provider pin.
 
 #### Scenario: Loaded Worker wins over cold Worker
 

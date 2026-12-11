@@ -9,7 +9,7 @@ import {
   type SelectionCursor,
 } from "./selection";
 import { clientSessionId, extractRoutingSession, type RoutingSession } from "./session";
-import { pickTarget, type RoutingPlan } from "./state";
+import { pickTarget, targetKey, type RoutingPlan } from "./state";
 import { LOCAL_AI_LOADED_FRESH_MS, localAiLoadedKey } from "contracts/local-ai/contract";
 import {
   DEFAULT_PROVIDER_ROUTING,
@@ -376,6 +376,91 @@ describe("local-loaded preference in decidePick (via pickTarget)", () => {
     expect(first).toBe("a");
     seedLoaded(store, "b");
     expect(await pickSlug(kv, plan, session)).toBe("a");
+  });
+
+  // Sibling engine offers of the one Radium Local AI provider: same slug and dummy
+  // credential, distinct candidate ids and per-offer loaded markers.
+  const localSlug = "radium-local-ai";
+  function localOfferPlan(settings: Partial<RoutingSettings> = {}): RoutingPlan {
+    const credential = { id: "cred-local", priority: 0, weight: 1, secretName: "local-key" };
+    const providers: RoutingPlan["providers"] = ["aaa", "bbb"].map((offerKey) => ({
+      workspaceId,
+      slug: localSlug,
+      name: "Radium Local AI",
+      npm: "radium-local-ai",
+      env: ["API_KEY"],
+      candidateId: `${localSlug}~${offerKey}`,
+      offerKey,
+      endpoint: `http://127.0.0.1/${offerKey}/v1`,
+      modelId: `upstream-${offerKey}`,
+      model: {
+        model,
+        upstream_model_id: `upstream-${offerKey}`,
+        endpoint: `http://127.0.0.1/${offerKey}/v1`,
+        context: 8192,
+        max_output: 1024,
+        pricing: { input: "0", output: "0" },
+        supported_parameters: [],
+        moderated: false,
+      },
+      pricing: { input: "0", output: "0" },
+      routing: DEFAULT_PROVIDER_ROUTING,
+      credentials: [credential],
+    }));
+    return {
+      workspaceId,
+      ownerId: "owner-1",
+      model,
+      settings: { ...DEFAULT_ROUTING_SETTINGS, ...settings },
+      providers,
+      preferred: ["aaa", "bbb"].map((offerKey) => ({
+        provider: localSlug,
+        id: `${localSlug}~${offerKey}`,
+        offerKey,
+        priority: 0,
+        weight: 1,
+      })),
+    };
+  }
+
+  async function pickModelId(
+    kv: Kv,
+    plan: RoutingPlan,
+    excluded: ReadonlySet<string> = new Set(),
+    session?: RoutingSession,
+  ) {
+    const pick = await pickTarget(kv, plan, { session, excluded });
+    if (!pick.ok) throw new Error(pick.message);
+    return pick.target.modelId;
+  }
+
+  test("a loaded sibling offer wins the one provider's tier over its cold engine", async () => {
+    const { kv, store } = fakeKv();
+    store.set(
+      localAiLoadedKey(workspaceId, localSlug, model, "bbb"),
+      JSON.stringify({ loadedAt: Date.now() }),
+    );
+    const plan = localOfferPlan({ strategy: "fill-first" });
+    expect(await pickModelId(kv, plan)).toBe("upstream-bbb");
+  });
+
+  test("excluding the failed sibling offer picks the other engine under the same credential", async () => {
+    const { kv } = fakeKv();
+    const plan = localOfferPlan();
+    const excluded = new Set([targetKey(`${localSlug}~aaa`, "cred-local")]);
+    expect(await pickModelId(kv, plan, excluded)).toBe("upstream-bbb");
+  });
+
+  test("session affinity binds the sibling offer, not just the shared slug", async () => {
+    const { kv, store } = fakeKv();
+    const plan = localOfferPlan({ sessionAffinity: true });
+    const session: RoutingSession = { primary: "chat:local-sibling", isSubagent: false };
+    expect(await pickModelId(kv, plan, new Set(), session)).toBe("upstream-aaa");
+    store.set(
+      localAiLoadedKey(workspaceId, localSlug, model, "bbb"),
+      JSON.stringify({ loadedAt: Date.now() }),
+    );
+    expect(await pickModelId(kv, plan, new Set(), session)).toBe("upstream-aaa");
   });
 });
 

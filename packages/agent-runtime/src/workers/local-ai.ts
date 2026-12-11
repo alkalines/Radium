@@ -18,6 +18,11 @@ import {
   localAiProfileFieldError,
   localAiTuningProfileSchema,
 } from "contracts/local-ai/profiles";
+import {
+  localAiOfferKey,
+  RADIUM_LOCAL_AI_NPM,
+  type ProviderModel,
+} from "contracts/gateway/provider";
 import { localAiOperationNotificationBody } from "contracts/notifications/contract";
 import { workerIdSchema } from "contracts/worker/chat-tools";
 import { and, asc, desc, eq, inArray, lt } from "drizzle-orm";
@@ -213,12 +218,21 @@ async function announceLocalAiChange(
   );
 }
 
-/** Whether a provider offer names the model a Worker reported (see `syncLoadedMarkers`). */
+/**
+ * Whether a provider offer names the model a Worker reported (see `syncLoadedMarkers`). An
+ * offer carrying an endpoint (Radium Local AI engine offers) must also name the endpoint the
+ * report came from, so sibling offers of one model on different engines never share a
+ * marker; a report without an endpoint keeps the upstream-id match as before.
+ */
 function offerMatchesModel(
-  offer: { model: string; upstream_model_id?: string },
+  offer: ProviderModel,
   upstreamModelId: string | undefined,
   modelId: string,
+  endpointUrl: string | undefined,
 ): boolean {
+  if (offer.endpoint !== undefined && endpointUrl !== undefined && offer.endpoint !== endpointUrl) {
+    return false;
+  }
   if (upstreamModelId !== undefined && offer.upstream_model_id === upstreamModelId) return true;
   // An offer with no upstream override names the model by its catalogue slug.
   if (offer.upstream_model_id !== undefined) return false;
@@ -260,18 +274,43 @@ async function syncLoadedMarkers(
 
   for (const provider of providers) {
     if (!provider.enabled || provider.deletedAt !== null) continue;
+    // The one Radium Local AI provider marks per engine offer; older physical providers
+    // keep their plain per-provider marker.
+    const local = provider.snapshot.npm === RADIUM_LOCAL_AI_NPM;
     for (const offer of provider.snapshot.models) {
+      const markerKey = localAiLoadedKey(
+        workspaceId,
+        provider.slug,
+        offer.model,
+        local ? localAiOfferKey(offer) : undefined,
+      );
       for (const model of loaded) {
-        if (!offerMatchesModel(offer, model.endpoint?.upstreamModelId, model.modelId)) continue;
-        await kv.set(
-          localAiLoadedKey(workspaceId, provider.slug, offer.model),
-          JSON.stringify({ loadedAt: report.observedAt }),
-          { ttlMs: LOCAL_AI_LOADED_TTL_MS },
-        );
+        if (
+          !offerMatchesModel(
+            offer,
+            model.endpoint?.upstreamModelId,
+            model.modelId,
+            model.endpoint?.url,
+          )
+        ) {
+          continue;
+        }
+        await kv.set(markerKey, JSON.stringify({ loadedAt: report.observedAt }), {
+          ttlMs: LOCAL_AI_LOADED_TTL_MS,
+        });
       }
       for (const model of unloaded) {
-        if (!offerMatchesModel(offer, model.endpoint?.upstreamModelId, model.modelId)) continue;
-        await kv.delete(localAiLoadedKey(workspaceId, provider.slug, offer.model));
+        if (
+          !offerMatchesModel(
+            offer,
+            model.endpoint?.upstreamModelId,
+            model.modelId,
+            model.endpoint?.url,
+          )
+        ) {
+          continue;
+        }
+        await kv.delete(markerKey);
       }
     }
   }

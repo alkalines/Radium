@@ -92,11 +92,11 @@ import {
   isRegisterable,
   LOCAL_AI_CATALOGUE_PROVIDER,
   LOCAL_AI_PROVIDER_NAME,
+  LOCAL_AI_PROVIDER_SLUG,
   modelStatus,
   operationCoveredByModelRow,
   operationStatus,
   primaryInstanceForGroup,
-  providerSlugFor,
   registrationSlugFor,
   showInstallFor,
   showUninstallFor,
@@ -109,7 +109,6 @@ import {
   vramPressure,
   type BackendChip,
   type LocalAiHardwareFigures,
-  type LocalAiProviderScope,
 } from "./local-ai-preflight";
 import { LocalAiBackendDialog } from "./local-ai-backend-dialog";
 import { LocalAiBackendsDialog } from "./local-ai-backends-dialog";
@@ -214,6 +213,8 @@ function registrationEntryFor(
     provider: {
       model: catalogueSlug,
       upstream_model_id: endpoint.upstreamModelId ?? model.modelId,
+      // The one Radium Local AI provider serves each offer from its own engine endpoint.
+      endpoint: endpoint.url,
       context: effectiveContextFor(model, endpoint),
       // Unknown output limit, mirroring models.dev imports (`0`).
       max_output: 0,
@@ -274,21 +275,6 @@ type RegisterTarget = {
   model: LocalAiModelReport;
   engineReport?: LocalAiEngineReport;
 };
-
-type GatewayProviderRow = RouterOutputs["gateway"]["providers"]["list"][number];
-
-/**
- * Whether registering under the per-Worker scope would add an offer to a provider that
- * already points at a different backend's endpoint — an offer that endpoint can never reach.
- */
-function workerScopeEndpointConflict(
-  existing: GatewayProviderRow | undefined,
-  scope: LocalAiProviderScope,
-  endpointUrl: string,
-): boolean {
-  if (existing === undefined || scope !== "worker") return false;
-  return existing.api !== endpointUrl;
-}
 
 /** The unsigned engine hint a queue call carries beside the sealed payload, when it has one. */
 function commandEngineHint(command: LocalAiCommandPayload): LocalAiEngine | undefined {
@@ -602,23 +588,23 @@ export function LocalAiPanel() {
 
   /**
    * Confirmed registration from the Register pop-up, through the ordinary Gateway provider
-   * path: an offer at the reported endpoint on the Radium Local AI provider, plus the dummy
-   * credential local unauthenticated engines require, at the effective served context with
-   * explicit zero pricing. The provider merges (`addModels`) when it exists — provider
-   * `import` replaces the whole snapshot, which used to delete earlier offers when a second
-   * model registered — and imports only when creating it. The catalogue slug and display
-   * name derive from the owner's registered ID (a `:flavor` or custom ID); the upstream id
-   * sent to the engine is unchanged. A per-Worker provider already pointing at another
-   * backend's endpoint refuses the registration instead of adding an unreachable offer.
+   * path: an offer at the reported endpoint on the workspace's one Radium Local AI provider,
+   * plus the dummy credential local unauthenticated engines require (created once, with the
+   * provider), at the effective served context with explicit zero pricing. The provider
+   * merges (`addModels`) when it exists — provider `import` replaces the whole snapshot,
+   * which used to delete earlier offers when a second model registered — and imports only
+   * when creating it. The catalogue slug and display name derive from the owner's registered
+   * ID (a `:flavor` or custom ID); the upstream id sent to the engine is unchanged, and each
+   * offer records its own engine endpoint for the custom local-AI provider to dispatch to.
    */
-  async function registerModel(registeredId: string, scope: LocalAiProviderScope) {
+  async function registerModel(registeredId: string) {
     const target = registerTarget;
     if (!workspaceId || !target || registeringKey || pendingAction) return;
     const { workerId, model, engineReport } = target;
     const endpoint = model.endpoint ?? engineReport?.endpoint;
     if (!endpoint || endpoint.kind !== "openai-compatible" || !endpoint.url) return;
     const key = `${workerId}:${model.engine}:${model.modelId}`;
-    const slug = providerSlugFor(model.engine, workerId, scope);
+    const slug = LOCAL_AI_PROVIDER_SLUG;
     const displayName = registeredId;
     // Decide merge-vs-create from a fresh provider list: a stale or still-loading cache
     // must never make a merge look like a create (import replaces the whole snapshot).
@@ -632,16 +618,6 @@ export function LocalAiPanel() {
       return;
     }
     const existing = providersResult.data.find((provider) => provider.slug === slug);
-    if (workerScopeEndpointConflict(existing, scope, endpoint.url)) {
-      // `existing` is defined whenever the conflict helper matched.
-      const conflictApi = existing?.api ?? "another endpoint";
-      showCardNotification({
-        title: "Could not register this model",
-        body: `The per-Worker Radium Local AI provider on ${target.workerName} already points at ${conflictApi}; register per backend instead, or remove that provider first.`,
-        tone: "error",
-      });
-      return;
-    }
     setRegisteringKey(key);
     try {
       const entry = registrationEntryFor(
@@ -666,9 +642,8 @@ export function LocalAiPanel() {
             slug,
             name: LOCAL_AI_PROVIDER_NAME,
             catalogue_provider: LOCAL_AI_CATALOGUE_PROVIDER,
-            npm: "@ai-sdk/openai-compatible",
+            npm: "radium-local-ai",
             env: ["API_KEY"],
-            api: endpoint.url,
             enabled: true,
           },
           models: [entry],
@@ -1027,14 +1002,13 @@ export function LocalAiPanel() {
 
       {registerTarget ? (
         <LocalAiRegisterDialog
-          workerName={registerTarget.workerName}
           model={registerTarget.model}
           {...(registerTarget.engineReport ? { engineReport: registerTarget.engineReport } : {})}
           registering={
             registeringKey ===
             `${registerTarget.workerId}:${registerTarget.model.engine}:${registerTarget.model.modelId}`
           }
-          onConfirm={(registeredId, scope) => void registerModel(registeredId, scope)}
+          onConfirm={(registeredId) => void registerModel(registeredId)}
           onOpenChange={(open) => {
             if (!open) setRegisterTarget(null);
           }}
