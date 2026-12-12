@@ -5,6 +5,7 @@
 - [ ] 1.1 Extract the protocol-neutral core (routing plan, failover loop, attempt capture, settlement, capture finish) from `packages/gateway/src/gateway/completions.ts` into `gateway/pipeline.ts`, leaving `createCompletion` as the Chat Completions adapter; verify with `bun run --cwd packages/gateway test` and the server gateway/chatroom suites (`gateway.test.ts`, `catalogue.test.ts`) passing with no diffs to expectations
 - [ ] 1.2 Move the AI SDK call construction (`getAISDKStream` core) behind the canonical-request seam in the pipeline, keeping `openai/translator.ts` request parsing and chunk encoding behavior identical; verify with `openai/translator.test.ts` passing unchanged
 - [ ] 1.3 Add `@ai-sdk/google` to `providerNpmSchema` (`packages/contracts`) and `SUPPORTED_NPM` (`models-dev.ts`), and the connector factory in `connector.ts` via `google.interactions(model)`; verify with `bun run --cwd packages/contracts typecheck` and a connector unit test asserting the interactions model id and hosted-auth rejection for `google-vertex`
+- [ ] 1.4 Generalize the capture port (`packages/gateway/src/deps.ts`) and the observability sink (`packages/observability/src/telemetry/capture.ts`) from OpenAI-typed chunk/response hooks to a protocol-tagged opaque-payload hook: Chat Completions decomposition unchanged, other protocols capture attempts/timing/usage/status plus sealed-or-fingerprint payload blobs under the existing record flags; verify with `bun run --cwd packages/server test src/telemetry` (existing capture suites unchanged) and a new sink unit test for a non-Chat-Completions payload
 
 ## 2. Anthropic Messages surface
 
@@ -25,3 +26,4 @@
 
 - [ ] 5.1 Assert in host tests that revocation, tombstoned-provider absence, cooldown failover (no retry after first payload), and capture-on/off behavior hold on all four surfaces; verify with `bun run --cwd packages/server test src/gateway`
 - [ ] 5.2 Run `bun run --cwd packages/server typecheck`, `bun run lint packages/gateway packages/contracts packages/server`, `bun run format:check` on touched paths, and `openspec validate gateway-multi-protocol-apis --strict`; verify all pass
+- [ ] 5.3 Update the README maps touched by the new surfaces (`packages/gateway/src/gateway/README.md` entry HTTP/services, `packages/observability/src/telemetry/README.md` capture port) to name the new routes and the generalized capture hook; verify by re-reading the maps against the landed entry files

@@ -43,3 +43,8 @@ Each committed embeddings call SHALL record exactly one usage row distinguished 
 
 - **WHEN** an embeddings call succeeds after one offer fails over
 - **THEN** exactly one `embedding`-kind row exists for the winning offer with the estimated input-token cost, and the failed attempt left no row
+
+#### Scenario: Opted-in capture stores full embedding inputs and vectors
+
+- **WHEN** capture is enabled for the key's workspace with input and output recording on, and an embeddings call succeeds over HTTP
+- **THEN** the captured request holds the full sealed inputs and the complete served vectors in the requested encoding (no truncation), the row reads as kind `embedding` in Gateway Logs and Activity, and with either record flag off the corresponding side is stored as fingerprints/metadata only

@@ -14,4 +14,4 @@
 ## 3. Picker and verification
 
 - [ ] 3.1 Derive redirect Gateway entries in `apps/web/src/components/session/agents.ts` under the existing Gateway-access/sandbox availability rules; verify with `bun run --cwd apps/web test` (`agents.test.ts` cases for redirect entries, hidden when access is off, sandbox combo labelling)
-- [ ] 3.2 Run `bun run --cwd packages/worker typecheck`, `bun run --cwd packages/server typecheck`, `bun run lint packages/worker packages/agent-runtime packages/contracts packages/server apps/web`, `bun run format:check` on touched paths, and `openspec validate acp-gateway-providers --strict`; verify all pass
+- [ ] 3.2 Run `bun run --cwd packages/worker typecheck`, `bun run --cwd packages/server typecheck`, `bun run lint packages/worker packages/agent-runtime packages/contracts packages/server apps/web`, `bun run format:check` on touched paths, `openspec validate acp-gateway-providers --strict`, and update the ACP README maps (`packages/agent-runtime/src/acp/README.md`, `packages/worker` ACP notes) for the provider-redirect Gateway profile; verify all pass

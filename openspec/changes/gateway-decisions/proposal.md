@@ -10,7 +10,7 @@ System One decision models such as TypeSafe's Jev answer typed questions (`choic
 - Add Gateway-key surfaces `POST /api/gateway/v1/decisions` and `POST /api/gateway/v1/extractions` in the OpenRouter shapes (`model`, `state`, `questions`/`fields`, optional `assets`), routed and failed over like completions, answering typed answers verbatim — including per-question `refusal` answers, which pass through untouched and are never read as a negative verdict.
 - Upstream dispatch goes to decisions-capable providers only (OpenRouter's alpha endpoints via the configured provider's key, behind the same limit-capture fetch the connector already wraps); other adapters answer an explicit capability error eligible for failover.
 - Each committed call records one `decisions`-kind usage row (from change `gateway-embeddings`), priced from reported cost when the upstream reports it, else the offer's input rate.
-- Chat titles gain an optional Extractions path: a workspace may configure a decisions model for titles (`titleDecisionsModel` setting, routable-validated like `titleModel`); when set, title generation extracts `title` and `emoji` text fields from the first prompt in memory and sanitizes them through the existing `sanitizeTitle`. Any extraction failure, refusal, null value, or unsupported field falls back to the current LLM title path. The prompt is never stored, queued, or captured on either path.
+- Chat titles gain an optional Extractions path: a workspace may configure a decisions model for titles (`titleDecisionsModel` setting, routable-validated like `titleModel`); when set, title generation extracts `title` and `emoji` text fields from the first prompt in memory and sanitizes them through the existing `sanitizeTitle`. Any extraction failure, refusal, null value, or unsupported field falls back to the current LLM title path. Both paths run through the normal Gateway capture workflow with the chat-attributed capture context (same enablement, record flags, and privacy filtering as the turn itself); the prompt is never stored as plaintext or queued on either path.
 
 ## Capabilities
 
@@ -22,6 +22,7 @@ System One decision models such as TypeSafe's Jev answer typed questions (`choic
 
 - `gateway`: new requirement for decisions/extractions surfaces, refusals, failover, and usage; the catalogue gains a fourth model type.
 - `chatroom`: the titles requirement gains the optional Extractions title path with LLM fallback, preserving the never-store-plaintext invariant.
+- `telemetry`: title generation is captured through the normal chat-attributed workflow instead of bypassing capture (the content-sealing requirement's title exemption is removed).
 
 ## Impact
 

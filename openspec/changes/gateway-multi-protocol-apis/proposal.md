@@ -22,12 +22,14 @@ The Gateway speaks only OpenAI Chat Completions inbound (`POST /api/openai/v1/ch
 ### Modified Capabilities
 
 - `gateway`: the OpenAI-compatible routes requirement becomes a multi-surface requirement, and new requirements cover the Anthropic Messages, OpenAI Responses, and Gemini Interactions surfaces, their model listings, and the shared authentication/usage guarantees.
+- `telemetry`: capture generalizes from Chat-Completions-shaped hooks to protocol-tagged payloads so the new surfaces are captured (attempts, timing, usage, sealed-or-fingerprint blobs) without fabricating chat message nodes.
 
 ## Impact
 
 - `packages/gateway`: `http.ts` mounts the new routes; `completions.ts` and `openai/translator.ts` are refactored behind a shared pipeline core; new `anthropic/`, `responses/`, and `interactions/` translator folders; `connector.ts` gains the `@ai-sdk/google` connector; new direct dependency `@ai-sdk/google`.
 - `packages/contracts`: `providerNpmSchema` and `SUPPORTED_NPM` gain `@ai-sdk/google`.
 - `packages/chatroom`: no behavior change; its completion path keeps calling the same pipeline entry point (guarded by existing turn/title tests).
+- `packages/observability`: the capture sink accepts the generalized protocol-tagged payload hook; reads unchanged.
 - No schema migration: provider snapshots are `jsonb` and already tolerate the new adapter value.
 
 ## Out of scope

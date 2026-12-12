@@ -16,6 +16,11 @@
 - **WHEN** a client sends a decisions request naming a chat model slug
 - **THEN** the Gateway answers 400 naming the type mismatch and contacts no upstream
 
+#### Scenario: Opted-in capture stores full decisions inputs and answers
+
+- **WHEN** capture is enabled for the key's workspace with input and output recording on, and a decisions call carries image assets
+- **THEN** the captured request holds the full sealed state including the complete asset payloads and the full sealed answers (no truncation), the row reads as kind `decisions` in Gateway Logs, and with either record flag off the corresponding side is stored as fingerprints/metadata only
+
 #### Scenario: Usage prefers reported cost
 
 - **WHEN** the upstream reports a cost in its usage block

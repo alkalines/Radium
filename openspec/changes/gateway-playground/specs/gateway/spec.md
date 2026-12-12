@@ -4,17 +4,22 @@
 
 ### Requirement: Playground calls run owner-only through the shared services
 
-The `gateway.playground` procedures SHALL require workspace ownership server-side, SHALL derive the workspace from the verified session and never from client-supplied ids, and SHALL execute through the same decisions/embeddings services and validation bounds as the HTTP surfaces. Each committed call SHALL record exactly one usage row of its kind, playground payloads SHALL NOT be sent to telemetry capture under any setting, and responses SHALL NOT contain credential values.
+The `gateway.playground` procedures SHALL require workspace ownership server-side, derive the workspace from the verified session (never client-supplied ids), and execute through the same decisions/embeddings services and bounds as the HTTP surfaces, via the normal Gateway capture and settlement workflow. Each committed call SHALL record exactly one usage row of its kind, and responses SHALL NOT contain credential values.
 
 #### Scenario: Member cannot run a playground call
 
 - **WHEN** a workspace member calls a playground procedure directly
 - **THEN** the server refuses it, and no upstream is contacted and no usage row is written
 
-#### Scenario: Playground decisions call settles like the HTTP surface
+#### Scenario: Playground decisions call settles and captures like the HTTP surface
 
-- **WHEN** the owner runs a decisions question from the Playground against a fake upstream
-- **THEN** the typed answers return to the panel, exactly one `decisions`-kind usage row is recorded, and no capture row is created even when workspace capture is enabled
+- **WHEN** the owner runs a decisions question from the Playground against a fake upstream with workspace capture enabled
+- **THEN** the typed answers return to the panel, exactly one `decisions`-kind usage row is recorded through normal settlement, and a telemetry request is captured under the workspace record flags with owner attribution
+
+#### Scenario: Capture disabled means no capture record
+
+- **WHEN** the owner runs a Playground call while workspace telemetry is disabled
+- **THEN** no telemetry request is stored for it, while its usage row still records normally
 
 ### Requirement: Playground model choices are routable models of the right type
 

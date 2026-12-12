@@ -8,8 +8,8 @@ Decisions and embedding models have no conversational output to eyeball, so with
 
 - Add a `Playground` section to Settings → Gateway (owner-only, like Providers and Keys) with two working capability panes: **Decisions** (state editor, typed question rows for `noul|choice|score|box`, model picker limited to routable decisions models, raw JSON response with status/latency/usage) and **Embeddings** (multi-line input editor, model picker limited to routable embedding models, optional dimensions, vector count/shape summary plus raw JSON).
 - Image, Video, and Audio panes appear as disabled planned entries (documented placeholder per the interface spec's planned-feature rule), with no fake data and no actions.
-- Both panes call owner-only tRPC procedures in the gateway package that run the same decisions/embeddings services as the HTTP surfaces (shared validation and bounds, same failover, one usage row per call) in-process — never an HTTP self-call, never a client-supplied workspace, and never through telemetry capture (playground payloads may contain anything the owner pastes).
-- The layout is a wide two-pane workbench inside the settings Panel: harness tokens and primitives only, mono reserved for Machine text (model ids, JSON, numbers stay tabular Inter), and request/response content held in client component state only — nothing is persisted server-side beyond the usage row.
+- Both panes call owner-only tRPC procedures in the gateway package that run the same decisions/embeddings services as the HTTP surfaces (shared validation and bounds, same failover, one usage row per call) in-process — never an HTTP self-call, never a client-supplied workspace, and captured through the normal Gateway workflow (session-derived workspace telemetry settings attributed to the calling owner, same record flags and full-payload capture as HTTP calls (complete vectors and asset payloads included when opted in); nothing is captured when telemetry is disabled, and no playground-specific path writes telemetry or usage records).
+- The layout is a wide two-pane workbench inside the settings Panel: harness tokens and primitives only, mono reserved for Machine text (model ids, JSON, numbers stay tabular Inter), and request/response content held in client component state only (discarded on reload) — server-side, only the normal capture record (when enabled) and usage row persist, exactly as for HTTP calls.
 
 ## Capabilities
 
@@ -19,7 +19,8 @@ Decisions and embedding models have no conversational output to eyeball, so with
 
 ### Modified Capabilities
 
-- `gateway`: owner-only playground procedures with the no-capture, one-usage-row, shared-validation guarantees.
+- `gateway`: owner-only playground procedures with the normal-capture, one-usage-row, shared-validation guarantees.
+- `telemetry`: Playground calls are captured through the normal workflow when telemetry is enabled (owner-attributed, workspace record flags).
 - `interface-design`: the Playground screen's observable layout rules (two-pane workbench, capability panes, planned entries, client-state-only inputs).
 
 ## Impact
