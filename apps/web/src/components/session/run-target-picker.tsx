@@ -25,6 +25,7 @@ import {
   agentAvailability,
   agentListed,
   firstReadyWorker,
+  sandboxReasonLabel,
   type AgentAvailability,
   type SessionAgent,
   type SessionAgentRow,
@@ -39,7 +40,7 @@ const noWorkerValue = "__no-worker__";
 const noProjectValue = "__no-project__";
 const addProjectValue = "__add-project__";
 
-type View = "summary" | "project" | "worker" | "agent";
+type View = "summary" | "project" | "worker" | "agent" | "execution";
 
 /** The Project part of the Run target picker; only a draft offers it (saved Sessions keep theirs). */
 export type RunTargetProjectChoice = {
@@ -85,6 +86,8 @@ export function SessionProjectTile({
  *   Worker, and Agent rows. `+ Add project` opens the `ProjectDialog` and selects the new Project
  *   once the list has it.
  * - Inside a chat (the Panel's top-right corner, opening downward) only Worker and Agent show.
+ * - With the built-in agent, an Execution row offers Host/Sandbox for the chat's Worker tools
+ *   (the selection's `executionTarget`); ACP agents run where their process lives and show none.
  *
  * Without `onAgentChange` the Agent row is a plain label: a Session keeps its harness and only
  * switches models within it.
@@ -160,6 +163,23 @@ export function RunTargetPicker({
     }
     if (workerId === selection?.workerId) return;
     onSelectionChange({ workerId, tools: workerToolsFor(defaultWorkerTools, chosenTools) });
+  }
+
+  // Drilling into the Worker list or dropping the Worker resets the target to host (the
+  // selections built there carry none); only picking Sandbox here sets it, signed downstream.
+  const sandboxAvailable = selectedWorker?.sandbox?.available === true;
+  let sandboxLabel = sandboxReasonLabel(selectedWorker?.sandbox?.reason);
+  if (sandboxAvailable) sandboxLabel = "Docker Sandbox";
+  if (!selectedWorker && selection?.workerId) sandboxLabel = "Sandbox unavailable on this Worker";
+  if (!selectedWorker && !selection?.workerId) sandboxLabel = "Choose a Worker";
+
+  function selectExecutionTarget(target: "host" | "sandbox") {
+    const workerId = selection?.workerId;
+    if (!workerId) return;
+    const tools = selection?.tools ?? [];
+    onSelectionChange(
+      target === "host" ? { workerId, tools } : { workerId, tools, executionTarget: "sandbox" },
+    );
   }
 
   function selectAgent(next: SessionAgent) {
@@ -239,6 +259,13 @@ export function RunTargetPicker({
                   <span className="ml-auto text-xs text-muted-foreground">Unavailable</span>
                 ) : null}
               </SummaryRow>
+              {agent.protocol === "built-in" ? (
+                <SummaryRow label="Execution" onOpen={() => setView("execution")}>
+                  <span className="truncate">
+                    {selection?.executionTarget === "sandbox" ? "Sandbox" : "Host"}
+                  </span>
+                </SummaryRow>
+              ) : null}
             </div>
           ) : null}
 
@@ -336,7 +363,9 @@ export function RunTargetPicker({
                         <span className="flex-1 truncate">{candidate.name}</span>
                         {state !== "ready" && state !== "needs_auth" ? (
                           <span className="text-xs text-muted-foreground">
-                            {agentStateLabel(state)}
+                            {state === "sandbox_unavailable"
+                              ? sandboxReasonLabel(candidate.installation?.sandbox?.reason)
+                              : agentStateLabel(state)}
                           </span>
                         ) : null}
                       </CommandItem>
@@ -361,6 +390,40 @@ export function RunTargetPicker({
                   );
                 })}
               </CommandGroup>
+            </DrillList>
+          ) : null}
+
+          {view === "execution" && agent.protocol === "built-in" ? (
+            <DrillList
+              title="Execution"
+              placeholder="Search execution…"
+              onBack={() => setView("summary")}
+            >
+              <CommandGroup>
+                <CommandItem
+                  value="host"
+                  keywords={["Host", "Worker host", "path policy", "not sandboxed"]}
+                  data-checked={selection?.executionTarget !== "sandbox"}
+                  onSelect={() => pick(() => selectExecutionTarget("host"))}
+                >
+                  <span className="flex-1 truncate">Host</span>
+                  <span className="text-xs text-muted-foreground">Not sandboxed</span>
+                </CommandItem>
+                <CommandItem
+                  value="sandbox"
+                  keywords={["Sandbox", "Docker Sandbox", "sbx"]}
+                  data-checked={selection?.executionTarget === "sandbox"}
+                  disabled={!sandboxAvailable}
+                  onSelect={() => pick(() => selectExecutionTarget("sandbox"))}
+                >
+                  <span className="flex-1 truncate">Sandbox</span>
+                  <span className="text-xs text-muted-foreground">{sandboxLabel}</span>
+                </CommandItem>
+              </CommandGroup>
+              <p className="px-3 pt-1 pb-3 text-xs text-muted-foreground">
+                Host tools run on the Worker host under path policy, not in a sandbox. Sandbox tools
+                run inside a Docker Sandbox on the Worker.
+              </p>
             </DrillList>
           ) : null}
         </PopoverContent>
@@ -645,6 +708,12 @@ function agentStateLabel(state: AgentAvailability) {
       return "Gateway access off";
     case "gateway_pending":
       return "Waiting for Gateway key";
+    case "sandbox_unavailable":
+      return "Install sbx on this Worker";
+    case "sandbox_too_old":
+      return "sbx too old on this Worker";
+    case "sandbox_binding_unavailable":
+      return "Credential binding unavailable";
   }
 }
 
@@ -656,4 +725,7 @@ const workerAgentLabels: Record<AgentAvailability, string> = {
   no_worker: "Unavailable",
   gateway_off: "Gateway access off",
   gateway_pending: "Waiting for Gateway key",
+  sandbox_unavailable: "Sandbox unavailable",
+  sandbox_too_old: "sbx too old",
+  sandbox_binding_unavailable: "Credential binding unavailable",
 };

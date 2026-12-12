@@ -1,6 +1,7 @@
 import { TRPCError } from "@trpc/server";
 import { WORKER_ENROLLMENT_TTL_MS, workerEnrollmentBundleSchema } from "contracts/worker/auth";
 import { workerDirectorySchema, workerIdSchema } from "contracts/worker/chat-tools";
+import { workerSandboxCapabilitySchema } from "contracts/worker/presence";
 import { and, asc, eq, sql } from "drizzle-orm";
 import { z } from "zod";
 
@@ -23,7 +24,9 @@ import {
 import { workerAuthProcedures } from "./identity";
 import { randomToken, tokenDigest, workerAuthUnavailable } from "./issuer";
 import { deleteWorkerKeys, workerKeyQueries, workerTrustProcedures } from "./keys";
-import { clearPresence, lastSeen, reportPresence } from "./presence";
+import { localAiMachineProcedures, localAiOwnerProcedures } from "./local-ai";
+import { machineMetricsMachineProcedures, machineMetricsOwnerProcedures } from "./metrics";
+import { clearPresence, lastSeen, reportPresence, sandboxCapability } from "./presence";
 import { workerProcedure } from "./procedures";
 import { WORKER_REVOKED_CHANNEL } from "./sockets";
 import { workerTaskProcedures } from "./tasks";
@@ -44,6 +47,11 @@ const workerSummarySchema = z.object({
     access: z.enum(["off", "pending", "active"]),
     telemetry: z.enum(["workspace", "off"]),
   }),
+  /**
+   * The Worker's last reported Docker Sandboxes capability (advisory labelling for pickers),
+   * `null` when it reported none inside the presence window.
+   */
+  sandbox: workerSandboxCapabilitySchema.nullable(),
 });
 
 const workerMetadataSchema = z.object({
@@ -70,10 +78,11 @@ export const workersRouter = router({
       .where(eq(workers.workspaceId, ctx.workspace.id))
       .orderBy(asc(workers.createdAt))
       .limit(MAX_LISTED_WORKERS);
-    const seen = await lastSeen(
-      ctx.kv,
-      rows.filter((row) => row.status === "active").map((row) => row.id),
-    );
+    const activeIds = rows.filter((row) => row.status === "active").map((row) => row.id);
+    const [seen, sandbox] = await Promise.all([
+      lastSeen(ctx.kv, activeIds),
+      sandboxCapability(ctx.kv, activeIds),
+    ]);
     return rows.map((row) => ({
       workerId: row.id,
       name: row.name,
@@ -83,6 +92,7 @@ export const workersRouter = router({
       lastSeenAt: seen.get(row.id) ?? null,
       tempDirectory: row.tempDirectory,
       gateway: { access: row.gatewayAccess, telemetry: row.gatewayTelemetry },
+      sandbox: sandbox.get(row.id) ?? null,
     }));
   }),
 
@@ -245,6 +255,9 @@ export const workersRouter = router({
       ]);
     }),
 
+  localAi: router(localAiOwnerProcedures),
+  machineMetrics: router(machineMetricsOwnerProcedures),
+
   ...workerGatewayProcedures,
 });
 
@@ -267,9 +280,25 @@ export const workerRouter = router({
    * `WORKER_HEARTBEAT_INTERVAL_MS`. Advisory: online state never authorizes dispatch.
    */
   reportPresence: workerProcedure
-    .input(z.object({ tempDirectory: workerDirectorySchema }))
+    .input(
+      z.object({
+        tempDirectory: workerDirectorySchema,
+        sandbox: workerSandboxCapabilitySchema.optional(),
+      }),
+    )
     .mutation(async ({ ctx, input }) => {
-      await reportPresence(ctx, ctx.worker.id, input.tempDirectory);
+      const returned = await reportPresence(ctx, ctx.worker.id, input.tempDirectory, input.sandbox);
+      // A Worker returning from offline announces once, so the owner's open tabs refetch
+      // `workers.list` and show it online again without a reload; steady-state beats announce
+      // nothing. Best-effort like presence itself: a lost announcement must not fail the
+      // heartbeat, and the web poll on the heartbeat cadence heals it within one beat.
+      if (returned) {
+        await invalidate(
+          ctx.kv,
+          [ctx.worker.ownerId],
+          [{ path: ["workers", "list"], input: { workspace: ctx.worker.workspaceId } }],
+        ).catch(() => undefined);
+      }
     }),
 
   /**
@@ -289,6 +318,8 @@ export const workerRouter = router({
 
   tasks: router(workerTaskProcedures),
   acp: workerAcpRouter,
+  localAi: router(localAiMachineProcedures),
+  machineMetrics: router(machineMetricsMachineProcedures),
   localUsage: router(localUsageMachineProcedures),
   ...workerTrustProcedures,
   ...workerGatewayMachineProcedures,

@@ -130,6 +130,8 @@ export type AcpBindingInput = {
   workerId: string;
   agentId: string;
   profile: string;
+  /** Signed only for the sandbox backend; absent/host bindings keep their legacy statement. */
+  backend?: string;
   cwd: string;
   scope: ChatScopeName;
   /** The picked members of a shared chat (the creator excluded); empty otherwise. */
@@ -148,6 +150,7 @@ export async function signAcpBinding(input: AcpBindingInput): Promise<AcpSignedB
       workerId: input.workerId,
       agentId: input.agentId,
       profile: input.profile,
+      backend: input.backend,
       cwd: input.cwd,
       scope: input.scope,
       members: input.members,
@@ -210,6 +213,7 @@ export async function publishAcpBinding(input: {
     workerId: session.workerId,
     agentId: session.agentId,
     profile: session.profile,
+    backend: session.backend,
     cwd: session.cwd,
     scope: input.scope,
     members: input.members,

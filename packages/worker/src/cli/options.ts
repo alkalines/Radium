@@ -31,6 +31,16 @@ Credential storage:
   RADIUM_WORKER_CREDENTIAL_STORE=keyring (default), auto, or file
   auto permits a protected-file fallback when the OS keyring is unavailable.
 
+Machine metrics:
+  RADIUM_WORKER_METRICS_INTERVAL_MS   Sampling cadence in ms (default: 20000, minimum: 10000).
+  Invalid values fall back to the default. Sampling is local and emit-only; the server
+  never configures it.
+
+Docker Sandboxes (optional, sbx >= 0.39.0):
+  RADIUM_WORKER_SANDBOX_KIT           Native sandbox kit (default: built-in shell).
+  RADIUM_WORKER_SANDBOX_NETWORK       Native sandbox network allowlist, comma-separated
+                                      bare hostnames (default: deny all egress).
+
 Run without a command in a terminal to open the interactive menu.`;
 
 /** Map documented aliases to the internal command set and reject unknown commands. */

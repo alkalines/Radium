@@ -1,5 +1,5 @@
 import type { LanguageModelV4 } from "@ai-sdk/provider";
-import type { AcpProfile } from "contracts/acp/contract";
+import type { AcpBackend, AcpProfile } from "contracts/acp/contract";
 import type { CompletionUsage } from "contracts/gateway/usage";
 import type { NotificationKind } from "contracts/notifications/contract";
 import type { TelemetrySettings } from "contracts/telemetry/settings";
@@ -163,7 +163,7 @@ export type CompletionPort = (
 /** The Worker-selection columns of a chat row, as written together (chatroom edits them in place). */
 export type StoredWorkerSelection = Pick<
   ChatRow,
-  "workerId" | "workerDirectory" | "workerTools" | "workerGrant"
+  "workerId" | "workerDirectory" | "workerTools" | "workerExecutionTarget" | "workerGrant"
 >;
 
 /**
@@ -209,6 +209,7 @@ export type AcpSessionInfo = {
   workerId: string;
   agentId: string;
   profile: AcpProfile;
+  backend: AcpBackend;
   agentVersion: string;
   cwd: string;
   sessionId: string | null;

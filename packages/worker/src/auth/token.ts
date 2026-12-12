@@ -9,8 +9,13 @@ import {
   signChallenge,
 } from "./proof.js";
 
-/** A cached token is replaced this long before it expires, so no call carries an expiring token. */
-const TOKEN_REFRESH_SKEW_MS = 30_000;
+/**
+ * A cached token is replaced this long before it expires, so no call carries an expiring token.
+ * The skew must exceed the server's socket-rotation lead (60 s in the server's worker-socket
+ * registry): when the server asks this client to rotate its socket ahead of expiry, the
+ * replacement socket's token exchange must mint a fresh token rather than reuse the expiring one.
+ */
+const TOKEN_REFRESH_SKEW_MS = 120_000;
 
 /** Server access token returned by a machine-authenticated exchange. */
 export interface MachineTokenResponse {
@@ -21,8 +26,9 @@ export interface MachineTokenResponse {
 /** Access tokens of one saved identity for the control connection (HTTP headers, socket params). */
 export interface MachineTokenFetcher {
   /**
-   * The cached token until 30 s before it expires, else a fresh proof exchange; concurrent callers
-   * share one exchange. Rejects with the exchange's failure (`WorkerAuthError` for a refusal).
+   * The cached token until {@link TOKEN_REFRESH_SKEW_MS} before it expires, else a fresh proof
+   * exchange; concurrent callers share one exchange. Rejects with the exchange's failure
+   * (`WorkerAuthError` for a refusal).
    */
   token(): Promise<string>;
 

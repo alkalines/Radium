@@ -5,5 +5,7 @@
  * `project_folders` stay in the platform fragment (see `platform/db/schema/workers`).
  */
 export * from "./workers";
+export * from "./metrics";
 export * from "./acp";
+export * from "./local-ai";
 export * from "./usage";

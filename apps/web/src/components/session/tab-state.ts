@@ -1,8 +1,10 @@
 import type { ToolSelection } from "contracts/chatroom/tools";
 import {
   chatWorkerToolSchema,
+  workerExecutionTargetSchema,
   type ChatWorkerSelectionInput,
   type ChatWorkerTool,
+  type WorkerExecutionTarget,
 } from "contracts/worker/chat-tools";
 import type { ChatScope } from "./composer";
 import { restoreAgentId } from "./agents";
@@ -32,7 +34,10 @@ export type SessionTabSnapshot = {
   inferenceMode?: string;
   reasoningEffort?: string;
   reasoningBudget?: number;
-  /** Built-in `radium`, or workspace definition `acp:<agentId>`. */
+  /**
+   * Built-in `radium`, or a workspace definition entry id (`acp:<agentId>`, its `acp-gateway:`,
+   * `acp-sandbox:` and `acp-gateway-sandbox:` forms).
+   */
   agentId?: string;
   /** Present only while the Tab is a draft. */
   draft?: DraftTabSnapshot;
@@ -41,8 +46,9 @@ export type SessionTabSnapshot = {
 type TabStateMap = Record<string, SessionTabSnapshot>;
 
 // Separate from the open-Tab list (`radium.tabs.*`) so either can change shape alone. Bump the
-// suffix whenever the snapshot shape changes so an old shape is ignored instead of misread.
-const storageKey = "radium.tab-state.v1";
+// suffix whenever the snapshot shape changes so an old shape is ignored instead of misread
+// (v2 added the draft Worker selection's native execution target).
+const storageKey = "radium.tab-state.v2";
 
 // The schema's options are the source of truth for which Worker tools exist.
 const workerToolIds: readonly ChatWorkerTool[] = chatWorkerToolSchema.options;
@@ -148,7 +154,11 @@ function parseSnapshot(value: object): SessionTabSnapshot {
     const restored = restoreAgentId(snapshot.agentId);
     snapshot.agentId = restored.id;
     if (draft && restored.workerId) {
-      draft.worker = { workerId: restored.workerId, tools: draft.worker?.tools ?? [] };
+      draft.worker = {
+        workerId: restored.workerId,
+        tools: draft.worker?.tools ?? [],
+        ...(draft.worker?.executionTarget ? { executionTarget: draft.worker.executionTarget } : {}),
+      };
     }
   }
   if (draft) snapshot.draft = draft;
@@ -217,7 +227,19 @@ function parseWorker(value: unknown): ChatWorkerSelectionInput | undefined {
     if (!known || tools.includes(known)) return undefined;
     tools.push(known);
   }
-  return workerId === undefined ? { tools } : { workerId, tools };
+
+  let executionTarget: WorkerExecutionTarget | undefined;
+  if ("executionTarget" in value && value.executionTarget !== undefined) {
+    const parsed = workerExecutionTargetSchema.safeParse(value.executionTarget);
+    if (!parsed.success) return undefined;
+    executionTarget = parsed.data;
+  }
+
+  return {
+    tools,
+    ...(workerId === undefined ? {} : { workerId }),
+    ...(executionTarget === undefined ? {} : { executionTarget }),
+  };
 }
 
 function parseToolSelection(value: unknown): ToolSelection | undefined {

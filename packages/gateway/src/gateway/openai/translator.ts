@@ -423,6 +423,9 @@ function getAISDKStream(
     ? (options.internalCall.prompt as unknown as ModelMessage[])
     : openAIToModelMessages(reqData.messages);
   const npm = provider.info.npm;
+  // The custom local-AI provider delegates to OpenAI-compatible engines, so it shares
+  // every capability limit keyed to that connector below.
+  const compatibleLike = npm === "@ai-sdk/openai-compatible" || npm === "radium-local-ai";
   const modeBody = provider.info.inferenceMode?.provider_body;
   const requestedTier = reqData.service_tier === "auto" ? undefined : reqData.service_tier;
   const modeTier = inferenceModeTier(modeBody);
@@ -471,7 +474,7 @@ function getAISDKStream(
   ) {
     throw new CompletionRequestError("Non-strict JSON schema output is not supported.");
   }
-  if (reqData.response_format?.type === "json_schema" && npm === "@ai-sdk/openai-compatible") {
+  if (reqData.response_format?.type === "json_schema" && compatibleLike) {
     throw new CompletionRequestError(
       "This compatible connector cannot guarantee JSON schema output.",
       true,
@@ -487,10 +490,7 @@ function getAISDKStream(
       true,
     );
   }
-  if (
-    npm === "@ai-sdk/openai-compatible" &&
-    (reqData.reasoning_effort || reqData.reasoning?.effort)
-  ) {
+  if (compatibleLike && (reqData.reasoning_effort || reqData.reasoning?.effort)) {
     throw new CompletionRequestError(
       "Reasoning effort is not supported by this compatible connector.",
       true,
@@ -532,7 +532,7 @@ function getAISDKStream(
       true,
     );
   }
-  if (npm === "@ai-sdk/openai-compatible" && reqData.top_k != null)
+  if (compatibleLike && reqData.top_k != null)
     throw new CompletionRequestError("This compatible connector does not support top_k.", true);
   const settings = {
     parallelToolCalls: reqData.parallel_tool_calls,
@@ -680,7 +680,7 @@ function getAISDKStream(
     throw new CompletionRequestError(`Anthropic does not support service tier ${tier}.`, true);
   if (
     tier &&
-    npm === "@ai-sdk/openai-compatible" &&
+    compatibleLike &&
     !provider.info.service_tiers?.some(
       (entry) => entry.id === tier || (tier === "priority" && entry.id === "fast"),
     )
@@ -742,7 +742,7 @@ function getAISDKStream(
                   : {}),
               },
             }
-          : npm === "@ai-sdk/openai-compatible" && tier
+          : compatibleLike && tier
             ? {
                 [provider.info.name.split(".")[0]?.trim() ?? provider.info.name]: {
                   service_tier: tier,

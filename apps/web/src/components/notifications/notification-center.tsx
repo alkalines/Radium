@@ -44,8 +44,8 @@ function isViewing(notification: NotificationView, activeChatId: string | undefi
  * open, shows a toast (top right, newest first) unless the user is looking at that very session.
  * Then one tab claims it: the claim winner plays the category's sound (when enabled) and, if it
  * is in the background, shows a system notification. A claimed notification is never pushed, so
- * a device rings once. Clicking a toast or system notification opens the session, or Gateway >
- * Limits in the notification's workspace.
+ * a device rings once. Clicking a toast or system notification opens the session, Gateway >
+ * Limits, or the Workers settings in the notification's workspace.
  *
  * Mounted once by the Window; renders the notifications Toaster.
  */
@@ -150,14 +150,28 @@ export function NotificationCenter({ activeChatId }: { activeChatId?: string }) 
       void openNotification(notification).then((content) => {
         if (!latest.current.isAuthenticated) return;
         const status = keyManager.getSnapshot();
-        const canShow = status.state === "unlocked" && status.userId === notification.userId &&
+        const canShow =
+          status.state === "unlocked" &&
+          status.userId === notification.userId &&
           status.keyId === notification.sealed?.keyId;
         let display = canShow && content ? { ...notification, ...content } : notification;
-        if (status.state === "unlocked" && status.userId === notification.userId &&
-            notification.category === "limits" && notification.workspace) {
-          const workspace = latest.current.workspaces.find((item) => item.id === notification.workspace);
+        if (
+          status.state === "unlocked" &&
+          status.userId === notification.userId &&
+          (notification.category === "limits" || notification.category === "workers") &&
+          notification.workspace
+        ) {
+          const workspace = latest.current.workspaces.find(
+            (item) => item.id === notification.workspace,
+          );
           if (workspace) {
-            display = { ...display, body: display.body === "Workspace" ? workspace.name : `${workspace.name} · ${display.body}` };
+            display = {
+              ...display,
+              body:
+                display.body === "Workspace"
+                  ? workspace.name
+                  : `${workspace.name} · ${display.body}`,
+            };
           }
         }
         if (!isViewing(notification, latest.current.activeChatId)) {
@@ -178,8 +192,12 @@ export function NotificationCenter({ activeChatId }: { activeChatId?: string }) 
               const isForeground = document.visibilityState === "visible" && document.hasFocus();
               if (!isForeground) {
                 const now = keyManager.getSnapshot();
-                const safe = now.state === "unlocked" && now.userId === notification.userId &&
-                  now.keyId === notification.sealed?.keyId ? display : notification;
+                const safe =
+                  now.state === "unlocked" &&
+                  now.userId === notification.userId &&
+                  now.keyId === notification.sealed?.keyId
+                    ? display
+                    : notification;
                 void showSystemNotification({ ...safe, id: notification.id }, () =>
                   latest.current.open(notification),
                 );

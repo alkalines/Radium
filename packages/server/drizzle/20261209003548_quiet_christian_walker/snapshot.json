@@ -1,0 +1,38 @@
+{
+  "type": "diff",
+  "version": "10",
+  "dialect": "postgres",
+  "id": "c56b04d4-df0c-4a6b-9e07-2d0c2b47a1f5",
+  "prevIds": [
+    "3095e150-73d2-48de-9f84-8b65f31e1e41"
+  ],
+  "footprints": [
+    {
+      "statementType": "alter_check",
+      "statementTarget": [
+        "table",
+        "public",
+        "local_ai_commands"
+      ],
+      "writes": [
+        "s|ck|public.local_ai_commands.local_ai_commands_kind_check"
+      ],
+      "reads": [
+        "n|tbl|public.local_ai_commands",
+        "n|sch|public",
+        "n|col|public.local_ai_commands.kind",
+        "e|col|public.local_ai_commands.kind"
+      ],
+      "sqlHash": "d489eb03cdc3e7d3"
+    }
+  ],
+  "deltas": [
+    {
+      "op": "alter",
+      "key": "checks\u0000[\"public\",\"local_ai_commands\",\"local_ai_commands_kind_check\"]",
+      "set": {
+        "value": "\"kind\" in ('pull', 'load', 'unload', 'remove', 'start', 'stop', 'retune', 'configure', 'relocate', 'install', 'uninstall', 'set-sudo-credential', 'clear-sudo-credential', 'resolve', 'preflight')"
+      }
+    }
+  ]
+}

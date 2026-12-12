@@ -3,11 +3,20 @@ import { COOLDOWN, decideFailure, nextCooldown, type UpstreamFailure } from "./f
 import { applyRoutingPreferences, routingPreferencesFromRequest } from "./preferences";
 import {
   highestPriorityTier,
+  loadedSubset,
   pickFromTier,
   providersForServiceTier,
   type SelectionCursor,
 } from "./selection";
-import { clientSessionId, extractRoutingSession } from "./session";
+import { clientSessionId, extractRoutingSession, type RoutingSession } from "./session";
+import { pickTarget, targetKey, type RoutingPlan } from "./state";
+import { LOCAL_AI_LOADED_FRESH_MS, localAiLoadedKey } from "contracts/local-ai/contract";
+import {
+  DEFAULT_PROVIDER_ROUTING,
+  DEFAULT_ROUTING_SETTINGS,
+  type RoutingSettings,
+} from "contracts/routing/settings";
+import type { Kv } from "platform/ports/kv";
 import type { ChatCompletions_RequestBody_Type } from "../openai/types";
 import type { ProviderPricing } from "contracts/gateway/provider";
 
@@ -180,6 +189,278 @@ describe("selection strategies", () => {
   test("fill-first stays on the first provider", () => {
     const tier = [candidate("a"), candidate("b")];
     expect(pickFromTier("fill-first", tier, { weighted: [] })!.picked.provider).toBe("a");
+  });
+
+  test("loadedSubset returns only loaded members, preserving tier order", () => {
+    const tier = [candidate("c"), candidate("a"), candidate("b")];
+    expect(loadedSubset(tier, new Set(["b", "c"]))).toEqual([tier[0]!, tier[2]!]);
+  });
+
+  test("loadedSubset is neutral when no member is loaded", () => {
+    const tier = [candidate("c"), candidate("a"), candidate("b")];
+    const subset = loadedSubset(tier, new Set(["unrelated"]));
+    expect(subset).toEqual(tier);
+    expect(subset[0]!).toBe(tier[0]!);
+    expect(subset[1]!).toBe(tier[1]!);
+    expect(subset[2]!).toBe(tier[2]!);
+  });
+
+  test("loadedSubset returns the whole tier when every member is loaded", () => {
+    const tier = [candidate("a"), candidate("b")];
+    expect(loadedSubset(tier, new Set(["a", "b"]))).toEqual(tier);
+  });
+});
+
+describe("local-loaded preference in decidePick (via pickTarget)", () => {
+  const workspaceId = "ws-local";
+  const model = "local-model";
+
+  // Minimal in-memory Kv: MGET serves reads, and eval applies the optimistic
+  // check/write script shape state.ts sends (checks fail the write when stale).
+  function fakeKv(options: { failLoadedReads?: boolean } = {}) {
+    const store = new Map<string, string>();
+    const kv: Kv = {
+      async get(key) {
+        return store.get(key) ?? null;
+      },
+      async set(key, value) {
+        store.set(key, value);
+        return true;
+      },
+      async delete(...keys) {
+        let removed = 0;
+        for (const key of keys) if (store.delete(key)) removed++;
+        return removed;
+      },
+      async increment(key) {
+        const next = Number(store.get(key) ?? 0) + 1;
+        store.set(key, String(next));
+        return next;
+      },
+      async expire(key) {
+        return store.has(key);
+      },
+      async eval(_script, keys, args) {
+        const op = JSON.parse(args[0] ?? "{}") as {
+          c: Array<[number, string | false]>;
+          w: Array<[number, string | false, string]>;
+        };
+        for (const [index, expected] of op.c) {
+          const key = keys[index - 1];
+          if (!key || (store.get(key) ?? null) !== (expected === false ? null : expected)) {
+            return 0;
+          }
+        }
+        for (const [index, value] of op.w) {
+          const key = keys[index - 1];
+          if (!key) return 0;
+          if (value === false) store.delete(key);
+          else store.set(key, value);
+        }
+        return 1;
+      },
+      async command(name, args) {
+        if (name !== "MGET") throw new Error(`unsupported command ${name}`);
+        if (options.failLoadedReads && args.some((key) => key.includes(":local-loaded:"))) {
+          throw new Error("loaded-marker read failed");
+        }
+        return args.map((key) => store.get(key) ?? null);
+      },
+    };
+    return { kv, store };
+  }
+
+  function localPlan(
+    slugs: string[],
+    settings: Partial<RoutingSettings> = {},
+    preferred?: RoutingPlan["preferred"],
+  ): RoutingPlan {
+    const providers: RoutingPlan["providers"] = slugs.map((slug) => ({
+      workspaceId,
+      slug,
+      name: slug,
+      npm: "@ai-sdk/openai-compatible",
+      env: [],
+      modelId: model,
+      model: {
+        model,
+        context: 8192,
+        max_output: 1024,
+        pricing: { input: "0", output: "0" },
+        supported_parameters: [],
+        moderated: false,
+      },
+      pricing: { input: "0", output: "0" },
+      routing: DEFAULT_PROVIDER_ROUTING,
+      credentials: [{ id: `cred-${slug}`, priority: 0, weight: 1, secretName: `${slug}-key` }],
+    }));
+    return {
+      workspaceId,
+      ownerId: "owner-1",
+      model,
+      settings: { ...DEFAULT_ROUTING_SETTINGS, ...settings },
+      providers,
+      preferred: preferred ?? slugs.map((slug) => candidate(slug)),
+    };
+  }
+
+  function seedLoaded(store: Map<string, string>, slug: string, loadedAt = Date.now()) {
+    store.set(localAiLoadedKey(workspaceId, slug, model), JSON.stringify({ loadedAt }));
+  }
+
+  async function pickSlug(kv: Kv, plan: RoutingPlan, session?: RoutingSession) {
+    const pick = await pickTarget(kv, plan, { session, excluded: new Set() });
+    if (!pick.ok) throw new Error(pick.message);
+    return pick.target.slug;
+  }
+
+  test("fresh loaded provider wins within an equal tier over strategy order", async () => {
+    const { kv, store } = fakeKv();
+    seedLoaded(store, "b");
+    // Round-robin with an empty cursor would pick "a" first; loaded "b" wins instead.
+    expect(await pickSlug(kv, localPlan(["a", "b"]))).toBe("b");
+  });
+
+  test("missing loaded markers leave strategy order untouched", async () => {
+    const { kv } = fakeKv();
+    expect(await pickSlug(kv, localPlan(["a", "b"]))).toBe("a");
+  });
+
+  test("stale loaded marker decays to neutral", async () => {
+    const { kv, store } = fakeKv();
+    seedLoaded(store, "b", Date.now() - LOCAL_AI_LOADED_FRESH_MS - 1000);
+    expect(await pickSlug(kv, localPlan(["a", "b"]))).toBe("a");
+  });
+
+  test("unparsable loaded marker is cold", async () => {
+    const { kv, store } = fakeKv();
+    store.set(localAiLoadedKey(workspaceId, "b", model), "not-json");
+    expect(await pickSlug(kv, localPlan(["a", "b"]))).toBe("a");
+  });
+
+  test("failed loaded-marker read is cold (advisory only)", async () => {
+    const { kv, store } = fakeKv({ failLoadedReads: true });
+    seedLoaded(store, "b");
+    expect(await pickSlug(kv, localPlan(["a", "b"]))).toBe("a");
+  });
+
+  test("explicit pin to an unloaded provider is untouched by a loaded peer", async () => {
+    const { kv, store } = fakeKv();
+    seedLoaded(store, "b");
+    const plan = localPlan(["a", "b"], {}, [candidate("a", 10)]);
+    expect(await pickSlug(kv, plan)).toBe("a");
+  });
+
+  test("round-robin rotates among multiple loaded providers and skips cold ones", async () => {
+    const { kv, store } = fakeKv();
+    seedLoaded(store, "a");
+    seedLoaded(store, "b");
+    const plan = localPlan(["a", "b", "c"]);
+    const picks: string[] = [];
+    for (let index = 0; index < 3; index++) picks.push(await pickSlug(kv, plan));
+    expect(picks).toEqual(["a", "b", "a"]);
+  });
+
+  test("fill-first prefers a loaded provider over the cold first provider", async () => {
+    const { kv, store } = fakeKv();
+    seedLoaded(store, "b");
+    const plan = localPlan(["a", "b"], { strategy: "fill-first" });
+    expect(await pickSlug(kv, plan)).toBe("b");
+  });
+
+  test("session affinity binding is not churned by a later loaded marker", async () => {
+    const { kv, store } = fakeKv();
+    const plan = localPlan(["a", "b"], { sessionAffinity: true });
+    const session: RoutingSession = { primary: "chat:local-1", isSubagent: false };
+    const first = await pickSlug(kv, plan, session);
+    expect(first).toBe("a");
+    seedLoaded(store, "b");
+    expect(await pickSlug(kv, plan, session)).toBe("a");
+  });
+
+  // Sibling engine offers of the one Radium Local AI provider: same slug and dummy
+  // credential, distinct candidate ids and per-offer loaded markers.
+  const localSlug = "radium-local-ai";
+  function localOfferPlan(settings: Partial<RoutingSettings> = {}): RoutingPlan {
+    const credential = { id: "cred-local", priority: 0, weight: 1, secretName: "local-key" };
+    const providers: RoutingPlan["providers"] = ["aaa", "bbb"].map((offerKey) => ({
+      workspaceId,
+      slug: localSlug,
+      name: "Radium Local AI",
+      npm: "radium-local-ai",
+      env: ["API_KEY"],
+      candidateId: `${localSlug}~${offerKey}`,
+      offerKey,
+      endpoint: `http://127.0.0.1/${offerKey}/v1`,
+      modelId: `upstream-${offerKey}`,
+      model: {
+        model,
+        upstream_model_id: `upstream-${offerKey}`,
+        endpoint: `http://127.0.0.1/${offerKey}/v1`,
+        context: 8192,
+        max_output: 1024,
+        pricing: { input: "0", output: "0" },
+        supported_parameters: [],
+        moderated: false,
+      },
+      pricing: { input: "0", output: "0" },
+      routing: DEFAULT_PROVIDER_ROUTING,
+      credentials: [credential],
+    }));
+    return {
+      workspaceId,
+      ownerId: "owner-1",
+      model,
+      settings: { ...DEFAULT_ROUTING_SETTINGS, ...settings },
+      providers,
+      preferred: ["aaa", "bbb"].map((offerKey) => ({
+        provider: localSlug,
+        id: `${localSlug}~${offerKey}`,
+        offerKey,
+        priority: 0,
+        weight: 1,
+      })),
+    };
+  }
+
+  async function pickModelId(
+    kv: Kv,
+    plan: RoutingPlan,
+    excluded: ReadonlySet<string> = new Set(),
+    session?: RoutingSession,
+  ) {
+    const pick = await pickTarget(kv, plan, { session, excluded });
+    if (!pick.ok) throw new Error(pick.message);
+    return pick.target.modelId;
+  }
+
+  test("a loaded sibling offer wins the one provider's tier over its cold engine", async () => {
+    const { kv, store } = fakeKv();
+    store.set(
+      localAiLoadedKey(workspaceId, localSlug, model, "bbb"),
+      JSON.stringify({ loadedAt: Date.now() }),
+    );
+    const plan = localOfferPlan({ strategy: "fill-first" });
+    expect(await pickModelId(kv, plan)).toBe("upstream-bbb");
+  });
+
+  test("excluding the failed sibling offer picks the other engine under the same credential", async () => {
+    const { kv } = fakeKv();
+    const plan = localOfferPlan();
+    const excluded = new Set([targetKey(`${localSlug}~aaa`, "cred-local")]);
+    expect(await pickModelId(kv, plan, excluded)).toBe("upstream-bbb");
+  });
+
+  test("session affinity binds the sibling offer, not just the shared slug", async () => {
+    const { kv, store } = fakeKv();
+    const plan = localOfferPlan({ sessionAffinity: true });
+    const session: RoutingSession = { primary: "chat:local-sibling", isSubagent: false };
+    expect(await pickModelId(kv, plan, new Set(), session)).toBe("upstream-aaa");
+    store.set(
+      localAiLoadedKey(workspaceId, localSlug, model, "bbb"),
+      JSON.stringify({ loadedAt: Date.now() }),
+    );
+    expect(await pickModelId(kv, plan, new Set(), session)).toBe("upstream-aaa");
   });
 });
 

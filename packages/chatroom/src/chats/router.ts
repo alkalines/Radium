@@ -1,5 +1,9 @@
 import { TRPCError } from "@trpc/server";
-import { acpProfileSchema, acpSignedBindingInputSchema } from "contracts/acp/contract";
+import {
+  acpBackendSchema,
+  acpProfileSchema,
+  acpSignedBindingInputSchema,
+} from "contracts/acp/contract";
 import { chatInterruptionSchema, chatScopeSchema, MAX_CHAT_MEMBERS } from "contracts/chatroom/chat";
 import { keyIdSchema } from "contracts/e2ee/account";
 import {
@@ -113,6 +117,7 @@ const noWorkerSelection = {
   workerId: null,
   workerDirectory: null,
   workerTools: null,
+  workerExecutionTarget: null,
   workerGrant: null,
 } satisfies WorkerSelectionPort["none"];
 
@@ -331,6 +336,7 @@ function chatDeletedPayload(
       workerId: session.workerId,
       agentId: session.agentId,
       profile: session.profile,
+      ...(session.backend === "sandbox" ? { backend: session.backend } : {}),
       cwd: session.cwd,
       sessionId: session.sessionId,
       binding:
@@ -480,6 +486,7 @@ export const chatsRouter = router({
             workerId: z.string(),
             agentId: z.string(),
             profile: acpProfileSchema,
+            backend: acpBackendSchema,
             agentVersion: z.string(),
             cwd: z.string(),
             sessionId: z.string().nullable(),
@@ -511,6 +518,7 @@ export const chatsRouter = router({
               workerId: acpSession.workerId,
               agentId: acpSession.agentId,
               profile: acpSession.profile,
+              backend: acpSession.backend,
               agentVersion: acpSession.agentVersion,
               cwd: acpSession.cwd,
               sessionId: acpSession.sessionId,
@@ -824,6 +832,7 @@ export const chatsRouter = router({
             eq(chats.id, ctx.chat.id),
             eq(chats.workerId, input.workerId),
             eq(chats.workerDirectory, input.directory),
+            sql`${chats.workerExecutionTarget} is not distinct from ${ctx.chat.workerExecutionTarget}`,
             sql`${chats.workerGrant} is not distinct from ${ctx.chat.workerGrant ? JSON.stringify(ctx.chat.workerGrant) : null}::jsonb`,
           ),
         )

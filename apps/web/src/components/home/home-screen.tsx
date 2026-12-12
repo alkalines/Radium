@@ -14,7 +14,7 @@ import {
 import { toast } from "sonner";
 
 import type { ProjectSummary as ProjectRow } from "contracts/projects/project";
-import { isWorkerOnline } from "contracts/worker/presence";
+import { isWorkerOnline, WORKER_HEARTBEAT_INTERVAL_MS } from "contracts/worker/presence";
 import { AgentStatus } from "@/components/agentic/agent-status";
 import { ProjectActionsMenu } from "@/components/projects/project-actions-menu";
 import { ProjectDialog } from "@/components/projects/project-dialog";
@@ -124,7 +124,12 @@ export function HomeScreen() {
   const logEvent = useFrontendLogger();
   const ownerInput = { workspace: workspaceId ?? "" };
   const ownerOnly = { enabled: isOwner && workspaceId !== undefined };
-  const { data: workers } = useQuery(trpc.workers.list.queryOptions(ownerInput, ownerOnly));
+  const { data: workers } = useQuery(
+    trpc.workers.list.queryOptions(ownerInput, {
+      ...ownerOnly,
+      refetchInterval: WORKER_HEARTBEAT_INTERVAL_MS,
+    }),
+  );
   const { data: definitions } = useQuery(trpc.acp.definitions.queryOptions(ownerInput, ownerOnly));
   const { data: agentRows } = useQuery(trpc.acp.agents.queryOptions(ownerInput, ownerOnly));
   const activeWorkers = (workers ?? []).filter((worker) => worker.status === "active");

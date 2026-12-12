@@ -7,19 +7,30 @@ import { z } from "zod";
  * `jsonb` and imported verbatim.
  */
 
-/** Provider adapter packages the server can connect to (`server/src/gateway/connector.ts`). */
+/**
+ * Provider adapter packages the server can connect to (`server/src/gateway/connector.ts`).
+ * `radium-local-ai` is server-internal (the custom provider in the gateway package): local
+ * registration creates it, snapshots name it, and no external catalogue offers it.
+ */
 export const providerNpmSchema = z.enum([
   "@openrouter/ai-sdk-provider",
   "@ai-sdk/openai",
   "@ai-sdk/openai-compatible",
   "@ai-sdk/anthropic",
   "@opencoredev/loginwithchatgpt-ai",
+  "radium-local-ai",
 ]);
 
 export type ProviderNpm = z.infer<typeof providerNpmSchema>;
 
 /** Slug of the Login with ChatGPT subscription provider. */
 export const OPENAI_CODEX_SLUG = "openai-codex";
+
+/** Adapter id of the one Radium Local AI provider (see {@link RADIUM_LOCAL_AI_SLUG}). */
+export const RADIUM_LOCAL_AI_NPM = "radium-local-ai" as const;
+
+/** Slug of the workspace's single Radium Local AI provider, holding every local offer. */
+export const RADIUM_LOCAL_AI_SLUG = "radium-local-ai";
 
 const tokenRateFields = {
   input: z.string(),
@@ -90,6 +101,12 @@ export const providerModelSchema = z.object({
   model: z.string().min(1).max(256),
   /** Model id sent upstream; absent means `model`. */
   upstream_model_id: z.string().optional(),
+  /**
+   * Base URL of the engine serving this offer. Only the `radium-local-ai` provider carries
+   * one (each engine endpoint differs, so the snapshot-level `api` cannot name them all);
+   * absent falls back to the provider's `api`.
+   */
+  endpoint: z.string().optional(),
   quantization: z.enum(["int4", "int8", "fp4", "fp6", "fp8", "fp16", "bf16", "fp32"]).optional(),
   context: z.number(),
   max_output: z.number(),
@@ -174,6 +191,39 @@ export function normalizeProviderSnapshot(provider: ProviderSnapshot): ProviderS
       service_tiers: serviceTiersForModel(model),
     })),
   };
+}
+
+/** One FNV-1a 32-bit pass over `value`, hex-padded (offer-key material; see below). */
+function fnv1aHex(value: string, basis: number): string {
+  let hash = basis;
+  for (let index = 0; index < value.length; index++) {
+    hash ^= value.charCodeAt(index);
+    hash = Math.imul(hash, 0x01000193);
+  }
+  return (hash >>> 0).toString(16).padStart(8, "0");
+}
+
+/**
+ * Stable identity of one Radium Local AI offer: a hash of its catalogue slug, upstream id and
+ * endpoint. Two offers of the same catalogue model from different engines (different endpoints
+ * and usually different upstream ids) key differently, while re-registering the same offer
+ * keys identically and replaces only itself. Routing state and loaded markers key on this
+ * (see `localAiCandidateId` and the local-loaded marker key) because the public provider slug
+ * is shared by every local offer. Collisions only merge routing state for two offers, never
+ * data, and 500 offers per snapshot keep the birthday bound negligible at 64 bits.
+ */
+export function localAiOfferKey(offer: {
+  model: string;
+  upstream_model_id?: string;
+  endpoint?: string;
+}): string {
+  const material = `${offer.model}\n${offer.upstream_model_id ?? ""}\n${offer.endpoint ?? ""}`;
+  return fnv1aHex(material, 0x811c9dc5) + fnv1aHex(material, 0x1000193);
+}
+
+/** Routing candidate id of one local offer: public provider slug plus its offer key. */
+export function localAiCandidateId(providerSlug: string, offerKey: string): string {
+  return `${providerSlug}~${offerKey}`;
 }
 
 /** Show a masked credential preview without exposing any but its final four characters. */

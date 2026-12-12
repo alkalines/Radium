@@ -5,7 +5,7 @@ Server side of machine Workers: enrollment/pairing, machine authentication (chal
 ## Start here
 
 - **Entry routers:** `router.ts` (`workersRouter` browser + `workerRouter` machine, including the nested ACP machine router), with `procedures.ts` (`workerProcedure`/`workerQuery`-style factories).
-- **Services:** `identity.ts`, `issuer.ts` (token issuer), `tasks.ts`, `downlink.ts`, `sockets.ts`, `presence.ts`, `keys.ts`, `gateway.ts`, `chat-tools.ts`, `selection.ts`.
+- **Services:** `identity.ts`, `issuer.ts` (token issuer), `tasks.ts`, `downlink.ts`, `sockets.ts`, `presence.ts`, `metrics.ts` (emit-only machine metrics: report, latest/history reads, retention prune), `keys.ts`, `gateway.ts`, `chat-tools.ts`, `selection.ts`.
 
 ## Allowed upstream imports
 

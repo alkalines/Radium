@@ -1,0 +1,330 @@
+{
+  "type": "diff",
+  "version": "10",
+  "dialect": "postgres",
+  "id": "4115ec82-f673-4253-8f19-8ff338f0fb1d",
+  "prevIds": [
+    "f4cc63c8-23e7-427f-b5c9-45cc3dd32a1b"
+  ],
+  "footprints": [
+    {
+      "statementType": "create_table",
+      "statementTarget": [
+        "table",
+        "public",
+        "worker_metric_samples"
+      ],
+      "writes": [
+        "s|tbl|public.worker_metric_samples",
+        "n|tbl|public.worker_metric_samples",
+        "e|tbl|public.worker_metric_samples",
+        "n|rel|public.worker_metric_samples",
+        "n|type|public.worker_metric_samples",
+        "n|rel|public.worker_metric_samples_pkey"
+      ],
+      "reads": [
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "worker_metric_samples",
+        "worker_metric_samples_worker_id_observed_at_idx"
+      ],
+      "writes": [
+        "s|idx|public.worker_metric_samples_worker_id_observed_at_idx",
+        "n|idx|public.worker_metric_samples_worker_id_observed_at_idx",
+        "e|idx|public.worker_metric_samples_worker_id_observed_at_idx",
+        "n|rel|public.worker_metric_samples_worker_id_observed_at_idx"
+      ],
+      "reads": [
+        "n|tbl|public.worker_metric_samples",
+        "n|sch|public",
+        "n|col|public.worker_metric_samples.worker_id",
+        "n|col|public.worker_metric_samples.observed_at"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "worker_metric_samples",
+        "worker_metric_samples_workspace_id_idx"
+      ],
+      "writes": [
+        "s|idx|public.worker_metric_samples_workspace_id_idx",
+        "n|idx|public.worker_metric_samples_workspace_id_idx",
+        "e|idx|public.worker_metric_samples_workspace_id_idx",
+        "n|rel|public.worker_metric_samples_workspace_id_idx"
+      ],
+      "reads": [
+        "n|tbl|public.worker_metric_samples",
+        "n|sch|public",
+        "n|col|public.worker_metric_samples.workspace_id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "worker_metric_samples"
+      ],
+      "writes": [
+        "s|fk|public.worker_metric_samples.worker_metric_samples_workspace_id_workspaces_id_fkey",
+        "n|fk|public.worker_metric_samples.worker_metric_samples_workspace_id_workspaces_id_fkey",
+        "e|fk|public.worker_metric_samples.worker_metric_samples_workspace_id_workspaces_id_fkey",
+        "n|con|public.worker_metric_samples.worker_metric_samples_workspace_id_workspaces_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.worker_metric_samples",
+        "n|sch|public",
+        "n|tbl|public.workspaces",
+        "n|sch|public",
+        "n|col|public.worker_metric_samples.workspace_id",
+        "n|col|public.workspaces.id",
+        "e|uniqueness|public.workspaces.id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "worker_metric_samples"
+      ],
+      "writes": [
+        "s|fk|public.worker_metric_samples.worker_metric_samples_worker_id_workers_id_fkey",
+        "n|fk|public.worker_metric_samples.worker_metric_samples_worker_id_workers_id_fkey",
+        "e|fk|public.worker_metric_samples.worker_metric_samples_worker_id_workers_id_fkey",
+        "n|con|public.worker_metric_samples.worker_metric_samples_worker_id_workers_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.worker_metric_samples",
+        "n|sch|public",
+        "n|tbl|public.workers",
+        "n|sch|public",
+        "n|col|public.worker_metric_samples.worker_id",
+        "n|col|public.workers.id",
+        "e|uniqueness|public.workers.id"
+      ]
+    }
+  ],
+  "deltas": [
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "name": "worker_metric_samples",
+        "isRlsEnabled": false,
+        "entityType": "tables"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "worker_metric_samples",
+        "name": "id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "worker_metric_samples",
+        "name": "workspace_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "worker_metric_samples",
+        "name": "worker_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "worker_metric_samples",
+        "name": "snapshot",
+        "type": "jsonb",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "worker_metric_samples",
+        "name": "observed_at",
+        "type": "timestamp with time zone",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "worker_metric_samples",
+        "name": "created_at",
+        "type": "timestamp with time zone",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "now()",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "worker_metric_samples",
+        "name": "worker_metric_samples_worker_id_observed_at_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "worker_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "observed_at",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "worker_metric_samples",
+        "name": "worker_metric_samples_workspace_id_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "workspace_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "worker_metric_samples",
+        "name": "worker_metric_samples_workspace_id_workspaces_id_fkey",
+        "nameExplicit": false,
+        "columns": [
+          "workspace_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "workspaces",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "CASCADE",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "worker_metric_samples",
+        "name": "worker_metric_samples_worker_id_workers_id_fkey",
+        "nameExplicit": false,
+        "columns": [
+          "worker_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "workers",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "CASCADE",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "worker_metric_samples",
+        "name": "worker_metric_samples_pkey",
+        "columns": [
+          "id"
+        ],
+        "nameExplicit": false,
+        "entityType": "pks"
+      }
+    }
+  ]
+}

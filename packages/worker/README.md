@@ -32,7 +32,9 @@ state file and says so. Run `radium-worker forget --yes`, then `setup` with a ne
 
 For development, root `bun run dev` also starts the Worker using Bun's `--watch`
 mode in its own pane. Imported file changes restart the process. Use
-`bun run dev:worker` to run only this watcher after enrollment. Without local
+`bun run dev:worker` to run only this watcher after enrollment. For a long-lived Worker that
+must not restart on source changes — any use other than developing the Worker/local-ai/contracts
+sources themselves — run standalone `start` in its own terminal instead. Without local
 enrollment, or without pairing, the Worker reports a startup error; the root command's
 other processes continue.
 Restarts discard in-memory edit snapshots and previews, and claimed tasks with
@@ -101,13 +103,19 @@ logs a fixed reason; pair it again with a new code.
 
 `start` creates one tRPC client of the server. Access tokens (5 minutes) come from
 challenge/proof exchanges (`worker.auth.challenge` / `worker.auth.complete`) and are cached
-until 30 seconds before they expire. Queries and mutations go over batched HTTP with
+until 120 seconds before they expire. Queries and mutations go over batched HTTP with
 `Authorization: Bearer`; the `worker.downlink` subscription goes over the `/api/ws` socket,
-which sends the token as `connectionParams`. The server closes the socket with code 4401 when
-the token expires or the Worker is revoked; the client then reconnects with a fresh token and
-resumes the downlink. The Worker reports `connected` only when the socket is open and
+which sends the token as `connectionParams`. Ahead of token expiry the server asks the client
+to rotate to a fresh-token socket (make-before-break: the replacement opens while the old socket
+still serves, subscriptions hand off, and the old socket drains), so a healthy Worker never
+visibly disconnects on the 5-minute cadence. The server still closes the socket with code 4401
+when the Worker is revoked, and as a fallback at expiry if rotation could not complete; the
+client then reconnects with a fresh token and resumes the downlink either way. The Worker
+reports `connected` only when the socket is open and
 `worker.current` returns active metadata matching the saved identity, re-read on every downlink
-`sync` and `worker` notice. Disconnected status includes a fixed, sanitized reason code:
+`sync` and `worker` notice. Once verified, a transiently failed recheck keeps reporting the last
+verified identity and retries with backoff instead of flapping offline; refused tokens and stale
+or foreign metadata still disconnect at once. Disconnected status includes a fixed, sanitized reason code:
 
 | Reason                   | Meaning and next check                                                                                    |
 | ------------------------ | --------------------------------------------------------------------------------------------------------- |
@@ -129,6 +137,8 @@ The downlink carries change notices only: on `tasks` (and `sync`) the Worker re-
 so assigned tasks are also re-read every 30 seconds.
 
 While connected, `start` also reports presence through `worker.reportPresence` on connect and every 20 seconds (`WORKER_HEARTBEAT_INTERVAL_MS` in `contracts/worker/presence`). The report carries only the Worker's temp directory, `radium` under the OS temp folder (`/tmp` on Linux, `$TMPDIR` on macOS, `%TEMP%` on Windows), which `start` creates if missing. The website shows a Worker as online for 60 seconds after its last report, and chats without a Project folder for this Worker run in that temp directory. Presence is advisory and never authorizes tasks; failed reports are ignored and retried on the next heartbeat.
+
+While connected, `start` also samples bounded machine metrics (CPU deltas — from `/proc/stat` on Linux, where iowait counts as idle, since `os.cpus()` drops that field and phantom-reports deep-idle cores at 100% — RAM, disk throughput and per-mount space for real mounted partitions only — block-device partitions and `/dev/mapper` volumes, one entry per device; snap/loop, overlay, FUSE and network mounts are skipped — and GPU devices where the host exposes them) and reports them through `worker.machineMetrics.report` on connect and then on a local cadence (`src/metrics/`). The cadence defaults to 20 seconds, aligned with the presence heartbeat, and can be set with `RADIUM_WORKER_METRICS_INTERVAL_MS` (milliseconds; invalid or non-positive values fall back to the default, values below the 10-second floor are clamped up to it, and a bad value never stops the Worker). Sampling is emit-only: the server never queries, configures, or acknowledges it, there is no metrics downlink notice, and a failed or rejected report is dropped silently without affecting presence, tasks, or ACP. A source the host does not expose (no GPU tooling, no disk counters) is reported as unavailable for that section only, never as fabricated zeroes, and the first tick after start omits CPU/disk rates rather than computing them from a zero baseline. GPU collection probes only what the host already has and installs nothing: `nvidia-smi` query output when present (fixture-tested with recorded CSV output, including `N/A` fields, not hardware-verified) and the amdgpu sysfs tree under `/sys/class/drm` otherwise, with AMD marketing names taken from a once-per-process cached `rocm-smi --showproductname` lookup matched by PCI device id when the host has `rocm-smi` (sysfs carries only hex PCI ids; also fixture-tested; no vendor tool output in this feature has been verified on real GPU hardware). Metrics state is kept only in memory for delta calculations, so `forget` has no metrics file to delete.
 
 Local coding-CLI usage upload (`src/usage/`, [Local CLI usage](../../docs/deprecated/observability.md#local-cli-usage-ccusage)) is not started until the server provides its usage API (T9).
 
@@ -188,13 +198,22 @@ with the absolute `src/acp/test-agent.ts` path. `bun` must be on the Worker's
 `PATH`, and both paths refer to that Worker's filesystem. A persistent store
 lets the script reload its Sessions after a definition change or Worker restart.
 
-Agents run with the Worker's OS permissions: their session directory is not a sandbox. Child environment inherits the local user's agent credentials but excludes `RADIUM_*` and `CONVEX_*`. Configuration rejects executable lookup, loader, proxy and TLS-trust overrides (`PATH`, `LD_*`, `DYLD_*`, Node/Bun options, proxy variables, and related runtime variables). Agent stdout belongs exclusively to ACP JSON-RPC; stderr stays in a bounded 64 KiB local diagnostic ring and is never sent to the server.
+Agents run with the Worker's OS permissions: their session directory is not a sandbox (a definition may instead declare the Docker Sandboxes backend below, chosen per session). Child environment inherits the local user's agent credentials but excludes `RADIUM_*` and `CONVEX_*`. Configuration rejects executable lookup, loader, proxy and TLS-trust overrides (`PATH`, `LD_*`, `DYLD_*`, Node/Bun options, proxy variables, and related runtime variables). Agent stdout belongs exclusively to ACP JSON-RPC; stderr stays in a bounded 64 KiB local diagnostic ring and is never sent to the server.
 
 The server owns authorization, commands, durable interaction answers and session metadata, and stores only sealed content. The Worker follows its pending commands, warm Sessions, answered interactions, agent definitions and Gateway state by re-reading them on the matching downlink notice, on `sync` and every 30 s, claims commands before execution, verifies each one (and every definition, binding and chat key) against the paired owner's signatures, retries lifecycle delivery without repeating agent work (a tRPC 4xx refusal is final), normalizes agent notifications, and relays bounded sealed frames only while a session is warm. Cold turns retain content locally; opening a session loads/replays or resumes the agent's own history. A Worker restart fails previously claimed work rather than resending prompts. Agent crashes fail active turns with `Agent process exited`; the next command starts the agent lazily with backoff. Gateway-profile agents reach the Gateway at the server origin plus `/api/openai/v1`.
 
 Stable ACP v1 session/config/mode/list/load/resume/close/delete, permission and form/URL elicitation are supported; fork uses the SDK unstable method only when advertised. Filesystem/terminal client capabilities are disabled, MCP servers are empty, and prompts carry text/resource links only. Chatroom provides agent selection, Sessions and authentication; Gateway-profile agents are launched with the Worker's Gateway key (see below). Binary archive installation, terminal login and attachments remain outside this implementation.
 
 The real SDK fixture is available as `bun run test-agent --store /tmp/acp-sessions.json` (or `bun src/acp/test-agent.ts`). Prompt keywords exercise `permission`, `question`, `link`, `slow`, `refuse`, `crash`, and `auth`; the default script emits messages, thoughts, a tool, a plan, usage and a title. Add `--require-auth` to require the `scripted` authentication method before `session/new`. The optional store persists sessions and authentication for replay after process/host restart.
+
+## Docker Sandboxes (optional)
+
+If Docker Sandboxes (`sbx`, version 0.39.0 or newer) is installed on the Worker machine, the Worker reports its availability and version beside presence and agent reports; detection never installs, updates, or signs in to anything, and Workers without `sbx` behave exactly as before. Two optional backends use it, both per-session microVMs with the session directory mounted at its real path and deny-by-default networking, created lazily and removed on session end (plus startup cleanup of this Worker's orphaned Radium sandboxes):
+
+- **ACP sandbox sessions:** a definition may declare a sandbox block (kit/image, in-sandbox launch command, network allowlist) beside its host launch line in Settings → ACP; the picker then offers `<Agent> · Sandbox`, and that session's agent runs via `sbx exec -i` inside the VM. Host credentials, `RADIUM_*` values, and the Worker Gateway key never enter the sandbox (only the definition's own non-secret env passes, explicitly), so a Gateway-profile sandbox session needs a declared credential binding or it fails with a fixed reason instead of running on the host. Cloud sandboxes are never used.
+- **Native sandbox chats:** a built-in chat may select Sandbox execution for its Worker; approved file writes and Bash commands then run inside a per-(chat, directory) sandbox created from `RADIUM_WORKER_SANDBOX_KIT` (default: sbx's built-in `shell` agent; set the variable empty to disable) with extra allowed hosts from comma-separated `RADIUM_WORKER_SANDBOX_NETWORK`. Reads and edit previews are still computed by the Worker over the mounted directory (they write nothing), sandbox Bash is stateless between calls, and a sandbox-required call that cannot run in the VM fails with a fixed code — it never falls back to host execution.
+
+Known limits: a sandbox cannot reach host-loopback services (dev servers, local-AI engines on this machine); the mount is the blast radius for file writes, so mounting a broad root such as `$HOME` mounts everything under it; Gateway-profile sandbox agents depend on an sbx-side credential binding being provisioned for the declared secret/host; indexed agent sessions opened from Home always open under the host backend. The selection's directory is the host source: sbx mounts it as the primary workspace at its real path (signed host cwd values keep resolving) and again as an additional mount at `/home/agent/workspace`, the canonical guest workspace advertised as `WORKSPACE_DIR` — native Bash runs there, and tools/kits expecting the conventional path find the project. (sbx rejects remapping the primary mount itself; kits that refuse the additional mount fall back to that mount plus a guest symlink, and pre-existing sandboxes keep the symlink.) First sandbox creation per kit resolves/pulls the kit image and can take minutes on a slow connection — the Worker allows for that instead of failing the first call. Real-microVM behaviour is verified on owner hardware only — CI proves the Worker's `sbx` argv and lifecycle with a fake binary (`src/sandbox/fake-sbx.ts`), not Docker's isolation.
 
 ## Edit Tasks
 
@@ -322,6 +341,7 @@ or copy-on-write storage. It does not revoke the remote identity.
 | `src/control.ts`                                                            | Server connection: token links, socket, downlink and identity checks.       |
 | `src/tasks.ts`                                                              | Serialized file/Bash claims, local execution and completion receipts.       |
 | `src/presence.ts`                                                           | Temp directory setup and connected-only presence heartbeats.                |
+| `src/metrics/`                                                              | Machine-metrics collectors, sampler, transport, and cadence.                |
 | `src/usage/`                                                                | Local CLI usage sync (not started until T9).                                |
 | `src/acp/`                                                                  | ACP agent host (not started until T9).                                      |
 | `src/e2ee/`                                                                 | Pairing, trust anchor (roster/identity verification) and rollback marks.    |

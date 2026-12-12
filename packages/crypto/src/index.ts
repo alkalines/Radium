@@ -63,6 +63,7 @@ export {
   chatKeyBindingStatement,
   chatKeyStatement,
   grantStatement,
+  localAiCommandStatement,
   recoveryWrapperStatement,
   rosterStatement,
   toolApprovalStatement,

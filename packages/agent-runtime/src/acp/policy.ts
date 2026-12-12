@@ -293,6 +293,7 @@ export async function verifyNextBinding(
       workerId: session.workerId,
       agentId: session.agentId,
       profile: session.profile,
+      backend: session.backend,
       cwd: session.cwd,
       scope: binding.scope,
       members: binding.members,

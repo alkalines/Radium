@@ -17,6 +17,7 @@ import * as m from "motion/react-m";
 import { RotateCcwIcon, Undo2Icon } from "lucide-react";
 import { toast } from "sonner";
 import { legacyAad } from "contracts/e2ee/keys";
+import { WORKER_HEARTBEAT_INTERVAL_MS } from "contracts/worker/presence";
 import { fromBase64Url, openBox, toBase64Url } from "radium-crypto";
 
 import type { AcpCommandPayload, AcpDraftConfig } from "contracts/acp/contract";
@@ -60,6 +61,7 @@ import { cn } from "@/lib/utils";
 import {
   agentAvailability,
   builtInAgent,
+  sandboxReasonLabel,
   sessionAgentById,
   workspaceAgents,
   type SessionAgent,
@@ -501,7 +503,10 @@ export const SessionScreen = memo(function SessionScreen({
   const workerToolDefaults = workspaceDefaults?.workerTools;
   // Owner-only; the same query the Session context uses, so it is fetched once.
   const { data: workers } = useQuery(
-    trpc.workers.list.queryOptions(settingsInput, { enabled: hasSettingsWorkspace && isOwner }),
+    trpc.workers.list.queryOptions(settingsInput, {
+      enabled: hasSettingsWorkspace && isOwner,
+      refetchInterval: WORKER_HEARTBEAT_INTERVAL_MS,
+    }),
   );
   const { data: agentRows } = useQuery(
     trpc.acp.agents.queryOptions(settingsInput, {
@@ -531,20 +536,34 @@ export const SessionScreen = memo(function SessionScreen({
     (candidate) => candidate.workerId === draftWorker?.workerId && candidate.status === "active",
   );
   const acpAvailability = agentAvailability(agent, acpWorker, workerNow, agentRows);
-  const acpUnavailableReason =
-    !isAcpDraft || acpAvailability === "ready"
-      ? undefined
-      : acpAvailability === "no_worker"
-        ? "Choose a Worker for this agent."
-        : acpAvailability === "offline"
-          ? "This Worker is offline. Choose an online Worker or wait for it to reconnect."
-          : acpAvailability === "needs_auth"
-            ? "Sign in to this agent from the Agent picker before sending."
-            : acpAvailability === "gateway_off"
-              ? "Gateway access is off on this Worker. Turn it on in Settings → Workers."
-              : acpAvailability === "gateway_pending"
-                ? "Waiting for the Worker to create its Gateway key."
-                : "This agent is unavailable on the selected Worker. Choose another Worker or agent.";
+  let acpUnavailableReason: string | undefined;
+  if (isAcpDraft && acpAvailability !== "ready") {
+    if (acpAvailability === "no_worker") {
+      acpUnavailableReason = "Choose a Worker for this agent.";
+    } else if (acpAvailability === "offline") {
+      acpUnavailableReason =
+        "This Worker is offline. Choose an online Worker or wait for it to reconnect.";
+    } else if (acpAvailability === "needs_auth") {
+      acpUnavailableReason = "Sign in to this agent from the Agent picker before sending.";
+    } else if (acpAvailability === "gateway_off") {
+      acpUnavailableReason =
+        "Gateway access is off on this Worker. Turn it on in Settings → Workers.";
+    } else if (acpAvailability === "gateway_pending") {
+      acpUnavailableReason = "Waiting for the Worker to create its Gateway key.";
+    } else if (acpAvailability === "sandbox_binding_unavailable") {
+      acpUnavailableReason =
+        "A Gateway profile cannot run in a Docker Sandbox yet: no credential binding is available, so the Gateway key stays out of the sandbox. Choose the host Gateway entry.";
+    } else if (acpAvailability === "sandbox_too_old") {
+      acpUnavailableReason =
+        "sbx on this Worker is too old — sandbox agents need sbx 0.39.0 or newer. Update sbx on the Worker, or choose the host entry.";
+    } else if (acpAvailability === "sandbox_unavailable") {
+      const reason = agent.protocol === "acp" ? agent.installation?.sandbox?.reason : undefined;
+      acpUnavailableReason = `${sandboxReasonLabel(reason)}. Choose another Worker, or the host entry.`;
+    } else {
+      acpUnavailableReason =
+        "This agent is unavailable on the selected Worker. Choose another Worker or agent.";
+    }
+  }
   const setAgent = useCallback((next: SessionAgent) => {
     setAgentId(next.id);
     setAcpDraft({ config: [] });
@@ -941,6 +960,7 @@ export const SessionScreen = memo(function SessionScreen({
           workerId: chat.worker.workerId,
           directory: chat.worker.directory,
           e2eeId: chat.e2eeId,
+          ...(chat.worker.executionTarget ? { executionTarget: chat.worker.executionTarget } : {}),
         }
       : undefined;
 
@@ -1029,6 +1049,7 @@ export const SessionScreen = memo(function SessionScreen({
       workerId: selection.workerId,
       directory: selection.directory,
       e2eeId: chat.e2eeId,
+      ...(selection.executionTarget ? { executionTarget: selection.executionTarget } : {}),
     };
     const { userId, keyId } = keyStatus;
     const action = workerGrantAction({
@@ -1070,7 +1091,10 @@ export const SessionScreen = memo(function SessionScreen({
     }
     toast("Allow Worker reads in this chat?", {
       id: `worker-grant:${chatId}`,
-      description: `The agent may read files in ${target.directory} on this chat's Worker without asking.`,
+      description:
+        selection.executionTarget === "sandbox"
+          ? `The agent may read files in ${target.directory} through its Docker Sandbox on this chat's Worker without asking.`
+          : `The agent may read files in ${target.directory} on this chat's Worker without asking.`,
       duration: Infinity,
       action: {
         label: "Allow",
@@ -1299,6 +1323,7 @@ export const SessionScreen = memo(function SessionScreen({
         worker: workerId,
         agentId: agent.agentId,
         profile: agent.profile,
+        backend: agent.backend,
       }));
       const createdChat = created;
       rememberChatSeed(createdChat, keys.e2eeId, 1, keys.seed);
@@ -1882,6 +1907,7 @@ export const SessionScreen = memo(function SessionScreen({
                     total={1}
                     shortcutsEnabled={isActive && index === 0}
                     expiresAt={interaction.expiresAt}
+                    executionTarget={workerTarget?.executionTarget}
                     onApprovalResponse={(response) => {
                       void answerCodeModeApproval(interaction.id, part, response);
                     }}
@@ -1924,6 +1950,7 @@ export const SessionScreen = memo(function SessionScreen({
                     part={currentApproval}
                     total={nativeApprovals.length}
                     shortcutsEnabled={isActive}
+                    executionTarget={workerTarget?.executionTarget}
                     onApprovalResponse={(response) =>
                       void answerApproval(currentApproval, response)
                     }

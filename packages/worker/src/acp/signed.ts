@@ -21,6 +21,7 @@ import {
   ACP_WORKER_ERROR_CODES,
   acpAnswerError,
   type AcpAgentDefinitionWire,
+  type AcpBackend,
   type AcpChatE2ee,
   type AcpCommandInfo,
   type AcpCommandPayload,
@@ -110,6 +111,7 @@ export interface VerifiedBinding {
   creatorUserId: string;
   agentId: string;
   profile: AcpProfile;
+  backend: AcpBackend;
   cwd: string;
   scope: AcpSignedBinding["scope"];
   members: string[];
@@ -163,6 +165,10 @@ function parseProfile(value: unknown): AcpProfile | null {
   return value === "native" || value === "gateway" ? value : null;
 }
 
+function parseBackend(value: unknown): AcpBackend | undefined {
+  return value === "sandbox" || value === "host" ? value : undefined;
+}
+
 /** Structural check of an opened command; the sealed JSON is signed but still untrusted input. */
 function parseCommand(value: unknown): AcpCommandPayload | null {
   if (!isRecord(value)) return null;
@@ -209,11 +215,13 @@ function parseCommand(value: unknown): AcpCommandPayload | null {
     case "close":
     case "delete": {
       const profile = parseProfile(value.profile);
+      const backend = parseBackend(value.backend);
       return profile && isText(value.agentId) && isText(value.sessionId) && isText(value.cwd)
         ? {
             kind: value.kind,
             agentId: value.agentId,
             profile,
+            ...(backend ? { backend } : {}),
             sessionId: value.sessionId,
             cwd: value.cwd,
           }
@@ -317,6 +325,7 @@ export class AcpSigned {
     e2ee: ChatAuthority;
     agentId: string;
     profile: AcpProfile;
+    backend?: AcpBackend;
     cwd: string;
   }): Promise<VerifiedBinding> {
     const { chat, e2ee } = input;
@@ -330,6 +339,7 @@ export class AcpSigned {
       workerId: this.trust.workerId,
       agentId: input.agentId,
       profile: input.profile,
+      backend: input.backend,
       cwd: input.cwd,
       scope: binding.scope,
       members: binding.members,
@@ -364,6 +374,7 @@ export class AcpSigned {
       creatorUserId: e2ee.creatorUserId,
       agentId: input.agentId,
       profile: input.profile,
+      backend: input.backend ?? "host",
       cwd: input.cwd,
       scope: binding.scope,
       members: [...binding.members],
@@ -417,6 +428,7 @@ export class AcpSigned {
     e2ee: ChatAuthority;
     agentId: string;
     profile: AcpProfile;
+    backend?: AcpBackend;
     cwd: string;
     sessionId: string | null;
   }): Promise<{ binding: VerifiedBinding; sessionId: string | null }> {
@@ -510,6 +522,8 @@ export class AcpSigned {
     if (payload.kind === "close" || payload.kind === "delete") {
       const target = claim.target;
       if (!target) throw new AcpRefusal("ACP_FORBIDDEN");
+      const targetBackend =
+        parseBackend((target as { backend?: unknown }).backend) ?? payload.backend;
       const binding = await this.verifyBinding({
         chat: target.chat,
         e2ee: {
@@ -520,6 +534,7 @@ export class AcpSigned {
         },
         agentId: target.agentId,
         profile: target.profile,
+        backend: targetBackend,
         cwd: target.cwd,
       });
       // The command may only name the session this chat was bound to, never another one.
@@ -527,6 +542,7 @@ export class AcpSigned {
         payload.sessionId === target.sessionId &&
         payload.agentId === target.agentId &&
         payload.profile === target.profile &&
+        (payload.backend === undefined || payload.backend === binding.backend) &&
         payload.cwd === binding.cwd &&
         inAudience(binding, signer.userId) &&
         (await this.sessionProofValid(binding, target.sessionId, target.sessionProof));
@@ -541,6 +557,7 @@ export class AcpSigned {
       e2ee: session.e2ee,
       agentId: session.agentId,
       profile: session.profile,
+      backend: parseBackend((session as { backend?: unknown }).backend),
       cwd: session.cwd,
       sessionId: session.sessionId,
     });
@@ -566,12 +583,14 @@ export class AcpSigned {
     signer: { userId: string },
   ): Promise<void> {
     const target = claim.forkTarget;
+    const targetBackend = parseBackend((target as { backend?: unknown } | null)?.backend);
     if (
       !target ||
       target.chatId !== targetChat ||
       target.chatId === source.chat ||
       target.agentId !== source.agentId ||
       target.profile !== source.profile ||
+      (targetBackend !== undefined && targetBackend !== source.backend) ||
       target.cwd !== source.cwd
     )
       throw new AcpRefusal("ACP_FORBIDDEN");
@@ -580,6 +599,7 @@ export class AcpSigned {
       e2ee: target.e2ee,
       agentId: target.agentId,
       profile: target.profile,
+      backend: targetBackend,
       cwd: target.cwd,
     });
     if (binding.creatorUserId !== signer.userId) throw new AcpRefusal("ACP_FORBIDDEN");

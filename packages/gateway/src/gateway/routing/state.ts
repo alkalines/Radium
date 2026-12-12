@@ -1,4 +1,5 @@
 import type { InferenceMode, ProviderPricing } from "contracts/gateway/provider";
+import { LOCAL_AI_LOADED_FRESH_MS, localAiLoadedKey } from "contracts/local-ai/contract";
 import {
   DEFAULT_ROUTING_SETTINGS,
   type CooldownReason,
@@ -14,6 +15,7 @@ import type { Database } from "platform/ports/types";
 import {
   GatewayRequestError,
   resolveRoutableProviders,
+  routableCandidateId,
   type RoutableCredential,
   type RoutableProvider,
 } from "../routable";
@@ -25,9 +27,11 @@ import {
 } from "./preferences";
 import {
   highestPriorityTier,
+  loadedSubset,
   pickFromTier,
   providersForServiceTier,
   roundRobinSuccessor,
+  selectionCandidateId,
   smoothWeightedStep,
   type SelectionCandidate,
   type SmoothCredit,
@@ -44,11 +48,17 @@ import type { RoutingSession } from "./session";
  *   provider's credentials (JSON, 7 day sliding TTL; losing it only restarts a rotation).
  * - `routing:{ws}:session:<session>::<model>:<tier>`: session-affinity binding (JSON
  *   `{provider, credential}`), TTL = `sessionAffinityTtlSeconds`, refreshed on every reuse.
- * - `routing:{ws}:cooldown:<provider>/<credential>/<model>`: one cooldown record (JSON). An empty
- *   model is the credential-wide scope. Kept until a day after `nextRetryAt` (TTL instead of the
- *   Convex prune cron) so quota backoff keeps escalating across nearby windows.
+ * - `routing:{ws}:cooldown:<candidate>/<credential>/<model>`: one cooldown record (JSON). An
+ *   empty model is the credential-wide scope. Kept until a day after `nextRetryAt` (TTL
+ *   instead of the Convex prune cron) so quota backoff keeps escalating across nearby
+ *   windows. The candidate is the provider slug, or `slug~offerKey` for one Radium Local AI
+ *   engine offer, so a dead engine cools only its own offer, never its siblings.
  * - `routing:{ws}:cooldowns`: sorted set of cooldown ids scored by their key's expiry, the index
  *   the owner's configuration view lists.
+ * - `routing:<ws>:local-loaded:<provider>/<model>` (contracts `localAiLoadedKey`, no hash tag):
+ *   advisory JSON `{loadedAt}` marker a Worker report writes while its model is resident. Read
+ *   in a separate best-effort batch on new picks only — never an optimistic check — so a stale
+ *   or flipped marker cannot churn an affinity binding or force a recompute.
  *
  * Pick and report are optimistic transactions, as the Convex mutations were under OCC: one `MGET`
  * reads the state, the decision is computed here (the same tested policy functions), and one Lua
@@ -136,8 +146,16 @@ export type CooldownRecord = {
   recordedAt: number;
 };
 
-type StoredCooldown = Omit<CooldownRecord, "id">;
-type Binding = { provider: string; credential: string };
+type StoredCooldown = Omit<CooldownRecord, "id"> & {
+  /** Candidate id when it differs from the provider slug (Radium Local AI engine offers). */
+  candidate?: string;
+};
+type Binding = {
+  provider: string;
+  credential: string;
+  /** Candidate id when it differs from the provider slug; absent reads as the slug. */
+  candidate?: string;
+};
 type Cursor = {
   lastProvider?: string;
   weighted: WeightedState;
@@ -157,10 +175,10 @@ const cursorKey = (workspaceId: string, model: string) =>
 const cooldownIndexKey = (workspaceId: string) => `${routingPrefix(workspaceId)}cooldowns`;
 const cooldownKey = (workspaceId: string, id: string) =>
   `${routingPrefix(workspaceId)}cooldown:${id}`;
-const cooldownId = (provider: string, credential: string, model: string) =>
-  `${provider}/${credential}/${model}`;
-/** Identity of one provider credential within a request. */
-export const targetKey = (provider: string, credential: string) => `${provider}/${credential}`;
+const cooldownId = (candidate: string, credential: string, model: string) =>
+  `${candidate}/${credential}/${model}`;
+/** Identity of one candidate credential within a request (`candidate/credential`). */
+export const targetKey = (candidate: string, credential: string) => `${candidate}/${credential}`;
 
 /** `fast` is the Responses API alias of `priority`; `auto` means no requested tier. */
 export function canonicalServiceTier(tier: string | null | undefined): string | undefined {
@@ -205,6 +223,59 @@ const applyIfUnchanged = defineScript(`
 async function readKeys(kv: Kv, keys: string[]): Promise<Array<string | null>> {
   if (keys.length === 0) return [];
   return (await kv.command("MGET", keys)) as Array<string | null>;
+}
+
+/**
+ * Whether one local-loaded marker value is fresh at `now`. The marker is advisory JSON
+ * `{loadedAt}` written from a Worker report; absent, unparsable, or non-numeric values are
+ * cold. A `loadedAt` slightly in the future (clock skew) still satisfies the window.
+ */
+function isFreshLoadedMarker(value: string | null | undefined, now: number): boolean {
+  if (!value) return false;
+  try {
+    const marker: unknown = JSON.parse(value);
+    if (!marker || typeof marker !== "object" || !("loadedAt" in marker)) return false;
+    const loadedAt: unknown = marker.loadedAt;
+    return (
+      typeof loadedAt === "number" &&
+      Number.isFinite(loadedAt) &&
+      now - loadedAt <= LOCAL_AI_LOADED_FRESH_MS
+    );
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Candidates among `candidates` reporting the model loaded, per their fresh local-loaded
+ * markers (offer-scoped for Radium Local AI engine offers). Best-effort and advisory: a
+ * failed batch read leaves every candidate cold, so the existing strategy decides; callers
+ * must not put these keys in optimistic checks.
+ */
+async function freshLoadedProviders(
+  kv: Kv,
+  workspaceId: string,
+  model: string,
+  candidates: readonly SelectionCandidate[],
+  now: number,
+): Promise<ReadonlySet<string>> {
+  const loaded = new Set<string>();
+  if (candidates.length === 0) return loaded;
+  let values: Array<string | null>;
+  try {
+    values = await readKeys(
+      kv,
+      candidates.map((candidate) =>
+        localAiLoadedKey(workspaceId, candidate.provider, model, candidate.offerKey),
+      ),
+    );
+  } catch {
+    return loaded;
+  }
+  for (const [index, candidate] of candidates.entries()) {
+    if (isFreshLoadedMarker(values[index], now)) loaded.add(selectionCandidateId(candidate));
+  }
+  return loaded;
 }
 
 async function applyWrites(
@@ -297,6 +368,8 @@ export async function planRouting(
   const preferred = applyRoutingPreferences(
     providers.map((provider) => ({
       provider: provider.slug,
+      id: routableCandidateId(provider),
+      ...(provider.offerKey ? { offerKey: provider.offerKey } : {}),
       priority: provider.routing.priority,
       weight: provider.routing.weight,
     })),
@@ -311,14 +384,16 @@ export async function planRouting(
     );
   }
 
-  const bySlug = new Map(providers.map((provider) => [provider.slug, provider]));
+  const byCandidateId = new Map(
+    providers.map((provider) => [routableCandidateId(provider), provider]),
+  );
   return {
     workspaceId: request.workspaceId,
     ownerId,
     model: request.model,
     tier,
     settings,
-    providers: preferred.map((candidate) => bySlug.get(candidate.provider)!),
+    providers: preferred.map((candidate) => byCandidateId.get(selectionCandidateId(candidate))!),
     preferred,
   };
 }
@@ -423,7 +498,7 @@ async function decidePick(
     for (const credential of provider.credentials) {
       for (const scope of [ALL_MODELS, model]) {
         cooldownKeys.push(
-          cooldownKey(workspaceId, cooldownId(provider.slug, credential.id, scope)),
+          cooldownKey(workspaceId, cooldownId(routableCandidateId(provider), credential.id, scope)),
         );
       }
     }
@@ -443,7 +518,7 @@ async function decidePick(
         if (!value) continue;
         const record = JSON.parse(value) as StoredCooldown;
         if (record.nextRetryAt <= now) continue;
-        const key = targetKey(provider.slug, credential.id);
+        const key = targetKey(routableCandidateId(provider), credential.id);
         const current = blocks.get(key);
         if (!current || record.nextRetryAt > current.until) {
           blocks.set(key, { until: record.nextRetryAt, reason: record.reason });
@@ -460,20 +535,23 @@ async function decidePick(
     : { weighted: [], credentials: {} };
   let cursorChanged = false;
 
-  // A provider is selectable while any of its credentials is neither cooling nor tried (nor,
-  // under weighted round-robin, weighted 0).
+  // A candidate is selectable while any of its credentials is neither cooling nor tried
+  // (nor, under weighted round-robin, weighted 0).
   const usable = new Map<string, RoutableCredential[]>();
   for (const provider of plan.providers) {
+    const candidateId = routableCandidateId(provider);
     usable.set(
-      provider.slug,
+      candidateId,
       provider.credentials.filter((credential) => {
-        const key = targetKey(provider.slug, credential.id);
+        const key = targetKey(candidateId, credential.id);
         if (blocks.has(key) || request.excluded.has(key)) return false;
         return settings.strategy !== "weighted-round-robin" || credential.weight > 0;
       }),
     );
   }
-  let available = plan.preferred.filter((candidate) => usable.get(candidate.provider)!.length > 0);
+  let available = plan.preferred.filter(
+    (candidate) => usable.get(selectionCandidateId(candidate))!.length > 0,
+  );
   if (settings.strategy === "weighted-round-robin") {
     available = available.filter((candidate) => candidate.weight > 0);
   }
@@ -493,19 +571,21 @@ async function decidePick(
     });
   }
 
-  const providerBySlug = new Map(plan.providers.map((provider) => [provider.slug, provider]));
-  const target = (slug: string, credential: RoutableCredential): RoutingPick => {
-    const { credentials: _credentials, ...provider } = providerBySlug.get(slug)!;
+  const providerByCandidateId = new Map(
+    plan.providers.map((provider) => [routableCandidateId(provider), provider]),
+  );
+  const target = (candidateId: string, credential: RoutableCredential): RoutingPick => {
+    const { credentials: _credentials, ...provider } = providerByCandidateId.get(candidateId)!;
     return { ok: true, target: { ...provider, credential } };
   };
-  const pickCredentialOf = (slug: string): RoutingPick => {
-    const credentials = usable.get(slug)!;
+  const pickCredentialOf = (candidateId: string): RoutingPick => {
+    const credentials = usable.get(candidateId)!;
     const top = Math.max(...credentials.map((credential) => credential.priority));
     const tierCredentials = credentials.filter((credential) => credential.priority === top);
     if (settings.strategy === "fill-first" || tierCredentials.length === 1) {
-      return target(slug, tierCredentials[0]!);
+      return target(candidateId, tierCredentials[0]!);
     }
-    const state = cursor.credentials[slug] ?? { credits: [] };
+    const state = cursor.credentials[candidateId] ?? { credits: [] };
     let picked: RoutableCredential;
     if (settings.strategy === "weighted-round-robin") {
       const result = smoothWeightedStep(
@@ -514,52 +594,62 @@ async function decidePick(
         state.credits,
       );
       picked = result.picked;
-      cursor.credentials[slug] = { ...state, credits: result.credits };
+      cursor.credentials[candidateId] = { ...state, credits: result.credits };
     } else {
       const ordered = [...tierCredentials].sort((left, right) => (left.id < right.id ? -1 : 1));
       picked = roundRobinSuccessor(ordered, (credential) => credential.id, state.last)!;
-      cursor.credentials[slug] = { ...state, last: picked.id };
+      cursor.credentials[candidateId] = { ...state, last: picked.id };
     }
     cursorChanged = true;
-    return target(slug, picked);
+    return target(candidateId, picked);
   };
-  const pickNew = (): RoutingPick => {
+  const pickNew = async (): Promise<RoutingPick> => {
     const top = highestPriorityTier(available);
-    if (settings.strategy === "fill-first") return pickCredentialOf(top[0]!.provider);
-    const result = pickFromTier(settings.strategy, top, {
+    // Residency preference inside the tier only, on new picks: pins and orders have already
+    // collapsed the tier (often to one provider), affinity reuse never reaches this path, and
+    // loadedSubset is neutral when no marker is fresh. The marker read stays out of `checks`.
+    const subset = loadedSubset(top, await freshLoadedProviders(kv, workspaceId, model, top, now));
+    if (settings.strategy === "fill-first")
+      return pickCredentialOf(selectionCandidateId(subset[0]!));
+    const result = pickFromTier(settings.strategy, subset, {
       lastProvider: cursor.lastProvider,
       weighted: cursor.weighted,
     })!;
     cursor.lastProvider = result.cursor.lastProvider;
     cursor.weighted = result.cursor.weighted;
     cursorChanged = true;
-    return pickCredentialOf(result.picked.provider);
+    return pickCredentialOf(selectionCandidateId(result.picked));
   };
 
-  if (!session || !primaryKey) return finish(pickNew());
+  if (!session || !primaryKey) return finish(await pickNew());
 
   const ttlMs = settings.sessionAffinityTtlSeconds * 1000;
   const bind = (key: string, pick: Extract<RoutingPick, { ok: true }>) => {
     checks.push([key, raw.get(key) ?? null]);
+    const candidateId = routableCandidateId(pick.target);
     writes.push([
       key,
       JSON.stringify({
         provider: pick.target.slug,
         credential: pick.target.credential.id,
+        ...(candidateId !== pick.target.slug ? { candidate: candidateId } : {}),
       } satisfies Binding),
       ttlMs,
     ]);
   };
   const reuseBinding = (binding: Binding): RoutingPick | undefined => {
+    const candidateId = binding.candidate ?? binding.provider;
     if (
-      !highestPriorityTier(available).some((candidate) => candidate.provider === binding.provider)
+      !highestPriorityTier(available).some(
+        (candidate) => selectionCandidateId(candidate) === candidateId,
+      )
     ) {
       return undefined;
     }
     const credential = usable
-      .get(binding.provider)!
-      .find((candidate) => candidate.id === binding.credential);
-    return credential ? target(binding.provider, credential) : undefined;
+      .get(candidateId)!
+      .find((credential) => credential.id === binding.credential);
+    return credential ? target(candidateId, credential) : undefined;
   };
 
   const primaryRaw = raw.get(primaryKey);
@@ -572,13 +662,14 @@ async function decidePick(
     }
 
     // Under `quota`, a transiently unavailable binding fails over for this request only.
-    const block = blocks.get(targetKey(binding.provider, binding.credential));
+    const boundCandidate = binding.candidate ?? binding.provider;
+    const block = blocks.get(targetKey(boundCandidate, binding.credential));
     const configured =
-      providerBySlug
-        .get(binding.provider)
+      providerByCandidateId
+        .get(boundCandidate)
         ?.credentials.some((credential) => credential.id === binding.credential) ?? false;
     const hardBlocked = !configured || (block !== undefined && HARD_BLOCK_REASONS[block.reason]);
-    const picked = pickNew();
+    const picked = await pickNew();
     if (settings.sessionAffinityRebindOn === "quota" && !hardBlocked) return finish(picked);
     if (picked.ok) bind(primaryKey, picked);
     return finish(picked);
@@ -590,7 +681,7 @@ async function decidePick(
     const fallbackRaw = raw.get(fallbackKey);
     if (fallbackRaw) picked = reuseBinding(JSON.parse(fallbackRaw) as Binding);
   }
-  picked ??= pickNew();
+  picked ??= await pickNew();
   if (!picked.ok) return finish(picked);
 
   bind(primaryKey, picked);
@@ -613,7 +704,7 @@ function unavailableDetails(
   let allTried = true;
   for (const provider of providers) {
     for (const credential of provider.credentials) {
-      const key = targetKey(provider.slug, credential.id);
+      const key = targetKey(routableCandidateId(provider), credential.id);
       const block = blocks.get(key);
       waits.push(block ? block.until - now : 0);
       if (block || !excluded.has(key)) allTried = false;
@@ -646,7 +737,7 @@ export async function reportAttempt(
   kv: Kv,
   plan: RoutingPlan,
   attempt: {
-    target: Pick<RoutableTarget, "slug" | "routing" | "credential">;
+    target: Pick<RoutableTarget, "slug" | "candidateId" | "routing" | "credential">;
     dispatchedAt: number;
     session?: RoutingSession;
     outcome: AttemptReport;
@@ -654,6 +745,7 @@ export async function reportAttempt(
 ): Promise<void> {
   const { workspaceId, model, settings } = plan;
   const provider = attempt.target.slug;
+  const candidate = routableCandidateId(attempt.target);
   const credential = attempt.target.credential.id;
   const routing: ProviderRouting = attempt.target.routing;
   const outcome = attempt.outcome;
@@ -665,7 +757,7 @@ export async function reportAttempt(
     const index: Required<IndexChange> = { add: [], remove: [] };
 
     if (outcome.type === "success") {
-      const ids = [ALL_MODELS, model].map((scope) => cooldownId(provider, credential, scope));
+      const ids = [ALL_MODELS, model].map((scope) => cooldownId(candidate, credential, scope));
       const values = await readKeys(
         kv,
         ids.map((id) => cooldownKey(workspaceId, id)),
@@ -689,7 +781,7 @@ export async function reportAttempt(
         outcome.reason === "unauthorized" ||
         outcome.reason === "payment_required" ||
         (outcome.reason === "quota" && outcome.credentialScope && !routing.modelLevelCooling);
-      const id = cooldownId(provider, credential, credentialWide ? ALL_MODELS : model);
+      const id = cooldownId(candidate, credential, credentialWide ? ALL_MODELS : model);
       const key = cooldownKey(workspaceId, id);
       const [cooldownRaw = null, bindingRaw = null] = await readKeys(
         kv,
@@ -699,7 +791,11 @@ export async function reportAttempt(
       if (bindingKey && bindingRaw) {
         const binding = JSON.parse(bindingRaw) as Binding;
         const rebind = settings.sessionAffinityRebindOn === "any" || outcome.rebindOnQuota;
-        if (rebind && binding.provider === provider && binding.credential === credential) {
+        if (
+          rebind &&
+          (binding.candidate ?? binding.provider) === candidate &&
+          binding.credential === credential
+        ) {
           checks.push([bindingKey, bindingRaw]);
           writes.push([bindingKey, null, 0]);
         }
@@ -716,6 +812,7 @@ export async function reportAttempt(
         if (window) {
           const record: StoredCooldown = {
             provider,
+            ...(candidate !== provider ? { candidate } : {}),
             credential,
             model: credentialWide ? ALL_MODELS : model,
             reason: outcome.reason,
@@ -773,7 +870,9 @@ export async function listCooldowns(kv: Kv, workspaceId: string): Promise<Cooldo
   );
   return ids.flatMap((id, position) => {
     const value = values[position];
-    return value ? [{ id, ...(JSON.parse(value) as StoredCooldown) }] : [];
+    if (!value) return [];
+    const { candidate: _candidate, ...record } = JSON.parse(value) as StoredCooldown;
+    return [{ id, ...record }];
   });
 }
 
@@ -787,14 +886,14 @@ export async function resetCooldowns(
   provider: string,
   id?: string,
 ): Promise<void> {
-  const prefix = `${provider}/`;
+  // Candidate ids are the slug, or `slug~offerKey` for Radium Local AI engine offers.
+  const isProviderMember = (member: string) =>
+    member.startsWith(`${provider}/`) || member.startsWith(`${provider}~`);
   const indexKey = cooldownIndexKey(workspaceId);
   const ids =
     id === undefined
-      ? ((await kv.command("ZRANGE", [indexKey, "0", "-1"])) as string[]).filter((member) =>
-          member.startsWith(prefix),
-        )
-      : id.startsWith(prefix)
+      ? ((await kv.command("ZRANGE", [indexKey, "0", "-1"])) as string[]).filter(isProviderMember)
+      : isProviderMember(id)
         ? [id]
         : [];
   if (ids.length === 0) return;

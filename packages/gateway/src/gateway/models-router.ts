@@ -86,12 +86,17 @@ export const modelsRouter = router({
       architecture: model.architecture,
       defaultParameters: model.defaultParameters,
       author,
-      providers: providers.map((provider) => ({
-        ...provider.offer,
-        id: provider.slug,
-        name: provider.name,
-        logo: provider.logo,
-      })),
+      providers: providers.map((provider) => {
+        // Offer endpoints are host-local engine URLs: owner configuration detail, never
+        // part of the member-facing model list.
+        const { endpoint: _endpoint, ...offer } = provider.offer;
+        return {
+          ...offer,
+          id: provider.slug,
+          name: provider.name,
+          logo: provider.logo,
+        };
+      }),
     }));
   }),
 

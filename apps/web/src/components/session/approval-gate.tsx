@@ -2,6 +2,8 @@ import { type ReactNode, type SyntheticEvent, useEffect, useState } from "react"
 import { getToolName, type ToolUIPart } from "ai";
 import { MessageSquareXIcon, ShieldAlertIcon, XIcon } from "lucide-react";
 
+import type { WorkerExecutionTarget } from "contracts/worker/chat-tools";
+
 import { Button } from "@/components/ui/button";
 import { Kbd } from "@/components/ui/kbd";
 import { Marker, MarkerContent } from "@/components/ui/marker";
@@ -20,19 +22,22 @@ const gateCopy: Record<BuiltinToolKind, { title: string; description: string }> 
   bash: {
     title: "Allow this command on the Worker?",
     description:
-      "It runs with the Worker's OS permissions. The working directory is not a sandbox.",
+      "It runs on the Worker host with the Worker's OS permissions. The working directory is not a sandbox.",
   },
   edit: {
     title: "Allow these edits on the Worker?",
-    description: "The patch is staged and applied to files in the Worker directory.",
+    description:
+      "The patch is staged and applied to files in the Worker directory on the Worker host. The directory is not a sandbox.",
   },
   create: {
     title: "Allow creating this file on the Worker?",
-    description: "The file is written to the Worker directory.",
+    description:
+      "The file is written to the Worker directory on the Worker host. The directory is not a sandbox.",
   },
   read: {
     title: "Allow this read on the Worker?",
-    description: "The file is read from the Worker directory.",
+    description:
+      "The file is read from the Worker directory on the Worker host. The directory is not a sandbox.",
   },
   "web-search": {
     title: "Allow this web search?",
@@ -44,6 +49,33 @@ const gateCopy: Record<BuiltinToolKind, { title: string; description: string }> 
     description: "The list above the prompt changes.",
   },
   other: { title: "Allow this tool call?", description: "The tool runs after you approve it." },
+};
+
+/**
+ * Containment copy for a sandbox execution target: the Worker tools run inside a Docker Sandbox
+ * on the named Worker. Sandbox Bash is stateless between calls, unlike the host shell.
+ */
+const sandboxGateCopy: Partial<Record<BuiltinToolKind, { title: string; description: string }>> = {
+  bash: {
+    title: "Allow this command in the sandbox?",
+    description:
+      "It runs inside a Docker Sandbox on the Worker, in this chat's directory. Sandbox commands do not keep shell state between calls.",
+  },
+  edit: {
+    title: "Allow these edits in the sandbox?",
+    description:
+      "The patch is staged and applied inside a Docker Sandbox on the Worker, to files in this chat's directory.",
+  },
+  create: {
+    title: "Allow creating this file in the sandbox?",
+    description:
+      "The file is written inside a Docker Sandbox on the Worker, in this chat's directory.",
+  },
+  read: {
+    title: "Allow this read in the sandbox?",
+    description:
+      "The file is read from this chat's directory, mounted into a Docker Sandbox on the Worker.",
+  },
 };
 
 const deniedCopy: Record<BuiltinToolKind, string> = {
@@ -94,19 +126,23 @@ export function ApprovalPrompt({
   total,
   shortcutsEnabled,
   expiresAt,
+  executionTarget,
   onApprovalResponse,
 }: {
   part: ToolUIPart & { state: "approval-requested" };
   total: number;
   shortcutsEnabled: boolean;
   expiresAt?: number;
+  /** Where the approved Worker tools execute; absent means the Worker host. */
+  executionTarget?: WorkerExecutionTarget;
   onApprovalResponse: (response: ApprovalResponse) => void;
 }) {
   const [isGivingReason, setIsGivingReason] = useState(false);
   const [reason, setReason] = useState("");
   const approvalId = part.approval.id;
   const kind = getToolKind(part) as BuiltinToolKind;
-  const copy = gateCopy[kind];
+  const copy =
+    executionTarget === "sandbox" ? (sandboxGateCopy[kind] ?? gateCopy[kind]) : gateCopy[kind];
   const title =
     kind === "other" ? `Allow ${getToolName(part).replaceAll(/[_-]/g, " ")}?` : copy.title;
   const isMac = typeof navigator !== "undefined" && /Mac|iPhone|iPad/.test(navigator.userAgent);

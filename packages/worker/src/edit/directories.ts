@@ -1,7 +1,7 @@
 import { realpath, stat } from "node:fs/promises";
 import { isAbsolute } from "node:path";
 import { validWorkerEditRequest, type WorkerEditRequest } from "contracts/worker/tasks";
-import type { WorkerEditService } from "./service.js";
+import type { EditWriteApplier, WorkerEditService } from "./service.js";
 
 interface DirectorySession {
   directory: string;
@@ -13,6 +13,17 @@ export class WorkerDirectoryEdits {
   private sessions = new Map<string, DirectorySession>();
   private queue: Promise<unknown> = Promise.resolve();
   private closed = false;
+
+  /**
+   * @param makeWriteApplier Builds the write applier for a freshly opened session (sandbox
+   * sessions delegate mutations into the guest); `undefined` writes on the host as before.
+   */
+  constructor(
+    private readonly makeWriteApplier?: (info: {
+      sessionId: string;
+      directory: string;
+    }) => EditWriteApplier | undefined,
+  ) {}
 
   execute(request: WorkerEditRequest): Promise<string> {
     const result = this.queue.then(() => this.executeSerial(request));
@@ -48,7 +59,11 @@ export class WorkerDirectoryEdits {
     // Native code is loaded only when the backend assigns an actual directory.
     const session = existing ?? {
       directory,
-      service: await (await import("./service.js")).WorkerEditService.create(directory),
+      service: await (
+        await import("./service.js")
+      ).WorkerEditService.create(directory, {
+        writeApplier: this.makeWriteApplier?.({ sessionId: request.sessionId, directory }),
+      }),
     };
     this.sessions.set(request.sessionId, session);
     try {

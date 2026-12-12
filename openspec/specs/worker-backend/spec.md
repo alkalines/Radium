@@ -80,10 +80,17 @@ Re-enrollment codes SHALL be created only by the workspace owner, only for an ac
 
 ### Requirement: Machine auth is verified on every call
 
-`workerProcedure` SHALL re-read worker + workspace in one statement per call
-(revocation immediate). Access tokens live 5 minutes; the Worker's single
-socket carries the JWT in `connectionParams`, is registered, and closes with
-`4401` on expiry or revocation (bus `worker:revoked`, every process).
+`workerProcedure` SHALL re-read worker + workspace in one statement per call (revocation immediate). Access tokens live 5 minutes and travel in the Worker's socket `connectionParams`. Near expiry the server SHALL ask the Worker to replace its socket with a fresh-token one without dropping subscriptions; if replacement has not completed by expiry the socket closes with `4401`, and revocation closes it with `4401` on the bus event in every process.
+
+#### Scenario: Token rotation without a disconnect
+
+- **WHEN** a connected Worker's access token is near expiry and it can obtain a fresh token
+- **THEN** its downlink subscription moves to the fresh-token socket without the Worker reporting disconnected, and presence, tasks, and host consumers are never gated by the rotation
+
+#### Scenario: Rotation that cannot complete still ends at expiry
+
+- **WHEN** a Worker cannot obtain a fresh token as its socket token expires
+- **THEN** the old socket closes with `4401`, the Worker retries reconnecting with backoff, and no call succeeds on the expired token
 
 #### Scenario: Revocation cuts access on the next call
 
@@ -157,3 +164,166 @@ identities are scoped to the workspace's certified set.
 
 - **WHEN** a browser syncs rosters after a Worker is revoked
 - **THEN** the Worker no longer appears in any roster and its keys stop being trusted
+
+### Requirement: Sandbox capability is reported, never required
+
+The Worker SHALL report Docker Sandboxes availability (present/absent and version, and whether a native sandbox kit is configured or the built-in default applies) beside its presence report and its ACP agent reports, based only on detecting the installed `sbx` CLI. Absence SHALL be a normal reported state that changes nothing for enrollment, presence, tasks, host chats, or host-backend agents, and detection MUST NOT install, update, sign in to, or download anything for Docker Sandboxes.
+
+#### Scenario: Capability reported on connect
+
+- **WHEN** a Worker with a supported `sbx` installed connects and reports presence and agent availability
+- **THEN** the reports include sandbox available with its version, and sandbox-required definitions and chats become available on that Worker
+
+#### Scenario: No sbx, Worker unaffected
+
+- **WHEN** a Worker without `sbx` connects
+- **THEN** it reports sandbox unavailable, enrolls/pairs/heartbeats normally, and its host-backend agents and chats keep running
+
+#### Scenario: Too-old sbx is unavailable, not partially honoured
+
+- **WHEN** the installed `sbx` predates the version the sandbox backend requires for explicit environment passing
+- **THEN** the Worker reports sandbox unavailable with the fixed too-old reason and never passes credentials through an older mechanism
+
+### Requirement: Sandboxes are Worker-owned child processes, not a new server surface
+
+Sandbox creation, `sbx exec` attachment, and removal SHALL be executed locally by the Worker as owned child processes (bounded diagnostics, stop/timeout cleanup, no server credentials in argv beyond policy-allowed explicit env). This change SHALL add no inbound Worker listener, no downlink notice, and no server-side sandbox table or job.
+
+#### Scenario: Server compromise cannot reach the sandbox directly
+
+- **WHEN** the server relays ordinary ACP commands or sealed tasks for a sandboxed session
+- **THEN** the Worker acts only via its existing verified ACP and sealed-task paths, and no new server-to-sandbox control channel exists to abuse
+
+### Requirement: Native sealed tasks execute inside the sandbox when the chat selects it
+
+When a native selection names sandbox execution, the Worker SHALL perform its file mutations and Bash inside a per-(chat, directory) sandbox mounted at the real path, SHALL refuse signed-target mismatches, and SHALL apply a preview only in its staging sandbox. Preview/path computation MAY stay host-side (it writes nothing). Sandbox Bash SHALL NOT retain shell state between calls. The sandbox SHALL be removed on idle expiry, backend flip, shutdown (best-effort), and startup cleanup.
+
+#### Scenario: Sandboxed edit lands in the real folder and nowhere else
+
+- **WHEN** the built-in harness applies an approved edit under sandbox execution
+- **THEN** the mutation is performed inside the sandbox and is visible in the mounted directory on the host, and a Bash command in the same chat writing outside the mount leaves nothing on the host
+
+#### Scenario: Preview and apply stay in one sandbox
+
+- **WHEN** an edit is previewed and then applied under sandbox execution
+- **THEN** both stages run against the same per-(chat, directory) sandbox, and an apply whose signed target differs from the preview's target is refused without writing
+
+#### Scenario: Backend flip ends the old sandbox
+
+- **WHEN** a chat flips from sandbox to host execution and its next task arrives under the host target
+- **THEN** the Worker runs that task on the host as signed and removes the session's sandbox instead of leaving it running
+
+### Requirement: No silent downgrade for native tasks either
+
+When a native chat requires sandbox execution and the sandbox cannot be created, removed-and-recreated after a timeout, or reached, or its in-sandbox shell/tooling is missing, the sealed task SHALL fail with a fixed explicit code and no host execution SHALL occur for that call. Two distinct sandbox chats selecting the same directory SHALL NOT share a sandbox.
+
+#### Scenario: Sandbox-required chat on a Worker that lost sbx
+
+- **WHEN** the owner runs a sandbox-target chat whose Worker no longer reports a supported `sbx`
+- **THEN** Worker tools fail with the fixed sandbox reason visible as tool results, the turn does not execute those calls on the host, and text-only generation is unaffected
+
+#### Scenario: Host-target chats on the same Worker are unaffected
+
+- **WHEN** the same Worker without `sbx` runs a host-target chat
+- **THEN** its file and Bash tools execute on the host exactly as before this change
+
+### Requirement: Machine-metric reports are one-way beside presence
+
+Workers SHALL emit machine-metric snapshots through a machine-authenticated (`ctx.worker`) report procedure alongside the existing advisory presence heartbeat, independent of it: metrics reports SHALL NOT carry the temp-directory/presence payload, presence SHALL NOT carry metrics, and failure of either SHALL NOT fail the other. No downlink notice SHALL exist for metrics; the server stores what arrives and asks for nothing.
+
+#### Scenario: Metrics failure leaves presence intact
+
+- **WHEN** every metrics collector on a Worker errors for several ticks
+- **THEN** presence heartbeats continue, the Worker still counts as online in its window, and no snapshot section claims values that were never measured
+
+#### Scenario: Presence failure leaves sampling intact
+
+- **WHEN** presence reports fail while the connection is otherwise up
+- **THEN** local sampling and metric emission continue on their own cadence and recover independently
+
+### Requirement: Sampling never blocks execution consumers
+
+Metric sampling SHALL run off the Worker's task/ACP consumption path with bounded per-tick work, so a slow or hung collector (for example a vendor GPU tool that stalls) cannot delay task claims, Bash execution, edit operations, or ACP frame relay beyond the tick being skipped. A tick that overruns its budget SHALL be skipped, not queued up.
+
+#### Scenario: Stalled GPU probe does not stall tasks
+
+- **WHEN** a GPU probe hangs past its tick budget while a Bash task is claimed
+- **THEN** the task still executes and receipts normally, and the hung tick is abandoned rather than replayed
+
+### Requirement: A transient identity-check failure does not flap a verified Worker offline
+
+After `worker.current` verifies this Worker's active identity, a later transiently failed recheck (transport error, timeout, unreadable response) SHALL keep the Worker reporting its last verified state and retry with backoff. A definitive refusal — rejected token, or inactive, foreign, or re-keyed identity — SHALL report disconnected immediately. Per-call server rechecks are unaffected: a Worker the server no longer admits fails its next real call regardless.
+
+#### Scenario: One transient check failure keeps the Worker connected
+
+- **WHEN** a verified, connected Worker fails a single `worker.current` recheck with a transport error and the next recheck succeeds
+- **THEN** the Worker never reports disconnected, presence and task consumption are never gated, and no operator-facing disconnect appears
+
+#### Scenario: A refused identity still disconnects at once
+
+- **WHEN** a recheck returns a different Worker id, workspace, or identity epoch, or the server refuses the token on the recheck
+- **THEN** the Worker reports disconnected (identity unavailable or verifier-rejected) without waiting for the retry cadence
+
+### Requirement: Socket liveness tolerates brief machine stalls
+
+The Worker connection's liveness checks SHALL tolerate a brief stall on a busy machine (for example while a Local AI scan, a metrics sample, or a claimed task holds the host): a missed or delayed pong inside the tolerance window SHALL NOT by itself drop the connection, while a socket that stays silent well beyond the window is still detected as dead and reconnected. Reconnect retries SHALL back off rather than spin, and shall recover promptly once the server answers again.
+
+#### Scenario: Busy machine does not drop the socket
+
+- **WHEN** the Worker host is busy enough that a pong is delayed past the previous 5-second window but inside the tolerance window
+- **THEN** the socket stays open, the downlink keeps delivering, and the Worker keeps reporting connected
+
+#### Scenario: Dead server is still detected and retried
+
+- **WHEN** the server stops answering liveness checks entirely
+- **THEN** the Worker detects the dead socket, reports disconnected with the transport reason, and keeps retrying with bounded backoff until the server answers
+
+### Requirement: A returning Worker refreshes presence views without a reload
+
+When a Worker's first presence report arrives after its presence key expired (it was offline past the online window), the server SHALL tell the workspace owner's open tabs to refetch the Worker list through the live invalidation feed, so presence views show the Worker online without a page reload. Steady-state heartbeats inside the window SHALL NOT announce.
+
+#### Scenario: Offline then online again updates without F5
+
+- **WHEN** a Worker is offline past the 60s online window, its presence views read offline, and it reconnects and reports presence
+- **THEN** the owner's open tabs refetch the Worker list and show the Worker online, with no manual reload
+
+#### Scenario: Steady-state heartbeats announce nothing
+
+- **WHEN** a connected Worker reports presence every heartbeat while its presence key stays inside the window
+- **THEN** no `workers.list` invalidation is announced for those reports, so tabs do not refetch on every beat
+
+#### Scenario: Announcement carries no presence authority
+
+- **WHEN** a presence announcement or refetch updates a view
+- **THEN** it changes display state only: dispatch authorization still reads the Worker's enrollment and assignment fresh, never the announced presence
+
+### Requirement: Worker-list surfaces refetch on the heartbeat cadence
+
+Web surfaces reading the Worker list SHALL refetch it on the Worker heartbeat cadence, so a lost live announcement heals within one heartbeat interval instead of waiting for a reload.
+
+#### Scenario: A lost announcement heals on the next poll
+
+- **WHEN** a returning Worker's announcement never reaches an open tab (for example the tab was hidden past the feed's retention, or the announcement was lost)
+- **THEN** the tab's next heartbeat-cadence refetch of the Worker list shows the Worker online anyway
+
+### Requirement: Local-AI state arrives by Worker report and a downlink notice
+
+The per-Worker downlink SHALL carry a `local-ai` notice; on it (and on `sync`, plus a periodic re-read) the Worker SHALL re-read queued commands and report engine/model state through a machine-authenticated procedure. Notices SHALL carry no model names, tuning values, or secrets. Local-AI reports never authorize tasks.
+
+#### Scenario: Owner queues a pull and the Worker wakes without polling tight loops
+
+- **WHEN** the owner queues a local-AI command for a connected Worker
+- **THEN** a `local-ai` notice wakes it, it claims and verifies the command, and the pull proceeds without a short-interval polling loop
+
+#### Scenario: Lost notice heals on reconnect
+
+- **WHEN** a Worker reconnects after missing a `local-ai` notice
+- **THEN** its `sync` re-read picks up the queued command and the current reported state
+
+### Requirement: Local-AI commands are not chat tasks
+
+Local-AI management SHALL NOT use the sealed chat-task channel (no chat binding, tool call, receipt, or standing grant semantics), because management is workspace-scoped owner administration, not per-chat tool execution with multi-minute durations. Introducing local-AI commands MUST NOT change sealed task envelopes, receipts, stage semantics, or the contexts in which unsigned Bash is refused.
+
+#### Scenario: Existing chat task behavior unchanged
+
+- **WHEN** the local-AI command queue is present but idle
+- **THEN** an approved Bash task still claims, executes, and receipts exactly as before, with the same refusal of unsigned commands

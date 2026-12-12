@@ -1,3 +1,6 @@
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { setImmediate as nextMacrotask } from "node:timers/promises";
 import {
   methods,
@@ -27,6 +30,7 @@ import {
   type AcpCommandPayload,
   type AcpConfig,
   type AcpAgentReport,
+  type AcpBackend,
   type AcpInteractionAnswer,
   type AcpInteractionRequest,
   type AcpTurnReport,
@@ -36,8 +40,14 @@ import {
 import { selectedAcpModel } from "contracts/acp/models";
 import { acpGatewayProfileOffered, expandGatewayEnv } from "contracts/acp/gateway";
 import type { GatewayKey, GatewayKeyStore } from "../auth/gateway.js";
-import { agentEnvironment, resolveAgentCommand } from "./config.js";
+import { agentEnvironment, resolveAgentCommand, sandboxEnvironment } from "./config.js";
 import { AcpAgentProcess, agentReport, probeAgent } from "./process.js";
+import {
+  SandboxError,
+  sandboxErrorForExit,
+  sandboxReasonMessage,
+  type SandboxManager,
+} from "../sandbox/manager.js";
 import { AcpLifecycle, acpDelay } from "./lifecycle.js";
 import { normalizeElicitation } from "./interactions.js";
 import {
@@ -79,6 +89,7 @@ const WARM_REFUSAL_MS = 3_000;
 interface SessionBinding {
   agentId: string;
   profile: AcpProfile;
+  backend: AcpBackend;
   cwd: string;
   sessionId: string | null;
   status: AcpSessionStatus;
@@ -103,6 +114,10 @@ interface LocalSession {
   verified?: VerifiedBinding;
   keyEpoch?: number;
   process?: AcpAgentProcess;
+  /** Deterministic sandbox name for a sandbox-backend session (its process is per-session). */
+  sandboxName?: string;
+  /** Last activity of a sandbox session (idle process stop never removes its sandbox). */
+  lastUsed?: number;
   setup?: Promise<LocalSession>;
   warming?: Promise<void>;
   running: boolean;
@@ -139,10 +154,17 @@ interface PendingInteraction {
 export interface AcpHostOptions {
   /** Gateway-profile agents: the Worker's Gateway URL (server origin + `/api/openai/v1`) and key. */
   gateway?: { url: string; keys: GatewayKeyStore };
+  /** Docker Sandboxes backend for sandbox-backend sessions and agent reports. */
+  sandbox?: SandboxManager;
 }
 
 function slotKey(agentId: string, profile: AcpProfile): string {
   return `${agentId}:${profile}`;
+}
+
+/** Fixed session-error text for a sandbox failure (never carries paths or free text). */
+function sandboxFailureMessage(error: unknown): string | undefined {
+  return error instanceof SandboxError ? sandboxReasonMessage(error.reason) : undefined;
 }
 
 /**
@@ -198,6 +220,8 @@ export class AcpHost {
   };
   /** Answered interactions being verified right now, by row ID. */
   private readonly answering = new Set<string>();
+  /** Startup orphan sweep runs once, after the first warm-session list is known. */
+  private sandboxSwept = false;
 
   /** @param trust The paired Worker's trust anchor everything served is verified against. */
   constructor(
@@ -277,6 +301,10 @@ export class AcpHost {
           this.warm.clear();
           for (const session of sessions) this.warm.set(session.chatId, session);
           for (const [chat, local] of this.sessions) if (!this.warm.has(chat)) local.relay.stop();
+          if (!this.sandboxSwept) {
+            this.sandboxSwept = true;
+            void this.sweepSandboxOrphans();
+          }
           void this.syncWarm();
         }),
         this.transport.answered((answers) => {
@@ -296,6 +324,41 @@ export class AcpHost {
       });
     await this.initializing;
   }
+  /** Deterministic ACP sandbox name for one session identity. */
+  private acpSandboxName(input: {
+    agentId: string;
+    profile: AcpProfile;
+    chat: string;
+    cwd: string;
+  }): string | undefined {
+    const manager = this.options.sandbox;
+    return manager?.sandboxName(
+      "acp",
+      `acp:${input.agentId}:${input.profile}:${input.chat}:${input.cwd}`,
+    );
+  }
+
+  /** Startup sweep: remove Radium-owned sandboxes bound to no live (warm or local) session. */
+  private async sweepSandboxOrphans(): Promise<void> {
+    const manager = this.options.sandbox;
+    if (!manager || this.stopped) return;
+    const live = new Set<string>();
+    for (const entry of this.warm.values()) {
+      if (entry.backend !== "sandbox") continue;
+      const name = this.acpSandboxName({
+        agentId: entry.agentId,
+        profile: entry.profile,
+        chat: entry.chatId,
+        cwd: entry.cwd,
+      });
+      if (name) live.add(name);
+    }
+    for (const local of this.sessions.values()) if (local.sandboxName) live.add(local.sandboxName);
+    await manager.sweepOrphans(live).catch(() => undefined);
+    // From here the manager's periodic sweep may retry owned leftovers: the live set is known.
+    manager.markStartupSweepComplete();
+  }
+
   private reconcileGateway(): Promise<void> {
     if (this.gatewayReconciliation) return this.gatewayReconciliation;
     const gateway = this.options.gateway;
@@ -455,7 +518,9 @@ export class AcpHost {
         [...this.slots.values()]
           .filter((slot) => slot.profile === "native")
           .map(async (slot) => {
-            const report = await probeAgent(slot.definition, this.abort.signal);
+            const report = await probeAgent(slot.definition, this.abort.signal, {
+              sandboxManager: this.options.sandbox,
+            });
             const defaults = this.reports.find(
               (entry) => entry.agentId === report.agentId,
             )?.defaults;
@@ -478,13 +543,14 @@ export class AcpHost {
         .then(async () => {
           for (const report of reports) {
             if (this.stopped || !this.available || revision !== this.definitionsRevision) return;
-            if (report.status !== "ready") continue;
+            if (report.status !== "ready" && report.sandbox?.available !== true) continue;
             const key = `agent:${report.agentId}`;
             const work = (this.commandTails.get(key) ?? Promise.resolve())
               .catch(() => undefined)
               .then(async () => {
                 await this.discoverDefaults(report.agentId);
-                if (report.capabilities.list) await this.syncAgentSessions(report.agentId);
+                if (report.capabilities.list || report.sandbox?.available)
+                  await this.syncAgentSessions(report.agentId);
               })
               .catch(() => undefined);
             this.commandTails.set(key, work);
@@ -497,22 +563,112 @@ export class AcpHost {
     }
   }
 
+  /**
+   * One ephemeral probe sandbox process for a sandbox-declaring agent: create in a temp cwd,
+   * initialize the in-sandbox command, hand the process to the caller, then stop and remove.
+   * Used by discovery and session sync, which have no session of their own — never a host
+   * fallback, so a missing `sbx` surfaces as the fixed sandbox reason instead.
+   */
+  private async ephemeralSandboxProcess(definition: AcpAgentDefinitionWire): Promise<{
+    process: AcpAgentProcess;
+    capability: AcpAgentReport["capabilities"];
+    mountPath: string;
+    cleanup: () => Promise<void>;
+  }> {
+    if (!definition.sandbox) throw new SandboxError("sandbox_binding_unavailable");
+    const manager = this.options.sandbox;
+    if (!manager) throw new SandboxError("sandbox_unavailable");
+    if (acpAgentDefinitionError(definition)) throw new Error("Invalid agent definition");
+    const mountPath = await mkdtemp(join(tmpdir(), "radium-sbx-probe-"));
+    const name = manager.sandboxName("probe", `probe:${definition.agentId}:${crypto.randomUUID()}`);
+    const cleanup = async () => {
+      await manager.removeSandbox(name).catch(() => undefined);
+      await rm(mountPath, { recursive: true, force: true }).catch(() => undefined);
+    };
+    try {
+      const hosts = [...definition.sandbox.network];
+      if (definition.sandbox.credentialBinding)
+        hosts.push(definition.sandbox.credentialBinding.host);
+      await manager.ensureSandbox({
+        name,
+        kit: definition.sandbox.kit,
+        mountPath,
+        networkHosts: hosts,
+      });
+      const env = sandboxEnvironment(definition);
+      let process!: AcpAgentProcess;
+      process = new AcpAgentProcess(
+        definition,
+        manager.binary() ?? "sbx",
+        {
+          update: (notification) => this.onUpdate(process, notification),
+          permission: (request) => this.permission(process, request),
+          elicitation: (request) => this.elicitation(process, request),
+          elicitationComplete: () => undefined,
+          exited: () => undefined,
+        },
+        env,
+        () =>
+          manager.execStdio({
+            name,
+            argv: [definition.sandbox!.command, ...definition.sandbox!.args],
+            env,
+          }),
+        60_000,
+      );
+      let capability: AcpAgentReport["capabilities"];
+      try {
+        capability = agentReport(definition, await process.ready).capabilities;
+      } catch (error) {
+        const exitCode = process.child.exitCode;
+        await cleanup().catch(() => undefined);
+        if (exitCode === 127 || exitCode === 125) throw sandboxErrorForExit(exitCode);
+        throw error;
+      }
+      return {
+        process,
+        capability,
+        mountPath,
+        cleanup: async () => {
+          await process.stop().catch(() => undefined);
+          await cleanup();
+        },
+      };
+    } catch (error) {
+      await cleanup().catch(() => undefined);
+      throw error;
+    }
+  }
+
   /** Discovery is optional and must never turn a successfully probed agent into a failed one. */
   private async discoverDefaults(agentId: string): Promise<void> {
     const report = this.reports.find((entry) => entry.agentId === agentId);
+    const slot = this.slots.get(slotKey(agentId, "native"));
+    const sandboxDefinition = slot?.definition.sandbox ? slot.definition : undefined;
     if (
       !report ||
-      report.status !== "ready" ||
-      !report.capabilities.delete ||
+      (report.status !== "ready" && report.sandbox?.available !== true) ||
+      (!sandboxDefinition && !report.capabilities.delete) ||
       report.defaults?.config
     )
       return;
     let process: AcpAgentProcess | undefined;
+    let cleanup: (() => Promise<void>) | undefined;
+    let sessionCwd: string | undefined;
     let sessionId: string | undefined;
     try {
-      process = await this.processFor(agentId);
+      if (sandboxDefinition) {
+        const ephemeral = await this.ephemeralSandboxProcess(sandboxDefinition);
+        process = ephemeral.process;
+        cleanup = ephemeral.cleanup;
+        sessionCwd = ephemeral.mountPath;
+        // Sandbox capabilities may be the only ones this agent has (host binary absent).
+        if (!ephemeral.capability.delete) return;
+      } else {
+        process = await this.processFor(agentId);
+      }
       const created = await process.connection.agent.request(methods.agent.session.new, {
-        cwd: await prepareTempDirectory(),
+        cwd: sessionCwd ?? (await prepareTempDirectory()),
         mcpServers: [],
       });
       sessionId = created.sessionId;
@@ -546,6 +702,7 @@ export class AcpHost {
           ),
         );
       }
+      await cleanup?.().catch(() => undefined);
     }
   }
 
@@ -556,13 +713,29 @@ export class AcpHost {
         this.transport.syncSessions({ agentId, ...args }),
       );
     await write({ upserts: [], removals: [], start: true });
+    let cleanup: (() => Promise<void>) | undefined;
     try {
       // Fetched first: without a verified owner key a Worker publishes no index titles.
       const index = await this.signed.indexSealer();
       const known = new Map(
         (await this.transport.knownSessions({ agentId })).map((row) => [row.sessionId, row]),
       );
-      const process = await this.processFor(agentId);
+      // Sandbox-declaring agents sync through an ephemeral probe sandbox, never the host slot.
+      const sandboxDefinition = this.slots.get(slotKey(agentId, "native"))?.definition.sandbox
+        ? this.slots.get(slotKey(agentId, "native"))!.definition
+        : undefined;
+      let process: AcpAgentProcess;
+      if (sandboxDefinition) {
+        const ephemeral = await this.ephemeralSandboxProcess(sandboxDefinition);
+        process = ephemeral.process;
+        cleanup = ephemeral.cleanup;
+        if (!ephemeral.capability.list) {
+          await write({ upserts: [], removals: [], finish: { count: 0, truncated: false } });
+          return;
+        }
+      } else {
+        process = await this.processFor(agentId);
+      }
       const sessions = new Map<string, IndexedSession>();
       let cursor: string | undefined;
       let truncated = false;
@@ -633,6 +806,8 @@ export class AcpHost {
     } catch (error) {
       await write({ upserts: [], removals: [], finish: { error: "ACP_FAILED" } });
       throw error;
+    } finally {
+      await cleanup?.().catch(() => undefined);
     }
   }
 
@@ -715,6 +890,7 @@ export class AcpHost {
     return {
       agentId: verified.agentId,
       profile: verified.profile,
+      backend: verified.backend,
       cwd: verified.cwd,
       sessionId,
       status: session.status,
@@ -756,6 +932,7 @@ export class AcpHost {
       )
         local.relay.stop();
       local.binding.epoch = Math.max(local.binding.epoch, binding.epoch);
+      local.binding.backend = binding.backend;
       if (!local.binding.sessionId) local.binding.sessionId = binding.sessionId;
     }
     local.verified = verified;
@@ -861,7 +1038,7 @@ export class AcpHost {
           throw new Error("Gateway key deleted");
         if (profile === "native" && this.slots.get(key) === slot) {
           const previous = this.reports.find((entry) => entry.agentId === agentId);
-          const report = agentReport(slot.definition, response);
+          const report = agentReport(slot.definition, response, previous?.sandbox);
           if (previous?.defaults) report.defaults = previous.defaults;
           this.reports = [...this.reports.filter((entry) => entry.agentId !== agentId), report];
         }
@@ -940,13 +1117,98 @@ export class AcpHost {
   }
 
   /**
+   * The per-session sandbox process for a sandbox-backend session: lazily creates the session
+   * sandbox (session directory mounted at its real path, definition network policy) and spawns
+   * `sbx exec -i` with definition env only. Gateway-profile sandbox sessions require a declared
+   * credential binding (the Gateway key itself is never placed in the sandbox) and fail with the
+   * fixed binding reason otherwise; a definition without a sandbox block is refused the same way.
+   */
+  private async sandboxProcessFor(local: LocalSession, slot: AgentSlot): Promise<AcpAgentProcess> {
+    if (local.process) return local.process;
+    const definition = slot.definition;
+    const sandbox = definition.sandbox;
+    if (!sandbox) throw new SandboxError("sandbox_binding_unavailable");
+    const manager = this.options.sandbox;
+    if (!manager) throw new SandboxError("sandbox_unavailable");
+    const invalid = acpAgentDefinitionError(definition);
+    if (invalid) throw new Error(invalid);
+    const hosts = [...sandbox.network];
+    if (local.binding.profile === "gateway") {
+      if (!sandbox.credentialBinding) throw new SandboxError("sandbox_binding_unavailable");
+      hosts.push(sandbox.credentialBinding.host);
+      const gatewayUrl = this.options.gateway?.url;
+      if (gatewayUrl) {
+        try {
+          hosts.push(new URL(gatewayUrl).hostname);
+        } catch {
+          // An unparseable configured origin adds no network rule.
+        }
+      }
+    }
+    const name = this.acpSandboxName({
+      agentId: definition.agentId,
+      profile: local.binding.profile,
+      chat: local.chat,
+      cwd: local.binding.cwd,
+    })!;
+    local.sandboxName = name;
+    await manager.ensureSandbox({
+      name,
+      kit: sandbox.kit,
+      mountPath: local.binding.cwd,
+      networkHosts: hosts,
+    });
+    const env = sandboxEnvironment(definition);
+    let process!: AcpAgentProcess;
+    process = new AcpAgentProcess(
+      definition,
+      manager.binary() ?? "sbx",
+      {
+        update: (notification) => this.onUpdate(process, notification),
+        permission: (request) => this.permission(process, request),
+        elicitation: (request) => this.elicitation(process, request),
+        elicitationComplete: () => undefined,
+        exited: () => this.sandboxProcessExited(local, process),
+      },
+      env,
+      () =>
+        manager.execStdio({
+          name,
+          argv: [sandbox.command, ...sandbox.args],
+          env,
+        }),
+      60_000,
+    );
+    local.process = process;
+    local.lastUsed = Date.now();
+    try {
+      await process.ready;
+      return process;
+    } catch (error) {
+      if (local.process === process) local.process = undefined;
+      const exitCode = process.child.exitCode;
+      await process.stop().catch(() => undefined);
+      if (error instanceof SandboxError) throw error;
+      if (exitCode === 127 || exitCode === 125) throw sandboxErrorForExit(exitCode);
+      throw error;
+    }
+  }
+
+  private sandboxProcessExited(local: LocalSession, process: AcpAgentProcess): void {
+    if (local.process === process) local.process = undefined;
+    this.cancelInteractions(local.chat);
+    if (!local.running) local.binding.status = "idle";
+  }
+
+  /**
    * Open (or reopen) the agent session. A memory-capped timeline is reloaded only when
    * `reloadEvicted` asks for it (history requests), never under a running turn.
    */
   private async ensureSession(local: LocalSession, reloadEvicted = false): Promise<LocalSession> {
     const slot = this.slots.get(slotKey(local.binding.agentId, local.binding.profile));
     if (!slot) throw this.missingAgent(local.binding.agentId, local.binding.profile);
-    if (local.binding.profile === "gateway") {
+    const sandboxBackend = local.binding.backend === "sandbox";
+    if (local.binding.profile === "gateway" && !sandboxBackend) {
       await this.reconcileGateway();
       this.activeGatewayKey();
     }
@@ -956,16 +1218,27 @@ export class AcpHost {
       if (!local.process) throw new Error("Agent process exited");
       return local;
     }
+    if (!sandboxBackend && local.process && local.process === slot.process) {
+      if (!(reloadEvicted && local.timeline.needsReload && local.reopened !== local.timeline))
+        return local;
+    }
     if (
+      sandboxBackend &&
       local.process &&
-      local.process === slot.process &&
       !(reloadEvicted && local.timeline.needsReload && local.reopened !== local.timeline)
     )
       return local;
     local.setup = (async () => {
-      const process = await this.processFor(local.binding.agentId, local.binding.profile);
-      const report =
-        local.binding.profile === "native"
+      const process = sandboxBackend
+        ? await this.sandboxProcessFor(local, slot)
+        : await this.processFor(local.binding.agentId, local.binding.profile);
+      const report = sandboxBackend
+        ? agentReport(
+            slot.definition,
+            await process.ready,
+            this.reports.find((entry) => entry.agentId === local.binding.agentId)?.sandbox,
+          )
+        : local.binding.profile === "native"
           ? this.reports.find((entry) => entry.agentId === local.binding.agentId)!
           : agentReport(slot.definition, await process.ready);
       const previousId = local.binding.sessionId;
@@ -1031,13 +1304,21 @@ export class AcpHost {
             config: local.binding.config ?? config,
             commands: local.timeline.sessionPatch.commands ?? [],
           };
+          if (sandboxBackend) {
+            const entry = this.reports.find((candidate) => candidate.agentId === report.agentId);
+            if (entry) entry.defaults = report.defaults;
+          }
           await this.lifecycle.run("worker", () =>
             this.transport.reportAgents({ agents: this.reports }),
           );
         }
+        local.lastUsed = Date.now();
         return local;
       } catch (error) {
-        local.process = undefined;
+        // A sandbox process that survived a failed open stays owned by this session (no slot
+        // owns it); only an exited connection drops the reference.
+        if (!sandboxBackend || !local.process || local.process.connection.signal.aborted)
+          local.process = undefined;
         if (
           local.binding.profile === "native" &&
           error instanceof RequestError &&
@@ -1079,6 +1360,7 @@ export class AcpHost {
             e2ee: entry.e2ee,
             agentId: entry.agentId,
             profile: entry.profile,
+            backend: entry.backend,
             cwd: entry.cwd,
             sessionId: entry.sessionId,
           });
@@ -1097,6 +1379,7 @@ export class AcpHost {
           {
             agentId: entry.agentId,
             profile: entry.profile,
+            backend: entry.backend,
             cwd: entry.cwd,
             sessionId: entry.sessionId,
             status: entry.status,
@@ -1250,6 +1533,7 @@ export class AcpHost {
         const report = agentReport(
           this.slots.get(slotKey(payload.agentId, "native"))!.definition,
           response,
+          this.reports.find((entry) => entry.agentId === payload.agentId)?.sandbox,
         );
         this.reports = this.reports.map((entry) =>
           entry.agentId === payload.agentId
@@ -1282,6 +1566,8 @@ export class AcpHost {
         );
       } else if (payload.kind === "close" || payload.kind === "delete") {
         const profile = payload.profile;
+        const backend: AcpBackend =
+          payload.backend ?? command.binding?.backend ?? claim.target?.backend ?? "host";
         const sessions = [...this.sessions].filter(
           ([, session]) =>
             session.binding.agentId === payload.agentId &&
@@ -1297,9 +1583,30 @@ export class AcpHost {
                 .catch(() => undefined);
             this.cancelInteractions(chat);
           }
-          const capability = this.reports.find((entry) => entry.agentId === payload.agentId)
+          let capability = this.reports.find((entry) => entry.agentId === payload.agentId)
             ?.capabilities[payload.kind];
-          if (capability) {
+          if (backend === "sandbox") {
+            // The session's own process (never a shared host slot) receives the close; with no
+            // live process there is nothing to ask, and the sandbox is removed below regardless.
+            const own = sessions.map(([, session]) => session.process).find(Boolean);
+            if (own) {
+              if (!capability) {
+                const slot = this.slots.get(slotKey(payload.agentId, profile));
+                if (slot)
+                  capability = agentReport(slot.definition, await own.ready.catch(() => undefined))[
+                    "capabilities"
+                  ][payload.kind];
+              }
+              if (capability) {
+                await own.connection.agent.request(
+                  payload.kind === "close"
+                    ? methods.agent.session.close
+                    : methods.agent.session.delete,
+                  { sessionId: payload.sessionId },
+                );
+              }
+            }
+          } else if (capability) {
             const process = await this.processFor(payload.agentId, profile);
             await process.connection.agent.request(
               payload.kind === "close" ? methods.agent.session.close : methods.agent.session.delete,
@@ -1319,16 +1626,49 @@ export class AcpHost {
             session.relay.stop();
             if (this.sessions.get(chat) === session) this.sessions.delete(chat);
           }
+          if (backend === "sandbox" && this.options.sandbox) {
+            // Terminal close/delete removes the session sandbox (best-effort, never blocking
+            // teardown): stop its per-session process first, then `sbx rm --force`.
+            const manager = this.options.sandbox;
+            const names = new Set<string>();
+            for (const [chat, session] of sessions) {
+              if (session.sandboxName) names.add(session.sandboxName);
+              else {
+                const computed = this.acpSandboxName({
+                  agentId: payload.agentId,
+                  profile,
+                  chat,
+                  cwd: payload.cwd,
+                });
+                if (computed) names.add(computed);
+              }
+              const own = session.process;
+              session.process = undefined;
+              if (own) await own.stop().catch(() => undefined);
+            }
+            if (names.size === 0 && claim.target) {
+              const computed = this.acpSandboxName({
+                agentId: payload.agentId,
+                profile,
+                chat: claim.target.chat,
+                cwd: payload.cwd,
+              });
+              if (computed) names.add(computed);
+            }
+            for (const name of names) await manager.removeSandbox(name).catch(() => undefined);
+          }
         }
       }
       await this.finish(claim, "done");
     } catch (error) {
+      const sandboxMessage = sandboxFailureMessage(error);
       const message =
         local?.gatewayFailure ??
+        sandboxMessage ??
         (error instanceof Error ? error.message.slice(0, 500) : "Agent command failed");
       if (local && payload.kind === "prompt" && local.binding.status !== "ended")
         await this.patch(local, { status: "failed", error: message });
-      await this.finish(claim, "failed", message);
+      await this.finish(claim, "failed", sandboxMessage ? "ACP_SANDBOX_UNAVAILABLE" : message);
     } finally {
       if (local && payload.kind === "prompt") local.preparing = false;
       await this.stopRetiredAgents();
@@ -1409,9 +1749,14 @@ export class AcpHost {
       this.cancelInteractions(local.chat);
       local.relay.push(local.timeline.endTurn(undefined, message));
       await this.patch(local, { status: "failed", error: message });
-      await this.finish(claim, "failed", message);
+      await this.finish(
+        claim,
+        "failed",
+        sandboxFailureMessage(error) ? "ACP_SANDBOX_UNAVAILABLE" : message,
+      );
     } finally {
       local.running = false;
+      local.lastUsed = Date.now();
       const slot = this.slots.get(slotKey(local.binding.agentId, local.binding.profile));
       if (slot) {
         slot.lastUsed = Date.now();
@@ -1614,6 +1959,17 @@ export class AcpHost {
           this.sessions.delete(local.chat);
         }
     }
+    // Sandbox-backend sessions own per-session processes with no slot: idle stop ends the
+    // process only — the sandbox belongs to the session and survives warm restarts.
+    for (const local of this.sessions.values()) {
+      if (local.binding.backend !== "sandbox" || !local.process) continue;
+      if (local.running || local.setup || local.preparing) continue;
+      if (Date.now() - (local.lastUsed ?? 0) < 15 * 60_000) continue;
+      const process = local.process;
+      local.process = undefined;
+      this.cancelInteractions(local.chat);
+      await process.stop().catch(() => undefined);
+    }
   }
 
   private stopAgent(slot: AgentSlot): Promise<void> {
@@ -1664,6 +2020,15 @@ export class AcpHost {
       slots.map(async (slot) => {
         await slot.starting?.catch(() => undefined);
         if (slot.process) await this.stopAgent(slot);
+      }),
+    );
+    // Per-session sandbox processes stop with the host; their sandboxes are left for the next
+    // startup's orphan sweep (live warm sessions rebind the same deterministic names).
+    await Promise.allSettled(
+      [...this.sessions.values()].map(async (local) => {
+        const process = local.process;
+        local.process = undefined;
+        await process?.stop();
       }),
     );
     for (const local of this.sessions.values()) local.relay.stop();

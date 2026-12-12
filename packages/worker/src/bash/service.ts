@@ -20,7 +20,7 @@ interface BashSession {
   shell: NativeShell;
 }
 
-interface BashResult {
+export interface BashResult {
   ok: boolean;
   code?: string;
   exitCode: number | null;
@@ -282,7 +282,8 @@ class WorkerBashExecutor {
   }
 }
 
-class BoundedOutput {
+/** Bounded prefix accumulator shared with the sandbox Bash executor (same capture bounds). */
+export class BoundedOutput {
   private readonly chunks: string[] = [];
   private bytes = 0;
   truncated = false;
@@ -343,7 +344,7 @@ function utf8Prefix(
   return { text, bytes, complete: true };
 }
 
-function resultJson(result: BashResult): string {
+export function resultJson(result: BashResult): string {
   const clean = {
     ...result,
     output: cleanTerminalOutput(result.output),
@@ -373,7 +374,7 @@ function resultJson(result: BashResult): string {
   return json;
 }
 
-function cleanTerminalOutput(output: string): string {
+export function cleanTerminalOutput(output: string): string {
   return stripVTControlCharacters(output)
     .replace(/\r\n?/gu, "\n")
     .replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f]/gu, "");

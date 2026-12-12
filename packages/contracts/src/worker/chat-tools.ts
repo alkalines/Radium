@@ -8,6 +8,15 @@ export type ChatWorkerTool = z.infer<typeof chatWorkerToolSchema>;
 /** Worker ids: imported Convex ids are not carried (Workers re-enroll), so UUIDv7 strings. */
 export const workerIdSchema = z.string().min(1).max(64);
 
+/**
+ * Where a chat's Worker tools execute: on the Worker host (path-policy confinement, never a
+ * sandbox) or inside a Docker Sandbox on that Worker. Absent means host, so stored selections
+ * and in-flight approvals keep their meaning.
+ */
+export const WORKER_EXECUTION_TARGETS = ["host", "sandbox"] as const;
+export const workerExecutionTargetSchema = z.enum(WORKER_EXECUTION_TARGETS);
+export type WorkerExecutionTarget = z.infer<typeof workerExecutionTargetSchema>;
+
 /** Accept an absolute POSIX/Windows path without depending on the server host OS. */
 export function validChatWorkerDirectory(directory: string): boolean {
   return (
@@ -47,6 +56,7 @@ export const chatWorkerSelectionSchema = z.object({
   workerId: workerIdSchema.optional(),
   directory: z.string().optional(),
   tools: z.array(chatWorkerToolSchema).max(4),
+  executionTarget: workerExecutionTargetSchema.optional(),
   grant: chatWorkerGrantSchema.optional(),
 });
 
@@ -59,6 +69,7 @@ export const chatWorkerSelectionInputSchema = z.object({
     .array(chatWorkerToolSchema)
     .max(4)
     .refine((tools) => new Set(tools).size === tools.length, "Worker tools must be unique."),
+  executionTarget: workerExecutionTargetSchema.optional(),
 });
 
 export type ChatWorkerSelectionInput = z.infer<typeof chatWorkerSelectionInputSchema>;

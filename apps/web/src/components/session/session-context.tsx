@@ -6,6 +6,7 @@ import type {
   ChatWorkerSelectionInput,
   ChatWorkerTool,
 } from "contracts/worker/chat-tools";
+import { WORKER_HEARTBEAT_INTERVAL_MS } from "contracts/worker/presence";
 import { useWorkerPresenceClock } from "@/components/workspaces/worker-presence";
 import { useTRPC } from "@/lib/use-trpc";
 import { cn } from "@/lib/utils";
@@ -235,6 +236,7 @@ function useSessionWorker({
   const { data: workers, error: workersError } = useQuery(
     trpc.workers.list.queryOptions(ownerInput, {
       enabled: workspaceId !== undefined && isOwner,
+      refetchInterval: WORKER_HEARTBEAT_INTERVAL_MS,
     }),
   );
   const catalogs = workspaceId !== undefined && isOwner && onAgentChange !== undefined;

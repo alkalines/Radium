@@ -141,6 +141,7 @@ describe("creating notifications", () => {
       attention: { enabled: true, sound: true },
       failed: { enabled: true, sound: false },
       limits: { enabled: false, sound: false },
+      workers: { enabled: true, sound: false },
     });
 
     await alice.caller.notifications.setPreference({

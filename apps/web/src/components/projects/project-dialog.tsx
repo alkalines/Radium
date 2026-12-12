@@ -3,6 +3,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { MAX_DISPLAY_NAME_LENGTH } from "contracts/workspaces/names";
 import { resolveTileColorName, type TileColorName } from "contracts/workspaces/appearance";
 import { validChatWorkerDirectory } from "contracts/worker/chat-tools";
+import { WORKER_HEARTBEAT_INTERVAL_MS } from "contracts/worker/presence";
 import { toast } from "sonner";
 
 import { TileAppearanceFields } from "@/components/harness/tile-appearance-fields";
@@ -116,7 +117,10 @@ function ProjectForm({
   const setProjectColor = useMutation(trpc.projects.setColor.mutationOptions());
   const setWorkerFolders = useMutation(trpc.projects.setWorkerFolders.mutationOptions());
   const { data: workers } = useQuery(
-    trpc.workers.list.queryOptions({ workspace: workspaceId }, { enabled: isOwner }),
+    trpc.workers.list.queryOptions(
+      { workspace: workspaceId },
+      { enabled: isOwner, refetchInterval: WORKER_HEARTBEAT_INTERVAL_MS },
+    ),
   );
 
   const trimmedName = name.trim();

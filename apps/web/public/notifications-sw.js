@@ -5477,15 +5477,32 @@ var SESSION_NOTIFICATION_KINDS = [
   "session_failed"
 ];
 var sessionNotificationKindSchema = _enum(SESSION_NOTIFICATION_KINDS);
+var WORKER_LOAD_NOTIFICATION_KINDS = ["worker_high_load"];
+var workerLoadNotificationKindSchema = _enum(WORKER_LOAD_NOTIFICATION_KINDS);
+var LOCAL_AI_NOTIFICATION_KINDS = [
+  "local_ai_operation_finished",
+  "local_ai_operation_failed"
+];
+var localAiNotificationKindSchema = _enum(LOCAL_AI_NOTIFICATION_KINDS);
 var notificationKindSchema = union([
   sessionNotificationKindSchema,
-  limitEventKindSchema
+  limitEventKindSchema,
+  workerLoadNotificationKindSchema,
+  localAiNotificationKindSchema
 ]);
 var NOTIFICATION_KINDS = [
   ...SESSION_NOTIFICATION_KINDS,
-  ...limitEventKindSchema.options
+  ...limitEventKindSchema.options,
+  ...WORKER_LOAD_NOTIFICATION_KINDS,
+  ...LOCAL_AI_NOTIFICATION_KINDS
 ];
-var NOTIFICATION_CATEGORIES = ["finished", "attention", "failed", "limits"];
+var NOTIFICATION_CATEGORIES = [
+  "finished",
+  "attention",
+  "failed",
+  "limits",
+  "workers"
+];
 var notificationCategorySchema = _enum(NOTIFICATION_CATEGORIES);
 var categoryPreferenceSchema = object({
   enabled: boolean2(),
@@ -5495,13 +5512,15 @@ var storedNotificationPreferencesSchema = object({
   finished: categoryPreferenceSchema.optional(),
   attention: categoryPreferenceSchema.optional(),
   failed: categoryPreferenceSchema.optional(),
-  limits: categoryPreferenceSchema.optional()
+  limits: categoryPreferenceSchema.optional(),
+  workers: categoryPreferenceSchema.optional()
 });
 var notificationPreferencesSchema = object({
   finished: categoryPreferenceSchema,
   attention: categoryPreferenceSchema,
   failed: categoryPreferenceSchema,
-  limits: categoryPreferenceSchema
+  limits: categoryPreferenceSchema,
+  workers: categoryPreferenceSchema
 });
 function notificationAad(userId, workspace, id) {
   return {

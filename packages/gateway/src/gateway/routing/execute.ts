@@ -2,6 +2,7 @@ import type { LimitObservation } from "contracts/limits/meters";
 
 import type { GatewayDeps } from "../../deps";
 import { createRoutedProvider, type RoutedProvider } from "../connector";
+import { routableCandidateId } from "../routable";
 import { readCredentialValues } from "../credentials";
 import { recordAttemptLimits } from "../../limits/store";
 import {
@@ -104,7 +105,7 @@ export async function routeWithFailover<T>(
       }
 
       const target = pick.target;
-      tried.add(targetKey(target.slug, target.credential.id));
+      tried.add(targetKey(routableCandidateId(target), target.credential.id));
       const dispatchedAt = Date.now();
       let routed: RoutedProvider | undefined;
       // Meters the attempt's upstream responses carried so far; each report takes them once.

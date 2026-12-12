@@ -194,6 +194,46 @@ test("a token the server refuses on worker.current reports verifier rejection", 
   await control.close();
 });
 
+test("a transient recheck failure after verification keeps the Worker connected", async () => {
+  const onStatus = vi.fn();
+  const control = connectWorkerControl(state, onStatus);
+  open();
+  await vi.waitFor(() =>
+    expect(onStatus).toHaveBeenLastCalledWith({ status: "connected", worker }),
+  );
+
+  // One transport-flavored recheck failure: no disconnect, identity stays available.
+  const calls = onStatus.mock.calls.length;
+  mock.current.mockRejectedValueOnce(new Error("connection reset"));
+  sync();
+  await vi.waitFor(() => expect(mock.current).toHaveBeenCalledTimes(2));
+  // Let the failed check settle, then confirm no disconnected status was ever reported.
+  await vi.waitFor(() => expect(control.diagnostics().identityAvailable).toBe(true));
+  expect(onStatus.mock.calls.length).toBe(calls);
+  expect(onStatus).toHaveBeenLastCalledWith({ status: "connected", worker });
+
+  // The next successful recheck reports connected again with the same identity.
+  sync();
+  await vi.waitFor(() => expect(mock.current).toHaveBeenCalledTimes(3));
+  await vi.waitFor(() =>
+    expect(onStatus).toHaveBeenLastCalledWith({ status: "connected", worker }),
+  );
+  expect(onStatus).not.toHaveBeenCalledWith({ status: "disconnected", reason: "transport" });
+  await control.close();
+});
+
+test("a transport failure before any verification still reports disconnected", async () => {
+  const onStatus = vi.fn();
+  const control = connectWorkerControl(state, onStatus);
+  mock.current.mockRejectedValueOnce(new Error("connection refused"));
+  open();
+  await vi.waitFor(() =>
+    expect(onStatus).toHaveBeenLastCalledWith({ status: "disconnected", reason: "transport" }),
+  );
+  expect(control.diagnostics().identityAvailable).toBe(false);
+  await control.close();
+});
+
 test("the server's 4401 close drops the cached token so the reconnect authenticates afresh", async () => {
   const control = connectWorkerControl(state, vi.fn());
   mock.socket?.onClose({ code: 1006 });

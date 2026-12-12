@@ -30,7 +30,9 @@
     "ccusage": "20.0.48",
     "contracts": "workspace:*",
     "jose": "^6.1.3",
-    "radium-crypto": "workspace:*"
+    "local-ai": "workspace:*",
+    "radium-crypto": "workspace:*",
+    "zod": "^4.6.7"
   },
   "devDependencies": {
     "@types/bun": "latest",

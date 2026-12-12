@@ -5,6 +5,7 @@ import {
   acpAgentCapabilitiesSchema,
   acpAgentDefaultsSchema,
   acpAgentIdSchema,
+  acpBackendSchema,
   acpChatE2eeSchema,
   acpChatScopeSchema,
   acpFrameInputSchema,
@@ -110,6 +111,7 @@ const sessionOutput = z.object({
   workerId: z.string(),
   agentId: z.string(),
   profile: acpProfileSchema,
+  backend: acpBackendSchema,
   agentVersion: z.string(),
   cwd: z.string(),
   sessionId: z.string().nullable(),
@@ -149,6 +151,7 @@ export const acpSessionProcedures = {
         worker: workerIdSchema,
         agentId: acpAgentIdSchema,
         profile: acpProfileSchema.default("native"),
+        backend: acpBackendSchema.default("host"),
       }),
     )
     .output(z.object({ chatId: z.string() }))
@@ -162,7 +165,24 @@ export const acpSessionProcedures = {
       const worker = await requireActiveWorker(ctx.db, ctx.workspace.id, input.worker);
       await requireCertifiedWorker(ctx.db, ctx.workspace, worker.id);
       const report = await findWorkerAgent(ctx.db, worker.id, input.agentId);
-      if (!report || (report.status !== "ready" && report.status !== "needs_auth")) {
+      if (input.backend === "sandbox") {
+        // A sandbox Session needs the definition's signed sandbox block and a Worker whose
+        // latest report says its sandbox works for this agent; the host-probe status does not
+        // gate it (either backend may work while the other does not).
+        const definition = await findDefinition(ctx.db, ctx.workspace.id, input.agentId);
+        if (!definition?.sandbox) {
+          throw new TRPCError({
+            code: "PRECONDITION_FAILED",
+            message: "This agent does not define a sandbox backend.",
+          });
+        }
+        if (report?.sandboxAvailable !== true) {
+          throw new TRPCError({
+            code: "PRECONDITION_FAILED",
+            message: "Sandbox execution is not available for this agent on that Worker.",
+          });
+        }
+      } else if (!report || (report.status !== "ready" && report.status !== "needs_auth")) {
         throw new TRPCError({
           code: "PRECONDITION_FAILED",
           message: "This agent is not available on that Worker.",
@@ -196,6 +216,7 @@ export const acpSessionProcedures = {
           workerId: worker.id,
           agentId: input.agentId,
           profile: input.profile,
+          backend: input.backend,
           agentVersion: report.version,
           cwd,
           status: "idle",
@@ -299,6 +320,7 @@ export const acpSessionProcedures = {
       workerId: session.workerId,
       agentId: session.agentId,
       profile: session.profile,
+      backend: session.backend,
       agentVersion: session.agentVersion,
       cwd: session.cwd,
       sessionId: session.sessionId,
@@ -452,6 +474,7 @@ export const acpSessionProcedures = {
           workerId: session.workerId,
           agentId: session.agentId,
           profile: session.profile,
+          backend: session.backend,
           agentVersion: session.agentVersion,
           cwd: session.cwd,
           status: "starting",
@@ -543,6 +566,7 @@ export const acpStreamMachineProcedures = {
           epoch: z.number(),
           agentId: z.string(),
           profile: acpProfileSchema,
+          backend: acpBackendSchema,
           cwd: z.string(),
           sessionId: z.string().nullable(),
           status: acpSessionStatusSchema,
@@ -573,6 +597,7 @@ export const acpStreamMachineProcedures = {
           epoch: session.epoch,
           agentId: session.agentId,
           profile: session.profile,
+          backend: session.backend,
           cwd: session.cwd,
           sessionId: session.sessionId,
           status: session.status,

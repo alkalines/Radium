@@ -7,6 +7,7 @@ import type { ProviderNpm } from "contracts/gateway/provider";
 import type { LanguageModel } from "ai";
 
 import type { GatewayDeps } from "../deps";
+import { createRadiumLocalAiProvider } from "./local-ai-provider";
 import { limitAdapter } from "../limits/adapters";
 import { createLimitCapture, type LimitCapture } from "../limits/capture";
 import {
@@ -28,6 +29,10 @@ type ConnectorConfig = {
   apiKey: string;
   name: string;
   baseURL?: string;
+  /** Offer endpoint for the `radium-local-ai` provider (each engine offer differs). */
+  endpoint?: string;
+  /** Upstream model id of the picked offer, for the `radium-local-ai` provider. */
+  modelId?: string;
   fetch?: typeof fetch;
 };
 
@@ -76,6 +81,20 @@ const connectors: Record<ProviderNpm, (config: ConnectorConfig) => Connector> = 
       headers: appHeaders,
       fetch: config.fetch,
     }).chat(model),
+  // The one workspace Radium Local AI provider: routing picked one engine offer for this
+  // attempt, and the custom provider dispatches its upstream id to that offer's endpoint.
+  "radium-local-ai": (config) => {
+    const endpoint = config.endpoint ?? config.baseURL;
+    if (!endpoint) throw new Error("Radium Local AI offers require an engine endpoint.");
+    const provider = createRadiumLocalAiProvider({
+      name: config.name,
+      apiKey: config.apiKey,
+      headers: appHeaders,
+      fetch: config.fetch,
+      offers: [{ upstreamModelId: config.modelId ?? "", endpoint }],
+    });
+    return (model) => provider.languageModel(model);
+  },
   "@opencoredev/loginwithchatgpt-ai": (config) => {
     const upstream = config.fetch;
     if (!upstream) throw new Error("ChatGPT Subscription requires a session proxy.");
@@ -134,6 +153,8 @@ export function createRoutedProvider(
       apiKey: apiKey ?? "",
       name: target.name,
       baseURL: target.baseURL,
+      endpoint: target.endpoint,
+      modelId: target.modelId,
       fetch: subscription
         ? createChatGPTSubscriptionFetch(
             {

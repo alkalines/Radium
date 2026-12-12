@@ -16,11 +16,11 @@
     "apps/*"
   ],
   "scripts": {
-    "dev": "concurrently -c cyan,magenta,green --names server,web,worker \"bun run --cwd packages/server dev\" \"bun --cwd=apps/web dev --clearScreen false\" \"bun run --cwd packages/worker dev\"",
+    "dev": "bun run dev:services || true && bun run --cwd packages/server db:migrate && concurrently -c cyan,magenta,green --names server,web,worker \"bun run --cwd packages/server dev\" \"bun --cwd=apps/web dev --clearScreen false\" \"bun run --cwd packages/worker dev\"",
     "dev:services": "docker compose -f docker-compose-dev.yml up -d --wait",
     "dev:worker": "bun run --cwd packages/worker dev",
-    "test": "bun run --cwd packages/platform test && bun run --cwd packages/gateway test && bun run --cwd packages/chatroom test && bun run --cwd packages/agent-runtime test && bun run --cwd packages/observability test && bun run --cwd packages/server test",
-    "typecheck": "bun run --cwd packages/contracts typecheck && bun run --cwd packages/platform typecheck && bun run --cwd packages/gateway typecheck && bun run --cwd packages/chatroom typecheck && bun run --cwd packages/agent-runtime typecheck && bun run --cwd packages/observability typecheck && bun run --cwd packages/server typecheck",
+    "test": "bun run --cwd packages/platform test && bun run --cwd packages/gateway test && bun run --cwd packages/chatroom test && bun run --cwd packages/agent-runtime test && bun run --cwd packages/observability test && bun run --cwd packages/local-ai test && bun run --cwd packages/server test",
+    "typecheck": "bun run --cwd packages/contracts typecheck && bun run --cwd packages/platform typecheck && bun run --cwd packages/gateway typecheck && bun run --cwd packages/chatroom typecheck && bun run --cwd packages/agent-runtime typecheck && bun run --cwd packages/observability typecheck && bun run --cwd packages/local-ai typecheck && bun run --cwd packages/server typecheck",
     "lint": "oxlint",
     "format": "oxfmt",
     "format:check": "oxfmt --check"

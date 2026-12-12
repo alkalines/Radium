@@ -27,6 +27,7 @@ import type { Bus } from "platform/ports/bus";
 import type { Kv } from "platform/ports/kv";
 import type { Database } from "platform/ports/types";
 import { certifiedWorkerKeys } from "./keys";
+import { sandboxCapability } from "./presence";
 import { dispatchSealedTask, waitForSealedOutcome } from "./tasks";
 
 /*
@@ -42,6 +43,17 @@ const DIRECTORY_UNAVAILABLE = {
   ok: false,
   code: "WORKER_DIRECTORY_UNAVAILABLE",
   message: "Worker has not reported a working directory; update/restart the Worker.",
+};
+
+/**
+ * A sandbox-target call on a Worker whose reported sandbox capability is unavailable; nothing
+ * is dispatched and nothing falls back to host execution (the owner asked for isolation).
+ */
+const SANDBOX_UNAVAILABLE_RESULT = {
+  ok: false,
+  code: "SANDBOX_UNAVAILABLE",
+  message:
+    "Docker Sandbox execution is not available on this Worker. The call was not run on the host.",
 };
 
 /** A Read without the owner's signed standing grant; nothing is dispatched. */
@@ -186,6 +198,7 @@ async function approvalSecret(
     workerId: string;
     directory: string;
     tools: string[];
+    executionTarget: string;
   },
 ): Promise<Uint8Array> {
   const encoder = new TextEncoder();
@@ -212,6 +225,7 @@ async function approvalSecret(
     scope.workerId,
     scope.directory,
     [...scope.tools].sort(),
+    scope.executionTarget,
   ]);
   return new Uint8Array(await crypto.subtle.sign("HMAC", key, encoder.encode(context)));
 }
@@ -329,13 +343,22 @@ export async function buildWorkerChatTools(
       ? chat.workerDirectory
       : null;
   const grant: ChatWorkerGrant | null = chat.workerGrant;
-  const usable = directory !== null && transport.kind === "sealed";
+  // The chat's stored target (absent/`host` = host execution, never a sandbox). A sandbox
+  // target on a Worker that does not currently report an available sandbox never dispatches:
+  // every tool answers the fixed unavailable result instead of falling back to the host.
+  const executionTarget: "host" | "sandbox" =
+    chat.workerExecutionTarget === "sandbox" ? "sandbox" : "host";
+  const sandboxUnavailable =
+    executionTarget === "sandbox" &&
+    (await sandboxCapability(deps.kv, [workerId])).get(workerId)?.available !== true;
+  const usable = directory !== null && transport.kind === "sealed" && !sandboxUnavailable;
 
   const tools: ToolSet = {};
   const toolApproval: ToolApprovalConfiguration<ToolSet, unknown> = {};
   let writesQueue: Promise<unknown> = Promise.resolve();
 
   function unavailable() {
+    if (sandboxUnavailable) return SANDBOX_UNAVAILABLE_RESULT;
     if (transport.kind === "blocked") {
       return { ok: false, code: transport.code, message: transport.message };
     }
@@ -379,6 +402,12 @@ export async function buildWorkerChatTools(
     if (transport.kind !== "sealed" || directory === null || workerId === null) {
       return unavailable();
     }
+    if (
+      executionTarget === "sandbox" &&
+      (await sandboxCapability(deps.kv, [workerId])).get(workerId)?.available !== true
+    ) {
+      return SANDBOX_UNAVAILABLE_RESULT;
+    }
     const auth = authorization(kind, toolCallId, input);
     if (!auth) return kind === "read" ? GRANT_MISSING : APPROVAL_UNSIGNED;
 
@@ -392,6 +421,7 @@ export async function buildWorkerChatTools(
       tool: kind,
       toolCallId,
       stage,
+      ...(executionTarget === "sandbox" ? { executionTarget } : {}),
       authorization: auth,
       ...(auth.kind === "grant" ? { input } : {}),
       receipt: {
@@ -435,6 +465,7 @@ export async function buildWorkerChatTools(
         tool: kind,
         toolCallId,
         stage,
+        ...(executionTarget === "sandbox" ? { executionTarget } : {}),
         keyId: transport.keyId,
         encapsulated: sender.encapsulated,
         request: sealed,
@@ -442,7 +473,16 @@ export async function buildWorkerChatTools(
       });
       if (replay) return ALREADY_EXECUTED;
 
-      const outcome = await waitForSealedOutcome(deps, { chatId: chat.id, userId, taskId }, signal);
+      const outcome = await waitForSealedOutcome(
+        deps,
+        {
+          chatId: chat.id,
+          userId,
+          taskId,
+          ...(executionTarget === "sandbox" ? { executionTarget } : {}),
+        },
+        signal,
+      );
       if (!outcome) return outcomeUnknown(taskId);
       if (!outcome.result) {
         return {
@@ -494,7 +534,9 @@ export async function buildWorkerChatTools(
   if (selected.includes("read")) {
     tools.worker_read = tool({
       description:
-        "Read a text file relative to the selected Worker directory. Returns hashline snapshots and the exact edit grammar. Read before editing; use nextLine to continue truncated reads.",
+        executionTarget === "sandbox"
+          ? "Read a text file relative to the selected Worker directory, which is mounted into this chat's Docker Sandbox on the Worker; reads are computed over the mounted directory. Returns hashline snapshots and the exact edit grammar. Read before editing; use nextLine to continue truncated reads."
+          : "Read a text file relative to the selected Worker directory. Returns hashline snapshots and the exact edit grammar. Read before editing; use nextLine to continue truncated reads.",
       inputSchema: workerToolInputSchemas.read,
       execute: async (input, { toolCallId, abortSignal }) => {
         if (abortSignal?.aborted) return { ok: false, code: "REQUEST_ABORTED" };
@@ -506,7 +548,9 @@ export async function buildWorkerChatTools(
   if (selected.includes("edit")) {
     tools.worker_edit = tool({
       description:
-        "Edit existing text files using a hashline patch built from worker_read's snapshots and grammar (or an apply_patch Update File envelope). Requires user approval before staging and applying. Cannot create, delete or move files. Only paths inside the selected Worker directory are allowed. Never automatically retry an unknown or partial write outcome.",
+        executionTarget === "sandbox"
+          ? "Edit existing text files using a hashline patch built from worker_read's snapshots and grammar (or an apply_patch Update File envelope). File mutations are applied inside this chat's Docker Sandbox on the Worker over the mounted directory; edit previews are computed over the mounted directory without touching the host directory. Requires user approval before staging and applying. Cannot create, delete or move files. Only paths inside the selected Worker directory are allowed. Never automatically retry an unknown or partial write outcome."
+          : "Edit existing text files using a hashline patch built from worker_read's snapshots and grammar (or an apply_patch Update File envelope). Requires user approval before staging and applying. Cannot create, delete or move files. Only paths inside the selected Worker directory are allowed. Never automatically retry an unknown or partial write outcome.",
       inputSchema: workerToolInputSchemas.edit,
       execute: (input, { toolCallId, abortSignal }) => {
         if (!usable) return unavailable();
@@ -518,7 +562,9 @@ export async function buildWorkerChatTools(
   if (selected.includes("create")) {
     tools.worker_create = tool({
       description:
-        "Create a new UTF-8 text file relative to the selected Worker directory. Requires user approval before staging and applying. Refuses existing files; cannot modify existing files. Never automatically retry an unknown write outcome.",
+        executionTarget === "sandbox"
+          ? "Create a new UTF-8 text file relative to the selected Worker directory, which is mounted into this chat's Docker Sandbox on the Worker; file mutations are applied inside the sandbox and edit previews are computed over the mounted directory without touching the host directory. Requires user approval before staging and applying. Refuses existing files; cannot modify existing files. Never automatically retry an unknown write outcome."
+          : "Create a new UTF-8 text file relative to the selected Worker directory. Requires user approval before staging and applying. Refuses existing files; cannot modify existing files. Never automatically retry an unknown write outcome.",
       inputSchema: workerToolInputSchemas.create,
       execute: (input, { toolCallId, abortSignal }) => {
         if (!usable) return unavailable();
@@ -530,7 +576,9 @@ export async function buildWorkerChatTools(
   if (selected.includes("bash")) {
     tools.worker_bash = tool({
       description:
-        "Run a foreground shell command on the selected Worker, starting in its configured directory. Requires user approval. Supports pipelines, redirection, builtins and installed executables. Runs with the Worker's OS permissions and environment; the directory is not a sandbox. Returns bounded combined output, exit status and timeout metadata. No managed background jobs, PTY or services. Never automatically retry an unknown outcome.",
+        executionTarget === "sandbox"
+          ? "Run a foreground shell command inside this chat's Docker Sandbox on the selected Worker, starting in its mounted configured directory. Requires user approval. Supports pipelines, redirection, builtins and installed executables. Bash is stateless between calls: shell variables and other shell state are not retained, and the working directory resets to the configured directory on every call. Returns bounded combined output, exit status and timeout metadata. No managed background jobs, PTY or services. Never automatically retry an unknown outcome."
+          : "Run a foreground shell command on the selected Worker, starting in its configured directory. Requires user approval. Supports pipelines, redirection, builtins and installed executables. Runs with the Worker's OS permissions and environment; the directory is not a sandbox. Returns bounded combined output, exit status and timeout metadata. No managed background jobs, PTY or services. Never automatically retry an unknown outcome.",
       inputSchema: workerToolInputSchemas.bash,
       execute: async (input, { toolCallId, abortSignal }) => {
         if (abortSignal?.aborted) return { ok: false, code: "REQUEST_ABORTED" };
@@ -552,6 +600,7 @@ export async function buildWorkerChatTools(
       workerId,
       directory,
       tools: selected,
+      executionTarget,
     }),
   };
 }

@@ -1,5 +1,9 @@
 import { CHAT_INTERRUPTION_KINDS, CHAT_SCOPES } from "contracts/chatroom/chat";
-import type { ChatWorkerGrant, ChatWorkerTool } from "contracts/worker/chat-tools";
+import {
+  WORKER_EXECUTION_TARGETS,
+  type ChatWorkerGrant,
+  type ChatWorkerTool,
+} from "contracts/worker/chat-tools";
 import { CHAT_WRAP_RECIPIENTS } from "contracts/e2ee/chat-keys";
 import { sql } from "drizzle-orm";
 import {
@@ -81,11 +85,13 @@ export const chats = pgTable(
      * The chat's Worker selection (owner-set, `src/workers/selection.ts`): `worker_tools` `null`
      * means none. `worker_id` may be unset while tools are chosen; `worker_directory` is derived
      * server-side; `worker_grant` is the owner's signed standing Read grant, dropped by every
-     * selection change.
+     * selection change. `worker_execution_target` is `sandbox` only when the owner chose Docker
+     * Sandbox execution; `null` (or `host`) means host execution, never a sandbox.
      */
     workerId: text("worker_id").references(() => workers.id, { onDelete: "set null" }),
     workerDirectory: text("worker_directory"),
     workerTools: text("worker_tools").$type<ChatWorkerTool>().array(),
+    workerExecutionTarget: text("worker_execution_target", { enum: WORKER_EXECUTION_TARGETS }),
     workerGrant: jsonb("worker_grant").$type<ChatWorkerGrant>(),
     createdAt: timestamp("created_at", { withTimezone: true, mode: "date" }).notNull().defaultNow(),
   },
@@ -123,6 +129,10 @@ export const chats = pgTable(
     check(
       "chats_tool_override_check",
       sql`(${table.builtinToolSets} is null) = (${table.disabledBuiltinToolSets} is null)`,
+    ),
+    check(
+      "chats_worker_execution_target_check",
+      sql`${table.workerExecutionTarget} is null or ${table.workerExecutionTarget} in ('host', 'sandbox')`,
     ),
   ],
 );

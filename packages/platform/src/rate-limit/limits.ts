@@ -22,6 +22,8 @@ export const RATE_LIMITS = {
   workerSetup: { kind: "fixed window", rate: 10, periodMs: 60_000 },
   /** Worker challenge calls per worker. */
   workerChallenge: { kind: "fixed window", rate: 120, periodMs: 60_000 },
+  /** Machine-metrics reports per Worker: a small burst, then one per 10 s sustained. */
+  workerMachineMetrics: { kind: "token bucket", rate: 6, periodMs: 60_000, capacity: 6 },
   /** Log envelopes per user. */
   logIngest: {
     kind: "fixed window",

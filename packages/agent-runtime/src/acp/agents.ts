@@ -12,6 +12,7 @@ import {
   acpAgentSourceSchema,
   acpAgentStatusSchema,
   acpAuthMethodSchema,
+  sandboxReasonSchema,
 } from "contracts/acp/contract";
 import { workerIdSchema } from "contracts/worker/chat-tools";
 import { and, asc, eq, notInArray, sql } from "drizzle-orm";
@@ -46,6 +47,7 @@ function definitionFields(row: AcpAgentRow): AcpAgentDefinition {
     args: row.args,
     env: row.env,
     ...(row.gateway ? { gateway: row.gateway } : {}),
+    ...(row.sandbox ? { sandbox: row.sandbox } : {}),
     enabled: row.enabled,
     source: row.source,
     ...(row.icon !== null ? { icon: row.icon } : {}),
@@ -81,6 +83,7 @@ const agentReportView = z.object({
   capabilities: acpAgentCapabilitiesSchema,
   authMethods: z.array(acpAuthMethodSchema),
   defaults: acpAgentDefaultsSchema.optional(),
+  sandbox: z.object({ available: z.boolean(), reason: sandboxReasonSchema.optional() }).optional(),
   sessionsSync: z
     .object({
       status: z.enum(["running", "done", "failed"]),
@@ -333,6 +336,7 @@ export const acpAgentProcedures = {
         args: definition.args,
         env: definition.env,
         gateway: definition.gateway ?? null,
+        sandbox: definition.sandbox ?? null,
         enabled: definition.enabled,
         source: definition.source,
         icon: definition.icon ?? null,
@@ -432,6 +436,14 @@ export const acpAgentProcedures = {
         capabilities: row.capabilities,
         authMethods: row.authMethods,
         ...(row.defaults ? { defaults: row.defaults } : {}),
+        ...(row.sandboxAvailable !== null
+          ? {
+              sandbox: {
+                available: row.sandboxAvailable,
+                ...(row.sandboxReason ? { reason: row.sandboxReason } : {}),
+              },
+            }
+          : {}),
         ...(row.sessionsSync ? { sessionsSync: row.sessionsSync } : {}),
         checkedAt: row.checkedAt.getTime(),
       }));
@@ -512,6 +524,8 @@ export const acpAgentMachineProcedures = {
               capabilities: agent.capabilities,
               authMethods: agent.authMethods,
               defaults: agent.defaults ?? null,
+              sandboxAvailable: agent.sandbox?.available ?? null,
+              sandboxReason: agent.sandbox?.reason ?? null,
               checkedAt: new Date(),
             })),
           )
@@ -526,6 +540,8 @@ export const acpAgentMachineProcedures = {
               capabilities: sql`excluded.capabilities`,
               authMethods: sql`excluded.auth_methods`,
               defaults: sql`coalesce(excluded.defaults, ${workerAgents.defaults})`,
+              sandboxAvailable: sql`excluded.sandbox_available`,
+              sandboxReason: sql`excluded.sandbox_reason`,
               checkedAt: sql`excluded.checked_at`,
             },
           })

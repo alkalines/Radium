@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type FormEvent } from "react";
+import { useEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import {
@@ -57,11 +57,18 @@ import {
   createWorkerPairingCode,
   createWorkerReenrollmentCode,
   createWorkerSetupCode,
+  WorkerNotPairedError,
   workerPairingStates,
   type WorkerPairingState,
 } from "@/lib/crypto/workers";
+import type { LocalAiCommandPayload } from "contracts/local-ai/contract";
+import { WORKER_HEARTBEAT_INTERVAL_MS } from "contracts/worker/presence";
+
+import { signLocalAiCommand } from "@/components/chatroom/local-ai-crypto";
+import { KeysLockedError } from "@/lib/crypto/key-manager";
 import type { RouterOutputs } from "@/lib/trpc";
 import { useTRPC } from "@/lib/use-trpc";
+import { WorkerMachineMetricsDialog } from "./worker-metrics-dialog";
 import { useWorkspace } from "./workspace-provider";
 
 type WorkerList = RouterOutputs["workers"]["list"];
@@ -102,7 +109,10 @@ export function WorkerManagement() {
   const ownerInput = { workspace: workspaceId ?? "" };
   const isOwnerWorkspace = isOwner && workspaceId !== undefined;
   const { data, error } = useQuery(
-    trpc.workers.list.queryOptions(ownerInput, { enabled: isOwnerWorkspace }),
+    trpc.workers.list.queryOptions(ownerInput, {
+      enabled: isOwnerWorkspace,
+      refetchInterval: WORKER_HEARTBEAT_INTERVAL_MS,
+    }),
   );
   const { data: keyState } = useQuery(
     trpc.e2ee.workspaceKeyState.queryOptions(ownerInput, { enabled: isOwnerWorkspace }),
@@ -122,6 +132,14 @@ export function WorkerManagement() {
   const setGatewayTelemetry = useMutation(
     trpc.workers.setGatewayTelemetry.mutationOptions(refresh),
   );
+  const queueSudoCommand = useMutation(
+    trpc.workers.localAi.queue.mutationOptions({
+      onSettled: () => void queryClient.invalidateQueries(trpc.workers.localAi.pathFilter()),
+    }),
+  );
+  const { data: localAiState } = useQuery(
+    trpc.workers.localAi.state.queryOptions(ownerInput, { enabled: isOwnerWorkspace }),
+  );
 
   const [name, setName] = useState("");
   const [dialogOpen, setDialogOpen] = useState(false);
@@ -130,6 +148,13 @@ export function WorkerManagement() {
   const [copied, setCopied] = useState(false);
   const [pendingAction, setPendingAction] = useState<string | null>(null);
   const [revokeTarget, setRevokeTarget] = useState<WorkerList[number] | null>(null);
+  /** Worker whose machine-metrics dialog is open (`…` menu), unmounted when closed. */
+  const [metricsWorker, setMetricsWorker] = useState<WorkerList[number] | null>(null);
+  /** Worker whose stored-sudo-password dialog is open; the password never leaves this state. */
+  const [sudoTarget, setSudoTarget] = useState<WorkerList[number] | null>(null);
+  const [sudoPassword, setSudoPassword] = useState("");
+  /** Worker whose stored sudo password removal is being confirmed. */
+  const [sudoClearTarget, setSudoClearTarget] = useState<WorkerList[number] | null>(null);
   const workspaceIdRef = useRef(workspaceId);
 
   // Async handlers consult this ref before changing setup codes and workspace-scoped dialogs.
@@ -143,6 +168,10 @@ export function WorkerManagement() {
     setName("");
     setRevokeTarget(null);
     setPendingAction(null);
+    setMetricsWorker(null);
+    setSudoTarget(null);
+    setSudoPassword("");
+    setSudoClearTarget(null);
   }, [workspaceId]);
 
   // Pairing state needs the unlocked owner key (pairing secrets are sealed to it).
@@ -177,6 +206,13 @@ export function WorkerManagement() {
   }, [enrollmentCode]);
 
   const workers = data ?? [];
+  // Stored/not-stored per Worker comes from its last local-AI report (presence only).
+  const sudoStoredByWorker = new Map<string, boolean>();
+  for (const row of localAiState ?? []) {
+    if (row.report?.sudoCredentialStored !== undefined) {
+      sudoStoredByWorker.set(row.workerId, row.report.sudoCredentialStored);
+    }
+  }
 
   function clearEnrollment() {
     setEnrollmentCode(null);
@@ -299,6 +335,70 @@ export function WorkerManagement() {
     }
   }
 
+  /**
+   * Seals and queues one sudo-credential command for a Worker: the password rides inside the
+   * same owner-signed sealed payload as every local-AI command, so the server only ever holds
+   * opaque bytes and the Worker stores the value in its own credential storage.
+   */
+  async function queueSudo(
+    worker: WorkerList[number],
+    command: LocalAiCommandPayload,
+  ): Promise<boolean> {
+    if (!workspaceId || !isOwner) return false;
+    try {
+      const signed = await signLocalAiCommand({ workspaceId, workerId: worker.workerId, command });
+      await queueSudoCommand.mutateAsync({
+        workspace: workspaceId,
+        workerId: worker.workerId,
+        kind: command.kind,
+        signed,
+      });
+      return true;
+    } catch (error) {
+      if (error instanceof KeysLockedError) {
+        toast.error("Unlock your keys to change this Worker's sudo password.");
+      } else if (error instanceof WorkerNotPairedError) {
+        toast.error(`Pair ${worker.name} first: its commands must be sealed to its verified keys.`);
+      } else {
+        toast.error(actionMessage(error, "Could not queue the sudo password change."));
+      }
+      return false;
+    }
+  }
+
+  async function storeSudoPassword(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!sudoTarget || pendingAction || sudoPassword.trim() === "") return;
+    const worker = sudoTarget;
+    const secret = sudoPassword;
+    setSudoPassword("");
+    setPendingAction(`sudo-set:${worker.workerId}`);
+    try {
+      if (await queueSudo(worker, { kind: "set-sudo-credential", sudoPassword: secret })) {
+        toast.success(
+          `Sudo password stored on ${worker.name}. Local AI uses it from now on; the Workers page shows it as stored once the Worker reports.`,
+        );
+        setSudoTarget(null);
+      }
+    } finally {
+      setPendingAction(null);
+    }
+  }
+
+  async function confirmClearSudo() {
+    if (!sudoClearTarget || pendingAction) return;
+    const worker = sudoClearTarget;
+    setPendingAction(`sudo-clear:${worker.workerId}`);
+    try {
+      if (await queueSudo(worker, { kind: "clear-sudo-credential" })) {
+        toast.success(`Stored sudo password removed from ${worker.name}.`);
+        setSudoClearTarget(null);
+      }
+    } finally {
+      setPendingAction(null);
+    }
+  }
+
   async function updateGateway(workerId: string, update: (workspace: string) => Promise<void>) {
     if (!workspaceId || pendingAction) return;
     setPendingAction(`gateway:${workerId}`);
@@ -383,6 +483,13 @@ export function WorkerManagement() {
           onPair={(worker) => void issuePairingCode(worker)}
           onReenroll={(worker) => void issueReenrollmentCode(worker)}
           onRevoke={setRevokeTarget}
+          onShowMetrics={setMetricsWorker}
+          sudoStoredByWorker={sudoStoredByWorker}
+          onSetSudo={(worker) => {
+            setSudoPassword("");
+            setSudoTarget(worker);
+          }}
+          onClearSudo={setSudoClearTarget}
           onGatewayAccess={(worker, enabled) =>
             void updateGateway(worker.workerId, (workspace) =>
               setGatewayAccess.mutateAsync({ workspace, workerId: worker.workerId, enabled }),
@@ -399,6 +506,13 @@ export function WorkerManagement() {
           }
         />
       </GroupList>
+      {metricsWorker && isOwnerWorkspace && workspaceId ? (
+        <WorkerMachineMetricsDialog
+          workspaceId={workspaceId}
+          worker={metricsWorker}
+          onClose={() => setMetricsWorker(null)}
+        />
+      ) : null}
       {isOwner ? (
         <p className="px-4 text-sm text-muted-foreground">
           Configure ACP agents and check their availability on each machine in the{" "}
@@ -408,6 +522,14 @@ export function WorkerManagement() {
             className="text-foreground underline underline-offset-4"
           >
             ACP settings
+          </Link>
+          . Manage local AI engines and models in the{" "}
+          <Link
+            to="/chatroom/$section"
+            params={{ section: "local-ai" }}
+            className="text-foreground underline underline-offset-4"
+          >
+            Local AI settings
           </Link>
           .
         </p>
@@ -559,6 +681,67 @@ export function WorkerManagement() {
         </DialogContent>
       </Dialog>
 
+      <Dialog
+        open={sudoTarget !== null}
+        onOpenChange={(open) => {
+          if (pendingAction !== null) return;
+          if (!open) {
+            setSudoTarget(null);
+            setSudoPassword("");
+          }
+        }}
+      >
+        <DialogContent className="sm:max-w-md">
+          <form onSubmit={storeSudoPassword}>
+            <DialogHeader>
+              <DialogTitle>Store sudo password on {sudoTarget?.name ?? "this Worker"}</DialogTitle>
+              <DialogDescription>
+                The password of the account that runs the Worker on that machine. It is sealed to
+                the Worker and stored only there — the server never holds it. Local AI uses it for
+                privileged installs and Docker access on that machine; chat tools never see it.
+                Storing again replaces the previous password.
+              </DialogDescription>
+            </DialogHeader>
+            <FieldGroup className="py-4">
+              <Field>
+                <FieldLabel htmlFor="worker-sudo-password">Sudo password</FieldLabel>
+                <Input
+                  id="worker-sudo-password"
+                  type="password"
+                  autoComplete="off"
+                  value={sudoPassword}
+                  disabled={pendingAction !== null}
+                  onChange={(event) => setSudoPassword(event.target.value)}
+                />
+                <FieldDescription>
+                  Kept on that machine until you replace or remove it here — for example after the
+                  machine password changes.
+                </FieldDescription>
+              </Field>
+            </FieldGroup>
+            <DialogFooter>
+              <Button
+                type="button"
+                variant="outline"
+                disabled={pendingAction !== null}
+                onClick={() => {
+                  setSudoTarget(null);
+                  setSudoPassword("");
+                }}
+              >
+                Cancel
+              </Button>
+              <Button type="submit" disabled={pendingAction !== null || sudoPassword.trim() === ""}>
+                {pendingAction?.startsWith("sudo-set:") ? (
+                  <Spinner data-icon="inline-start" />
+                ) : null}
+                Store password
+              </Button>
+            </DialogFooter>
+          </form>
+        </DialogContent>
+      </Dialog>
+
       <AlertDialog
         open={revokeTarget !== null}
         onOpenChange={(open) => {
@@ -598,6 +781,49 @@ export function WorkerManagement() {
           </AlertDialogFooter>
         </AlertDialogContent>
       </AlertDialog>
+
+      <AlertDialog
+        open={sudoClearTarget !== null}
+        onOpenChange={(open) => {
+          if (pendingAction !== null) return;
+          if (!open) setSudoClearTarget(null);
+        }}
+      >
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>
+              Remove stored sudo password on {sudoClearTarget?.name ?? "this Worker"}?
+            </AlertDialogTitle>
+            <AlertDialogDescription>
+              Local AI will ask for a one-time password again — or leave the steps as instructions —
+              the next time it needs sudo on this machine.
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <Button
+              type="button"
+              variant="outline"
+              onClick={() => setSudoClearTarget(null)}
+              disabled={pendingAction !== null}
+            >
+              Cancel
+            </Button>
+            <Button
+              type="button"
+              variant="destructive"
+              onClick={() => void confirmClearSudo()}
+              disabled={pendingAction !== null}
+            >
+              {pendingAction?.startsWith("sudo-clear:") ? (
+                <Spinner data-icon="inline-start" />
+              ) : (
+                <Trash2Icon data-icon="inline-start" />
+              )}
+              Remove password
+            </Button>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
     </>
   );
 }
@@ -614,6 +840,10 @@ function WorkerRows({
   onPair,
   onReenroll,
   onRevoke,
+  onShowMetrics,
+  sudoStoredByWorker,
+  onSetSudo,
+  onClearSudo,
   onGatewayAccess,
   onGatewayTelemetry,
 }: {
@@ -629,6 +859,11 @@ function WorkerRows({
   onPair: (worker: WorkerList[number]) => void;
   onReenroll: (worker: WorkerList[number]) => void;
   onRevoke: (worker: WorkerList[number]) => void;
+  onShowMetrics: (worker: WorkerList[number]) => void;
+  /** Last reported stored-sudo-password presence per Worker (absent = not reported yet). */
+  sudoStoredByWorker: Map<string, boolean>;
+  onSetSudo: (worker: WorkerList[number]) => void;
+  onClearSudo: (worker: WorkerList[number]) => void;
   onGatewayAccess: (worker: WorkerList[number], enabled: boolean) => void;
   onGatewayTelemetry: (worker: WorkerList[number], enabled: boolean) => void;
 }) {
@@ -685,10 +920,25 @@ function WorkerRows({
       onPair={canPair ? () => onPair(worker) : undefined}
       onReenroll={canPair ? () => onReenroll(worker) : undefined}
       onRevoke={() => onRevoke(worker)}
+      onShowMetrics={() => onShowMetrics(worker)}
+      sudoStored={sudoStoredByWorker.get(worker.workerId)}
+      onSetSudo={() => onSetSudo(worker)}
+      onClearSudo={() => onClearSudo(worker)}
       onGatewayAccess={(enabled) => onGatewayAccess(worker, enabled)}
       onGatewayTelemetry={(enabled) => onGatewayTelemetry(worker, enabled)}
     />
   ));
+}
+
+/** What the sudo-password row explains, from the Worker's last report (presence only). */
+function sudoPasswordDescription(stored: boolean | undefined): string {
+  if (stored === true) {
+    return "Stored on this machine. Local AI uses it for privileged installs and Docker access.";
+  }
+  if (stored === false) {
+    return "Not stored. Local AI asks for a one-time password or leaves instructions when it needs sudo.";
+  }
+  return "Not reported yet. Store a password and Local AI will report it as stored.";
 }
 
 const gatewayAccessLabels: Record<WorkerList[number]["gateway"]["access"], string> = {
@@ -729,6 +979,10 @@ function WorkerRow({
   onPair,
   onReenroll,
   onRevoke,
+  onShowMetrics,
+  sudoStored,
+  onSetSudo,
+  onClearSudo,
   onGatewayAccess,
   onGatewayTelemetry,
 }: {
@@ -742,12 +996,39 @@ function WorkerRow({
   /** Present like `onPair`: a re-enrollment code carries a pairing secret sealed to the owner. */
   onReenroll: (() => void) | undefined;
   onRevoke: () => void;
+  /** Opens this Worker's machine-metrics dialog (owner reads only). */
+  onShowMetrics: () => void;
+  /** Last reported stored sudo password presence; `undefined` until the Worker reports. */
+  sudoStored?: boolean;
+  /** Opens the store/replace sudo password dialog for this Worker. */
+  onSetSudo?: () => void;
+  /** Asks to remove this Worker's stored sudo password. */
+  onClearSudo?: () => void;
   onGatewayAccess: (enabled: boolean) => void;
   onGatewayTelemetry: (enabled: boolean) => void;
 }) {
   const isActive = worker.status === "active";
   const { access, telemetry } = worker.gateway;
   const pairingDescription = workerPairingDescription(pairing, onPair !== undefined);
+  let sudoActions: ReactNode = null;
+  if (sudoStored) {
+    sudoActions = (
+      <>
+        <Button size="xs" variant="outline" disabled={disabled} onClick={onClearSudo}>
+          Remove
+        </Button>
+        <Button size="xs" variant="outline" disabled={disabled} onClick={onSetSudo}>
+          Replace…
+        </Button>
+      </>
+    );
+  } else if (onSetSudo) {
+    sudoActions = (
+      <Button size="xs" variant="outline" disabled={disabled} onClick={onSetSudo}>
+        Set…
+      </Button>
+    );
+  }
 
   return (
     <>
@@ -775,6 +1056,7 @@ function WorkerRow({
             </DropdownMenuTrigger>
             <DropdownMenuContent align="end">
               <DropdownMenuGroup>
+                <DropdownMenuItem onSelect={onShowMetrics}>Machine metrics</DropdownMenuItem>
                 {onPair ? <DropdownMenuItem onSelect={onPair}>Pair</DropdownMenuItem> : null}
                 {onReenroll ? (
                   <DropdownMenuItem onSelect={onReenroll}>Re-enroll</DropdownMenuItem>
@@ -844,6 +1126,15 @@ function WorkerRow({
             onCheckedChange={onGatewayTelemetry}
             aria-label={`Gateway telemetry for ${worker.name}`}
           />
+        </Row>
+      ) : null}
+      {isActive ? (
+        <Row
+          className="pl-7"
+          title="Sudo password"
+          description={sudoPasswordDescription(sudoStored)}
+        >
+          {sudoActions}
         </Row>
       ) : null}
     </>

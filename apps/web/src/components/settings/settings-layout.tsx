@@ -57,7 +57,10 @@ const workspaceGroups: NavGroup[] = [
     items: [
       { label: "General", searchText: "General", icon: BoxesIcon, href: "/settings/workspace" },
       ...chatroomSections
-        .filter((section) => section.value === "workers" || section.value === "acp")
+        .filter(
+          (section) =>
+            section.value === "workers" || section.value === "acp" || section.value === "local-ai",
+        )
         .map(chatroomItem),
     ],
   },
@@ -73,7 +76,10 @@ const workspaceGroups: NavGroup[] = [
   {
     label: "Chat",
     items: chatroomSections
-      .filter((section) => section.value !== "workers" && section.value !== "acp")
+      .filter(
+        (section) =>
+          section.value !== "workers" && section.value !== "acp" && section.value !== "local-ai",
+      )
       .map(chatroomItem),
   },
   {

@@ -21,6 +21,17 @@ import {
   validWorkerEditRequest,
 } from "contracts/worker/tasks";
 import { resolveWorkerEditPath, WorkerEditPathError } from "./path-policy.js";
+import { SandboxError } from "../sandbox/manager.js";
+
+/**
+ * Performs one already-validated staged write (create/update/delete/move). The host service keeps
+ * preimage and path-policy checks; a sandbox backend delegates the mutation itself so the code
+ * performing writes runs inside the guest. Implementations throw {@link SandboxError} for fixed
+ * sandbox failures, which apply encodes under that error's code.
+ */
+export interface EditWriteApplier {
+  apply(request: EditWriteRequest): Promise<void>;
+}
 
 const MAX_FILE_BYTES = 4 * 1024 * 1024;
 const READ_CONTENT_BYTES = 48 * 1024;
@@ -85,7 +96,10 @@ export class WorkerEditService {
   private closed = false;
   private queue: Promise<unknown> = Promise.resolve();
 
-  private constructor(private readonly root: string) {}
+  private constructor(
+    private readonly root: string,
+    private readonly writeApplier?: EditWriteApplier,
+  ) {}
 
   /** Retained preview memory and the shared budget used across backend-selected directories. */
   get stagingUsage(): { bytes: number; limit: number } {
@@ -93,12 +107,15 @@ export class WorkerEditService {
   }
 
   /** Create a service bound to an existing, canonical execution directory. */
-  static async create(root: string): Promise<WorkerEditService> {
+  static async create(
+    root: string,
+    options?: { writeApplier?: EditWriteApplier },
+  ): Promise<WorkerEditService> {
     const canonicalRoot = await realpath(root);
     if (!(await stat(canonicalRoot)).isDirectory()) {
       throw new Error("Worker edit root must be a directory.");
     }
-    return new WorkerEditService(canonicalRoot);
+    return new WorkerEditService(canonicalRoot, options?.writeApplier);
   }
 
   /** Execute one read, preview, apply, or session-close request and return bounded JSON. */
@@ -566,6 +583,25 @@ export class WorkerEditService {
     const sourceExpected = expectations.find((entry) => entry.path === request.path);
     if (!sourceExpected) throw new WorkerEditPathError("UNSAFE_PATH");
     await this.assertExpected(sourceExpected);
+
+    if (request.op === "move") {
+      if (!request.moveTo) throw new WorkerEditPathError("UNSAFE_PATH");
+      const destinationExpected = expectations.find((entry) => entry.path === request.moveTo);
+      if (!destinationExpected) throw new WorkerEditPathError("UNSAFE_PATH");
+      await this.assertExpected(destinationExpected);
+    }
+
+    if (this.writeApplier) {
+      // Host preimage/path re-validation above stays host-side over the shared mount; the
+      // mutation itself runs through the applier (inside the sandbox for sandbox sessions).
+      try {
+        await this.writeApplier.apply(request);
+      } catch (error) {
+        if (error instanceof SandboxError) throw new EditServiceError(error.code);
+        throw error;
+      }
+      return;
+    }
 
     if (request.op === "delete") {
       await unlink(request.path);

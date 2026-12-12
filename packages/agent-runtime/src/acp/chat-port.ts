@@ -81,6 +81,7 @@ function sessionInfo(row: AcpSessionRow): AcpSessionInfo {
     workerId: row.workerId,
     agentId: row.agentId,
     profile: row.profile,
+    backend: row.backend,
     agentVersion: row.agentVersion,
     cwd: row.cwd,
     sessionId: row.sessionId,

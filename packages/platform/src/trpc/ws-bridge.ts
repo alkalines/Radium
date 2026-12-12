@@ -113,6 +113,8 @@ export interface OpenSocket {
   readonly request: Request;
   /** Closes the socket; its subscriptions end and `wsLink` reconnects with a fresh upgrade. */
   close(code?: number, reason?: string): void;
+  /** Sends one text frame (for example a tRPC `reconnect` request); throws when the peer is gone. */
+  send(data: string): void;
   once(event: "close", listener: () => void): unknown;
 }
 
@@ -166,8 +168,9 @@ export function createTRPCWebSocketHooks<TRouter extends AnyRouter>(
           }),
         onError: options.onError,
         // Server pings find half-open sockets (sleeping laptops, dropped NAT entries) so their
-        // subscriptions are released instead of leaking until the TCP timeout.
-        keepAlive: { enabled: true, pingMs: 30_000, pongWaitMs: 5_000 },
+        // subscriptions are released instead of leaking until the TCP timeout. The pong wait
+        // tolerates a briefly busy client (a Worker mid-scan) instead of dropping its socket.
+        keepAlive: { enabled: true, pingMs: 30_000, pongWaitMs: 20_000 },
       });
       handleConnection(socket, toIncomingMessage(peer.request));
     },

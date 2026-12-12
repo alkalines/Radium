@@ -1,0 +1,38 @@
+{
+  "type": "diff",
+  "version": "10",
+  "dialect": "postgres",
+  "id": "90ad3aa3-887c-45ae-8ba4-7cdd15ebf77c",
+  "prevIds": [
+    "817b361f-ebe0-4c31-aa46-797ee48f4719"
+  ],
+  "footprints": [
+    {
+      "statementType": "alter_check",
+      "statementTarget": [
+        "table",
+        "public",
+        "notifications"
+      ],
+      "writes": [
+        "s|ck|public.notifications.notifications_kind_check"
+      ],
+      "reads": [
+        "n|tbl|public.notifications",
+        "n|sch|public",
+        "n|col|public.notifications.kind",
+        "e|col|public.notifications.kind"
+      ],
+      "sqlHash": "a92097e47c02ba4a"
+    }
+  ],
+  "deltas": [
+    {
+      "op": "alter",
+      "key": "checks\u0000[\"public\",\"notifications\",\"notifications_kind_check\"]",
+      "set": {
+        "value": "kind in ('session_finished', 'session_approval', 'session_question', 'session_failed', 'limit_low', 'limit_critical', 'limit_exhausted', 'limit_reset', 'credential_expired', 'credential_restored', 'poll_failed', 'worker_high_load')"
+      }
+    }
+  ]
+}
