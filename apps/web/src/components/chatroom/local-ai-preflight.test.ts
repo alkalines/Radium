@@ -44,6 +44,7 @@ import {
   formatIdleSpan,
   groupModelInstances,
   hipfireIdleCue,
+  hipfireTagDefaultContextLength,
   isRegisterable,
   latestPreflight,
   latestResolution,
@@ -52,6 +53,7 @@ import {
   modelsRepresentSameWeights,
   modelStatus,
   normalizeKvCacheDtype,
+  normalizeKvCacheDtypeFor,
   operationCoveredByModelRow,
   operationStatus,
   preflightNeedsPullAnyway,
@@ -527,6 +529,25 @@ describe("footprint estimate", () => {
       estimateFootprint({ weightsBytes: 1000, kv, contextLength: 8192, kvCacheDtype: "q8" })
         .kvBytes,
     ).toBe(255 * 1024 * 1024);
+    // Hipfire's packed-bit presets seed a split pair (packed K beside Q8 V), so they size
+    // at the axis average — fwht4 (0.5+1.0625)/2 of the 240 MiB base, fwht2 likewise —
+    // and a daemon-reported split pair (`fwht2+q8`) sizes identically.
+    expect(
+      estimateFootprint({ weightsBytes: 1000, kv, contextLength: 8192, kvCacheDtype: "fwht4" })
+        .kvBytes,
+    ).toBe(196_608_000);
+    expect(
+      estimateFootprint({ weightsBytes: 1000, kv, contextLength: 8192, kvCacheDtype: "fwht2" })
+        .kvBytes,
+    ).toBe(165_150_720);
+    expect(
+      estimateFootprint({
+        weightsBytes: 1000,
+        kv,
+        contextLength: 8192,
+        kvCacheDtype: "fwht2+q8",
+      }).kvBytes,
+    ).toBe(165_150_720);
     // A measured footprint replaces the weights term and drops the overhead multiplier:
     // the basis is the measured total + one request's KV + the fixed margin only.
     const measured = estimateFootprint({
@@ -606,17 +627,27 @@ describe("footprint estimate", () => {
     expect(footprintFitLine(big, undefined)).toContain("estimated footprint");
   });
 
-  test("hipfire sizes at its default context and 8-bit KV, not the trained maximum in fp16", () => {
-    // Hipfire has no context knob: an unloaded estimate must not size KV at the checkpoint's
-    // 262,144-token trained window with the generic two-byte element.
+  test("hipfire sizes at its tag-family default context and 8-bit KV by default", () => {
+    // Hipfire itself lowers a 262,144-token default for the Qwen3.5/3.6/3.8 tag
+    // families (1,048,576 for DeepSeek-V4-Flash, 131,072 for Muse Glimmer): sizing a
+    // blanket 32,768 understates the KV it allocates roughly eightfold, while a
+    // smaller trained maximum still caps the default.
+    expect(hipfireTagDefaultContextLength("qwen3.5:9b")).toBe(262144);
+    expect(hipfireTagDefaultContextLength("qwen3.6-35b-a3b.mq4p")).toBe(262144);
+    expect(hipfireTagDefaultContextLength("deepseek-v4-flash")).toBe(1048576);
+    expect(hipfireTagDefaultContextLength("muse-glimmer:fast")).toBe(131072);
+    expect(hipfireTagDefaultContextLength("qwen3.5:9b-draft")).toBe(32768);
+    expect(hipfireTagDefaultContextLength("bonsai:27b-tq2")).toBe(32768);
+    expect(hipfireTagDefaultContextLength(undefined)).toBe(32768);
+    expect(sizingTrainedContextFor("hipfire", 262144, "qwen3.5:9b")).toBe(262144);
+    expect(sizingTrainedContextFor("hipfire", 8192, "qwen3.5:9b")).toBe(8192);
+    expect(sizingTrainedContextFor("hipfire", undefined, "qwen3.5:9b")).toBe(262144);
     expect(sizingTrainedContextFor("hipfire", 262144)).toBe(32768);
-    expect(sizingTrainedContextFor("hipfire", 8192)).toBe(8192);
-    expect(sizingTrainedContextFor("hipfire", undefined)).toBe(32768);
     expect(sizingTrainedContextFor("ollama", 262144)).toBe(262144);
     expect(
       sizingContextFor({
         servedContextLength: 16384,
-        trainedMaxContext: sizingTrainedContextFor("hipfire", 262144),
+        trainedMaxContext: sizingTrainedContextFor("hipfire", 262144, "qwen3.5:9b"),
       }),
     ).toBe(16384);
     // Precedence: saved choice, then daemon-reported mode, then Hipfire's q8 default.
@@ -757,7 +788,10 @@ describe("footprint estimate", () => {
     expect(configFieldsFor.ollama.context).toBe(true);
     // DMR configures a per-model context on both its backends (`_configure` context-size).
     expect(configFieldsFor["docker-model-runner"].context).toBe(true);
-    expect(configFieldsFor.hipfire.context).toBe(false);
+    // Hipfire sizes KV at serve start: a saved context rides `--max-seq` on the next
+    // (re)start, and its KV precision rides `--kv-mode` the same way.
+    expect(configFieldsFor.hipfire.context).toBe(true);
+    expect(configFieldsFor.hipfire.kvCacheDtype).toBe(true);
     // Only Hipfire unloads idle models itself, so only it offers the idle-unload choice.
     expect(configFieldsFor.hipfire.idleTimeout).toBe(true);
     expect(configFieldsFor.ollama.idleTimeout).toBe(false);
@@ -776,6 +810,22 @@ describe("footprint estimate", () => {
     expect(normalizeKvCacheDtype("fp8_e5m2")).toBe("fp8_e5m2");
     expect(normalizeKvCacheDtype("turboquant_k8v4")).toBe("");
     expect(normalizeKvCacheDtype("")).toBe("");
+  });
+
+  test("legacy KV spellings normalize to Hipfire's accepted values on Hipfire", () => {
+    expect(normalizeKvCacheDtypeFor("hipfire", undefined)).toBe("");
+    expect(normalizeKvCacheDtypeFor("hipfire", "auto")).toBe("");
+    expect(normalizeKvCacheDtypeFor("hipfire", "fp16")).toBe("bf16");
+    expect(normalizeKvCacheDtypeFor("hipfire", "q8_0")).toBe("q8");
+    expect(normalizeKvCacheDtypeFor("hipfire", "int8")).toBe("q8");
+    expect(normalizeKvCacheDtypeFor("hipfire", "asym3")).toBe("fwht3");
+    expect(normalizeKvCacheDtypeFor("hipfire", "turbo")).toBe("fwht3");
+    expect(normalizeKvCacheDtypeFor("hipfire", "turbo4")).toBe("fwht4");
+    expect(normalizeKvCacheDtypeFor("hipfire", "q8")).toBe("q8");
+    expect(normalizeKvCacheDtypeFor("hipfire", "float16")).toBe("");
+    // Other engines keep the vLLM normalization through the same entry point.
+    expect(normalizeKvCacheDtypeFor("vllm-docker", "fp16")).toBe("float16");
+    expect(normalizeKvCacheDtypeFor("ollama", "q8_0")).toBe("fp8");
   });
 
   test("only vLLM (Docker) offers the trust-remote-code and explicit KV-size choices", () => {

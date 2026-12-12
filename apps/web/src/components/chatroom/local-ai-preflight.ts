@@ -543,24 +543,105 @@ export function normalizeKvCacheDtype(value: string | undefined): string {
   return (KV_CACHE_DTYPE_VALUES as readonly string[]).includes(normalized) ? normalized : "";
 }
 
-/** Bytes per KV element for a cache dtype name; mirrors the Worker's mapping. */
+/**
+ * The KV cache precision values the load dialog offers on Hipfire (`serve --kv-mode`):
+ * its whole-cache presets across builds — 8-bit Q8, native fp8/bf16, and the packed-bit
+ * FWHT rotations. Anything else Hipfire reports or refuses stays out of the choice.
+ */
+export const HIPFIRE_KV_CACHE_DTYPE_VALUES = [
+  "q8",
+  "fp8",
+  "bf16",
+  "fwht4",
+  "fwht3",
+  "fwht2",
+] as const;
+
+/** The KV precision values a model's engine accepts in the load dialog. */
+export function kvCacheDtypeValuesFor(engine: LocalAiEngine): readonly string[] {
+  return engine === "hipfire" ? HIPFIRE_KV_CACHE_DTYPE_VALUES : KV_CACHE_DTYPE_VALUES;
+}
+
+/**
+ * A saved KV precision in the form this engine's dialog offers, or `""` for the engine
+ * default. Hipfire spellings migrate to the values current builds accept: `fp16` is
+ * `bf16`, `q8_0`/`int8` are `q8`, and the deprecated `asymN`/`turboN` rotations (bare
+ * `turbo` = `fwht3`) are their `fwhtN` successors; every other engine keeps the vLLM
+ * normalization above.
+ */
+export function normalizeKvCacheDtypeFor(engine: LocalAiEngine, value: string | undefined): string {
+  if (engine !== "hipfire") return normalizeKvCacheDtype(value);
+  const normalized = value?.trim().toLowerCase();
+  if (normalized === undefined || normalized === "" || normalized === "auto") return "";
+  if (normalized === "fp16") return "bf16";
+  if (normalized === "q8_0" || normalized === "int8") return "q8";
+  if (normalized === "turbo") return "fwht3";
+  const legacy = /^(?:asym|turbo)([234])$/.exec(normalized);
+  if (legacy !== null) return `fwht${legacy[1]}`;
+  return (HIPFIRE_KV_CACHE_DTYPE_VALUES as readonly string[]).includes(normalized)
+    ? normalized
+    : "";
+}
+
+/**
+ * Bytes per KV element by single-axis layout name; mirrors the Worker's mapping.
+ * Hipfire's packed-bit axes (`fwhtN` and the `asymN`/`turboN`/`lloydN` spellings) store
+ * N packed bits per element. Q8_0 stores a group of 32 elements in 34 bytes (data plus
+ * scale).
+ */
+const KV_AXIS_BYTES_PER_ELEMENT: Record<string, number> = {
+  fp8: 1,
+  fp8_e4m3: 1,
+  fp8_e5m2: 1,
+  q8: 34 / 32,
+  q8_0: 34 / 32,
+  int8: 34 / 32,
+  fwht4: 4 / 8,
+  asym4: 4 / 8,
+  turbo4: 4 / 8,
+  lloyd4: 4 / 8,
+  fwht3: 3 / 8,
+  asym3: 3 / 8,
+  turbo3: 3 / 8,
+  turbo: 3 / 8,
+  lloyd3: 3 / 8,
+  fwht2: 2 / 8,
+  asym2: 2 / 8,
+  turbo2: 2 / 8,
+  lloyd2: 2 / 8,
+  bf16: 2,
+  float16: 2,
+  f16: 2,
+  f32: 4,
+  float32: 4,
+};
+
+/** Bytes per element for one KV axis layout; unrecognized names take the conservative 2. */
+function kvAxisBytesPerElement(name: string): number {
+  return KV_AXIS_BYTES_PER_ELEMENT[name] ?? 2;
+}
+
+/**
+ * Bytes per KV element for a reported or saved cache dtype; mirrors the Worker. A split
+ * layout (`k+v`, a daemon-reported `K=… V=…` pair) averages its two axes, and a bare
+ * packed-bit preset seeds a split pair (packed K beside Q8 V), averaging against Q8 —
+ * sizing the whole cache at the K axis alone understates what the daemon allocates.
+ */
 function kvDtypeMultiplier(kvCacheDtype: string | undefined): number {
-  switch (kvCacheDtype?.trim().toLowerCase()) {
-    case "fp8":
-    case "fp8_e4m3":
-    case "fp8_e5m2":
-      return 1;
-    case "q8":
-    case "q8_0":
-    case "int8":
-      // Q8_0 stores a group of 32 elements in 34 bytes (data plus scale).
-      return 34 / 32;
-    case "f32":
-    case "float32":
-      return 4;
-    default:
-      return 2;
+  const name = kvCacheDtype?.trim().toLowerCase();
+  if (name === undefined || name === "") return 2;
+  const plus = name.indexOf("+");
+  if (plus > 0) {
+    return (
+      (kvAxisBytesPerElement(name.slice(0, plus).trim()) +
+        kvAxisBytesPerElement(name.slice(plus + 1).trim())) /
+      2
+    );
   }
+  if (/^(fwht[234]|asym[234]|turbo[234]?)$/.test(name)) {
+    return (kvAxisBytesPerElement(name) + kvAxisBytesPerElement("q8")) / 2;
+  }
+  return kvAxisBytesPerElement(name);
 }
 
 /**
@@ -617,7 +698,7 @@ export function estimateFootprint(input: {
 /**
  * The context a footprint estimate sizes its KV term at, in precedence order: the owner's chosen
  * context, then the context the engine currently serves, then the trained maximum. Engines with
- * no context knob (Docker Model Runner, Hipfire) never produce a chosen value, so their estimate
+ * no context knob (Docker Model Runner) never produce a chosen value, so their estimate
  * sizes at the served context — or the trained maximum, labelled as such by the breakdown line —
  * instead of collapsing to a weights-only lower bound whenever KV evidence exists. `undefined`
  * when no positive context is known at all.
@@ -638,12 +719,16 @@ export function sizingContextFor(input: {
 }
 
 /**
- * Hipfire's own default served context (`memory.max_seq`'s schema default): its daemon loads
- * models at 32,768 tokens unless configured otherwise, whatever the checkpoint trained.
- * Sizing an unloaded Hipfire estimate at the trained maximum (262,144 on Qwen3.5-family
- * models) overstates its KV cache roughly eightfold before the dtype is even considered.
+ * Hipfire's schema-default served context (`memory.max_seq`'s built-in default): what a
+ * tag with no Hipfire-lowered default loads at. The Qwen3.5/3.6/3.8, DeepSeek-V4-Flash,
+ * and Muse Glimmer tag families carry higher lowered defaults (see
+ * {@link hipfireTagDefaultContextLength}); sizing a blanket 32,768 for those understates
+ * the KV cache Hipfire actually allocates roughly eightfold.
  */
 export const HIPFIRE_DEFAULT_CONTEXT_LENGTH = 32768;
+
+/** Hipfire's highest accepted served context (`memory.max_seq` bounds, 512–1,048,576). */
+export const HIPFIRE_MAX_CONTEXT_LENGTH = 1048576;
 
 /** Hipfire's default KV mode upstream (`auto` resolves to 8-bit Q8 KV on most GPUs). */
 export const HIPFIRE_DEFAULT_KV_CACHE_DTYPE = "q8";
@@ -652,18 +737,38 @@ export const HIPFIRE_DEFAULT_KV_CACHE_DTYPE = "q8";
 export const HIPFIRE_DEFAULT_IDLE_TIMEOUT_SECONDS = 300;
 
 /**
+ * The default served context Hipfire itself lowers for a registry tag family (its
+ * tag-policy layer, which explicit owner config still overrides): Qwen3.5/3.6/3.8 serve
+ * at 262,144, DeepSeek-V4-Flash at 1,048,576, Muse Glimmer at 131,072, and every other
+ * tag at the 32,768 schema default. Draft/DFlash sidecars carry no lowered default.
+ * Accepts registry tags (`qwen3.5:9b`) and store file names alike (`qwen3.5-9b.mq4`).
+ */
+export function hipfireTagDefaultContextLength(modelId: string | undefined): number {
+  if (modelId === undefined) return HIPFIRE_DEFAULT_CONTEXT_LENGTH;
+  const name = (modelId.split("/").at(-1) ?? modelId).toLowerCase();
+  if (name.includes("draft") || name.includes("dflash")) return HIPFIRE_DEFAULT_CONTEXT_LENGTH;
+  if (name.startsWith("qwen3.5") || name.startsWith("qwen3.6") || name.startsWith("qwen3.8")) {
+    return 262144;
+  }
+  if (name.startsWith("deepseek-v4-flash") || name.startsWith("deepseek4")) return 1048576;
+  if (name.startsWith("muse-glimmer")) return 131072;
+  return HIPFIRE_DEFAULT_CONTEXT_LENGTH;
+}
+
+/**
  * The trained-maximum candidate a sizing context falls back to, per engine: Hipfire sizes
- * at its own default served context (capped by a smaller trained maximum) instead of the
- * trained window; every other engine keeps the trained maximum as before.
+ * at its own tag-family default served context (capped by a smaller trained maximum)
+ * instead of the trained window; every other engine keeps the trained maximum as before.
+ * Without a model id the tag family is unknown and the schema default applies.
  */
 export function sizingTrainedContextFor(
   engine: LocalAiEngine,
   trainedMaxContext: number | undefined,
+  modelId?: string,
 ): number | undefined {
   if (engine !== "hipfire") return trainedMaxContext;
-  return trainedMaxContext === undefined
-    ? HIPFIRE_DEFAULT_CONTEXT_LENGTH
-    : Math.min(trainedMaxContext, HIPFIRE_DEFAULT_CONTEXT_LENGTH);
+  const tagDefault = hipfireTagDefaultContextLength(modelId);
+  return trainedMaxContext === undefined ? tagDefault : Math.min(trainedMaxContext, tagDefault);
 }
 
 /**
@@ -1278,6 +1383,7 @@ export function candidateFitText(
     trainedMaxContext: sizingTrainedContextFor(
       engineReport.engine,
       facts?.trainedMaxContext ?? model.trainedMaxContext,
+      model.modelId,
     ),
   });
   const estimate = estimateFootprint({
@@ -1994,7 +2100,7 @@ export function migrateLaunchSwitches(input: {
 
 /** Configuration fields a model's engine actually applies; anything else is not offered as working. */
 export interface LocalAiConfigFields {
-  /** Load-time context knob exists (vLLM `--max-model-len`, Ollama `num_ctx`). */
+  /** Load-time context knob exists (vLLM `--max-model-len`, Ollama `num_ctx`, Hipfire `--max-seq`). */
   context: boolean;
   kvCacheDtype: boolean;
   device: boolean;
@@ -2081,8 +2187,10 @@ export const configFieldsFor: Record<LocalAiEngine, LocalAiConfigFields> = {
     toolCallParser: false,
   },
   hipfire: {
-    context: false,
-    kvCacheDtype: false,
+    // Hipfire sizes KV at serve start: a saved context rides `--max-seq` and a saved
+    // precision rides `--kv-mode` on the next daemon (re)start, like its idle timeout.
+    context: true,
+    kvCacheDtype: true,
     device: false,
     image: true,
     gpuFlags: false,

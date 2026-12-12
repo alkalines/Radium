@@ -46,16 +46,17 @@ import { Textarea } from "@/components/ui/textarea";
 import { cn } from "@/lib/utils";
 import { LocalAiFitMeter } from "./local-ai-meter";
 import {
-  KV_CACHE_DTYPE_VALUES,
   concurrencyCue,
   configFieldsFor,
   effectiveKvCacheDtype,
   estimateFootprint,
   formatBytes,
   formatContextLength,
+  hipfireTagDefaultContextLength,
+  kvCacheDtypeValuesFor,
   loadFit,
   migrateLaunchSwitches,
-  normalizeKvCacheDtype,
+  normalizeKvCacheDtypeFor,
   REASONING_PARSERS,
   TOOL_CALL_PARSERS,
   sizingContextFor,
@@ -107,6 +108,7 @@ export interface LocalAiConfigDraft {
 export function LocalAiModelConfig({
   scope,
   engine,
+  modelId,
   workerName,
   initialProfile,
   currentContextLength,
@@ -130,6 +132,8 @@ export function LocalAiModelConfig({
 }: {
   scope: "model" | "engine";
   engine: LocalAiEngine;
+  /** The model's engine-native id, when the form configures one model (Hipfire tag-family sizing). */
+  modelId?: string;
   workerName: string;
   initialProfile?: LocalAiTuningProfile;
   currentContextLength?: number;
@@ -178,7 +182,7 @@ export function LocalAiModelConfig({
   // A legacy saved spelling (`fp16`, `q4_0`, …) opens in its normalized valid form, so the
   // next save migrates it visibly instead of re-saving a value vLLM refuses at launch.
   const [kvCacheDtype, setKvCacheDtype] = useState(() =>
-    normalizeKvCacheDtype(saved?.kvCacheDtype),
+    normalizeKvCacheDtypeFor(engine, saved?.kvCacheDtype),
   );
   const [device, setDevice] = useState(saved?.device ?? "");
   const [image, setImage] = useState(
@@ -307,8 +311,16 @@ export function LocalAiModelConfig({
   const sizingContextLength = sizingContextFor({
     chosenContextLength: contextApplies && contextValid ? contextNumber : undefined,
     servedContextLength: currentContextLength,
-    trainedMaxContext: sizingTrainedContextFor(engine, trainedMaxContext),
+    trainedMaxContext: sizingTrainedContextFor(engine, trainedMaxContext, modelId),
   });
+  // The slider's upper bound: the trained maximum where known; Hipfire models whose
+  // facts carry none still get a usable slider bounded by Hipfire's own tag-family
+  // default (and anything already served), never an unbounded one.
+  const sliderMaxContext =
+    trainedMaxContext ??
+    (engine === "hipfire"
+      ? Math.max(hipfireTagDefaultContextLength(modelId), currentContextLength ?? 0)
+      : undefined);
   const estimate = estimateFootprint({
     weightsBytes,
     measuredFootprintBytes,
@@ -704,14 +716,14 @@ export function LocalAiModelConfig({
           <FieldLabel htmlFor="local-ai-config-context">
             Context length (tokens{trainingHint(trainedMaxContext)})
           </FieldLabel>
-          {trainedMaxContext !== undefined && trainedMaxContext > 1024 ? (
+          {sliderMaxContext !== undefined && sliderMaxContext > 1024 ? (
             <input
               aria-label="Context length slider"
               type="range"
               min={1024}
-              max={trainedMaxContext}
+              max={sliderMaxContext}
               step={512}
-              value={contextValid ? contextNumber : trainedMaxContext}
+              value={contextValid ? contextNumber : sliderMaxContext}
               disabled={busy}
               onChange={(event) => setContextInput(event.target.value)}
             />
@@ -728,6 +740,12 @@ export function LocalAiModelConfig({
             disabled={busy}
             onChange={(event) => setContextInput(event.target.value)}
           />
+          {engine === "hipfire" ? (
+            <FieldDescription>
+              Sent to Hipfire at the next (re)start as its served context; blank keeps
+              Hipfire&apos;s own sizing for this model.
+            </FieldDescription>
+          ) : null}
           {beyondTrained ? (
             <>
               <Field orientation="horizontal">
@@ -770,13 +788,22 @@ export function LocalAiModelConfig({
             </SelectTrigger>
             <SelectContent>
               <SelectItem value="auto">Engine default</SelectItem>
-              {KV_CACHE_DTYPE_VALUES.map((value) => (
+              {kvCacheDtypeValuesFor(engine).map((value) => (
                 <SelectItem key={value} value={value}>
-                  {value === "fp8" ? "fp8 (half the KV bytes)" : value}
+                  {value === "fp8"
+                    ? "fp8 (half the KV bytes)"
+                    : value === "fwht2"
+                      ? "fwht2 (packed 2-bit KV)"
+                      : value}
                 </SelectItem>
               ))}
             </SelectContent>
           </Select>
+          {engine === "hipfire" ? (
+            <FieldDescription>
+              KV precision only — the weight quantization is the MQ variant you pulled.
+            </FieldDescription>
+          ) : null}
         </Field>
       ) : null}
 

@@ -363,6 +363,7 @@ export function LocalAiLoadDialog({
         key={`${candidate.engine}:${effectiveModel.modelId}`}
         scope="model"
         engine={candidate.engine}
+        modelId={effectiveModel.modelId}
         workerName={workerName}
         initialProfile={savedProfile}
         currentContextLength={

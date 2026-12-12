@@ -333,6 +333,26 @@ Each engine/model SHALL accept a tuning profile validated against its engine's s
 - **WHEN** the owner opens the load settings for a Hipfire model (or Hipfire's Default loads…)
 - **THEN** the surface names Hipfire's own idle unload — its daemon unloads a model after idle time (300 seconds by an unconfigured Hipfire, `0` = never) while the daemon stays up and the next request reloads it — and offers the idle-unload seconds as a Hipfire-only field whose saved value the next Hipfire (re)start carries (`--idle-timeout` to the owned daemon or the Radium container's serve command); with no value saved, no flag is passed and Hipfire's own configuration governs, and saving any other engine's model carries no such field
 
+#### Scenario: A saved Hipfire serve setting applies on the next load, even while its daemon is already up
+
+- **WHEN** the owner saves an idle-unload timeout of `0` (never unload), a context length, or a KV cache precision for a Hipfire model and loads it, while a Hipfire daemon (or the Radium container) is already serving on that Worker
+- **THEN** that load restarts the daemon — or recreates the Radium container, its model/config/kernel volumes untouched — carrying the saved values (`--idle-timeout`, `--max-seq`, `--kv-mode`), so a saved `0` stops the model unloading itself and the served context and KV precision are the chosen ones; a load whose saved serve settings match what this Worker process last started the daemon/container with, and any load with none saved, does not restart anything and behaves exactly as before
+
+#### Scenario: A Hipfire restart Radium causes keeps the owner's model resident
+
+- **WHEN** Radium restarts the Hipfire daemon or recreates its container (to apply saved serve settings, or to start serving), and a model was resident before the restart — or the load that caused the restart names a model
+- **THEN** the restarted daemon pre-warms that model (the load's model when one is named, else the previously resident one) instead of Hipfire's configured default model, so the owner's model does not flip to Unloaded while an unrelated default model shows Loaded; a start that names no model and holds no resident model pre-warms nothing extra, and the daemon's own crash-respawn behaviour is unchanged
+
+#### Scenario: A split K/V Hipfire cache sizes at both axes
+
+- **WHEN** a Hipfire daemon reports it loaded a model with a split KV layout (for example `K=fwht2 V=q8`, the pair a saved `fwht2` precision seeds), and a footprint is estimated at a chosen or served context
+- **THEN** the KV term sizes K and V at their own element sizes averaged (the reported pair when the daemon states one, the seeded pair for a saved packed-bit precision), instead of the whole cache at the K axis's packed size alone — which understates the KV term the daemon actually allocated — and a whole-cache mode (`q8`, `fp8`, `bf16`) sizes exactly as before
+
+#### Scenario: Hipfire offers context and KV precision at load, sized live
+
+- **WHEN** the owner opens the load settings for a Hipfire model
+- **THEN** the surface offers the context-length slider and input (bounded by the trained maximum where known, beyond it only as labelled experimental) and a KV cache precision choice among the values Hipfire accepts (`q8`, `fp8`, `bf16`, `fwht4`/`fwht3`/`fwht2`, or the Hipfire default), recomputing the footprint estimate live at the chosen context and precision; the KV choice names KV-cache precision only — the weight quantization stays the pulled MQ variant, a pull-time choice the load settings never rewrite — and a legacy saved spelling opens in its normalized Hipfire form
+
 ### Requirement: Custom images declare their own contract
 
 An operator MAY register a custom engine image by declaring on the machine its image, launch command, endpoint, health probe, and capability kinds. It SHALL be managed like any engine but MUST NOT be required to speak the OpenAI chat-completions API, and its secret values MUST NEVER reach the server.
@@ -551,12 +571,22 @@ The resolved reference SHALL expose the model's trained maximum context when its
 #### Scenario: A context the engine cannot apply is not offered as working
 
 - **WHEN** a model's engine has no load-time context knob
-- **THEN** its configuration does not present a context field as effective, and the fit still shows sized at the context the engine actually serves — or, where the engine has its own documented default served context (Hipfire's 32,768), at that default, else at the trained maximum when no served context is reported, labelled with that sizing context — as a banded meter whose wording matches the evidence behind it
+- **THEN** its configuration does not present a context field as effective, and the fit still shows sized at the context the engine actually serves — or, where the engine has its own documented default served context, at that default, else at the trained maximum when no served context is reported, labelled with that sizing context — as a banded meter whose wording matches the evidence behind it
 
 #### Scenario: A hybrid model's KV sizes only its full-attention layers, from its nested config
 
 - **WHEN** a resolved model's config nests the decoder settings (for example under `text_config`) and declares most layers linear/recurrent attention with only every Nth layer full attention, and a footprint is estimated
 - **THEN** the trained maximum and KV evidence come from the nested decoder config, and the KV term counts only the full-attention layers at the engine's cache element size (Hipfire's default 8-bit KV counts its documented bytes per element, not the generic two-byte default), instead of every physical layer at the trained maximum in the generic dtype
+
+#### Scenario: A Hipfire estimate sizes at Hipfire's own default context for the tag
+
+- **WHEN** a Hipfire model (for example a `qwen3.5:9b` registry tag) has KV evidence but no chosen or served context is known, and its footprint is estimated
+- **THEN** the sizing context is the default Hipfire itself loads that tag family at (262,144 for the Qwen3.5/3.6/3.8 families, capped by a smaller trained maximum — not a blanket 32,768, which understates the KV cache Hipfire actually allocates roughly eightfold), while a daemon-reported served context for the resident model always wins over the default
+
+#### Scenario: Hipfire KV evidence is learned from the base checkpoint and persists
+
+- **WHEN** a Hipfire registry model is pulled through Radium (or is reported on a Worker whose persisted facts lack its evidence) and the converted file's own registry repository names the upstream base checkpoint
+- **THEN** the Worker learns the trained maximum and KV geometry from that base checkpoint's published config (full-attention layers only, as for any resolved config), persists them with the model's facts so estimates stay KV-sized across restarts and after unload, and reuses exactly the resolution's config evidence rather than a hardcoded per-model table; when the base config cannot be read, the estimate honestly stays a weights-only lower bound and no geometry is invented
 
 ### Requirement: Residency can be automatic without evicting what matters
 

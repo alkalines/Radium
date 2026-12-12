@@ -71,6 +71,17 @@ describe("kv cache sizing", () => {
     // 34/32 bytes per element, and f32 counts its full four bytes.
     expect(kvBytesPerToken(KV, "q8")).toBe(69632);
     expect(kvBytesPerToken(KV, "q8_0")).toBe(69632);
+    // Hipfire's packed-bit presets seed a split pair (packed K beside Q8 V — the daemon's
+    // own `K FWHT-2b 68B + V Q8 272B = 340 B/head`), so they size at the axis average:
+    // fwht2 (0.25+1.0625)/2, fwht3 (0.375+1.0625)/2, fwht4 (0.5+1.0625)/2 of the 65536 base.
+    expect(kvBytesPerToken(KV, "fwht4")).toBe(51200);
+    expect(kvBytesPerToken(KV, "asym4")).toBe(51200);
+    expect(kvBytesPerToken(KV, "fwht3")).toBe(47104);
+    expect(kvBytesPerToken(KV, "turbo")).toBe(47104);
+    expect(kvBytesPerToken(KV, "fwht2")).toBe(43008);
+    // A daemon-reported split pair sizes at the same average; a bare V-axis name at its own.
+    expect(kvBytesPerToken(KV, "fwht2+q8")).toBe(43008);
+    expect(kvBytesPerToken(KV, "lloyd2")).toBe(16384);
     expect(kvBytesPerToken(KV, "f32")).toBe(262144);
     expect(kvCacheBytes(KV, 8192)).toBe(1024 * 1024 * 1024);
     expect(kvCacheBytes(KV, 131072)).toBe(16 * GIB);

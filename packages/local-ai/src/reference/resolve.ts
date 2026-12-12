@@ -157,6 +157,77 @@ export async function resolveReference(
   return resolveHuggingFace(trimmed, parsed, deps);
 }
 
+/** KV/trained evidence lifted from a base checkpoint's published config. */
+export interface BaseModelEvidence {
+  trainedMaxContext?: number;
+  kv?: KvEvidence;
+}
+
+/**
+ * Best-effort sizing evidence for a converted checkout (a Hipfire registry file), learned
+ * from the upstream checkpoint it was converted from: the checkout repository's hub card
+ * declares `base_model`, and that base checkpoint resolves through the ordinary HF
+ * resolution above (nested-config, full-attention-layer evidence extraction included).
+ * Converted repositories publish no geometry of their own — their `config.json` is a
+ * download-count stub — while the base config is the exact evidence the quantizer embedded
+ * in the converted file. Every failure (unknown repository, no declared base, unreadable
+ * or gated config, offline) returns `null`: evidence is advisory sizing input, never a
+ * pull/load gate, and no geometry is ever invented here.
+ */
+export async function fetchBaseModelEvidence(
+  deps: LocalAiDeps,
+  repoId: string,
+): Promise<BaseModelEvidence | null> {
+  try {
+    const repo = repoId.trim();
+    if (repo === "" || repo.split("/").length !== 2) return null;
+    const fetchFn = deps.fetch ?? fetch;
+    const token = machineLocalHfToken(deps);
+    const response = await fetchHfResponse(
+      fetchFn,
+      `https://huggingface.co/api/models/${repo}`,
+      token,
+    );
+    if (!response.ok) return null;
+    const body: unknown = await response.json();
+    const base = declaredBaseModel(body);
+    if (base === undefined) return null;
+    const resolution = await resolveReference(`hf.co/${base}`, deps);
+    if (resolution.trainedMaxContext === undefined && resolution.kv === undefined) return null;
+    return {
+      ...(resolution.trainedMaxContext === undefined
+        ? {}
+        : { trainedMaxContext: resolution.trainedMaxContext }),
+      ...(resolution.kv === undefined ? {} : { kv: { ...resolution.kv } }),
+    };
+  } catch {
+    return null;
+  }
+}
+
+/** The `owner/repo` a hub model-info payload declares as its base checkpoint, when it declares one. */
+function declaredBaseModel(value: unknown): string | undefined {
+  const record = objectRecord(value);
+  if (record === null) return undefined;
+  const validRepo = (candidate: unknown): string | undefined => {
+    if (typeof candidate !== "string") return undefined;
+    const trimmed = candidate.trim();
+    return /^[^/\s]+\/[^/\s]+$/.test(trimmed) ? trimmed : undefined;
+  };
+  const card = objectRecord(record.cardData);
+  const declared = card?.base_model;
+  const fromCard = Array.isArray(declared) ? validRepo(declared[0]) : validRepo(declared);
+  if (fromCard !== undefined) return fromCard;
+  if (Array.isArray(record.tags)) {
+    for (const tag of record.tags) {
+      if (typeof tag !== "string" || !tag.startsWith("base_model:")) continue;
+      const fromTag = validRepo(tag.slice("base_model:".length));
+      if (fromTag !== undefined) return fromTag;
+    }
+  }
+  return undefined;
+}
+
 /**
  * Choose the variant to pull from a resolution. Selection only — there is no requantization and
  * no substitution: an explicit `variantId` must match a published variant id exactly, or the

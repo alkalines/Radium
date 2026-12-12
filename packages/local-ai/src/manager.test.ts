@@ -27,6 +27,7 @@ interface FakeOptions {
   formats?: string[];
   importLocalImpl?: (request: LocalImportRequest) => Promise<ModelInfo>;
   installImpl?: () => Promise<{ status: "installed" }>;
+  pullModel?: ModelInfo;
 }
 
 /** A recording adapter stub; engine mechanics are covered by each adapter's own suite. */
@@ -90,7 +91,7 @@ class FakeAdapter implements EngineAdapter {
 
   async pull(): Promise<ModelInfo> {
     this.pullCalls += 1;
-    return this.makeModel();
+    return this.options.pullModel ?? this.makeModel();
   }
 
   async install(): Promise<{ status: "installed" }> {
@@ -787,6 +788,130 @@ describe("LocalAiManager model facts and hardware", () => {
     const model = (await restarted.snapshot()).models.find((entry) => entry.engine === "hipfire");
     expect(model?.kvCacheDtype).toBe("q8");
     expect(model?.format).toBe("hipfire");
+  });
+
+  // The hub stub for base-checkpoint evidence learning: the converted file's registry
+  // repository declares `base_model`, and the base repo's config is a hybrid Qwen3.5
+  // config (8 full-attention layers of 32) whose evidence the resolver extracts.
+  function hipfireEvidenceFetch(calls: string[]): typeof fetch {
+    return (async (input: unknown) => {
+      const url = String(input);
+      calls.push(url);
+      if (url.includes("/api/models/hipfire-models/qwen3.5-9b")) {
+        return new Response(
+          JSON.stringify({ cardData: { base_model: "Qwen/Qwen3.5-9B" }, siblings: [] }),
+          { status: 200 },
+        );
+      }
+      if (url.includes("/api/models/Qwen/Qwen3.5-9B/revision/")) {
+        return new Response(
+          JSON.stringify({
+            sha: "abc123",
+            gated: false,
+            private: false,
+            siblings: [{ rfilename: "config.json" }],
+          }),
+          { status: 200 },
+        );
+      }
+      if (url.includes("/Qwen/Qwen3.5-9B/resolve/") && url.endsWith("/config.json")) {
+        return new Response(
+          JSON.stringify({
+            architectures: ["Qwen3_5ForConditionalGeneration"],
+            text_config: {
+              max_position_embeddings: 262144,
+              num_hidden_layers: 32,
+              layer_types: Array.from({ length: 32 }, (_, index) =>
+                index % 4 === 3 ? "full_attention" : "linear_attention",
+              ),
+              num_key_value_heads: 4,
+              num_attention_heads: 32,
+              head_dim: 256,
+            },
+          }),
+          { status: 200 },
+        );
+      }
+      return new Response("{}", { status: 200 });
+    }) as unknown as typeof fetch;
+  }
+
+  const hipfire9b: ModelInfo = {
+    engine: "hipfire",
+    modelId: "qwen3.5:9b",
+    storePath: "/home/hipfire/.hipfire/models/qwen3.5-9b.mq4",
+    format: "hipfire",
+    capabilities: ["chat"],
+    capabilitiesKnown: true,
+    state: "unloaded",
+    sizeBytes: 5_313_750_016,
+  };
+
+  test("a Hipfire pull learns KV evidence from its base checkpoint and persists it", async () => {
+    const hipfire = new FakeAdapter({ pullModel: hipfire9b }, "hipfire");
+    const saved: ModelFacts[] = [];
+    const manager = makeManager(hipfire, {
+      fetch: hipfireEvidenceFetch([]),
+      saveModelFacts: (facts) => saved.push(...facts),
+    });
+    const model = await manager.pull({ engine: "hipfire", reference: "qwen3.5:9b" });
+    expect(model.kv).toEqual({ layers: 8, kvHeads: 4, headDim: 256 });
+    expect(model.trainedMaxContext).toBe(262144);
+    expect(saved.some((fact) => fact.modelId === "qwen3.5:9b" && fact.kv?.layers === 8)).toBe(true);
+  });
+
+  test("a snapshot learns missing Hipfire evidence once and persists it", async () => {
+    const calls: string[] = [];
+    const saved: ModelFacts[] = [];
+    const hipfire = new FakeAdapter({ models: [hipfire9b] }, "hipfire");
+    const manager = makeManager(hipfire, {
+      fetch: hipfireEvidenceFetch(calls),
+      saveModelFacts: (facts) => saved.push(...facts),
+    });
+    const first = (await manager.snapshot()).models.find((entry) => entry.engine === "hipfire");
+    expect(first?.kv).toEqual({ layers: 8, kvHeads: 4, headDim: 256 });
+    expect(first?.trainedMaxContext).toBe(262144);
+    expect(calls.length).toBeGreaterThan(0);
+    expect(saved.some((fact) => fact.modelId === "qwen3.5:9b" && fact.kv?.layers === 8)).toBe(true);
+    // Learned facts now carry the evidence: the next snapshot fetches nothing more.
+    const afterFirst = calls.length;
+    await manager.snapshot();
+    expect(calls).toHaveLength(afterFirst);
+  });
+
+  test("a path-less Hipfire model still learns evidence from its tag-derived repository", async () => {
+    // Listings from some Hipfire builds carry no store path: derivation must fall back
+    // to the tag's family-size stem (`qwen3.5:9b-mq6` → `hipfire-models/qwen3.5-9b`)
+    // instead of silently never learning, which left estimates weights-only.
+    const tagOnly: ModelInfo = { ...hipfire9b, modelId: "qwen3.5:9b-mq6", storePath: undefined };
+    const hipfire = new FakeAdapter({ models: [tagOnly] }, "hipfire");
+    const manager = makeManager(hipfire, { fetch: hipfireEvidenceFetch([]) });
+    const model = (await manager.snapshot()).models.find((entry) => entry.engine === "hipfire");
+    expect(model?.kv).toEqual({ layers: 8, kvHeads: 4, headDim: 256 });
+    expect(model?.trainedMaxContext).toBe(262144);
+  });
+
+  test("a path-less Hipfire model addressed by file name learns evidence from its file stem", async () => {
+    const fileNamed: ModelInfo = {
+      ...hipfire9b,
+      modelId: "qwen3.5-9b.mq6",
+      storePath: undefined,
+    };
+    const hipfire = new FakeAdapter({ models: [fileNamed] }, "hipfire");
+    const manager = makeManager(hipfire, { fetch: hipfireEvidenceFetch([]) });
+    const model = (await manager.snapshot()).models.find((entry) => entry.engine === "hipfire");
+    expect(model?.kv).toEqual({ layers: 8, kvHeads: 4, headDim: 256 });
+    expect(model?.trainedMaxContext).toBe(262144);
+  });
+
+  test("an unreadable base checkpoint leaves Hipfire evidence unknown without failing the snapshot", async () => {
+    const hipfire = new FakeAdapter({ models: [hipfire9b] }, "hipfire");
+    const manager = makeManager(hipfire, {
+      fetch: (async () => new Response("no", { status: 404 })) as unknown as typeof fetch,
+    });
+    const model = (await manager.snapshot()).models.find((entry) => entry.engine === "hipfire");
+    expect(model?.kv).toBeUndefined();
+    expect(model?.trainedMaxContext).toBeUndefined();
   });
 
   test("a hardware snapshot rides along; absent hardware stays absent", async () => {

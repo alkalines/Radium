@@ -133,10 +133,11 @@ interface EvidenceInput {
 /**
  * KV-cache bytes per token: layers × KV heads × head dimension × 2 (K and V) × dtype bytes.
  * Documented element sizes count exactly: the `fp8` family one byte, Hipfire's 8-bit KV
- * modes (`q8`/`q8_0`/`int8`, Q8_0 groups of 32 = 34 bytes) 34/32 bytes, and `f32` four
- * bytes. `float16`/`bfloat16`/`auto`, an omitted dtype, and any unrecognized name (Hipfire
- * compressed-K modes carry no documented per-element layout here) count the conservative
- * two bytes.
+ * modes (`q8`/`q8_0`/`int8`, Q8_0 groups of 32 = 34 bytes) 34/32 bytes, Hipfire's packed-bit
+ * axes (`fwhtN`/`asymN`/`turboN`/`lloydN`) N/8 bytes, and `f32` four bytes. Split layouts
+ * (a reported `K=… V=…` pair, or a packed-bit preset seeding one) average their two axes
+ * — see {@link kvDtypeMultiplier}. `float16`/`bfloat16`/`auto`, an omitted dtype, and any
+ * unrecognized name count the conservative two bytes.
  */
 export function kvBytesPerToken(kv: KvEvidence, kvCacheDtype?: string): number {
   return kvCacheBytes(kv, 1, kvCacheDtype);
@@ -249,24 +250,68 @@ export function computePreflight(input: PreflightInput): PreflightVerdict {
   };
 }
 
-/** Bytes per KV element for a cache dtype name; unrecognized names take the conservative 2. */
+/**
+ * Bytes per KV element by single-axis layout name. Hipfire's packed-bit axes (`fwhtN`
+ * and the `asymN`/`turboN`/`lloydN` spellings of the same layouts) store N packed bits
+ * per element — the band's overhead multiplier covers their per-head/token scales.
+ * Q8_0 stores a group of 32 elements in 34 bytes (data plus scale).
+ */
+const KV_AXIS_BYTES_PER_ELEMENT: Record<string, number> = {
+  fp8: 1,
+  fp8_e4m3: 1,
+  fp8_e5m2: 1,
+  q8: 34 / 32,
+  q8_0: 34 / 32,
+  int8: 34 / 32,
+  fwht4: 4 / 8,
+  asym4: 4 / 8,
+  turbo4: 4 / 8,
+  lloyd4: 4 / 8,
+  fwht3: 3 / 8,
+  asym3: 3 / 8,
+  turbo3: 3 / 8,
+  turbo: 3 / 8,
+  lloyd3: 3 / 8,
+  fwht2: 2 / 8,
+  asym2: 2 / 8,
+  turbo2: 2 / 8,
+  lloyd2: 2 / 8,
+  bf16: 2,
+  float16: 2,
+  f16: 2,
+  f32: 4,
+  float32: 4,
+};
+
+/** Bytes per element for one KV axis layout; unrecognized names take the conservative 2. */
+function kvAxisBytesPerElement(name: string): number {
+  return KV_AXIS_BYTES_PER_ELEMENT[name] ?? 2;
+}
+
+/**
+ * Bytes per KV element for a reported or saved cache dtype. A split layout (`k+v`, the
+ * adapter's normalization of a daemon-reported `K=… V=…` pair) averages its two axes.
+ * A bare packed-bit preset (`fwhtN`/`asymN`/`turboN`) seeds a split pair — packed K
+ * beside Q8 V, as Hipfire's own load log reports (`K FWHT-2b 68B + V Q8 272B = 340
+ * B/head`) — so it averages against Q8 instead of sizing the whole cache at the K
+ * axis alone. Whole-cache modes size at their axis size; anything unrecognized takes
+ * the conservative two bytes.
+ */
 function kvDtypeMultiplier(kvCacheDtype: string | undefined): number {
-  switch (kvCacheDtype?.trim().toLowerCase()) {
-    case "fp8":
-    case "fp8_e4m3":
-    case "fp8_e5m2":
-      return 1;
-    case "q8":
-    case "q8_0":
-    case "int8":
-      // Q8_0 stores a group of 32 elements in 34 bytes (data plus scale).
-      return 34 / 32;
-    case "f32":
-    case "float32":
-      return 4;
-    default:
-      return 2;
+  const name = kvCacheDtype?.trim().toLowerCase();
+  if (name === undefined || name === "") return 2;
+  const plus = name.indexOf("+");
+  if (plus > 0) {
+    return (
+      (kvAxisBytesPerElement(name.slice(0, plus).trim()) +
+        kvAxisBytesPerElement(name.slice(plus + 1).trim())) /
+      2
+    );
   }
+  if (/^(fwht[234]|asym[234]|turbo[234]?)$/.test(name)) {
+    return (kvAxisBytesPerElement(name) + kvAxisBytesPerElement("q8")) / 2;
+  }
+  return kvAxisBytesPerElement(name);
 }
 
 /** Every matrix engine that serves `format`, with observed availability and its fixed reason. */

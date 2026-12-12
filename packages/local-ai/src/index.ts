@@ -47,9 +47,11 @@ export {
   type ModelPreset,
 } from "./presets.js";
 export {
+  fetchBaseModelEvidence,
   parseReference,
   resolveReference,
   selectVariant,
+  type BaseModelEvidence,
   type ParsedReference,
 } from "./reference/resolve.js";
 export {

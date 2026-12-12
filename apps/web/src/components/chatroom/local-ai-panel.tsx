@@ -1475,7 +1475,11 @@ function estimateBasisFor(
   const context = sizingContextFor({
     chosenContextLength: endpoint?.contextLength ?? savedProfile?.contextLength,
     servedContextLength: model.contextLength,
-    trainedMaxContext: sizingTrainedContextFor(model.engine, model.trainedMaxContext),
+    trainedMaxContext: sizingTrainedContextFor(
+      model.engine,
+      model.trainedMaxContext,
+      model.modelId,
+    ),
   });
   const estimate = estimateFootprint({
     weightsBytes: model.sizeBytes,

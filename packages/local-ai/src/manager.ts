@@ -8,7 +8,11 @@ import {
   type PreflightVerdict,
 } from "./preflight.js";
 import { LOCAL_AI_PRESETS, type ModelPreset } from "./presets.js";
-import { resolveReference as resolveModelReference, selectVariant } from "./reference/resolve.js";
+import {
+  fetchBaseModelEvidence,
+  resolveReference as resolveModelReference,
+  selectVariant,
+} from "./reference/resolve.js";
 import { dockerContainerSlug } from "./engines/docker.js";
 import { createEngineAdapters } from "./registry.js";
 import {
@@ -137,6 +141,48 @@ const MAX_RECENT_RESOLUTIONS = 16;
 const MAX_RECENT_PREFLIGHTS = 16;
 const MAX_FINISHED_OPERATIONS = 64;
 const MAX_ACTION_RECORDS = 128;
+/** Snapshot-time Hipfire evidence learning retries a missing model at most this often. */
+const HIPFIRE_EVIDENCE_COOLDOWN_MS = 60 * 60 * 1000;
+/** One whole base-checkpoint evidence attempt (all candidate repositories) never holds a pull or snapshot open longer than this. */
+const HIPFIRE_EVIDENCE_ATTEMPT_TIMEOUT_MS = 20_000;
+
+/**
+ * Hub repository candidates a Hipfire model may have been converted into
+ * (`hipfire-models/<stem>`), in evidence order: the store file's own stem; the stem of a
+ * file-named model id; then the registry tag's family-size stem with trailing quant
+ * tokens dropped (`qwen3.5:9b-mq6` → `qwen3.5-9b`). The store path is the exact file
+ * stem, but listings from some builds carry none — deriving only from it left learning
+ * silent on exactly those machines. Every candidate is a bounded probe: a repository
+ * that does not exist (or declares no base) simply yields no evidence.
+ */
+function hipfireRegistryRepoCandidates(model: { modelId: string; storePath?: string }): string[] {
+  const stems: string[] = [];
+  const addStem = (file: string): void => {
+    const base = file.split("/").at(-1) ?? "";
+    const dot = base.lastIndexOf(".");
+    const stem = (dot > 0 ? base.slice(0, dot) : base).trim().toLowerCase();
+    if (stem !== "" && !stems.includes(stem)) stems.push(stem);
+  };
+  if (model.storePath !== undefined) addStem(model.storePath);
+  if (model.modelId.includes(".")) addStem(model.modelId);
+  const colon = model.modelId.indexOf(":");
+  if (colon > 0) {
+    const family = model.modelId.slice(0, colon).trim().toLowerCase();
+    const tokens = model.modelId
+      .slice(colon + 1)
+      .toLowerCase()
+      .split("-")
+      .filter((token) => token !== "");
+    while (tokens.length > 1 && /^(mq|hf|mfp|tq|bq|q)\d/.test(tokens[tokens.length - 1] ?? "")) {
+      tokens.pop();
+    }
+    if (family !== "" && tokens.length > 0) {
+      const stem = `${family}-${tokens.join("-")}`;
+      if (!stems.includes(stem)) stems.push(stem);
+    }
+  }
+  return stems.map((stem) => `hipfire-models/${stem}`);
+}
 
 /** The manager: owns the adapters for one Worker host and every operation they run. */
 export class LocalAiManager {
@@ -147,6 +193,8 @@ export class LocalAiManager {
   private readonly recentResolutions: (ResolvedReference & { clientId?: string })[] = [];
   private readonly recentPreflights: (PreflightVerdict & { clientId?: string })[] = [];
   private readonly factsByKey = new Map<string, ModelFacts>();
+  /** Last snapshot-learning attempt per facts key, so an unreachable hub is retried no sooner than the cooldown. */
+  private readonly hipfireEvidenceAttempts = new Map<string, number>();
   private factsLoaded = false;
   private desiredResidency: ResidencyDesired | undefined;
   private operationCounter = 0;
@@ -296,6 +344,76 @@ export class LocalAiManager {
     }
   }
 
+  /**
+   * Deps for an evidence fetch: the manager's own fetch, bounded by the attempt deadline
+   * so a silent hub cannot hang the caller across several candidate repositories.
+   */
+  private evidenceDeps(deadline: AbortSignal): LocalAiDeps {
+    const baseFetch = this.deps.fetch ?? fetch;
+    const boundedFetch = (async (input: unknown, init?: RequestInit) => {
+      return baseFetch(input as never, {
+        ...init,
+        signal: init?.signal ?? deadline,
+      });
+    }) as unknown as typeof fetch;
+    return { ...this.deps, fetch: boundedFetch };
+  }
+
+  /**
+   * Learn a Hipfire model's KV geometry/trained maximum from its base checkpoint's
+   * published config when its facts carry none (converted registry files publish no
+   * geometry of their own, so estimates would otherwise stay weights-only forever).
+   * Best-effort: every failure leaves the facts untouched. Snapshot learning passes
+   * `respectCooldown` so an offline Worker retries at most hourly, never per report.
+   */
+  private async learnHipfireEvidence(
+    facts: ModelFacts,
+    model: { modelId: string; storePath?: string },
+    respectCooldown: boolean,
+  ): Promise<ModelFacts> {
+    if (facts.engine !== "hipfire" || facts.kv !== undefined) return facts;
+    const repos = hipfireRegistryRepoCandidates(model);
+    if (repos.length === 0) return facts;
+    const key = this.factsKey(facts.engine, facts.modelId);
+    const now = this.nowMs();
+    if (respectCooldown) {
+      const last = this.hipfireEvidenceAttempts.get(key);
+      if (last !== undefined && now - last < HIPFIRE_EVIDENCE_COOLDOWN_MS) return facts;
+    }
+    this.hipfireEvidenceAttempts.set(key, now);
+    const deps = this.evidenceDeps(AbortSignal.timeout(HIPFIRE_EVIDENCE_ATTEMPT_TIMEOUT_MS));
+    for (const repo of repos) {
+      const evidence = await fetchBaseModelEvidence(deps, repo).catch(() => null);
+      if (evidence === null) continue;
+      return {
+        ...facts,
+        ...(facts.trainedMaxContext === undefined && evidence.trainedMaxContext !== undefined
+          ? { trainedMaxContext: evidence.trainedMaxContext }
+          : {}),
+        ...(evidence.kv === undefined ? {} : { kv: { ...evidence.kv } }),
+      };
+    }
+    return facts;
+  }
+
+  /** Learn missing Hipfire evidence for reported models (cooldown-gated), persisting each success. */
+  private async learnMissingHipfireEvidence(models: ModelInfo[]): Promise<void> {
+    for (const model of models) {
+      if (model.engine !== "hipfire") continue;
+      const key = this.factsKey(model.engine, model.modelId);
+      const existing = this.factsByKey.get(key);
+      if (existing?.kv !== undefined || model.kv !== undefined) continue;
+      const learned = await this.learnHipfireEvidence(
+        existing ?? { engine: model.engine, modelId: model.modelId },
+        model,
+        true,
+      );
+      if (learned.kv !== undefined && learned !== existing) {
+        await this.rememberFacts(learned);
+      }
+    }
+  }
+
   /** Record estimate facts for a model and persist the full set through the host seam. */
   private async rememberFacts(facts: ModelFacts): Promise<void> {
     this.factsByKey.set(this.factsKey(facts.engine, facts.modelId), facts);
@@ -353,6 +471,10 @@ export class LocalAiManager {
       this.catalogueEntries(opts?.signal),
       this.deps.hardware ? this.deps.hardware().catch(() => null) : Promise.resolve(null),
     ]);
+    // Models pulled before base-checkpoint evidence learning existed (or whose learning
+    // failed then) learn it here — cooldown-gated, persisted, and merged below, so the
+    // same snapshot already sizes from the learned geometry.
+    await this.learnMissingHipfireEvidence(listed).catch(() => undefined);
     const models = listed.map((model) => this.mergeFacts(model));
     await this.learnReportedKvModes(models).catch(() => undefined);
     const hasHardware =
@@ -498,7 +620,10 @@ export class LocalAiManager {
       }
       const model = imported ?? (await this.adapter(req.engine).pull(forwarded));
       await this.ensureFactsLoaded();
-      const facts = this.factsFromPull(req.engine, model, resolution, variant);
+      const pulledFacts = this.factsFromPull(req.engine, model, resolution, variant);
+      // A Hipfire registry pull resolves as a bare engine tag (no config evidence);
+      // learn the geometry from the base checkpoint the converted file was made from.
+      const facts = await this.learnHipfireEvidence(pulledFacts, model, false);
       await this.rememberFacts(facts);
       return this.mergeFacts(model);
     });

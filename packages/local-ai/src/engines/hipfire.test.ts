@@ -475,6 +475,232 @@ describe("hipfire adapter", () => {
     expect(models[0]?.kvCacheDtype).toBe("fwht3");
   });
 
+  test("list parses load-summary facet prose for KV mode, served context, and trained maximum", async () => {
+    // Current builds publish the facets as prose: a split `K=q8 V=q8` layout, a
+    // backend-qualified `fp8 (vmm backend, automatic)`, and an admitted context with
+    // its `model N` trained detail.
+    const adapter = createHipfireAdapter({
+      fetch: (async (input: unknown) => {
+        const url = String(input);
+        if (url.endsWith("/health")) {
+          return new Response(JSON.stringify({ status: "ok", model: "qwen3.5:9b", token: "t" }), {
+            status: 200,
+          });
+        }
+        if (url.endsWith("/stats")) {
+          return new Response("not found", { status: 404 });
+        }
+        return new Response(JSON.stringify({ data: [] }), { status: 200 });
+      }) as unknown as typeof fetch,
+      which: () => "/fake/hipfire",
+      process: recordingProcess(
+        () => ({
+          stdout: JSON.stringify({
+            models: [
+              {
+                name: "qwen3.5-9b.mq4",
+                path: "/home/hipfire/.hipfire/models/qwen3.5-9b.mq4",
+                size_bytes: 5_400_000_000,
+                registry_tag: "qwen3.5:9b",
+                load_summary: {
+                  kv: "K=q8 V=q8",
+                  context: "262144 (auto: min(model 262144, card 504465))",
+                },
+              },
+              {
+                name: "qwen3.5-4b.mq4",
+                path: "/home/hipfire/.hipfire/models/qwen3.5-4b.mq4",
+                size_bytes: 2_600_000_000,
+                registry_tag: "qwen3.5:4b",
+                load_summary: { kv: "fp8 (vmm backend, automatic)", context: 32768 },
+              },
+            ],
+            registry: [],
+            registry_source: "bundled",
+          }),
+          stderr: "",
+          exitCode: 0,
+        }),
+        [],
+      ),
+    });
+    const models = await adapter.list();
+    const nine = models.find((model) => model.modelId === "qwen3.5:9b");
+    expect(nine?.kvCacheDtype).toBe("q8");
+    expect(nine?.contextLength).toBe(262144);
+    expect(nine?.trainedMaxContext).toBe(262144);
+    const four = models.find((model) => model.modelId === "qwen3.5:4b");
+    expect(four?.kvCacheDtype).toBe("fp8");
+    expect(four?.contextLength).toBe(32768);
+  });
+
+  test("list enriches the resident CLI model from its HTTP load summary when fields are missing", async () => {
+    // The CLI store listing carries no load facts; the resident entry alone carries
+    // meta/load_summary over HTTP, and its facts overlay the CLI model.
+    const adapter = createHipfireAdapter({
+      fetch: (async (input: unknown) => {
+        const url = String(input);
+        if (url.endsWith("/health")) {
+          return new Response(JSON.stringify({ status: "ok", model: "qwen3.5:9b", token: "t" }), {
+            status: 200,
+          });
+        }
+        if (url.endsWith("/stats")) {
+          return new Response("not found", { status: 404 });
+        }
+        if (url.endsWith("/v1/models")) {
+          return new Response(
+            JSON.stringify({
+              data: [
+                {
+                  id: "qwen3.5:9b",
+                  load_summary: {
+                    kv: "fp8 (vmm backend, automatic)",
+                    context: "131072 (user-set; model 262144, card 504465)",
+                  },
+                },
+              ],
+            }),
+            { status: 200 },
+          );
+        }
+        return new Response(JSON.stringify({ data: [] }), { status: 200 });
+      }) as unknown as typeof fetch,
+      which: () => "/fake/hipfire",
+      process: recordingProcess(
+        () => ({
+          stdout: JSON.stringify({
+            models: [
+              {
+                name: "qwen3.5-9b.mq4",
+                path: "/home/hipfire/.hipfire/models/qwen3.5-9b.mq4",
+                size_bytes: 5_400_000_000,
+                registry_tag: "qwen3.5:9b",
+              },
+            ],
+            registry: [],
+            registry_source: "bundled",
+          }),
+          stderr: "",
+          exitCode: 0,
+        }),
+        [],
+      ),
+    });
+    const models = await adapter.list();
+    expect(models[0]?.state).toBe("loaded");
+    expect(models[0]?.kvCacheDtype).toBe("fp8");
+    expect(models[0]?.contextLength).toBe(131072);
+    expect(models[0]?.trainedMaxContext).toBe(262144);
+  });
+
+  test("list normalizes a differing split KV facet to the composite token", async () => {
+    // The daemon log states the resolved layout (`K FWHT-2b 68B + V Q8 272B`): both axes
+    // are allocated, so the composite token keeps both for the estimators' average.
+    const adapter = createHipfireAdapter({
+      fetch: (async (input: unknown) => {
+        const url = String(input);
+        if (url.endsWith("/health")) {
+          return new Response(JSON.stringify({ status: "ok", model: "qwen3.5:9b", token: "t" }), {
+            status: 200,
+          });
+        }
+        if (url.endsWith("/stats")) {
+          return new Response("not found", { status: 404 });
+        }
+        return new Response(JSON.stringify({ data: [] }), { status: 200 });
+      }) as unknown as typeof fetch,
+      which: () => "/fake/hipfire",
+      process: recordingProcess(
+        () => ({
+          stdout: JSON.stringify({
+            models: [
+              {
+                name: "qwen3.5-9b.mq4",
+                path: "/home/hipfire/.hipfire/models/qwen3.5-9b.mq4",
+                size_bytes: 5_400_000_000,
+                registry_tag: "qwen3.5:9b",
+                load_summary: {
+                  kv: "K=fwht2 V=q8 (legacy backend, automatic)",
+                  context: "32768 (user-set; model 262144, card limits unknown)",
+                },
+              },
+            ],
+            registry: [],
+            registry_source: "bundled",
+          }),
+          stderr: "",
+          exitCode: 0,
+        }),
+        [],
+      ),
+    });
+    const models = await adapter.list();
+    expect(models[0]?.kvCacheDtype).toBe("fwht2+q8");
+    expect(models[0]?.contextLength).toBe(32768);
+    expect(models[0]?.trainedMaxContext).toBe(262144);
+  });
+
+  test("list prefers the load summary's resolved split layout over the /stats preset echo", async () => {
+    const adapter = createHipfireAdapter({
+      fetch: (async (input: unknown) => {
+        const url = String(input);
+        if (url.endsWith("/health")) {
+          return new Response(JSON.stringify({ status: "ok", model: "qwen3.5:9b", token: "t" }), {
+            status: 200,
+          });
+        }
+        if (url.endsWith("/stats")) {
+          return new Response(
+            JSON.stringify({
+              loaded_config: { model: "qwen3.5:9b", kv_mode: "fwht2", max_seq: 32768 },
+            }),
+            { status: 200 },
+          );
+        }
+        if (url.endsWith("/v1/models")) {
+          return new Response(
+            JSON.stringify({
+              data: [
+                {
+                  id: "qwen3.5:9b",
+                  load_summary: {
+                    kv: "K=fwht2 V=q8 (legacy backend, automatic)",
+                    context: "32768 (user-set; model 262144)",
+                  },
+                },
+              ],
+            }),
+            { status: 200 },
+          );
+        }
+        return new Response(JSON.stringify({ data: [] }), { status: 200 });
+      }) as unknown as typeof fetch,
+      which: () => "/fake/hipfire",
+      process: recordingProcess(
+        () => ({
+          stdout: JSON.stringify({
+            models: [
+              {
+                name: "qwen3.5-9b.mq4",
+                path: "/home/hipfire/.hipfire/models/qwen3.5-9b.mq4",
+                size_bytes: 5_400_000_000,
+                registry_tag: "qwen3.5:9b",
+              },
+            ],
+            registry: [],
+            registry_source: "bundled",
+          }),
+          stderr: "",
+          exitCode: 0,
+        }),
+        [],
+      ),
+    });
+    const models = await adapter.list();
+    expect(models[0]?.kvCacheDtype).toBe("fwht2+q8");
+  });
+
   test("pull runs the CLI argv and returns the listed model", async () => {
     const calls: ProcessCall[] = [];
     const adapter = createHipfireAdapter({
@@ -564,6 +790,110 @@ describe("hipfire adapter", () => {
     // Unset passes no flag: Hipfire's own configuration governs, exactly as before.
     await adapter.start(undefined);
     expect(spawns[1]).toEqual({ file: "/fake/hipfire", args: ["serve"] });
+    await adapter.close();
+  });
+
+  test("start restarts a running external daemon to apply saved serve settings, exactly once", async () => {
+    // The daemon is already up (started outside this Worker process, so no applied
+    // signature is known): a load carrying saved serve settings must restart it —
+    // its start-time flags govern idle unload, context allocation, and KV precision —
+    // and a second identical load must not restart again.
+    let daemonUp = true;
+    const calls: ProcessCall[] = [];
+    const spawns: Array<{ file: string; args: string[] }> = [];
+    const child: OwnedChild = {
+      pid: 779,
+      async stop() {
+        daemonUp = false;
+      },
+      onExit() {},
+    };
+    const adapter = createHipfireAdapter({
+      endpoints: { hipfire: "http://127.0.0.1:18000" },
+      which: () => "/fake/hipfire",
+      fetch: (async () =>
+        daemonUp
+          ? new Response(JSON.stringify({ data: [] }), { status: 200 })
+          : new Response("down", { status: 503 })) as unknown as typeof fetch,
+      process: recordingProcess(() => ({ stdout: "", stderr: "", exitCode: 0 }), calls),
+      spawnOwned: (file, args) => {
+        spawns.push({ file, args });
+        daemonUp = true;
+        return child;
+      },
+    });
+    await adapter.start(undefined, {
+      profile: {
+        engine: "hipfire",
+        contextLength: 8192,
+        kvCacheDtype: "fwht3",
+        idleTimeoutSeconds: 0,
+      },
+    });
+    expect(calls).toEqual([{ file: "/fake/hipfire", args: ["stop"] }]);
+    expect(spawns).toEqual([
+      {
+        file: "/fake/hipfire",
+        args: ["serve", "--max-seq", "8192", "--kv-mode", "fwht3", "--idle-timeout", "0"],
+      },
+    ]);
+    // The applied signature now matches: no second stop or spawn for the same settings.
+    await adapter.start(undefined, {
+      profile: {
+        engine: "hipfire",
+        contextLength: 8192,
+        kvCacheDtype: "fwht3",
+        idleTimeoutSeconds: 0,
+      },
+    });
+    expect(calls).toHaveLength(1);
+    expect(spawns).toHaveLength(1);
+    await adapter.close();
+  });
+
+  test("start restarting an external daemon pre-warms the resident model, not the default", async () => {
+    // A Radium-caused restart must restore whoever was resident: the capture reads
+    // `/health` before the stop and rides the spawn as the serve positional, instead
+    // of leaving Hipfire to pre-warm its configured default model.
+    let daemonUp = true;
+    const calls: ProcessCall[] = [];
+    const spawns: Array<{ file: string; args: string[] }> = [];
+    const child: OwnedChild = {
+      pid: 780,
+      async stop() {
+        daemonUp = false;
+      },
+      onExit() {},
+    };
+    const adapter = createHipfireAdapter({
+      endpoints: { hipfire: "http://127.0.0.1:11435" },
+      which: () => "/fake/hipfire",
+      fetch: (async (input: unknown) => {
+        const url = String(input);
+        if (url.endsWith("/health")) {
+          return new Response(
+            JSON.stringify({ status: "ok", model: "bonsai:27b-tq2", token: "t" }),
+            { status: 200 },
+          );
+        }
+        return daemonUp
+          ? new Response(JSON.stringify({ data: [] }), { status: 200 })
+          : new Response("down", { status: 503 });
+      }) as unknown as typeof fetch,
+      process: recordingProcess(() => ({ stdout: "", stderr: "", exitCode: 0 }), calls),
+      spawnOwned: (file, args) => {
+        spawns.push({ file, args });
+        daemonUp = true;
+        return child;
+      },
+    });
+    await adapter.start(undefined, {
+      profile: { engine: "hipfire", idleTimeoutSeconds: 0 },
+    });
+    expect(calls).toEqual([{ file: "/fake/hipfire", args: ["stop"] }]);
+    expect(spawns).toEqual([
+      { file: "/fake/hipfire", args: ["serve", "bonsai:27b-tq2", "--idle-timeout", "0"] },
+    ]);
     await adapter.close();
   });
 
@@ -686,6 +1016,48 @@ describe("hipfire adapter", () => {
     expect(probes).toHaveLength(0);
   });
 
+  test("load spawns the daemon pre-warming the model it loads", async () => {
+    let daemonUp = false;
+    const spawns: Array<{ file: string; args: string[] }> = [];
+    const child: OwnedChild = {
+      pid: 781,
+      async stop() {
+        daemonUp = false;
+      },
+      onExit() {},
+    };
+    const adapter = createHipfireAdapter({
+      endpoints: { hipfire: "http://127.0.0.1:11435" },
+      which: () => "/fake/hipfire",
+      fetch: (async (input: unknown) => {
+        const url = String(input);
+        if (url.endsWith("/health")) {
+          if (!daemonUp) throw new Error("connection refused");
+          return new Response(
+            JSON.stringify({ status: "ok", model: "bonsai:27b-tq2", token: "t" }),
+            { status: 200 },
+          );
+        }
+        if (url.endsWith("/stats")) {
+          return new Response("not found", { status: 404 });
+        }
+        return daemonUp
+          ? new Response(JSON.stringify({ data: [] }), { status: 200 })
+          : new Response("down", { status: 503 });
+      }) as unknown as typeof fetch,
+      process: loadListProcess(),
+      spawnOwned: (file, args) => {
+        spawns.push({ file, args });
+        daemonUp = true;
+        return child;
+      },
+    });
+    const info = await adapter.load("bonsai:27b-tq2");
+    expect(spawns).toEqual([{ file: "/fake/hipfire", args: ["serve", "bonsai:27b-tq2"] }]);
+    expect(info.state).toBe("loaded");
+    await adapter.close();
+  });
+
   test("remove runs the CLI argv with -y (upstream rm cancels on closed stdin without it)", async () => {
     const calls: ProcessCall[] = [];
     const adapter = createHipfireAdapter({
@@ -751,6 +1123,101 @@ describe("hipfire adapter", () => {
     const imageAt = run?.args.indexOf("ghcr.io/warpfront/hipfire:latest") ?? -1;
     expect(imageAt).toBeGreaterThan(-1);
     expect(run?.args.slice(imageAt + 1)).toEqual(["serve", "--idle-timeout", "600"]);
+  });
+
+  test("docker mode recreates the container to apply saved serve settings, exactly once", async () => {
+    // A container created before serve settings were saved keeps its creation command
+    // until recreated: the next load with saved settings stops/removes/relaunches it
+    // (volumes untouched), and a matching load after that recreates nothing.
+    let daemonUp = false;
+    const stub = createStubDocker();
+    stub.on(stubDockerCommand("run"), () => {
+      daemonUp = true;
+      return { stdout: "container-id\n", stderr: "", exitCode: 0 };
+    });
+    const adapter = createHipfireAdapter({
+      endpoints: { hipfire: "http://127.0.0.1:18000" },
+      process: stub.process,
+      which: stub.which,
+      fetch: (async () =>
+        daemonUp
+          ? new Response(JSON.stringify({ data: [] }), { status: 200 })
+          : new Response("down", { status: 503 })) as unknown as typeof fetch,
+    });
+    const bare = { engine: "hipfire", runMode: "docker" } as const;
+    const tuned = {
+      engine: "hipfire",
+      runMode: "docker",
+      contextLength: 16384,
+      kvCacheDtype: "q8",
+      idleTimeoutSeconds: 0,
+    } as const;
+    await adapter.start(undefined, { profile: bare });
+    await adapter.start(undefined, { profile: tuned });
+    const runs = stub.calls.filter((call) => call.args[0] === "run");
+    expect(runs).toHaveLength(2);
+    const imageAt = runs[1]?.args.indexOf("ghcr.io/warpfront/hipfire:latest") ?? -1;
+    expect(runs[1]?.args.slice(imageAt + 1)).toEqual([
+      "serve",
+      "--max-seq",
+      "16384",
+      "--kv-mode",
+      "q8",
+      "--idle-timeout",
+      "0",
+    ]);
+    expect(
+      stub.calls.some((call) => call.args[0] === "stop" && call.args[1] === "radium-hipfire"),
+    ).toBe(true);
+    expect(
+      stub.calls.some((call) => call.args[0] === "rm" && call.args[1] === "radium-hipfire"),
+    ).toBe(true);
+    // The applied signature now matches: no second recreation for the same settings.
+    await adapter.start(undefined, { profile: tuned });
+    expect(stub.calls.filter((call) => call.args[0] === "run")).toHaveLength(2);
+  });
+
+  test("docker recreate pre-warms the resident model captured before the stop", async () => {
+    let daemonUp = false;
+    const stub = createStubDocker();
+    stub.on(stubDockerCommand("run"), () => {
+      daemonUp = true;
+      return { stdout: "container-id\n", stderr: "", exitCode: 0 };
+    });
+    const adapter = createHipfireAdapter({
+      endpoints: { hipfire: "http://127.0.0.1:11435" },
+      process: stub.process,
+      which: stub.which,
+      fetch: (async (input: unknown) => {
+        const url = String(input);
+        if (url.endsWith("/health")) {
+          return daemonUp
+            ? new Response(JSON.stringify({ status: "ok", model: "qwen3.5:9b", token: "t" }), {
+                status: 200,
+              })
+            : new Response("down", { status: 503 });
+        }
+        if (url.endsWith("/stats")) {
+          return new Response("not found", { status: 404 });
+        }
+        return daemonUp
+          ? new Response(JSON.stringify({ data: [] }), { status: 200 })
+          : new Response("down", { status: 503 });
+      }) as unknown as typeof fetch,
+    });
+    await adapter.start(undefined, { profile: { engine: "hipfire", runMode: "docker" } });
+    await adapter.start(undefined, {
+      profile: { engine: "hipfire", runMode: "docker", idleTimeoutSeconds: 0 },
+    });
+    const runs = stub.calls.filter((call) => call.args[0] === "run");
+    expect(runs).toHaveLength(2);
+    const imageAt = runs[1]?.args.indexOf("ghcr.io/warpfront/hipfire:latest") ?? -1;
+    expect(runs[1]?.args.slice(imageAt + 1)).toEqual([
+      "serve",
+      "qwen3.5:9b",
+      "--idle-timeout",
+      "0",
+    ]);
   });
 
   test("docker mode pulls and removes inside the container via docker exec", async () => {

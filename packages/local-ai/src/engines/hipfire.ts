@@ -64,7 +64,12 @@ import {
  * after its own idle timeout (`serve`
  * config, 300s unconfigured) while staying up; a profile's `idleTimeoutSeconds` sets it
  * explicitly at spawn, and the resident model's KV mode is reported from the daemon where
- * it answers (`/stats` loaded config / load summary), never guessed.
+ * it answers (`/stats` loaded config / load summary), never guessed. Saved serve settings
+ * (`contextLength` → `--max-seq`, `kvCacheDtype` → `--kv-mode`, `idleTimeoutSeconds` →
+ * `--idle-timeout`) are start-time process properties: a load whose desired argv differs
+ * from the signature this process last started with restarts the daemon (or recreates the
+ * Radium container, volumes untouched) to apply them, while a matching or unset load
+ * never restarts anything.
  */
 
 const ENGINE_ID = "hipfire" as const;
@@ -110,11 +115,72 @@ function quantVariantOf(name: string): string | undefined {
   return /^[a-z]{2,}\d[a-z0-9-]*$/.test(extension) ? extension : undefined;
 }
 
-/** A daemon-reported KV mode token, bounded for reporting; anything unreadable stays unknown. */
+/**
+ * A daemon-reported KV mode token, bounded for reporting; anything unreadable stays unknown.
+ * Current builds report the load-summary `kv` facet as prose (`fp8 (vmm backend,
+ * automatic)`, `K=fwht2 V=q8`): the first layout token is the mode, a split pair whose
+ * axes agree collapses to that token, and a differing pair keeps both axes as the
+ * composite `k+v` the estimators average — the daemon allocates the two axes at their
+ * own sizes, so discarding either half understates the cache it actually holds.
+ */
 function kvModeToken(value: unknown): string | undefined {
   const mode = typeof value === "string" ? value : stringOf(recordOf(value)?.mode);
-  const token = mode?.trim().toLowerCase();
+  if (mode === undefined) return undefined;
+  const text = mode.trim().toLowerCase();
+  if (text === "") return undefined;
+  const split = /^k=\S+\s+v=\S+/.exec(text);
+  if (split !== null) {
+    const [kToken, vToken] = text.split(/\s+/).map((part) => part.slice(2));
+    if (kToken === undefined || vToken === undefined) return undefined;
+    return kToken === vToken
+      ? kToken.slice(0, 32)
+      : `${kToken.slice(0, 15)}+${vToken.slice(0, 15)}`;
+  }
+  const token = text.split(/[\s(]/)[0];
   return token === undefined || token === "" ? undefined : token.slice(0, 32);
+}
+
+/**
+ * The served context and trained maximum a load summary states: a bare number, or the
+ * current facet prose (`262144 (auto: min(model 262144, card 504465))`) whose leading
+ * integer is the admitted context and whose `model N` detail is the trained maximum.
+ */
+function loadSummaryContext(value: unknown): { context?: number; trained?: number } {
+  if (typeof value === "number") {
+    return Number.isFinite(value) && value > 0 ? { context: Math.trunc(value) } : {};
+  }
+  if (typeof value !== "string") return {};
+  const parseCount = (text: string | undefined): number | undefined => {
+    if (text === undefined) return undefined;
+    const parsed = Number(text.replaceAll(",", ""));
+    return Number.isInteger(parsed) && parsed > 0 ? parsed : undefined;
+  };
+  const context = parseCount(/^(\d[\d,]*)/.exec(value.trim())?.[1]);
+  const trained = parseCount(/model\s+(\d[\d,]*)/.exec(value)?.[1]);
+  return {
+    ...(context !== undefined ? { context } : {}),
+    ...(trained !== undefined ? { trained } : {}),
+  };
+}
+
+/** Whole-cache KV modes `hipfire serve --kv-mode` accepts across builds (legacy spellings normalized). */
+const SERVE_KV_MODES = new Set(["q8", "fp8", "bf16", "f32", "f16", "fwht4", "fwht3", "fwht2"]);
+
+/**
+ * The `--kv-mode` value a saved profile carries to the serve argv, or `undefined` when the
+ * profile sets none (or only a spelling no Hipfire build accepts — passing that would fail
+ * the spawn over a value the dialog never offered). Legacy `asymN`/`turboN` spellings map
+ * to their `fwhtN` successors; bare `turbo` is `fwht3`.
+ */
+function serveKvMode(value: string | undefined): string | undefined {
+  const token = value?.trim().toLowerCase();
+  if (token === undefined || token === "" || token === "auto") return undefined;
+  if (token === "fp16") return "bf16";
+  if (token === "q8_0" || token === "int8") return "q8";
+  const legacy = /^(?:asym|turbo)([234])$/.exec(token);
+  if (legacy !== null) return `fwht${legacy[1]}`;
+  if (token === "turbo") return "fwht3";
+  return SERVE_KV_MODES.has(token) ? token : undefined;
 }
 
 function makeHipfireModel(
@@ -175,6 +241,31 @@ function parseListText(text: string): ModelInfo[] {
   return models;
 }
 
+/**
+ * Overlay a resident entry's load-summary facts onto its model: the KV mode it loaded
+ * with, the served context, and the trained maximum (current shapes are facet prose;
+ * see {@link loadSummaryContext}). Older summaries state the admitted context only
+ * inside the one-line `line` facet.
+ */
+function applyLoadSummary(model: ModelInfo, entryRecord: Record<string, unknown> | null): void {
+  if (entryRecord === null) return;
+  const loadSummary = recordOf(entryRecord.load_summary);
+  if (loadSummary === null) return;
+  const kvMode = kvModeToken(loadSummary.kv);
+  if (kvMode !== undefined) model.kvCacheDtype = kvMode;
+  const summaryContext = loadSummaryContext(loadSummary.context);
+  if (summaryContext.context !== undefined) model.contextLength = summaryContext.context;
+  if (summaryContext.trained !== undefined) model.trainedMaxContext = summaryContext.trained;
+  if (model.contextLength === undefined && typeof loadSummary.line === "string") {
+    const lineContext = /context:\s*(\d[\d,]*)/.exec(loadSummary.line);
+    const parsed =
+      lineContext?.[1] === undefined ? undefined : Number(lineContext[1].replaceAll(",", ""));
+    if (parsed !== undefined && Number.isInteger(parsed) && parsed > 0) {
+      model.contextLength = parsed;
+    }
+  }
+}
+
 /** Parse a JSON `hipfire list` payload (array, or an object wrapping one) into model entries. */
 function parseListValue(value: unknown): ModelInfo[] {
   const record = recordOf(value);
@@ -211,10 +302,7 @@ function parseListValue(value: unknown): ModelInfo[] {
       const quantVariant = quantVariantOf(path);
       if (quantVariant !== undefined) model.quantVariant = quantVariant;
     }
-    // The resident entry's load summary names the KV mode it loaded with, when reported.
-    const loadSummary = entryRecord === null ? null : recordOf(entryRecord.load_summary);
-    const kvMode = loadSummary === null ? undefined : kvModeToken(loadSummary.kv);
-    if (kvMode !== undefined) model.kvCacheDtype = kvMode;
+    applyLoadSummary(model, entryRecord);
     // HTTP lists mark the resident model alone with meta/load_summary (upstream contract);
     // the daemon-health overlay in `list` refines this, but the marker alone proves residency.
     if (
@@ -391,14 +479,35 @@ export function createHipfireAdapter(deps: LocalAiDeps): EngineAdapter {
   }
 
   /**
-   * The saved idle-unload flag for this daemon start, when the profile sets one: upstream
-   * unloads the resident model after this many idle seconds (`0` = never) while the daemon
-   * stays up. Unset passes nothing, so the owner's own Hipfire configuration still governs.
+   * The serve argv a saved profile carries to this daemon start: `--max-seq` from the
+   * chosen context, `--kv-mode` from the chosen KV precision, `--idle-timeout` from the
+   * saved idle-unload seconds (`0` = never). Unset fields pass nothing, so the owner's own
+   * Hipfire configuration governs exactly as before. Every value is a start-time process
+   * property — changing any of them takes effect only on the next (re)start.
    */
-  function idleTimeoutArgs(profile?: EngineProfile): string[] {
-    if (profile?.engine !== ENGINE_ID || profile.idleTimeoutSeconds === undefined) return [];
-    return ["--idle-timeout", String(profile.idleTimeoutSeconds)];
+  function serveArgsForProfile(profile?: EngineProfile): string[] {
+    if (profile?.engine !== ENGINE_ID) return [];
+    const args: string[] = [];
+    if (profile.contextLength !== undefined) {
+      args.push("--max-seq", String(Math.trunc(profile.contextLength)));
+    }
+    const kvMode = serveKvMode(profile.kvCacheDtype);
+    if (kvMode !== undefined) args.push("--kv-mode", kvMode);
+    if (profile.idleTimeoutSeconds !== undefined) {
+      args.push("--idle-timeout", String(profile.idleTimeoutSeconds));
+    }
+    return args;
   }
+
+  /**
+   * The serve argv signature this Worker process last started the binary daemon / the
+   * Docker container with. `undefined` means this process has started neither (a daemon
+   * or container someone else started carries unknown settings, so any desired argv
+   * differs and the next load restarts to apply); a signature is remembered only for
+   * starts this process made.
+   */
+  let appliedBinaryServeArgs: string | undefined;
+  let appliedDockerServeArgs: string | undefined;
 
   /** Host port the Docker container publishes: the profile bind port, else the base URL's. */
   function publishPort(profile?: EngineProfile): number {
@@ -556,6 +665,12 @@ export function createHipfireAdapter(deps: LocalAiDeps): EngineAdapter {
     return models;
   }
 
+  /** The model name the daemon currently reports resident, when it reports one (for restart pre-warm). */
+  async function residentModelName(signal?: AbortSignal): Promise<string | undefined> {
+    const residency = await daemonResidency(signal).catch(() => undefined);
+    return residency?.kind === "detailed" ? residency.model : undefined;
+  }
+
   async function residentMatches(model: ModelInfo, signal?: AbortSignal): Promise<boolean> {
     const residency = await daemonResidency(signal);
     return (
@@ -708,6 +823,38 @@ export function createHipfireAdapter(deps: LocalAiDeps): EngineAdapter {
     };
   }
 
+  /**
+   * The CLI store listing carries no load facts, so a resident still missing its KV
+   * mode, served context, or trained maximum reads them from its HTTP `/v1/models`
+   * entry (the one entry carrying meta/load_summary) — daemon truth for this load,
+   * learned into persisted facts by the manager like the `/stats` read in `list`.
+   */
+  async function withResidentHttpFacts(models: ModelInfo[], signal?: AbortSignal): Promise<void> {
+    const enriched = models.find((model) => model.state === "loaded");
+    if (enriched === undefined) return;
+    const missing =
+      enriched.kvCacheDtype === undefined ||
+      enriched.contextLength === undefined ||
+      enriched.trainedMaxContext === undefined;
+    if (!missing) return;
+    const httpModels = await listFromHttp(signal).catch(() => undefined);
+    const match = httpModels?.find(
+      (entry) =>
+        matchesResidency(enriched, entry.modelId) ||
+        (entry.storePath !== undefined && entry.storePath === enriched.storePath),
+    );
+    if (match === undefined) return;
+    if (enriched.kvCacheDtype === undefined && match.kvCacheDtype !== undefined) {
+      enriched.kvCacheDtype = match.kvCacheDtype;
+    }
+    if (enriched.contextLength === undefined && match.contextLength !== undefined) {
+      enriched.contextLength = match.contextLength;
+    }
+    if (enriched.trainedMaxContext === undefined && match.trainedMaxContext !== undefined) {
+      enriched.trainedMaxContext = match.trainedMaxContext;
+    }
+  }
+
   async function list(signal?: AbortSignal): Promise<ModelInfo[]> {
     assertLoopback();
     let models: ModelInfo[] | undefined;
@@ -718,6 +865,9 @@ export function createHipfireAdapter(deps: LocalAiDeps): EngineAdapter {
     }
     models ??= await listFromHttp(signal);
     const stated = withDaemonState(models, await daemonResidency(signal));
+    // The load summary states the resolved KV layout (a split pair included); read it
+    // before the `/stats` preset echo so the resolved layout wins when both are present.
+    await withResidentHttpFacts(stated, signal).catch(() => undefined);
     // The resident model's KV mode/context are daemon truth where it reports them (`/stats`
     // loaded config); they size its footprint estimate instead of the generic defaults.
     const resident = stated.find((model) => model.state === "loaded");
@@ -743,80 +893,166 @@ export function createHipfireAdapter(deps: LocalAiDeps): EngineAdapter {
   }
 
   /**
-   * Ensure the Docker-mode container serves: already healthy, else start the existing
-   * container, else launch it with upstream's ROCm passthrough and volumes. Models persist
-   * in the profile store root bind-mounted at the engine's models path when one is set,
-   * else named volumes that uninstall never removes.
+   * Launch the Radium Docker container with upstream's ROCm passthrough and volumes,
+   * carrying the profile's saved serve settings on its serve command when it sets any
+   * (the image default is a bare `serve`; unset launches exactly as before). Models
+   * persist in the profile store root bind-mounted at the engine's models path when one
+   * is set, else named volumes that uninstall never removes.
    */
-  async function ensureServingDocker(profile?: EngineProfile, signal?: AbortSignal): Promise<void> {
-    if (await health(signal)) return;
-    if (await containerExists(signal)) {
-      await runner.run(["start", CONTAINER_NAME], { signal }).catch(() => undefined);
-    } else {
-      const host = profile?.engine === ENGINE_ID ? profile.bindHost : undefined;
-      const publishHost = host !== undefined && host.trim() !== "" ? host.trim() : "127.0.0.1";
-      const models =
-        profile?.engine === ENGINE_ID && profile.storeRoot !== undefined
-          ? `${profile.storeRoot}:/home/hipfire/.hipfire/models`
-          : `${MODELS_VOLUME}:/home/hipfire/.hipfire/models`;
-      const result = await runner.runContainer(
-        [
-          "-d",
-          "--restart",
-          "unless-stopped",
-          "--name",
-          CONTAINER_NAME,
-          "--device",
-          "/dev/kfd",
-          "--device",
-          "/dev/dri",
-          "--group-add",
-          "video",
-          "--group-add",
-          "render",
-          "--security-opt",
-          "seccomp=unconfined",
-          "-e",
-          "HIPFIRE_HOST=0.0.0.0",
-          "-p",
-          `${publishHost}:${publishPort(profile)}:${CONTAINER_PORT}`,
-          "-v",
-          models,
-          "-v",
-          `${CONFIG_VOLUME}:/home/hipfire/.hipfire`,
-          "-v",
-          `${KERNELS_VOLUME}:/var/cache/hipfire`,
-          (profile?.engine === ENGINE_ID ? profile.image : undefined) ?? DOCKER_DEFAULT_IMAGE,
-          // A saved idle timeout rides the serve command (the image default is a bare
-          // `serve`); unset launches the image exactly as before. An already-created
-          // container keeps the command it was created with until it is recreated.
-          ...(idleTimeoutArgs(profile).length > 0 ? ["serve", ...idleTimeoutArgs(profile)] : []),
-        ],
-        { signal },
-      );
-      if (result.exitCode !== 0) {
-        throw new LocalAiError(dockerFailureCode(result, "LOCAL_AI_ENGINE_UNAVAILABLE"));
+  async function launchDockerContainer(
+    profile?: EngineProfile,
+    signal?: AbortSignal,
+    prewarmModelId?: string,
+  ): Promise<void> {
+    const host = profile?.engine === ENGINE_ID ? profile.bindHost : undefined;
+    const publishHost = host !== undefined && host.trim() !== "" ? host.trim() : "127.0.0.1";
+    const models =
+      profile?.engine === ENGINE_ID && profile.storeRoot !== undefined
+        ? `${profile.storeRoot}:/home/hipfire/.hipfire/models`
+        : `${MODELS_VOLUME}:/home/hipfire/.hipfire/models`;
+    const serveArgs = serveArgsForProfile(profile);
+    const result = await runner.runContainer(
+      [
+        "-d",
+        "--restart",
+        "unless-stopped",
+        "--name",
+        CONTAINER_NAME,
+        "--device",
+        "/dev/kfd",
+        "--device",
+        "/dev/dri",
+        "--group-add",
+        "video",
+        "--group-add",
+        "render",
+        "--security-opt",
+        "seccomp=unconfined",
+        "-e",
+        "HIPFIRE_HOST=0.0.0.0",
+        "-p",
+        `${publishHost}:${publishPort(profile)}:${CONTAINER_PORT}`,
+        "-v",
+        models,
+        "-v",
+        `${CONFIG_VOLUME}:/home/hipfire/.hipfire`,
+        "-v",
+        `${KERNELS_VOLUME}:/var/cache/hipfire`,
+        (profile?.engine === ENGINE_ID ? profile.image : undefined) ?? DOCKER_DEFAULT_IMAGE,
+        // A pre-warm model (the load's target, or the model resident before a recreate)
+        // rides the serve positional so a Radium-caused restart restores the owner's
+        // model instead of Hipfire's configured default.
+        ...(serveArgs.length > 0 || prewarmModelId !== undefined
+          ? ["serve", ...(prewarmModelId !== undefined ? [prewarmModelId] : []), ...serveArgs]
+          : []),
+      ],
+      { signal },
+    );
+    if (result.exitCode !== 0) {
+      throw new LocalAiError(dockerFailureCode(result, "LOCAL_AI_ENGINE_UNAVAILABLE"));
+    }
+    appliedDockerServeArgs = JSON.stringify(serveArgs);
+  }
+
+  /** Recreate the Radium container (models/config/kernel volumes untouched) to apply saved serve settings. */
+  async function recreateDockerContainer(
+    profile?: EngineProfile,
+    signal?: AbortSignal,
+    prewarmModelId?: string,
+  ): Promise<void> {
+    await runner.stopContainer(CONTAINER_NAME, { signal }).catch(() => undefined);
+    await runner.removeContainer(CONTAINER_NAME, { signal }).catch(() => undefined);
+    appliedDockerServeArgs = undefined;
+    await launchDockerContainer(profile, signal, prewarmModelId);
+  }
+
+  /**
+   * Ensure the Docker-mode container serves: already healthy (restarting it only when
+   * saved serve settings differ from the signature this process launched it with — a
+   * container created before a setting was saved keeps its creation command until
+   * recreated), else start the existing container under the same rule, else launch it.
+   */
+  async function ensureServingDocker(
+    profile?: EngineProfile,
+    signal?: AbortSignal,
+    prewarmModelId?: string,
+  ): Promise<void> {
+    const desired = serveArgsForProfile(profile);
+    const desiredSig = JSON.stringify(desired);
+    if (await health(signal)) {
+      if (desired.length === 0 || appliedDockerServeArgs === desiredSig) return;
+      // Preserve residency across the recreate: pre-warm the operation's model when
+      // one is named, else whoever is resident now — never Hipfire's default model.
+      const prewarm = prewarmModelId ?? (await residentModelName(signal).catch(() => undefined));
+      await recreateDockerContainer(profile, signal, prewarm);
+    } else if (await containerExists(signal)) {
+      if (desired.length > 0 && appliedDockerServeArgs !== desiredSig) {
+        await recreateDockerContainer(profile, signal, prewarmModelId);
+      } else {
+        await runner.run(["start", CONTAINER_NAME], { signal }).catch(() => undefined);
       }
+    } else {
+      await launchDockerContainer(profile, signal, prewarmModelId);
     }
     const ready = await pollUntil(() => health(signal), resolved.now, DOCKER_START_TIMEOUT_MS);
     if (!ready) throw new LocalAiError("LOCAL_AI_ENGINE_UNAVAILABLE");
   }
 
-  /** Ensure something serves this engine: the Docker container in Docker mode, else binary. */
-  async function ensureServing(profile?: EngineProfile, signal?: AbortSignal): Promise<void> {
+  /** Spawn the owned binary daemon with the profile's saved serve settings, remembering the applied signature. */
+  function spawnBinaryDaemon(
+    binary: string,
+    profile?: EngineProfile,
+    prewarmModelId?: string,
+  ): void {
+    const serveArgs = serveArgsForProfile(profile);
+    const child = resolved.spawnOwned(binary, [
+      ...DAEMON_ARGS,
+      ...(prewarmModelId !== undefined ? [prewarmModelId] : []),
+      ...serveArgs,
+    ]);
+    ownedChild = child;
+    appliedBinaryServeArgs = JSON.stringify(serveArgs);
+    child.onExit(() => {
+      if (ownedChild === child) {
+        ownedChild = undefined;
+        appliedBinaryServeArgs = undefined;
+      }
+    });
+  }
+
+  /**
+   * Ensure something serves this engine: the Docker container in Docker mode, else the
+   * binary daemon. A healthy binary daemon started with different serve settings is
+   * restarted to apply the saved ones (its start-time flags govern idle unload, context
+   * allocation, and KV precision); matching or unset settings never restart it.
+   */
+  async function ensureServing(
+    profile?: EngineProfile,
+    signal?: AbortSignal,
+    prewarmModelId?: string,
+  ): Promise<void> {
     if (profileRunMode(profile) === "docker") {
-      await ensureServingDocker(profile, signal);
+      await ensureServingDocker(profile, signal, prewarmModelId);
       return;
     }
-    if (await health(signal)) return;
+    const desired = serveArgsForProfile(profile);
+    const desiredSig = JSON.stringify(desired);
+    let prewarm = prewarmModelId;
+    if (await health(signal)) {
+      if (desired.length === 0 || appliedBinaryServeArgs === desiredSig) return;
+      // Preserve residency across the restart (see `ensureServingDocker`): capture
+      // the resident model before stopping it, unless the operation named one.
+      prewarm ??= await residentModelName(signal).catch(() => undefined);
+      await stopDaemon(profile, signal);
+      appliedBinaryServeArgs = undefined;
+    }
     const binary = binaryPath();
     if (binary === null) throw new LocalAiError("LOCAL_AI_ENGINE_UNAVAILABLE");
     if (ownedChild === undefined) {
-      const child = resolved.spawnOwned(binary, [...DAEMON_ARGS, ...idleTimeoutArgs(profile)]);
-      ownedChild = child;
-      child.onExit(() => {
-        if (ownedChild === child) ownedChild = undefined;
-      });
+      spawnBinaryDaemon(binary, profile, prewarm);
+    } else if (appliedBinaryServeArgs !== desiredSig) {
+      await stopDaemon(profile, signal);
+      spawnBinaryDaemon(binary, profile, prewarm);
     }
     const ready = await pollUntil(() => health(signal), resolved.now, START_TIMEOUT_MS);
     if (!ready) throw new LocalAiError("LOCAL_AI_ENGINE_UNAVAILABLE");
@@ -843,7 +1079,7 @@ export function createHipfireAdapter(deps: LocalAiDeps): EngineAdapter {
   }
 
   async function loadModel(modelId: string, options?: OperationOptions): Promise<ModelInfo> {
-    await ensureServing(options?.profile, options?.signal);
+    await ensureServing(options?.profile, options?.signal, modelId);
     const signal = options?.signal;
     const known =
       (await inspect(modelId, signal).catch(() => null)) ??
