@@ -1,4 +1,6 @@
 import { useEffect, useState } from "react";
+import { fittingHipfireContext, HIPFIRE_MAX_CONTEXT_LENGTH } from "local-ai/preflight";
+import type { HipfireFit } from "local-ai/types";
 import { ChevronDownIcon } from "lucide-react";
 
 import {
@@ -115,6 +117,7 @@ export function LocalAiModelConfig({
   trainedMaxContext,
   weightsBytes,
   measuredFootprintBytes,
+  hipfireFit,
   kv,
   kvCacheDtype: reportedKvCacheDtype,
   declaration,
@@ -141,6 +144,7 @@ export function LocalAiModelConfig({
   weightsBytes?: number;
   /** This instance's engine-measured non-KV footprint from its last start, when reported. */
   measuredFootprintBytes?: number;
+  hipfireFit?: HipfireFit;
   kv?: { layers: number; kvHeads: number; headDim: number };
   /** KV cache mode/dtype the engine itself reported for this model, when it reports one. */
   kvCacheDtype?: string;
@@ -174,7 +178,10 @@ export function LocalAiModelConfig({
     (engine !== "custom-image" ||
       (declaration?.argv ?? []).some((token) => token.includes("{context}")));
 
-  const initialContext = saved?.contextLength ?? currentContextLength;
+  const hipfire = engine === "hipfire";
+  const minContext = hipfire ? 512 : 1;
+  const maxContext = hipfire ? HIPFIRE_MAX_CONTEXT_LENGTH : 10_000_000;
+  const initialContext = saved?.contextLength ?? (hipfire ? undefined : currentContextLength);
   const [contextInput, setContextInput] = useState(() =>
     initialContext !== undefined ? String(initialContext) : "",
   );
@@ -299,38 +306,42 @@ export function LocalAiModelConfig({
   const nonLoopback = bindHost.trim() !== "" && !isLoopbackHost(bindHost);
   const contextNumber = contextInput.trim() === "" ? null : Number(contextInput);
   const contextValid =
-    contextNumber !== null && Number.isInteger(contextNumber) && contextNumber >= 1;
+    contextNumber !== null &&
+    Number.isInteger(contextNumber) &&
+    contextNumber >= minContext &&
+    contextNumber <= maxContext;
   const beyondTrained =
     contextApplies &&
     contextValid &&
     trainedMaxContext !== undefined &&
     contextNumber > trainedMaxContext;
-  // Engines with no context knob never produce a chosen context; their estimate sizes at the
-  // served context, else the trained maximum (labelled by the fit breakdown), instead of
-  // collapsing to the weights-only lower bound whenever KV evidence exists.
+  const defaultContext = hipfireFit?.contextLength ?? currentContextLength;
   const sizingContextLength = sizingContextFor({
     chosenContextLength: contextApplies && contextValid ? contextNumber : undefined,
-    servedContextLength: currentContextLength,
+    servedContextLength: defaultContext,
     trainedMaxContext: sizingTrainedContextFor(engine, trainedMaxContext, modelId),
   });
-  // The slider's upper bound: the trained maximum where known; Hipfire models whose
-  // facts carry none still get a usable slider bounded by Hipfire's own tag-family
-  // default (and anything already served), never an unbounded one.
-  const sliderMaxContext =
-    trainedMaxContext ??
-    (engine === "hipfire"
-      ? Math.max(hipfireTagDefaultContextLength(modelId), currentContextLength ?? 0)
-      : undefined);
-  const estimate = estimateFootprint({
+  let sliderMaxContext = trainedMaxContext;
+  if (hipfire) {
+    sliderMaxContext = Math.min(
+      maxContext,
+      trainedMaxContext ?? Math.max(hipfireTagDefaultContextLength(modelId), defaultContext ?? 0),
+    );
+  }
+  const sizing = {
+    engine,
     weightsBytes,
     measuredFootprintBytes,
+    hipfireFit,
     kv,
     contextLength: sizingContextLength,
-    // The form's own dtype choice (vLLM) wins, then the engine-reported mode, then the
-    // engine's documented default (Hipfire's 8-bit KV) — never an unexamined generic.
-    kvCacheDtype:
-      kvCacheDtype.trim() || effectiveKvCacheDtype(engine, undefined, reportedKvCacheDtype),
-  });
+    kvCacheDtype: effectiveKvCacheDtype(
+      engine,
+      kvCacheDtype,
+      hipfireFit?.kvMode ?? reportedKvCacheDtype,
+    ),
+  };
+  const estimate = estimateFootprint(sizing);
   const manualGpuCount = (() => {
     const parsed = Number(manualGpuCountInput);
     return Number.isInteger(parsed) && parsed >= 1 && parsed <= 256 ? parsed : 1;
@@ -348,12 +359,19 @@ export function LocalAiModelConfig({
   const fit =
     scope === "model"
       ? loadFit({
+          engine,
           estimate,
           hardware,
           distribution,
           gpuMemoryUtilization:
             kvCacheMemoryBytesInput.trim() === "" ? gpuMemoryUtilization : undefined,
         })
+      : undefined;
+
+  const fitBudget = fit?.budgetBytes ?? fit?.selectedVramBytes;
+  const fittingContext =
+    hipfire && fitBudget && sliderMaxContext
+      ? fittingHipfireContext(sizing, fitBudget, sliderMaxContext)
       : undefined;
 
   /** Select a reported GPU for the distribution, keeping at least one selected. */
@@ -378,7 +396,7 @@ export function LocalAiModelConfig({
   );
 
   function buildProfile(): { profile: LocalAiTuningProfile } | { error: string } {
-    const context = parseBoundedInt(contextInput, "contextLength", 1, 10_000_000);
+    const context = parseBoundedInt(contextInput, "contextLength", minContext, maxContext);
     if (context.error) return { error: context.error };
     const bindPort = parseBoundedInt(bindPortInput, "bindPort", 1, 65_535);
     if (bindPort.error) return { error: bindPort.error };
@@ -702,9 +720,8 @@ export function LocalAiModelConfig({
         onChange={(event) => setIdleTimeoutInput(event.target.value)}
       />
       <FieldDescription>
-        Hipfire unloads the model itself after this long idle; its daemon stays up and the next
-        request reloads it. 0 = never unload. Blank keeps Hipfire&apos;s own setting (300 seconds in
-        an unconfigured Hipfire). Applies on the next Hipfire (re)start.
+        Set 0 to keep the model loaded. Otherwise the daemon stays up and reloads it on request.
+        Applies on restart.
       </FieldDescription>
     </Field>
   );
@@ -713,39 +730,52 @@ export function LocalAiModelConfig({
     <FieldGroup>
       {scope === "model" && contextApplies ? (
         <Field>
-          <FieldLabel htmlFor="local-ai-config-context">
-            Context length (tokens{trainingHint(trainedMaxContext)})
-          </FieldLabel>
-          {sliderMaxContext !== undefined && sliderMaxContext > 1024 ? (
+          <div className="flex items-center justify-between gap-3">
+            <FieldLabel htmlFor="local-ai-config-context">Context window (tokens)</FieldLabel>
+            <Input
+              id="local-ai-config-context"
+              type="number"
+              min={minContext}
+              max={maxContext}
+              inputMode="numeric"
+              className="w-36 text-right tabular-nums"
+              placeholder={
+                hipfire && sizingContextLength ? `Auto (${sizingContextLength})` : "Engine default"
+              }
+              value={contextInput}
+              disabled={busy}
+              onChange={(event) => setContextInput(event.target.value)}
+            />
+          </div>
+          {sliderMaxContext !== undefined && sliderMaxContext > 512 ? (
             <input
               aria-label="Context length slider"
               type="range"
-              min={1024}
+              min={512}
               max={sliderMaxContext}
               step={512}
-              value={contextValid ? contextNumber : sliderMaxContext}
+              className="w-full accent-primary"
+              value={sizingContextLength ?? sliderMaxContext}
               disabled={busy}
               onChange={(event) => setContextInput(event.target.value)}
             />
           ) : null}
-          <Input
-            id="local-ai-config-context"
-            type="number"
-            min={1}
-            max={10_000_000}
-            inputMode="numeric"
-            className="tabular-nums"
-            placeholder="Engine default"
-            value={contextInput}
-            disabled={busy}
-            onChange={(event) => setContextInput(event.target.value)}
-          />
-          {engine === "hipfire" ? (
-            <FieldDescription>
-              Sent to Hipfire at the next (re)start as its served context; blank keeps
-              Hipfire&apos;s own sizing for this model.
-            </FieldDescription>
-          ) : null}
+          <div className="flex flex-wrap items-center justify-between gap-1 text-xs text-muted-foreground tabular-nums">
+            {trainedMaxContext ? (
+              <span>Trained for {formatContextLength(trainedMaxContext)}</span>
+            ) : null}
+            {fittingContext ? (
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                disabled={busy || contextNumber === fittingContext}
+                onClick={() => setContextInput(String(fittingContext))}
+              >
+                Fit to VRAM · {fittingContext.toLocaleString("en-US")}
+              </Button>
+            ) : null}
+          </div>
           {beyondTrained ? (
             <>
               <Field orientation="horizontal">
@@ -763,49 +793,25 @@ export function LocalAiModelConfig({
         </Field>
       ) : null}
 
-      {scope === "model" && fit ? (
-        <div className="flex flex-col gap-1.5">
-          <span
-            className={cn(
-              "text-[13px] tabular-nums",
-              fit.verdict === "shortfall" && "text-destructive",
-              fit.verdict === "spill" && "text-signal-awaiting",
-              fit.verdict === "unknown" && "text-muted-foreground",
-            )}
-          >
-            {fit.headline}
-          </span>
-          <LocalAiFitMeter fit={fit} />
-        </div>
-      ) : null}
-
       {scope === "model" && fields.kvCacheDtype ? (
-        <Field>
-          <FieldLabel htmlFor="local-ai-config-kv">KV cache dtype</FieldLabel>
-          <Select value={kvCacheDtype || "auto"} onValueChange={setKvCacheDtype}>
-            <SelectTrigger id="local-ai-config-kv">
-              <SelectValue placeholder="Engine default" />
+        <Field orientation="horizontal">
+          <FieldLabel htmlFor="local-ai-config-kv">KV cache precision</FieldLabel>
+          <Select value={kvCacheDtype || "auto"} disabled={busy} onValueChange={setKvCacheDtype}>
+            <SelectTrigger id="local-ai-config-kv" className="ml-auto">
+              <SelectValue />
             </SelectTrigger>
             <SelectContent>
               <SelectItem value="auto">Engine default</SelectItem>
               {kvCacheDtypeValuesFor(engine).map((value) => (
                 <SelectItem key={value} value={value}>
-                  {value === "fp8"
-                    ? "fp8 (half the KV bytes)"
-                    : value === "fwht2"
-                      ? "fwht2 (packed 2-bit KV)"
-                      : value}
+                  {value.startsWith("fwht") ? `${value} K / q8 V` : value}
                 </SelectItem>
               ))}
             </SelectContent>
           </Select>
-          {engine === "hipfire" ? (
-            <FieldDescription>
-              KV precision only — the weight quantization is the MQ variant you pulled.
-            </FieldDescription>
-          ) : null}
         </Field>
       ) : null}
+      {fit ? <LocalAiFitMeter fit={fit} /> : null}
 
       {scope === "model" && fields.trustRemoteCode ? trustRemoteCodeField : null}
 
@@ -1368,10 +1374,4 @@ export function LocalAiModelConfig({
 function gpuDeviceLabel(device: GpuDeviceFigure): string {
   if (device.name) return `${device.name} (GPU ${device.index})`;
   return device.vendor ? `${device.vendor} GPU ${device.index}` : `GPU ${device.index}`;
-}
-
-function trainingHint(trainedMaxContext: number | undefined): string {
-  return trainedMaxContext !== undefined
-    ? `, trained max ${formatContextLength(trainedMaxContext)}`
-    : "";
 }

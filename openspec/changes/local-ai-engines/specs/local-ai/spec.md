@@ -6,6 +6,39 @@ Managed local inference engines on Worker machines: the standalone engine packag
 
 ## ADDED Requirements
 
+### Requirement: Hipfire model unload preserves the service
+
+Local AI SHALL distinguish unloading a Hipfire model from stopping Hipfire itself. The stop-mapped unload SHALL disclose its brief service interruption.
+
+#### Scenario: Unload a resident model
+
+- **WHEN** the owner unloads the resident model on a managed Hipfire daemon
+- **THEN** Hipfire returns ready without prewarming a default, downloaded models remain listed, and a failed restart is reported as a failure. A stale unload targeting a different model does not interrupt the new resident.
+
+#### Scenario: Hipfire stops responding
+
+- **WHEN** a Worker reports the Hipfire Docker backend offline
+- **THEN** the model list warns the owner and offers recovery. If inventory cannot be read, the last known entries from this Worker session remain visible without live residency until a fresh listing replaces them, including an empty listing.
+
+### Requirement: An installed Docker daemon can be recovered from Backends
+
+The Worker SHALL distinguish installed Docker daemons from reachable ones. Owners SHALL be able to recover a managed Hipfire or Ollama daemon without selecting a model or leaving Local AI.
+
+#### Scenario: A stopped container or installed image is offline
+
+- **WHEN** the daemon does not answer and its managed container is stopped or only the Docker image is present
+- **THEN** Backends shows Offline and Start rather than Available or Install. A start reuses the container when present and the next healthy report restores availability.
+
+#### Scenario: An unresponsive running daemon
+
+- **WHEN** the managed container is running but its endpoint does not answer
+- **THEN** Backends offers Restart. A recovered endpoint needs no restart, and a failed Docker command reports failure without discarding weights.
+
+#### Scenario: Only the owner can initiate recovery
+
+- **WHEN** a stale or offline Worker is shown, or an invalid or unauthorized daemon command arrives
+- **THEN** no daemon action runs. Model-specific starts still require a model and keep their existing semantics.
+
 ### Requirement: Engines are detected and reported; installation is explicit, never implicit
 
 The Worker SHALL report each supported engine as available with its version, or unavailable with a fixed reason, based only on what is present, plus whether an install command can ready it, it needs privilege, or it needs owner instructions. Detection, reporting, pulls, and starts MUST NOT install anything; installation happens only through an explicit owner install command.
@@ -189,7 +222,7 @@ Each adapter SHALL support the same lifecycle — list, pull/create, inspect, lo
 
 #### Scenario: Unsupported operation is reported, not faked
 
-- **WHEN** an engine has no native unload distinct from stopping it
+- **WHEN** an engine has neither native unload nor a supported stop mapping
 - **THEN** the report names unload unsupported for that engine rather than claiming a state the engine never reached
 
 #### Scenario: A DMR model loads through a preload the engine can refuse
@@ -346,7 +379,22 @@ Each engine/model SHALL accept a tuning profile validated against its engine's s
 #### Scenario: A split K/V Hipfire cache sizes at both axes
 
 - **WHEN** a Hipfire daemon reports it loaded a model with a split KV layout (for example `K=fwht2 V=q8`, the pair a saved `fwht2` precision seeds), and a footprint is estimated at a chosen or served context
-- **THEN** the KV term sizes K and V at their own element sizes averaged (the reported pair when the daemon states one, the seeded pair for a saved packed-bit precision), instead of the whole cache at the K axis's packed size alone — which understates the KV term the daemon actually allocated — and a whole-cache mode (`q8`, `fp8`, `bf16`) sizes exactly as before
+- **THEN** the KV term includes both axes and their per-head scales. For eight full-attention layers, four KV heads of width 256 and 32,768 tokens, `fwht2` with Q8 values needs 340 MiB and Hipfire FP8 needs 516 MiB.
+
+#### Scenario: Local Hipfire fit and manual context
+
+- **WHEN** the installed engine reports a memory projection for the model
+- **THEN** package and Web use its non-cache costs once and its matching cache stride, even offline. A different precision recalculates the stride from geometry or labels the estimate incomplete. An unavailable projection falls back to checkpoint evidence. The resident estimate follows served settings even when a saved draft differs.
+
+#### Scenario: Offline Hipfire cache calculation
+
+- **WHEN** an installed Hipfire file provides decoder geometry but the registry is unreachable and the native projection is absent or describes another precision
+- **THEN** the Worker supplies the installed geometry. The load preview and resident model show KV bytes at the chosen or served window, including the per-token rate, and distinguish the full-window estimate from current device-wide VRAM use. An invalid or incomplete header does not break inventory or supply guessed dimensions.
+
+#### Scenario: Choose a fitting Hipfire window
+
+- **WHEN** the owner adjusts context or precision in the load dialog
+- **THEN** the full-window estimate updates in place with one total per step. With enough evidence the owner can apply an estimated fitting context within the model and engine limits. An unknown cache cost offers no fitting shortcut. The load preview uses free device memory when reported, otherwise total VRAM. Hipfire never counts system RAM a second time as an offload pool. Engine default previews automatic sizing, and the row distinguishes served context from a trained maximum.
 
 #### Scenario: Hipfire offers context and KV precision at load, sized live
 
@@ -586,7 +634,7 @@ The resolved reference SHALL expose the model's trained maximum context when its
 #### Scenario: Hipfire KV evidence is learned from the base checkpoint and persists
 
 - **WHEN** a Hipfire registry model is pulled through Radium (or is reported on a Worker whose persisted facts lack its evidence) and the converted file's own registry repository names the upstream base checkpoint
-- **THEN** the Worker learns the trained maximum and KV geometry from that base checkpoint's published config (full-attention layers only, as for any resolved config), persists them with the model's facts so estimates stay KV-sized across restarts and after unload, and reuses exactly the resolution's config evidence rather than a hardcoded per-model table; when the base config cannot be read, the estimate honestly stays a weights-only lower bound and no geometry is invented
+- **THEN** the Worker prefers the installed config, otherwise learns the trained maximum and KV geometry from the base checkpoint's published config (full-attention layers only), and persists them with the model's facts. Only when neither geometry nor a matching projection is available does the estimate stay a lower bound.
 
 ### Requirement: Residency can be automatic without evicting what matters
 

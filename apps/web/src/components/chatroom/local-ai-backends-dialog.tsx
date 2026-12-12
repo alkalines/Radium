@@ -74,12 +74,14 @@ function CustomBackendGroup({
 export function LocalAiBackendsDialog({
   workers,
   onInstall,
+  onRecover,
   onConfigure,
   onUninstall,
   onOpenChange,
 }: {
   workers: readonly LocalAiWorkerBackends[];
   onInstall: (workerId: string, workerName: string, entry: LocalAiBackendEntry) => void;
+  onRecover: (workerId: string, entry: LocalAiBackendEntry, action: "start" | "restart") => void;
   onConfigure: (workerId: string, workerName: string, entry: LocalAiBackendEntry) => void;
   onUninstall: (workerId: string, workerName: string, entry: LocalAiBackendEntry) => void;
   onOpenChange: (open: boolean) => void;
@@ -89,10 +91,7 @@ export function LocalAiBackendsDialog({
       <DialogContent className="max-h-[90dvh] overflow-y-auto sm:max-w-lg">
         <DialogHeader>
           <DialogTitle>Backends</DialogTitle>
-          <DialogDescription>
-            Inference backends detected on your Workers. Install pulls what needs no privilege;
-            Default loads saves engine defaults for future loads and pulls.
-          </DialogDescription>
+          <DialogDescription>Manage inference engines on your Workers.</DialogDescription>
         </DialogHeader>
         {workers.length === 0 ? (
           <p className="text-sm text-muted-foreground">
@@ -108,6 +107,7 @@ export function LocalAiBackendsDialog({
                 actionsDisabled={backend.actionsDisabled}
                 defaultsProfile={backend.defaultsProfile}
                 onInstall={() => onInstall(worker.workerId, worker.workerName, backend)}
+                onRecover={(action) => onRecover(worker.workerId, backend, action)}
                 onConfigure={() => onConfigure(worker.workerId, worker.workerName, backend)}
                 onUninstall={() => onUninstall(worker.workerId, worker.workerName, backend)}
               />

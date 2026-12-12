@@ -86,6 +86,7 @@ function modelReport(model: ModelInfo) {
       ? { trainedMaxContext: model.trainedMaxContext }
       : {}),
     ...(model.kv !== undefined ? { kv: model.kv } : {}),
+    ...(model.hipfireFit !== undefined ? { hipfireFit: model.hipfireFit } : {}),
     ...(model.kvCacheDtype !== undefined ? { kvCacheDtype: model.kvCacheDtype } : {}),
     ...(model.storeRoot !== undefined ? { storeRoot: model.storeRoot } : {}),
     ...(model.storePath !== undefined ? { storePath: model.storePath } : {}),

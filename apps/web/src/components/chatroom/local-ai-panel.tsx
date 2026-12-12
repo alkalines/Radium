@@ -78,16 +78,17 @@ import {
   capabilityLabel,
   concurrencyCue,
   describeLocalAiError,
+  deviceVramInUse,
   effectiveContextFor,
-  effectiveKvCacheDtype,
   endpointIsLoopback,
   engineDisplayName,
   engineLoadCandidates,
-  estimateFootprint,
+  modelFootprint,
   formatBytes,
   formatContextLength,
   groupModelInstances,
   hipfireIdleCue,
+  hipfireBreakdown,
   installHintFor,
   isRegisterable,
   LOCAL_AI_CATALOGUE_PROVIDER,
@@ -100,8 +101,6 @@ import {
   registrationSlugFor,
   showInstallFor,
   showUninstallFor,
-  sizingContextFor,
-  sizingTrainedContextFor,
   extensibleKvCacheHint,
   invalidParserHint,
   kvCacheSpaceHint,
@@ -111,7 +110,7 @@ import {
   type LocalAiHardwareFigures,
 } from "./local-ai-preflight";
 import { LocalAiBackendDialog } from "./local-ai-backend-dialog";
-import { LocalAiBackendsDialog } from "./local-ai-backends-dialog";
+import { LocalAiBackendsDialog, type LocalAiBackendEntry } from "./local-ai-backends-dialog";
 import { LocalAiInstallDialog } from "./local-ai-install-dialog";
 import { LocalAiLoadDialog } from "./local-ai-load-dialog";
 import { LocalAiMeter } from "./local-ai-meter";
@@ -716,7 +715,7 @@ export function LocalAiPanel() {
             entry.engineReport.engine === "hipfire"
               ? showUninstallFor(entry.engineReport, entry.modelId, runMode)
               : entry.canUninstall,
-          actionsDisabled: row.stale || offline || pendingAction !== null,
+          actionsDisabled: !canManage || row.stale || offline || pendingAction !== null,
           defaultsProfile,
         };
       }),
@@ -744,7 +743,7 @@ export function LocalAiPanel() {
     <>
       <WorkspacePageHeader
         title="Local AI"
-        description="Engines and models on your Workers. Install pulls what needs no sudo; pulling never registers a model."
+        description="Manage models on your Workers. Register a model to use it through Gateway."
         action={
           <span className="flex items-center gap-2">
             <Button
@@ -808,9 +807,16 @@ export function LocalAiPanel() {
           </EmptyHeader>
         </Empty>
       ) : (
-        stateRows.map((row) => (
+        stateRows.map((row, index) => (
           <WorkerGroup
             key={row.workerId}
+            hipfire={backendsByWorker[index]?.backends.find(
+              (entry) => entry.engineReport.engine === "hipfire",
+            )}
+            onRecoverHipfire={(dockerAction) => {
+              if (canManage)
+                void queueCommand(row.workerId, { kind: "start", engine: "hipfire", dockerAction });
+            }}
             stateRow={row}
             worker={workers.find((entry) => entry.workerId === row.workerId)}
             now={now}
@@ -933,6 +939,14 @@ export function LocalAiPanel() {
       {backendsOpen ? (
         <LocalAiBackendsDialog
           workers={backendsByWorker}
+          onRecover={(workerId, entry, dockerAction) => {
+            if (entry.actionsDisabled) return;
+            void queueCommand(workerId, {
+              kind: "start",
+              engine: entry.engineReport.engine,
+              dockerAction,
+            });
+          }}
           onInstall={(workerId, workerName, entry) => {
             setBackendsOpen(false);
             setInstallTarget({
@@ -1152,6 +1166,8 @@ function UnlockNotice() {
 }
 
 function WorkerGroup({
+  hipfire,
+  onRecoverHipfire,
   stateRow,
   worker,
   now,
@@ -1168,6 +1184,8 @@ function WorkerGroup({
   onOpenGroupDialog,
 }: {
   stateRow: LocalAiStateRow;
+  hipfire?: LocalAiBackendEntry;
+  onRecoverHipfire: (action: "start" | "restart") => void;
   worker?: WorkerSummary;
   now: number;
   profiles: readonly LocalAiProfileRow[];
@@ -1220,7 +1238,7 @@ function WorkerGroup({
   const description = (
     <span className="flex flex-wrap items-center gap-2">
       <span>{reportedLabel(stateRow.observedAt, now, stateRow.stale)}</span>
-      {hardwareLabel ? <span className="tabular-nums">GPU {hardwareLabel}</span> : null}
+      {hardwareLabel ? <span className="tabular-nums">{hardwareLabel}</span> : null}
       {stateRow.stale ? <Tag>Stale</Tag> : null}
       {offline ? <Tag>Offline</Tag> : null}
     </span>
@@ -1247,23 +1265,30 @@ function WorkerGroup({
     return a.engine.localeCompare(b.engine);
   });
 
+  const recovery = hipfire?.dockerAction;
+  const startingHipfire = hipfire?.status.state === "executing";
   const loadedModels = report.models.filter((model) => model.state === "loaded");
-  const pressure = vramPressure(
-    loadedModels.map((model) =>
-      estimateBasisFor(
-        model,
-        report.engines.find((entry) => entry.engine === model.engine),
-        profileFor(profiles, stateRow.workerId, model.engine, model.modelId),
-      ),
+  const loadedEstimates = loadedModels.map((model) =>
+    modelFootprint(
+      model,
+      report.engines.find((entry) => entry.engine === model.engine),
+      profileFor(profiles, stateRow.workerId, model.engine, model.modelId),
     ),
+  );
+  const pressure = vramPressure(
+    loadedEstimates.map((estimate) => estimate.maxBytes ?? estimate.minBytes),
     hardware?.vramBytes,
   );
+  const incomplete = loadedEstimates.some((estimate) => !estimate.known);
   const vramTotal = hardware?.vramBytes;
+  const usedVram = deviceVramInUse(hardware);
 
   let pressureCue: ReactNode = null;
   if (pressure && vramTotal !== undefined) {
     const overBy = pressure.estimatedBytes - vramTotal;
-    const freeRam = hardware?.freeRamBytes;
+    const freeRam = loadedModels.some((model) => model.engine === "hipfire")
+      ? undefined
+      : hardware?.freeRamBytes;
     if (pressure.band === "critical" && overBy > 0) {
       pressureCue =
         freeRam !== undefined && pressure.estimatedBytes <= vramTotal + freeRam ? (
@@ -1292,14 +1317,43 @@ function WorkerGroup({
 
   return (
     <GroupList title={workerName} description={description}>
+      {startingHipfire ? (
+        <RowBlock>
+          <AgentStatus state="executing" label="Starting Hipfire…" />
+        </RowBlock>
+      ) : null}
+      {recovery && hipfire ? (
+        <RowBlock>
+          <div role="alert" className="flex items-center gap-3 text-sm">
+            <TriangleAlertIcon className="size-4 shrink-0 text-signal-awaiting" />
+            <span className="flex-1">
+              {recovery === "restart" ? "Hipfire isn’t responding." : "Hipfire is offline."} Its
+              model list may be out of date.
+            </span>
+            <Button
+              variant="outline"
+              size="sm"
+              disabled={hipfire.actionsDisabled}
+              onClick={() => onRecoverHipfire(recovery)}
+            >
+              {recovery === "restart" ? "Restart Hipfire" : "Start Hipfire"}
+            </Button>
+          </div>
+        </RowBlock>
+      ) : null}
       {pressure && vramTotal !== undefined ? (
         <RowBlock className="flex flex-col gap-1.5">
           <LocalAiMeter
-            label="VRAM reserved by loaded models"
+            label={incomplete ? "Partial VRAM estimate" : "Estimated VRAM at full context"}
             percent={pressure.percent}
             stale={stateRow.stale}
-            valueText={`~${formatBytes(pressure.estimatedBytes)} of ${formatBytes(vramTotal)}`}
+            valueText={`${incomplete ? "At least " : "~"}${formatBytes(pressure.estimatedBytes)} of ${formatBytes(vramTotal)}`}
           />
+          {usedVram !== undefined ? (
+            <span className="text-xs text-muted-foreground tabular-nums">
+              {formatBytes(usedVram)} in use now across all processes
+            </span>
+          ) : null}
           {pressureCue}
           {pressure.unknownLoaded > 0 ? (
             <span className="text-xs text-muted-foreground">
@@ -1426,7 +1480,9 @@ function WorkerGroup({
             engineReport={engineReport}
             hardware={hardware}
             savedProfile={profileFor(profiles, stateRow.workerId, model.engine, model.modelId)}
-            actionsDisabled={actionsDisabled}
+            actionsDisabled={
+              actionsDisabled || (model.engine === "hipfire" && engineReport?.available === false)
+            }
             pending={pendingAction !== null}
             registering={registeringKey === `${stateRow.workerId}:${model.engine}:${model.modelId}`}
             sameDigestCount={model.digest ? (digestCounts.get(model.digest) ?? 1) : 1}
@@ -1435,6 +1491,7 @@ function WorkerGroup({
             failedOperation={failedOperation}
             multipleEngines={multipleEngines}
             loadedCopies={loadedCopies}
+            showModelShare={loadedModels.length > 1}
             onOpenGroupDialog={(mode) => onOpenGroupDialog(mode, model, group)}
             sudoCredentialStored={report.sudoCredentialStored ?? false}
             onToggleLoad={() => onToggleModel(model, engineReport)}
@@ -1452,47 +1509,13 @@ function WorkerGroup({
           />
         );
       })}
-      {sortedModels.length === 0 && report.engines.length > 0 ? (
+      {sortedModels.length === 0 && report.engines.length > 0 && !recovery && !startingHipfire ? (
         <RowBlock className="text-sm text-muted-foreground">
           No models on this Worker yet — pull one to get started.
         </RowBlock>
       ) : null}
     </GroupList>
   );
-}
-
-/**
- * One model's estimated footprint basis (bytes) at its effective context — the max band when KV
- * evidence sizes it, else the weights-only lower bound; `undefined` when unsized. Shared by the
- * worker VRAM-pressure meter and each row's fit meter so both read the same arithmetic.
- */
-function estimateBasisFor(
-  model: LocalAiModelReport,
-  engineReport?: LocalAiEngineReport,
-  savedProfile?: LocalAiTuningProfile,
-): number | undefined {
-  const endpoint = model.endpoint ?? engineReport?.endpoint;
-  const context = sizingContextFor({
-    chosenContextLength: endpoint?.contextLength ?? savedProfile?.contextLength,
-    servedContextLength: model.contextLength,
-    trainedMaxContext: sizingTrainedContextFor(
-      model.engine,
-      model.trainedMaxContext,
-      model.modelId,
-    ),
-  });
-  const estimate = estimateFootprint({
-    weightsBytes: model.sizeBytes,
-    measuredFootprintBytes: model.measuredFootprintBytes,
-    kv: model.kv,
-    contextLength: context,
-    kvCacheDtype: effectiveKvCacheDtype(
-      model.engine,
-      savedProfile?.kvCacheDtype,
-      model.kvCacheDtype,
-    ),
-  });
-  return estimate.maxBytes ?? estimate.minBytes;
 }
 
 /** Saved profile context differs from the context the Worker reports running. */
@@ -1605,6 +1628,7 @@ function ModelRow({
   failedOperation,
   multipleEngines,
   loadedCopies,
+  showModelShare,
   onOpenGroupDialog,
   sudoCredentialStored,
   onToggleLoad,
@@ -1630,6 +1654,7 @@ function ModelRow({
   multipleEngines?: boolean;
   /** Loaded copies of these weights on this Worker; several open the unload selector instead. */
   loadedCopies?: number;
+  showModelShare: boolean;
   onOpenGroupDialog?: (mode: "load" | "unload") => void;
   /** The Worker reports a stored sudo password (names it in sudo hints when it evidently failed). */
   sudoCredentialStored?: boolean;
@@ -1645,7 +1670,7 @@ function ModelRow({
   const status = modelStatus(model.state);
   const endpoint = model.endpoint ?? engineReport?.endpoint;
   const upstreamModelId = model.endpoint?.upstreamModelId ?? model.modelId;
-  const effectiveRaw = endpoint?.contextLength ?? model.contextLength ?? model.trainedMaxContext;
+  const served = model.contextLength ?? endpoint?.contextLength;
   const nonLoopback = endpoint !== undefined && !endpointIsLoopback(endpoint.url);
   const busy = pending || actionsDisabled;
   const loaded = model.state === "loaded";
@@ -1654,7 +1679,9 @@ function ModelRow({
     model.state === "starting" ||
     model.state === "stopping" ||
     model.state === "removing";
-  const unloadUnsupported = loaded && engineReport?.unloadSupport === "unsupported";
+  const multipleLoaded = (loadedCopies ?? 1) > 1;
+  const unloadUnsupported = !multipleLoaded && engineReport?.unloadSupport === "unsupported";
+  const reviewUnload = model.engine === "hipfire" || multipleLoaded;
   let loadTitle = "Configure and load this model";
   if (model.state === "failed") loadTitle = "Retry the load with configuration";
   else if (multipleEngines === true) loadTitle = "Choose an engine and load this model";
@@ -1662,10 +1689,13 @@ function ModelRow({
   const title = model.name ?? model.modelId;
   const monoParts = [
     upstreamModelId !== title ? upstreamModelId : undefined,
-    model.format,
+    model.format !== model.engine ? model.format : undefined,
     model.quantVariant,
     model.sizeBytes !== undefined ? formatBytes(model.sizeBytes) : undefined,
-    effectiveRaw !== undefined ? `ctx ${formatContextLength(effectiveRaw)}` : undefined,
+    served ? formatContextLength(served) : undefined,
+    !served && model.trainedMaxContext
+      ? `Max ${formatContextLength(model.trainedMaxContext)}`
+      : undefined,
   ].filter(Boolean);
   const monoLine = monoParts.join(" · ");
   // One capability cue, only when the model is not plain chat — the row stays quiet otherwise.
@@ -1678,7 +1708,8 @@ function ModelRow({
     const labels = model.capabilities.map(capabilityLabel).join(" · ");
     capabilityCue = model.capabilities.includes("chat") ? labels : `${labels} · Catalogue only`;
   }
-  const basis = estimateBasisFor(model, engineReport, savedProfile);
+  const estimate = modelFootprint(model, engineReport, savedProfile);
+  const basis = estimate.maxBytes ?? estimate.minBytes;
   const modelVram = hardware?.vramBytes;
   const fitPercent =
     basis !== undefined && modelVram !== undefined && modelVram > 0
@@ -1687,13 +1718,15 @@ function ModelRow({
   let spillCue: { text: string; tone: "elevated" | "critical" } | null = null;
   if (basis !== undefined && modelVram !== undefined && basis > modelVram) {
     spillCue =
-      hardware?.freeRamBytes !== undefined && basis <= modelVram + hardware.freeRamBytes
+      model.engine !== "hipfire" &&
+      hardware?.freeRamBytes !== undefined &&
+      basis <= modelVram + hardware.freeRamBytes
         ? {
             text: `~${formatBytes(basis - modelVram)} would spill from VRAM to system RAM`,
             tone: "elevated",
           }
         : {
-            text: `Estimated footprint exceeds VRAM${hardware?.freeRamBytes !== undefined ? " + free RAM" : ""}`,
+            text: `Estimated footprint exceeds VRAM by ${formatBytes(basis - modelVram)}`,
             tone: "critical",
           };
   }
@@ -1754,7 +1787,11 @@ function ModelRow({
           <span className="flex flex-wrap items-center gap-1">
             {backendChips.map((chip) => (
               <Tag key={chip.engine} className={cn(chip.kind === "present" && "text-foreground")}>
-                {chip.label}
+                {chip.engine === model.engine &&
+                chip.kind === "present" &&
+                model.state !== "unknown"
+                  ? engineDisplayName(chip.engine)
+                  : chip.label}
               </Tag>
             ))}
             {profileDrift ? <Tag>Profile differs</Tag> : null}
@@ -1769,18 +1806,23 @@ function ModelRow({
               {monoLine}
             </span>
           ) : null}
-          {loaded && fitPercent !== undefined && basis !== undefined && modelVram !== undefined ? (
+          {loaded && model.engine === "hipfire" ? (
+            <span className="text-xs text-muted-foreground tabular-nums">
+              {hipfireBreakdown(estimate)}
+            </span>
+          ) : null}
+          {loaded && showModelShare && fitPercent !== undefined && basis !== undefined ? (
             <span className="block max-w-56 pt-0.5">
               <LocalAiMeter
                 thin
                 percent={fitPercent}
-                label={`${title} VRAM share`}
-                valueText={`~${formatBytes(basis)} of ${formatBytes(modelVram)} VRAM`}
+                label="Full context"
+                valueText={`${estimate.known ? "~" : "At least "}${formatBytes(basis)}`}
                 stale={actionsDisabled}
               />
             </span>
           ) : null}
-          {spillCue ? (
+          {spillCue && (!loaded || showModelShare) ? (
             <span
               className={cn(
                 "flex items-center gap-1 text-xs",
@@ -1807,7 +1849,7 @@ function ModelRow({
           {idleCue ? (
             <span className="flex items-center gap-1 text-xs text-muted-foreground">
               <ClockIcon className="size-3.5 shrink-0" />
-              {idleCue} Change it under Load… → Advanced Options.
+              {idleCue}
             </span>
           ) : null}
           {nonLoopback ? <span className="text-xs">Non-loopback bind (owner opt-in)</span> : null}
@@ -1824,25 +1866,15 @@ function ModelRow({
       }
     >
       <AgentStatus state={status.state} label={status.label} />
-      {loaded && (loadedCopies ?? 1) <= 1 ? (
+      {loaded ? (
         <Button
           variant="outline"
           size="sm"
           disabled={busy || unloadUnsupported}
           title={unloadUnsupported ? "Unload unsupported on this backend" : undefined}
-          onClick={onToggleLoad}
+          onClick={reviewUnload ? () => onOpenGroupDialog?.("unload") : onToggleLoad}
         >
-          Unload
-        </Button>
-      ) : loaded ? (
-        <Button
-          variant="outline"
-          size="sm"
-          disabled={busy || inFlight}
-          title="Choose a backend to unload"
-          onClick={() => onOpenGroupDialog?.("unload")}
-        >
-          Unload…
+          {reviewUnload ? "Unload…" : "Unload"}
         </Button>
       ) : (
         <Button

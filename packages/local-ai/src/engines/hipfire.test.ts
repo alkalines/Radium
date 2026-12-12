@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 
 import { LocalAiError } from "../errors.js";
+import { estimateFootprint } from "../preflight.js";
 import type { OperationProgress, OwnedChild, ProcessRunner } from "../types.js";
 import { createHipfireAdapter } from "./hipfire.js";
 import { createStubDocker, stubDockerCommand } from "./stub-docker.js";
@@ -99,7 +100,124 @@ describe("hipfire adapter", () => {
     expect(models[0]?.capabilities).toEqual(["chat"]);
     expect(models[0]?.capabilitiesKnown).toBe(true);
     expect(models[1]?.sizeBytes).toBe(1610612736);
-    expect(calls).toEqual([{ file: "/fake/hipfire", args: ["list", "-j"] }]);
+    expect(calls[0]).toEqual({ file: "/fake/hipfire", args: ["list", "-j"] });
+  });
+
+  test("local fit reads installed headers only, isolates missing projections and caches probes", async () => {
+    const calls: ProcessCall[] = [];
+    const adapter = createHipfireAdapter({
+      fetch: unreachableFetch,
+      which: () => "/fake/hipfire",
+      process: recordingProcess(
+        (args) => ({
+          stdout: JSON.stringify(
+            args[0] === "list"
+              ? {
+                  models: [
+                    { registry_tag: "qwen3.5:9b", size_bytes: 5000 },
+                    { name: "other", size_bytes: 1000 },
+                  ],
+                }
+              : {
+                  schema: "hipfire-fit-1",
+                  input: "qwen3.5:9b",
+                  model: { installed: true },
+                  plan: {
+                    max_seq: 8192,
+                    projection: {
+                      model_ctx: 262144,
+                      weights: 6000,
+                      scratch: 1000,
+                      page_rounding: 128,
+                      bytes_per_token: 16512,
+                      kv_mode: "fp8",
+                    },
+                  },
+                },
+          ),
+          stderr: "",
+          exitCode: 0,
+        }),
+        calls,
+      ),
+    });
+    const [first, other] = await adapter.list();
+    expect(first?.hipfireFit).toEqual({
+      baseBytes: 7128,
+      bytesPerToken: 16512,
+      kvMode: "fp8",
+      contextLength: 8192,
+    });
+    expect(first?.trainedMaxContext).toBe(262144);
+    expect(other?.hipfireFit).toBeUndefined();
+    expect((await adapter.list())[0]?.hipfireFit).toEqual(first?.hipfireFit);
+    expect(calls.filter((call) => call.args[0] === "fit").map((call) => call.args)).toEqual([
+      ["fit", "qwen3.5:9b", "--no-fetch", "-j"],
+      ["fit", "other", "--no-fetch", "-j"],
+    ]);
+  });
+
+  test("Docker inventory sizes an offline MQ checkpoint from its embedded config and ignores a truncated neighbour", async () => {
+    const stub = createStubDocker();
+    stub.on(stubDockerCommand("ps"), { stdout: "radium-hipfire Up 1 hour" });
+    const prefix = Buffer.alloc(32);
+    prefix.write("HFQM");
+    prefix.writeUInt32LE(1, 4);
+    prefix.writeUInt32LE(32, 16);
+    prefix.writeUInt32LE(16777216, 24);
+    const config = {
+      text_config: {
+        num_hidden_layers: 32,
+        full_attention_interval: 4,
+        num_key_value_heads: 4,
+        head_dim: 256,
+        max_position_embeddings: 262144,
+      },
+      notes: 'escaped " }',
+    };
+    const data = Buffer.concat([
+      prefix,
+      Buffer.from(
+        `{"architecture":"qwen3_5","config":${JSON.stringify(config)},"tokenizer":"partial`,
+      ),
+    ]);
+    const paths = [
+      "/home/hipfire/.hipfire/models/qwen3.5-9b.mq6",
+      "/home/hipfire/.hipfire/models/bad.mq4",
+    ];
+    stub.on(stubDockerCommand("exec"), ({ args }) => {
+      if (args[2] === "od") {
+        const bytes = args.at(-1) === paths[0] ? data : data.subarray(0, 90);
+        return { stdout: bytes.toString("hex").match(/../g)?.join(" ") };
+      }
+      if (args[3] === "list")
+        return {
+          stdout: JSON.stringify({
+            models: paths.map((path) => ({
+              path,
+              name: path.split("/").at(-1),
+              size_bytes: 7296132096,
+            })),
+          }),
+        };
+      return { exitCode: 1 };
+    });
+    const adapter = createHipfireAdapter({
+      which: stub.which,
+      process: stub.process,
+      fetch: unreachableFetch,
+    });
+    const [model, bad] = await adapter.list();
+    expect(model?.trainedMaxContext).toBe(262144);
+    expect(bad?.kv).toBeUndefined();
+    const sizing = {
+      engine: "hipfire",
+      kv: model?.kv,
+      weightsBytes: model?.sizeBytes,
+      contextLength: 32768,
+    } as const;
+    expect(estimateFootprint({ ...sizing, kvCacheDtype: "fwht2" }).kvBytes).toBe(340 * 1024 ** 2);
+    expect(estimateFootprint({ ...sizing, kvCacheDtype: "bf16" }).kvBytes).toBe(1024 ** 3);
   });
 
   test("list parses CLI JSON with registry tags and byte sizes", async () => {
@@ -145,7 +263,7 @@ describe("hipfire adapter", () => {
     expect(models[0]?.quantVariant).toBe("mq4-xts");
     expect(models[1]?.format).toBe("hipfire");
     expect(models[1]?.quantVariant).toBe("mq4");
-    expect(calls).toEqual([{ file: "/fake/hipfire", args: ["list", "-j"] }]);
+    expect(calls[0]).toEqual({ file: "/fake/hipfire", args: ["list", "-j"] });
   });
 
   test("catalogue parses the JSON registry with sizes, quants, and downloaded flags", async () => {
@@ -752,7 +870,7 @@ describe("hipfire adapter", () => {
       },
     });
     expect(await adapter.start(undefined)).toBeNull();
-    expect(spawns).toEqual([{ file: "/fake/hipfire", args: ["serve"] }]);
+    expect(spawns).toEqual([{ file: "/fake/hipfire", args: ["serve", "--no-prewarm"] }]);
     await adapter.close();
     await adapter.close();
     expect(stops).toBe(1);
@@ -785,11 +903,13 @@ describe("hipfire adapter", () => {
     await adapter.start(undefined, {
       profile: { engine: "hipfire", idleTimeoutSeconds: 0 },
     });
-    expect(spawns).toEqual([{ file: "/fake/hipfire", args: ["serve", "--idle-timeout", "0"] }]);
+    expect(spawns).toEqual([
+      { file: "/fake/hipfire", args: ["serve", "--no-prewarm", "--idle-timeout", "0"] },
+    ]);
     await adapter.close();
     // Unset passes no flag: Hipfire's own configuration governs, exactly as before.
     await adapter.start(undefined);
-    expect(spawns[1]).toEqual({ file: "/fake/hipfire", args: ["serve"] });
+    expect(spawns[1]).toEqual({ file: "/fake/hipfire", args: ["serve", "--no-prewarm"] });
     await adapter.close();
   });
 
@@ -834,7 +954,16 @@ describe("hipfire adapter", () => {
     expect(spawns).toEqual([
       {
         file: "/fake/hipfire",
-        args: ["serve", "--max-seq", "8192", "--kv-mode", "fwht3", "--idle-timeout", "0"],
+        args: [
+          "serve",
+          "--no-prewarm",
+          "--max-seq",
+          "8192",
+          "--kv-mode",
+          "fwht3",
+          "--idle-timeout",
+          "0",
+        ],
       },
     ]);
     // The applied signature now matches: no second stop or spawn for the same settings.
@@ -1096,7 +1225,7 @@ describe("hipfire adapter", () => {
     expect(run?.args).toContain("radium-hipfire-models:/home/hipfire/.hipfire/models");
     expect(run?.args).toContain("radium-hipfire-config:/home/hipfire/.hipfire");
     expect(run?.args).toContain("ghcr.io/warpfront/hipfire:latest");
-    // Unset idle timeout: no serve command at all, the image default launches as before.
+    expect(run?.args.slice(-2)).toEqual(["serve", "--no-prewarm"]);
     expect(run?.args).not.toContain("--idle-timeout");
   });
 
@@ -1122,7 +1251,12 @@ describe("hipfire adapter", () => {
     const run = stub.calls.find((call) => call.args[0] === "run");
     const imageAt = run?.args.indexOf("ghcr.io/warpfront/hipfire:latest") ?? -1;
     expect(imageAt).toBeGreaterThan(-1);
-    expect(run?.args.slice(imageAt + 1)).toEqual(["serve", "--idle-timeout", "600"]);
+    expect(run?.args.slice(imageAt + 1)).toEqual([
+      "serve",
+      "--no-prewarm",
+      "--idle-timeout",
+      "600",
+    ]);
   });
 
   test("docker mode recreates the container to apply saved serve settings, exactly once", async () => {
@@ -1159,6 +1293,7 @@ describe("hipfire adapter", () => {
     const imageAt = runs[1]?.args.indexOf("ghcr.io/warpfront/hipfire:latest") ?? -1;
     expect(runs[1]?.args.slice(imageAt + 1)).toEqual([
       "serve",
+      "--no-prewarm",
       "--max-seq",
       "16384",
       "--kv-mode",
@@ -1298,14 +1433,166 @@ describe("hipfire adapter", () => {
     expect(result).toEqual({ status: "uninstalled" });
   });
 
-  test("detect reports available from a pulled Docker image alone, unavailable without one", async () => {
+  test("model stop leaves a legacy Docker install idle with its original image and store", async () => {
+    const stub = createStubDocker();
+    let resident: string | null = "qwen";
+    const image = `sha256:${"a".repeat(64)}`;
+    stub.on(stubDockerCommand("inspect"), {
+      stdout: JSON.stringify({
+        cmd: ["serve"],
+        image,
+        mounts: [{ Type: "bind", Source: "/models", Destination: "/home/hipfire/.hipfire/models" }],
+      }),
+    });
+    stub.on(stubDockerCommand("run"), ({ args }) => {
+      if (args.includes("--no-prewarm")) resident = null;
+      return {};
+    });
+    const adapter = createHipfireAdapter({
+      process: stub.process,
+      which: stub.which,
+      fetch: (async (url: unknown) =>
+        String(url).endsWith("/health")
+          ? Response.json({ status: "ok", model: resident })
+          : Response.json({ data: [{ id: "qwen" }, { id: "other" }] })) as unknown as typeof fetch,
+    });
+    const profile = { engine: "hipfire", runMode: "docker" } as const;
+    await adapter.stop("other", { profile });
+    expect(resident).toBe("qwen");
+    await adapter.stop("qwen", { profile });
+    expect(resident).toBeNull();
+    const launch = stub.calls.find((call) => call.args[0] === "run");
+    expect(launch?.args).toContain("/models:/home/hipfire/.hipfire/models");
+    expect(launch?.args.slice(-3)).toEqual([image, "serve", "--no-prewarm"]);
+    expect((await adapter.list()).map((model) => [model.modelId, model.state])).toEqual([
+      ["qwen", "unloaded"],
+      ["other", "unloaded"],
+    ]);
+  });
+
+  test("failed inventory reads retain names without residency until a successful empty listing", async () => {
+    let online = true;
+    let installed = true;
+    const adapter = createHipfireAdapter({
+      which: () => null,
+      fetch: (async (url: unknown) => {
+        if (!online) throw new Error("offline");
+        if (String(url).endsWith("/health"))
+          return Response.json({ status: "ok", model: installed ? "qwen" : null, n_ctx: 8192 });
+        return Response.json({ data: installed ? [{ id: "qwen" }] : [] });
+      }) as unknown as typeof fetch,
+    });
+    expect((await adapter.list())[0]?.state).toBe("loaded");
+    online = false;
+    const [cached] = await adapter.list();
+    expect(cached).toMatchObject({ modelId: "qwen", state: "unknown" });
+    expect(cached?.contextLength).toBeUndefined();
+    online = true;
+    installed = false;
+    expect(await adapter.list()).toEqual([]);
+    online = false;
+    expect(await errorCodeOf(adapter.list())).toBe("LOCAL_AI_ENGINE_UNAVAILABLE");
+  });
+
+  test("a listing HTTP frontend cannot mask a failed engine or a failed idle restart", async () => {
+    const stub = createStubDocker();
+    stub.on(stubDockerCommand("ps"), { stdout: "radium-hipfire Up 2 minutes" });
+    stub.on(stubDockerCommand("inspect"), {
+      stdout: JSON.stringify({ cmd: ["serve", "--no-prewarm"] }),
+    });
+    stub.on(stubDockerCommand("restart"), { exitCode: 1, stderr: "restart failed" });
+    let healthy = false;
+    const adapter = createHipfireAdapter({
+      process: stub.process,
+      which: stub.which,
+      fetch: (async (url: unknown) =>
+        String(url).endsWith("/health")
+          ? Response.json(
+              { status: healthy ? "ok" : "dead", model: "qwen" },
+              { status: healthy ? 200 : 503 },
+            )
+          : Response.json({ data: [{ id: "qwen" }] })) as unknown as typeof fetch,
+    });
+    expect(await adapter.detect()).toMatchObject({
+      available: false,
+      reason: "docker-unresponsive",
+    });
+    healthy = true;
+    expect(await errorCodeOf(adapter.unload("qwen"))).toBe("LOCAL_AI_ENGINE_UNAVAILABLE");
+  });
+
+  test("a stopped daemon starts in place and only becomes available after health succeeds", async () => {
+    let up = false;
+    const stub = createStubDocker();
+    stub.on(stubDockerCommand("ps"), {
+      stdout: "radium-hipfire Exited (0) 3 minutes ago\n",
+      stderr: "",
+      exitCode: 0,
+    });
+    stub.on(stubDockerCommand("start"), () => {
+      up = true;
+      return { stdout: "radium-hipfire", stderr: "", exitCode: 0 };
+    });
+    const adapter = createHipfireAdapter({
+      process: stub.process,
+      which: stub.which,
+      fetch: (async () =>
+        up
+          ? Response.json({ data: [] })
+          : new Response("down", { status: 503 })) as unknown as typeof fetch,
+    });
+    expect(await adapter.detect()).toMatchObject({ available: false, reason: "docker-stopped" });
+    const profile = { engine: "hipfire", runMode: "docker", contextLength: 8192 } as const;
+    await adapter.start(undefined, { profile, dockerAction: "start" });
+    expect((await adapter.detect()).available).toBe(true);
+    await adapter.start(undefined, { profile, dockerAction: "restart" });
+    expect(
+      stub.calls
+        .filter((call) => ["start", "restart", "run", "rm"].includes(call.args[0] ?? ""))
+        .map((call) => call.args),
+    ).toEqual([["start", "radium-hipfire"]]);
+  });
+
+  test("a failed health check on a running container offers restart and surfaces Docker refusal", async () => {
+    const stub = createStubDocker();
+    stub.on(stubDockerCommand("ps"), {
+      stdout: "radium-hipfire Up 2 minutes",
+      stderr: "",
+      exitCode: 0,
+    });
+    stub.on(stubDockerCommand("restart"), {
+      stdout: "",
+      stderr: "container restart failed",
+      exitCode: 1,
+    });
+    const adapter = createHipfireAdapter({
+      fetch: unreachableFetch,
+      process: stub.process,
+      which: stub.which,
+    });
+    expect(await adapter.detect()).toMatchObject({
+      available: false,
+      reason: "docker-unresponsive",
+    });
+    await expect(
+      adapter.start(undefined, {
+        dockerAction: "restart",
+        profile: { engine: "hipfire", runMode: "docker" },
+      }),
+    ).rejects.toMatchObject({
+      code: "LOCAL_AI_ENGINE_UNAVAILABLE",
+      detail: ["container restart failed"],
+    });
+  });
+
+  test("detect distinguishes a pulled Docker image from an absent installation", async () => {
     const presentStub = createStubDocker();
     const present = createHipfireAdapter({
       fetch: unreachableFetch,
       process: presentStub.process,
       which: presentStub.which,
     });
-    expect((await present.detect()).available).toBe(true);
+    expect(await present.detect()).toMatchObject({ available: false, reason: "docker-stopped" });
 
     const absentStub = createStubDocker();
     absentStub.on(stubDockerCommand("image"), {

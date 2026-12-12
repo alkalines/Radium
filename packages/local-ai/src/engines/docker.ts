@@ -174,6 +174,36 @@ export function dockerStatusState(status: string): ModelState {
   return "unknown";
 }
 
+/** Only an exact Radium container match can be recovered after a failed HTTP probe. */
+export async function offlineDockerDaemon(
+  runner: DockerRunner,
+  name: string,
+  signal?: AbortSignal,
+): Promise<"docker-stopped" | "docker-unresponsive" | undefined> {
+  const containers = await runner.listContainers(name, { signal }).catch(() => []);
+  const container = containers.find((entry) => entry.name === name);
+  if (!container) return undefined;
+  return dockerStatusState(container.status) === "loaded"
+    ? "docker-unresponsive"
+    : "docker-stopped";
+}
+
+/** Surface a CLI refusal immediately instead of polling a container that never started. */
+export async function startDockerDaemon(
+  runner: DockerRunner,
+  name: string,
+  action: "start" | "restart",
+  signal?: AbortSignal,
+): Promise<void> {
+  const result = await runner.run([action, name], { signal });
+  if (result.exitCode !== 0) {
+    throw new LocalAiError(
+      dockerFailureCode(result, "LOCAL_AI_ENGINE_UNAVAILABLE"),
+      dockerErrorDetail(result),
+    );
+  }
+}
+
 /**
  * The machine-local state directory convention shared by the Docker adapters: the deps'
  * `stateDirectory`, else `<homeDir>/.local/share/radium-local-ai`, else that same relative

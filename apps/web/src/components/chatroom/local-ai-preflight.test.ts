@@ -15,11 +15,14 @@ import {
   backendChipsFor,
   backendChipsForGroup,
   backendListEntries,
+  deviceVramInUse,
+  showInstallFor,
   concurrencyCue,
   configFieldsFor,
   defaultPullEngine,
   describeLocalAiError,
   candidateFitText,
+  modelFootprint,
   catalogueMatchesQuery,
   effectiveContextFor,
   effectiveKvCacheDtype,
@@ -530,16 +533,16 @@ describe("footprint estimate", () => {
         .kvBytes,
     ).toBe(255 * 1024 * 1024);
     // Hipfire's packed-bit presets seed a split pair (packed K beside Q8 V), so they size
-    // at the axis average — fwht4 (0.5+1.0625)/2 of the 240 MiB base, fwht2 likewise —
+    // with four scale bytes per packed head,
     // and a daemon-reported split pair (`fwht2+q8`) sizes identically.
     expect(
       estimateFootprint({ weightsBytes: 1000, kv, contextLength: 8192, kvCacheDtype: "fwht4" })
         .kvBytes,
-    ).toBe(196_608_000);
+    ).toBe(200_540_160);
     expect(
       estimateFootprint({ weightsBytes: 1000, kv, contextLength: 8192, kvCacheDtype: "fwht2" })
         .kvBytes,
-    ).toBe(165_150_720);
+    ).toBe(169_082_880);
     expect(
       estimateFootprint({
         weightsBytes: 1000,
@@ -547,7 +550,7 @@ describe("footprint estimate", () => {
         contextLength: 8192,
         kvCacheDtype: "fwht2+q8",
       }).kvBytes,
-    ).toBe(165_150_720);
+    ).toBe(169_082_880);
     // A measured footprint replaces the weights term and drops the overhead multiplier:
     // the basis is the measured total + one request's KV + the fixed margin only.
     const measured = estimateFootprint({
@@ -605,7 +608,7 @@ describe("footprint estimate", () => {
       `~${formatBytes(estimate.maxBytes ?? 0)} of ${formatBytes(16 * gib)} VRAM`,
     );
     expect(fitBreakdownLine(fit)).toBe(
-      "Weights 1000 B + KV 480.0 MiB for one request at 8,192 tokens · estimate includes runtime overhead",
+      "Weights 1000 B · KV 480.0 MiB at 8,192 tokens · overhead included",
     );
     expect(fitMeterValueText({ ...fit, selectedVramBytes: undefined })).toBeNull();
   });
@@ -656,6 +659,65 @@ describe("footprint estimate", () => {
     expect(effectiveKvCacheDtype("hipfire", undefined, undefined)).toBe("q8");
     expect(effectiveKvCacheDtype("ollama", undefined, undefined)).toBeUndefined();
     expect(effectiveKvCacheDtype("ollama", undefined, "q8")).toBe("q8");
+  });
+
+  test("Hipfire compares against unused device memory without adding shared RAM again", () => {
+    const fit = loadFit({
+      engine: "hipfire",
+      estimate: { known: true, maxBytes: 7e9 },
+      hardware: {
+        vramBytes: 8e9,
+        freeRamBytes: 20e9,
+        devices: [{ index: 0, vramTotalBytes: 8e9, vramUsedBytes: 2e9 }],
+      },
+      distribution: { method: "single", gpuIndexes: [0] },
+    });
+    expect(fit.budgetBytes).toBe(6e9);
+    expect(fit.verdict).toBe("shortfall");
+    expect(fitMeterValueText(fit)).toContain("free VRAM");
+  });
+
+  test("Hipfire shows the KV calculation independently of device-wide usage", () => {
+    const hardware = {
+      vramBytes: 24e9,
+      devices: [{ index: 0, vramTotalBytes: 24e9, vramUsedBytes: 13e9 }],
+    };
+    const distribution = { method: "single", gpuIndexes: [0] } as const;
+    const model = {
+      engine: "hipfire",
+      weightsBytes: 7296132096,
+      contextLength: 32768,
+      kvCacheDtype: "fwht2+q8",
+    } as const;
+    const estimate = estimateFootprint({ ...model, kv: { layers: 8, kvHeads: 4, headDim: 256 } });
+    const fit = loadFit({ engine: "hipfire", estimate, hardware, distribution });
+    expect(fitBreakdownLine(fit)).toContain("10,880 B × 32,768 tokens = 340.0 MiB");
+    expect(deviceVramInUse(hardware)).toBe(13e9);
+    expect(deviceVramInUse({ ...hardware, vramBytes: 48e9 })).toBeUndefined();
+    expect(
+      loadFit({ engine: "hipfire", estimate: estimateFootprint(model), hardware, distribution })
+        .verdict,
+    ).toBe("unknown");
+  });
+
+  test("a running Hipfire model takes its context and layout from the daemon, not pending settings", () => {
+    const model: LocalAiModelReport = {
+      engine: "hipfire",
+      modelId: "qwen3.5:9b",
+      state: "loaded",
+      capabilities: ["chat"],
+      capabilitiesKnown: true,
+      sizeBytes: 5e9,
+      contextLength: 32768,
+      kvCacheDtype: "fwht2+q8",
+      kv: { layers: 8, kvHeads: 4, headDim: 256 },
+    };
+    const saved = { engine: "hipfire" as const, contextLength: 65536, kvCacheDtype: "bf16" };
+    expect(modelFootprint(model, undefined, saved).kvBytes).toBe(340 * 1024 ** 2);
+    expect(modelFootprint({ ...model, state: "unloaded" }, undefined, saved).kvBytes).toBe(
+      2 * 1024 ** 3,
+    );
+    expect(effectiveKvCacheDtype("hipfire", "auto", "fp8")).toBe("fp8");
   });
 
   test("the hipfire idle cue names the mechanism, the saved value, and the off state", () => {
@@ -1427,6 +1489,33 @@ describe("backend list entries", () => {
     resolutions: [],
     preflights: [],
     ...over,
+  });
+
+  test("offline Docker daemons offer recovery instead of reinstalling", () => {
+    const report = reportWith({
+      engines: [
+        { engine: "hipfire", available: false, reason: "docker-stopped" },
+        { engine: "ollama", available: false, reason: "docker-unresponsive" },
+        { engine: "ollama", available: true },
+      ],
+    });
+    const entries = backendListEntries(report);
+    expect(entries.map((row) => [row.status.label, row.dockerAction])).toEqual([
+      ["Offline", "start"],
+      ["Offline", "restart"],
+      ["Available", undefined],
+    ]);
+    expect(report.engines.map((engine) => showInstallFor(engine))).toEqual([false, false, false]);
+    report.operations.push({
+      clientId: "unload-qwen",
+      kind: "stop",
+      modelId: "qwen",
+      engine: "hipfire",
+      state: "running",
+    });
+    const restarting = backendListEntries(report)[0];
+    expect(restarting?.status.label).toBe("Starting");
+    expect(restarting?.dockerAction).toBeUndefined();
   });
 
   test("each custom declaration is its own named row; unpulled presets read Not pulled", () => {

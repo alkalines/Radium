@@ -18,6 +18,13 @@ import {
   type LocalAiTuningProfile,
 } from "contracts/local-ai/profiles";
 
+import {
+  estimateFootprint,
+  hipfireTagDefaultContextLength,
+  type FootprintEstimate,
+} from "local-ai/preflight";
+import type { KvEvidence as EstimateKvEvidence } from "local-ai/types";
+
 import type { RunState } from "../agentic/agent-status";
 
 /**
@@ -223,9 +230,7 @@ export function catalogueMatchesQuery(
 ): boolean {
   const terms = query.trim().toLowerCase().split(/\s+/).filter(Boolean);
   if (terms.length === 0) return true;
-  const haystacks = texts
-    .filter((text) => text !== undefined && text !== "")
-    .map((text) => text.toLowerCase());
+  const haystacks = texts.filter((text) => text !== undefined).map((text) => text.toLowerCase());
   return terms.every((term) => haystacks.some((haystack) => haystack.includes(term)));
 }
 
@@ -450,34 +455,7 @@ export function latestPreflight(
 /** Every engine id in report order, for selects that must offer unavailable engines too. */
 export const localAiEngineIds: LocalAiEngine[] = [...LOCAL_AI_ENGINES];
 
-// ---------------------------------------------------------------------------------------------
-// Per-model footprint estimate (mirrors packages/local-ai preflight.ts; pinned by tests both sides)
-// ---------------------------------------------------------------------------------------------
-
-/** Runtime-overhead multiplier on a KV-sized estimate; keep in sync with local-ai `preflight.ts`. */
-export const ESTIMATE_OVERHEAD_MULTIPLIER = 1.15;
-/** Fixed runtime overhead on a KV-sized estimate; keep in sync with local-ai `preflight.ts`. */
-export const ESTIMATE_FIXED_OVERHEAD_BYTES = 512 * 1024 * 1024;
-
-/** KV evidence a footprint estimate sizes from (layers × KV heads × head dim). */
-export interface EstimateKvEvidence {
-  layers: number;
-  kvHeads: number;
-  headDim: number;
-}
-
-/** One footprint estimate: exact band when KV evidence sizes it, labelled lower bound otherwise. */
-export interface FootprintEstimate {
-  minBytes?: number;
-  /** `null` exactly in the weights-only unknown-range band. */
-  maxBytes: number | null;
-  known: boolean;
-  kvBytes?: number;
-  /** Weights term the band sizes from, when the model reports a size. */
-  weightsBytes?: number;
-  /** Context the KV term was sized at; absent in the weights-only band. */
-  contextLength?: number;
-}
+export { estimateFootprint, hipfireTagDefaultContextLength };
 
 /**
  * The KV cache dtype values the load dialog offers: a curated portable subset of current
@@ -584,118 +562,6 @@ export function normalizeKvCacheDtypeFor(engine: LocalAiEngine, value: string | 
 }
 
 /**
- * Bytes per KV element by single-axis layout name; mirrors the Worker's mapping.
- * Hipfire's packed-bit axes (`fwhtN` and the `asymN`/`turboN`/`lloydN` spellings) store
- * N packed bits per element. Q8_0 stores a group of 32 elements in 34 bytes (data plus
- * scale).
- */
-const KV_AXIS_BYTES_PER_ELEMENT: Record<string, number> = {
-  fp8: 1,
-  fp8_e4m3: 1,
-  fp8_e5m2: 1,
-  q8: 34 / 32,
-  q8_0: 34 / 32,
-  int8: 34 / 32,
-  fwht4: 4 / 8,
-  asym4: 4 / 8,
-  turbo4: 4 / 8,
-  lloyd4: 4 / 8,
-  fwht3: 3 / 8,
-  asym3: 3 / 8,
-  turbo3: 3 / 8,
-  turbo: 3 / 8,
-  lloyd3: 3 / 8,
-  fwht2: 2 / 8,
-  asym2: 2 / 8,
-  turbo2: 2 / 8,
-  lloyd2: 2 / 8,
-  bf16: 2,
-  float16: 2,
-  f16: 2,
-  f32: 4,
-  float32: 4,
-};
-
-/** Bytes per element for one KV axis layout; unrecognized names take the conservative 2. */
-function kvAxisBytesPerElement(name: string): number {
-  return KV_AXIS_BYTES_PER_ELEMENT[name] ?? 2;
-}
-
-/**
- * Bytes per KV element for a reported or saved cache dtype; mirrors the Worker. A split
- * layout (`k+v`, a daemon-reported `K=… V=…` pair) averages its two axes, and a bare
- * packed-bit preset seeds a split pair (packed K beside Q8 V), averaging against Q8 —
- * sizing the whole cache at the K axis alone understates what the daemon allocates.
- */
-function kvDtypeMultiplier(kvCacheDtype: string | undefined): number {
-  const name = kvCacheDtype?.trim().toLowerCase();
-  if (name === undefined || name === "") return 2;
-  const plus = name.indexOf("+");
-  if (plus > 0) {
-    return (
-      (kvAxisBytesPerElement(name.slice(0, plus).trim()) +
-        kvAxisBytesPerElement(name.slice(plus + 1).trim())) /
-      2
-    );
-  }
-  if (/^(fwht[234]|asym[234]|turbo[234]?)$/.test(name)) {
-    return (kvAxisBytesPerElement(name) + kvAxisBytesPerElement("q8")) / 2;
-  }
-  return kvAxisBytesPerElement(name);
-}
-
-/**
- * Estimate a model's memory footprint at a context length from its reported facts (weights size
- * and KV evidence): the same band the Worker's preflight computes before a pull, recomputed
- * here live as the inline configuration's context changes. Unknown weights stay unknown and a
- * missing KV term stays a weights-only lower bound — never a precise-looking number.
- */
-export function estimateFootprint(input: {
-  weightsBytes?: number;
-  /**
-   * Engine-measured non-KV footprint (weights plus runtime) from the model's last start on
-   * this Worker, when reported. It replaces the weights term outright and drops the overhead
-   * multiplier (the measurement already includes the loader's real allocations; only the
-   * fixed margin remains for what varies between boots).
-   */
-  measuredFootprintBytes?: number;
-  kv?: EstimateKvEvidence;
-  contextLength?: number;
-  kvCacheDtype?: string;
-}): FootprintEstimate {
-  const weightsTerm = input.measuredFootprintBytes ?? input.weightsBytes;
-  if (weightsTerm === undefined) return { maxBytes: null, known: false };
-  if (input.kv === undefined || input.contextLength === undefined || !(input.contextLength > 0)) {
-    return {
-      minBytes: weightsTerm,
-      maxBytes: null,
-      known: false,
-      weightsBytes: input.weightsBytes,
-    };
-  }
-  const kvBytes = Math.ceil(
-    input.contextLength *
-      input.kv.layers *
-      input.kv.kvHeads *
-      input.kv.headDim *
-      2 *
-      kvDtypeMultiplier(input.kvCacheDtype),
-  );
-  const minBytes = weightsTerm + kvBytes;
-  return {
-    minBytes,
-    maxBytes:
-      input.measuredFootprintBytes !== undefined
-        ? minBytes + ESTIMATE_FIXED_OVERHEAD_BYTES
-        : Math.ceil(minBytes * ESTIMATE_OVERHEAD_MULTIPLIER) + ESTIMATE_FIXED_OVERHEAD_BYTES,
-    known: true,
-    kvBytes,
-    weightsBytes: input.weightsBytes,
-    contextLength: input.contextLength,
-  };
-}
-
-/**
  * The context a footprint estimate sizes its KV term at, in precedence order: the owner's chosen
  * context, then the context the engine currently serves, then the trained maximum. Engines with
  * no context knob (Docker Model Runner) never produce a chosen value, so their estimate
@@ -718,42 +584,11 @@ export function sizingContextFor(input: {
   return undefined;
 }
 
-/**
- * Hipfire's schema-default served context (`memory.max_seq`'s built-in default): what a
- * tag with no Hipfire-lowered default loads at. The Qwen3.5/3.6/3.8, DeepSeek-V4-Flash,
- * and Muse Glimmer tag families carry higher lowered defaults (see
- * {@link hipfireTagDefaultContextLength}); sizing a blanket 32,768 for those understates
- * the KV cache Hipfire actually allocates roughly eightfold.
- */
-export const HIPFIRE_DEFAULT_CONTEXT_LENGTH = 32768;
-
-/** Hipfire's highest accepted served context (`memory.max_seq` bounds, 512–1,048,576). */
-export const HIPFIRE_MAX_CONTEXT_LENGTH = 1048576;
-
 /** Hipfire's default KV mode upstream (`auto` resolves to 8-bit Q8 KV on most GPUs). */
 export const HIPFIRE_DEFAULT_KV_CACHE_DTYPE = "q8";
 
 /** Hipfire's unconfigured idle-unload timeout, for naming the default on its model rows. */
 export const HIPFIRE_DEFAULT_IDLE_TIMEOUT_SECONDS = 300;
-
-/**
- * The default served context Hipfire itself lowers for a registry tag family (its
- * tag-policy layer, which explicit owner config still overrides): Qwen3.5/3.6/3.8 serve
- * at 262,144, DeepSeek-V4-Flash at 1,048,576, Muse Glimmer at 131,072, and every other
- * tag at the 32,768 schema default. Draft/DFlash sidecars carry no lowered default.
- * Accepts registry tags (`qwen3.5:9b`) and store file names alike (`qwen3.5-9b.mq4`).
- */
-export function hipfireTagDefaultContextLength(modelId: string | undefined): number {
-  if (modelId === undefined) return HIPFIRE_DEFAULT_CONTEXT_LENGTH;
-  const name = (modelId.split("/").at(-1) ?? modelId).toLowerCase();
-  if (name.includes("draft") || name.includes("dflash")) return HIPFIRE_DEFAULT_CONTEXT_LENGTH;
-  if (name.startsWith("qwen3.5") || name.startsWith("qwen3.6") || name.startsWith("qwen3.8")) {
-    return 262144;
-  }
-  if (name.startsWith("deepseek-v4-flash") || name.startsWith("deepseek4")) return 1048576;
-  if (name.startsWith("muse-glimmer")) return 131072;
-  return HIPFIRE_DEFAULT_CONTEXT_LENGTH;
-}
 
 /**
  * The trained-maximum candidate a sizing context falls back to, per engine: Hipfire sizes
@@ -782,9 +617,9 @@ export function effectiveKvCacheDtype(
   reportedDtype: string | undefined,
 ): string | undefined {
   const saved = savedDtype?.trim();
-  if (saved) return saved;
+  if (saved && saved.toLowerCase() !== "auto") return saved;
   const reported = reportedDtype?.trim();
-  if (reported) return reported;
+  if (reported && reported.toLowerCase() !== "auto") return reported;
   return engine === "hipfire" ? HIPFIRE_DEFAULT_KV_CACHE_DTYPE : undefined;
 }
 
@@ -812,13 +647,13 @@ export function hipfireIdleCue(input: {
   const daemonUpUnloaded = input.state === "unloaded" && input.engineAvailable === true;
   if (input.state !== "loaded" && !daemonUpUnloaded) return null;
   if (input.idleTimeoutSeconds === 0) {
-    return "Hipfire idle unload is off (saved setting) — this model stays resident until it is unloaded or Hipfire stops.";
+    return "Automatic idle unload is off";
   }
   const span =
     input.idleTimeoutSeconds === undefined
       ? `after ${formatIdleSpan(HIPFIRE_DEFAULT_IDLE_TIMEOUT_SECONDS)} idle by default`
       : `after ${formatIdleSpan(input.idleTimeoutSeconds)} idle (saved setting)`;
-  return `Hipfire unloads idle models itself, ${span}; its daemon stays up and the next request reloads the model.`;
+  return `Unloads ${span} · reloads on request`;
 }
 
 /** One GPU a Worker report enumerates, behind the aggregate VRAM figure. */
@@ -837,6 +672,19 @@ export interface LocalAiHardwareFigures {
   totalRamBytes?: number;
   /** Per-GPU figures when the host enumerated devices; absent degrades fit text to the aggregate. */
   devices?: GpuDeviceFigure[];
+}
+
+/** Device counters include other clients. Never assign them to an individual model. */
+export function deviceVramInUse(hardware?: LocalAiHardwareFigures): number | undefined {
+  if (!hardware?.devices?.length) return;
+  let used = 0;
+  let total = 0;
+  for (const device of hardware.devices) {
+    if (device.vramUsedBytes === undefined || device.vramTotalBytes === undefined) return;
+    used += device.vramUsedBytes;
+    total += device.vramTotalBytes;
+  }
+  if (total === hardware.vramBytes) return used;
 }
 
 /** How an estimate sits against this machine's VRAM/RAM, as one plain line for the config row. */
@@ -1063,6 +911,10 @@ export function unavailableReasonLabel(reason: string | undefined): string {
       return "Binary missing";
     case "docker-unavailable":
       return "Docker unavailable";
+    case "docker-stopped":
+      return "Docker backend offline";
+    case "docker-unresponsive":
+      return "Container running, service unreachable";
     case "docker-permission-denied":
       return "Docker needs sudo access";
     case "service-unreachable":
@@ -1362,6 +1214,36 @@ export function engineLoadCandidates(
   return candidates.sort((a, b) => candidateKindRank[a.kind] - candidateKindRank[b.kind]);
 }
 
+/** Resident meters describe the running cache; pending settings describe the next load only. */
+export function modelFootprint(
+  model: LocalAiModelReport,
+  engineReport?: LocalAiEngineReport,
+  saved?: LocalAiTuningProfile,
+  facts: EffectiveModelFacts = effectiveModelFacts(model, []),
+): FootprintEstimate {
+  const engine = engineReport?.engine ?? model.engine;
+  const resident = engine === "hipfire" && model.state === "loaded";
+  const { contextLength: savedContext, kvCacheDtype: savedMode } = saved ?? {};
+  const served =
+    model.contextLength ?? model.endpoint?.contextLength ?? engineReport?.endpoint?.contextLength;
+  const contextLength = sizingContextFor({
+    chosenContextLength: resident ? (served ?? savedContext) : savedContext,
+    servedContextLength: served ?? model.hipfireFit?.contextLength,
+    trainedMaxContext: sizingTrainedContextFor(engine, facts.trainedMaxContext, model.modelId),
+  });
+  const reported = facts.kvCacheDtype;
+  const mode = resident ? (reported ?? savedMode) : savedMode;
+  return estimateFootprint({
+    engine,
+    hipfireFit: model.hipfireFit,
+    weightsBytes: facts.weightsBytes,
+    measuredFootprintBytes: facts.measuredFootprintBytes,
+    kv: facts.kv,
+    contextLength,
+    kvCacheDtype: effectiveKvCacheDtype(engine, mode, model.hipfireFit?.kvMode ?? reported),
+  });
+}
+
 /**
  * One candidate's VRAM fit in selector words: its estimated basis at that backend's
  * saved/served context against this Worker's total VRAM, `~` where KV evidence sizes it and
@@ -1376,27 +1258,7 @@ export function candidateFitText(
   hardware: LocalAiHardwareFigures | undefined,
   facts?: EffectiveModelFacts,
 ): string | undefined {
-  const endpoint = model.endpoint ?? engineReport.endpoint;
-  const context = sizingContextFor({
-    chosenContextLength: endpoint?.contextLength ?? savedProfile?.contextLength,
-    servedContextLength: model.contextLength,
-    trainedMaxContext: sizingTrainedContextFor(
-      engineReport.engine,
-      facts?.trainedMaxContext ?? model.trainedMaxContext,
-      model.modelId,
-    ),
-  });
-  const estimate = estimateFootprint({
-    weightsBytes: facts?.weightsBytes ?? model.sizeBytes,
-    measuredFootprintBytes: facts?.measuredFootprintBytes ?? model.measuredFootprintBytes,
-    kv: facts?.kv ?? model.kv,
-    contextLength: context,
-    kvCacheDtype: effectiveKvCacheDtype(
-      engineReport.engine,
-      savedProfile?.kvCacheDtype,
-      facts?.kvCacheDtype ?? model.kvCacheDtype,
-    ),
-  });
+  const estimate = modelFootprint(model, engineReport, savedProfile, facts);
   const basis = estimate.maxBytes ?? estimate.minBytes;
   if (basis === undefined || hardware?.vramBytes === undefined) return undefined;
   const prefix = estimate.known ? "~" : "at least ";
@@ -1475,11 +1337,20 @@ export function operationCoveredByModelRow(
 
 /** Whether a backend offers Install…: missing backends, plus Docker-backed image engines. */
 export function showInstallFor(engineReport: LocalAiEngineReport): boolean {
+  if (dockerRecoveryAction(engineReport)) return false;
   return (
     !engineReport.available ||
     engineReport.engine === "vllm-docker" ||
     engineReport.engine === "custom-image"
   );
+}
+
+/** Only shared daemons can be started independently of a model. */
+function dockerRecoveryAction(engine: LocalAiEngineReport): "start" | "restart" | undefined {
+  if (engine.available || (engine.engine !== "hipfire" && engine.engine !== "ollama")) return;
+  if (engine.reason === "docker-stopped") return "start";
+  if (engine.reason === "docker-unresponsive") return "restart";
+  return;
 }
 
 /**
@@ -1525,6 +1396,7 @@ export function showUninstallFor(
 /** One row of the Backends list, computed from a report alone. */
 export interface BackendListEntry {
   engineReport: LocalAiEngineReport;
+  dockerAction?: "start" | "restart";
   /** Row title: the engine name, or a custom declaration's label/id. */
   title: string;
   /** Mono detail line under the title: engine facts, or a custom image reference. */
@@ -1578,11 +1450,27 @@ export function backendListEntries(report: LocalAiReport | null | undefined): Ba
     const loadedCount = report.models.filter(
       (model) => model.engine === engineReport.engine && model.state === "loaded",
     ).length;
+    const dockerAction = dockerRecoveryAction(engineReport);
+    const starting =
+      dockerAction &&
+      report.operations.some(
+        (operation) =>
+          operation.engine === engineReport.engine &&
+          ((operation.kind === "start" && !operation.modelId) ||
+            (operation.engine === "hipfire" &&
+              (operation.kind === "stop" || operation.kind === "unload") &&
+              operation.modelId)) &&
+          (operation.state === "pending" || operation.state === "running"),
+      );
+    let status = engineStatus(engineReport.available);
+    if (dockerAction) status = { state: "idle", label: "Offline" };
+    if (starting) status = { state: "executing", label: "Starting" };
     entries.push({
       engineReport,
       title: engineDisplayName(engineReport.engine),
-      detail: engineFactsLine(engineReport),
-      status: engineStatus(engineReport.available),
+      detail: dockerAction ? "Docker" : engineFactsLine(engineReport),
+      status,
+      dockerAction: starting ? undefined : dockerAction,
       canUninstall: showUninstallFor(engineReport),
       loadedCount,
     });
@@ -1591,13 +1479,13 @@ export function backendListEntries(report: LocalAiReport | null | undefined): Ba
 }
 
 /** Backends list entries split for display: standard rows flat, customs by availability. */
-export interface BackendEntryGroups {
+export interface BackendEntryGroups<T extends BackendListEntry = BackendListEntry> {
   /** Non-custom engine rows, in report order. */
-  standard: BackendListEntry[];
+  standard: T[];
   /** Custom-image entries whose backend the Worker reports available (Docker reachable). */
-  customAvailable: BackendListEntry[];
+  customAvailable: T[];
   /** Custom-image entries whose backend the Worker reports unavailable. */
-  customUnavailable: BackendListEntry[];
+  customUnavailable: T[];
 }
 
 /**
@@ -1606,8 +1494,14 @@ export interface BackendEntryGroups {
  * by whether the Worker reports the custom backend available. The dialog renders each custom
  * group under its own accordion, only when the group is non-empty.
  */
-export function groupBackendEntries(entries: readonly BackendListEntry[]): BackendEntryGroups {
-  const groups: BackendEntryGroups = { standard: [], customAvailable: [], customUnavailable: [] };
+export function groupBackendEntries<T extends BackendListEntry>(
+  entries: readonly T[],
+): BackendEntryGroups<T> {
+  const groups: BackendEntryGroups<T> = {
+    standard: [],
+    customAvailable: [],
+    customUnavailable: [],
+  };
   for (const entry of entries) {
     if (entry.engineReport.engine !== "custom-image") {
       groups.standard.push(entry);
@@ -1703,6 +1597,8 @@ export interface LoadFit {
   basisBytes?: number;
   /** Summed VRAM over the selected devices (or the reported aggregate); absent when unknown. */
   selectedVramBytes?: number;
+  /** Hipfire can only allocate the remaining device memory for a new load. */
+  availableVramBytes?: number;
   /** Estimated per-GPU share under tensor parallelism; absent for other methods. */
   perGpuBytes?: number;
   /** GPUs the fit spans. */
@@ -1713,6 +1609,7 @@ export interface LoadFit {
   weightsBytes?: number;
   /** KV term behind the basis, when sized. */
   kvBytes?: number;
+  hipfireBreakdown?: string;
   /** Context the KV term was sized at, when sized. */
   sizingContextLength?: number;
   /** Saved GPU-memory-utilization share the fit budgets against, when one is saved. */
@@ -1729,6 +1626,7 @@ export interface LoadFit {
  */
 export function loadFit(input: {
   estimate: FootprintEstimate;
+  engine?: LocalAiEngine;
   hardware: LocalAiHardwareFigures | undefined;
   distribution: LoadDistribution;
   /**
@@ -1740,11 +1638,15 @@ export function loadFit(input: {
 }): LoadFit {
   const { estimate, hardware, distribution } = input;
   const basis = estimate.maxBytes ?? estimate.minBytes;
-  const { selectedVramBytes, gpuCount } = selectedGpuFigures(hardware, distribution);
+  const { selectedVramBytes, gpuCount, availableVramBytes } = selectedGpuFigures(
+    hardware,
+    distribution,
+    input.engine,
+  );
   const budgetBytes =
     selectedVramBytes !== undefined && input.gpuMemoryUtilization !== undefined
       ? Math.floor(selectedVramBytes * input.gpuMemoryUtilization)
-      : undefined;
+      : availableVramBytes;
   const comparedBytes = budgetBytes ?? selectedVramBytes;
   const perGpuBytes =
     distribution.method === "tensor" && gpuCount > 1 && basis !== undefined
@@ -1755,11 +1657,13 @@ export function loadFit(input: {
     verdict: "unknown",
     basisBytes: basis,
     selectedVramBytes,
+    availableVramBytes,
     perGpuBytes,
     gpuCount,
     known: estimate.known,
     weightsBytes: estimate.weightsBytes,
     kvBytes: estimate.kvBytes,
+    hipfireBreakdown: input.engine === "hipfire" ? hipfireBreakdown(estimate) : undefined,
     sizingContextLength: estimate.contextLength,
     ...(input.gpuMemoryUtilization !== undefined
       ? { gpuMemoryUtilization: input.gpuMemoryUtilization }
@@ -1770,29 +1674,24 @@ export function loadFit(input: {
     result.headline = "Footprint unknown for this model at this context";
     return result;
   }
-  const size =
-    estimate.known && estimate.maxBytes !== null
-      ? `~${formatBytes(estimate.maxBytes)}`
-      : `at least ${formatBytes(estimate.minBytes ?? basis)}`;
-  const span =
-    gpuCount > 1
-      ? ` across ${gpuCount} GPUs (${distribution.method === "tensor" ? "tensor parallel" : "pipeline parallel"})`
-      : "";
-  if (selectedVramBytes === undefined || comparedBytes === undefined) {
-    result.headline = `${size} estimated footprint${span} — this Worker's GPU VRAM is unknown`;
+  const size = estimate.known ? `~${formatBytes(basis)}` : `at least ${formatBytes(basis)}`;
+  const span = gpuCount > 1 ? ` across ${gpuCount} GPUs (${distribution.method} parallel)` : "";
+  if (comparedBytes === undefined) {
+    result.headline = `${size}${span} · GPU memory unknown`;
     return result;
   }
-  const budgetLabel =
-    budgetBytes !== undefined
-      ? `${Math.round((input.gpuMemoryUtilization ?? 1) * 100)}% utilization budget (~${formatBytes(budgetBytes)})`
-      : `selected ${formatBytes(selectedVramBytes)} VRAM`;
+  const budgetLabel = fitBudgetLabel(result, comparedBytes);
+  if (input.engine === "hipfire" && !estimate.known && basis <= comparedBytes) {
+    result.headline = `${size} · KV cache unknown`;
+    return result;
+  }
   if (basis <= comparedBytes) {
     result.verdict = "fits";
     result.headline = `${size}${span} — fits the ${budgetLabel}`;
     return result;
   }
   const over = basis - comparedBytes;
-  const freeRamBytes = hardware?.freeRamBytes;
+  const freeRamBytes = input.engine === "hipfire" ? undefined : hardware?.freeRamBytes;
   if (freeRamBytes !== undefined && basis <= comparedBytes + freeRamBytes) {
     result.verdict = "spill";
     result.headline = `${size}${span} — ~${formatBytes(over)} would spill from the ${budgetLabel} to system RAM`;
@@ -1806,19 +1705,49 @@ export function loadFit(input: {
   return result;
 }
 
+/** Name the same constraint used to decide the verdict, in priority order. */
+function fitBudgetLabel(fit: LoadFit, bytes: number): string {
+  if (fit.gpuMemoryUtilization !== undefined) {
+    return `${Math.round(fit.gpuMemoryUtilization * 100)}% utilization budget (~${formatBytes(bytes)})`;
+  }
+  if (fit.availableVramBytes !== undefined) return `${formatBytes(bytes)} available VRAM`;
+  return `selected ${formatBytes(bytes)} VRAM`;
+}
+
+/** Explain the full-window model projection without attributing other GPU usage to its cache. */
+export function hipfireBreakdown(estimate: FootprintEstimate): string {
+  const { kvBytes, contextLength, weightsBytes, maxBytes, kvCacheDtype } = estimate;
+  const terms: string[] = [];
+  if (weightsBytes !== undefined) terms.push(`Weights ${formatBytes(weightsBytes)}`);
+  if (kvBytes !== undefined && contextLength) {
+    const rate = (kvBytes / contextLength).toLocaleString("en-US");
+    const mode = kvCacheDtype ? ` (${kvCacheDtype})` : "";
+    terms.push(
+      `KV${mode} ${rate} B × ${formatContextLength(contextLength)} = ${formatBytes(kvBytes)}`,
+    );
+    if (weightsBytes !== undefined && maxBytes !== null && maxBytes > weightsBytes + kvBytes) {
+      terms.push(`Runtime ~${formatBytes(maxBytes - weightsBytes - kvBytes)}`);
+    }
+  } else {
+    terms.push("KV cache unknown");
+  }
+  return terms.join(" · ");
+}
+
 /**
  * The breakdown line behind a fit, for the quiet text under its meter: the weights and KV terms
  * at the sizing context when KV evidence sized the estimate, or the weights-only lower bound
  * named as such. `null` when the model reports no weights to break down.
  */
 export function fitBreakdownLine(fit: LoadFit): string | null {
+  if (fit.hipfireBreakdown) return fit.hipfireBreakdown;
   if (fit.weightsBytes === undefined) return null;
   const reservation =
     fit.budgetBytes !== undefined && fit.gpuMemoryUtilization !== undefined
       ? ` · vLLM reserves up to ${Math.round(fit.gpuMemoryUtilization * 100)}% of the card — the rest stays spare`
       : "";
   if (fit.kvBytes !== undefined && fit.sizingContextLength !== undefined) {
-    return `Weights ${formatBytes(fit.weightsBytes)} + KV ${formatBytes(fit.kvBytes)} for one request at ${formatContextLength(fit.sizingContextLength)} · estimate includes runtime overhead${reservation}`;
+    return `Weights ${formatBytes(fit.weightsBytes)} · KV ${formatBytes(fit.kvBytes)} at ${formatContextLength(fit.sizingContextLength)} · overhead included${reservation}`;
   }
   return `Weights only — KV evidence unknown${reservation}`;
 }
@@ -1832,7 +1761,8 @@ export function fitMeterValueText(fit: LoadFit): string | null {
   const denominator = fit.budgetBytes ?? fit.selectedVramBytes;
   if (fit.basisBytes === undefined || denominator === undefined) return null;
   const prefix = fit.known ? "~" : "at least ";
-  const unit = fit.budgetBytes !== undefined ? "budget" : "VRAM";
+  let unit = fit.budgetBytes !== undefined ? "budget" : "VRAM";
+  if (fit.availableVramBytes !== undefined) unit = "free VRAM";
   return `${prefix}${formatBytes(fit.basisBytes)} of ${formatBytes(denominator)} ${unit}`;
 }
 
@@ -1844,7 +1774,8 @@ export function fitMeterValueText(fit: LoadFit): string | null {
 function selectedGpuFigures(
   hardware: LocalAiHardwareFigures | undefined,
   distribution: LoadDistribution,
-): { selectedVramBytes?: number; gpuCount: number } {
+  engine?: LocalAiEngine,
+): { selectedVramBytes?: number; gpuCount: number; availableVramBytes?: number } {
   const knownDevices = (hardware?.devices ?? []).filter(
     (device) => device.vramTotalBytes !== undefined,
   );
@@ -1852,7 +1783,19 @@ function selectedGpuFigures(
     distribution.gpuIndexes.length > 0
       ? knownDevices.filter((device) => distribution.gpuIndexes.includes(device.index))
       : [];
+  // A Hipfire load is single-device. On unified memory the host's free RAM may be
+  // the very same pool; do not count it again as a spill destination.
+  const device = selected[0];
+  let availableVramBytes: number | undefined;
+  if (
+    engine === "hipfire" &&
+    device?.vramTotalBytes !== undefined &&
+    device.vramUsedBytes !== undefined
+  ) {
+    availableVramBytes = Math.max(0, device.vramTotalBytes - device.vramUsedBytes);
+  }
   return {
+    availableVramBytes,
     selectedVramBytes:
       selected.length > 0
         ? selected.reduce((sum, device) => sum + (device.vramTotalBytes ?? 0), 0)
@@ -1915,6 +1858,7 @@ export function installHintFor(
   reason: string | undefined,
   sudoCredentialStored = false,
 ): string | null {
+  if (reason === "docker-stopped" || reason === "docker-unresponsive") return null;
   if (available) {
     return engine === "vllm-docker" || engine === "custom-image"
       ? "Install pulls the runtime image(s) this engine starts from."

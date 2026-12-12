@@ -49,6 +49,7 @@
         "embla-carousel-react": "^8.6.0",
         "input-otp": "^1.5.0",
         "katex": "^0.16.27",
+        "local-ai": "workspace:*",
         "lucide-react": "^1.61.0",
         "motion": "^13.5.1",
         "next-themes": "^0.4.6",

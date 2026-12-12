@@ -11,6 +11,9 @@ import {
   dockerFailureCode,
   dockerImageAbsent,
   dockerImagePresent,
+  offlineDockerDaemon,
+  reportOperationProgress,
+  startDockerDaemon,
   ensureDockerImagesForInstall,
   localAiStateDirectory,
 } from "./docker.js";
@@ -213,6 +216,10 @@ export function createOllamaAdapter(deps: LocalAiDeps): EngineAdapter {
       return availableDetection(version);
     }
     const binary = binaryPath();
+    // A stopped managed container still exists on disk and may coexist with a host CLI.
+    const offline = await offlineDockerDaemon(runner, CONTAINER_NAME, signal);
+    if (offline)
+      return { engine: ENGINE_ID, available: false, reason: offline, unloadSupport: "native" };
     if (binary !== null) {
       let version: string | undefined;
       try {
@@ -225,16 +232,15 @@ export function createOllamaAdapter(deps: LocalAiDeps): EngineAdapter {
       }
       return availableDetection(version);
     }
-    // No service and no binary: Docker mode counts only when Ollama is actually here —
-    // its container exists or its image is pulled. Docker alone is installable, not
-    // available, and the row then offers Install… like any not-installed engine.
+    // A pulled image can be started, but it is not a serving endpoint.
     const docker = await runner.available(signal).catch(() => ({ ok: false }));
-    if (
-      docker.ok &&
-      ((await containerExists(signal)) ||
-        (await dockerImagePresent(runner, await dockerImage(), { signal })))
-    ) {
-      return availableDetection(undefined);
+    if (docker.ok && (await dockerImagePresent(runner, await dockerImage(), { signal }))) {
+      return {
+        engine: ENGINE_ID,
+        available: false,
+        reason: "docker-stopped",
+        unloadSupport: "native",
+      };
     }
     return {
       engine: ENGINE_ID,
@@ -404,11 +410,19 @@ export function createOllamaAdapter(deps: LocalAiDeps): EngineAdapter {
    * container, else launch it. Models persist in the profile store root bind-mounted at
    * `/root/.ollama` when one is set, else a named volume that uninstall never removes.
    */
-  async function ensureServingDocker(profile?: EngineProfile, signal?: AbortSignal): Promise<void> {
+  async function ensureServingDocker(
+    profile?: EngineProfile,
+    signal?: AbortSignal,
+    recovery?: "start" | "restart",
+  ): Promise<void> {
     if (await health(signal)) return;
     if (await containerExists(signal)) {
-      await runner.run(["start", CONTAINER_NAME], { signal }).catch(() => undefined);
+      await startDockerDaemon(runner, CONTAINER_NAME, recovery ?? "start", signal);
     } else {
+      const image = await dockerImage(profile);
+      if (recovery && !(await dockerImagePresent(runner, image, { signal }))) {
+        throw new LocalAiError("LOCAL_AI_ENGINE_UNAVAILABLE");
+      }
       const host = profile?.engine === ENGINE_ID ? profile.bindHost : undefined;
       const publishHost = host !== undefined && host.trim() !== "" ? host.trim() : "127.0.0.1";
       const models =
@@ -427,7 +441,7 @@ export function createOllamaAdapter(deps: LocalAiDeps): EngineAdapter {
           "--gpus=all",
           "-v",
           models,
-          await dockerImage(profile),
+          image,
         ],
         { signal },
       );
@@ -708,7 +722,12 @@ export function createOllamaAdapter(deps: LocalAiDeps): EngineAdapter {
           contextLength: profileContext(options),
         });
       }
-      await ensureServing(options?.profile, options?.signal);
+      if (options?.dockerAction) {
+        reportOperationProgress(options, "running");
+        await ensureServingDocker(options.profile, options.signal, options.dockerAction);
+      } else {
+        await ensureServing(options?.profile, options?.signal);
+      }
       return null;
     },
 

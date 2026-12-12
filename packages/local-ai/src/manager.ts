@@ -402,7 +402,26 @@ export class LocalAiManager {
       if (model.engine !== "hipfire") continue;
       const key = this.factsKey(model.engine, model.modelId);
       const existing = this.factsByKey.get(key);
-      if (existing?.kv !== undefined || model.kv !== undefined) continue;
+      if (model.kv) {
+        const known = existing?.kv;
+        const trainedMaxContext = model.trainedMaxContext ?? existing?.trainedMaxContext;
+        if (
+          known?.layers !== model.kv.layers ||
+          known.kvHeads !== model.kv.kvHeads ||
+          known.headDim !== model.kv.headDim ||
+          trainedMaxContext !== existing?.trainedMaxContext
+        ) {
+          await this.rememberFacts({
+            ...existing,
+            engine: model.engine,
+            modelId: model.modelId,
+            kv: { ...model.kv },
+            trainedMaxContext,
+          });
+        }
+        continue;
+      }
+      if (existing?.kv !== undefined) continue;
       const learned = await this.learnHipfireEvidence(
         existing ?? { engine: model.engine, modelId: model.modelId },
         model,

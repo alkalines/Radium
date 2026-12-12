@@ -9,6 +9,8 @@ import type {
 } from "./types.js";
 import {
   computePreflight,
+  estimateFootprint,
+  fittingHipfireContext,
   contextRefusal,
   kvBytesPerToken,
   kvCacheBytes,
@@ -59,6 +61,41 @@ function baseInput(overrides: Partial<PreflightInput>): PreflightInput {
 }
 
 describe("kv cache sizing", () => {
+  test("Hipfire full-window cache includes per-head scales at the Qwen3.5-9B geometry", () => {
+    const kv = { layers: 8, kvHeads: 4, headDim: 256 };
+    expect(kvCacheBytes(kv, 32768, "fwht2", "hipfire")).toBe(340 * 1024 ** 2);
+    expect(kvCacheBytes(kv, 32768, "fp8", "hipfire")).toBe(516 * 1024 ** 2);
+    expect(kvCacheBytes(kv, 32768, "auto", "hipfire")).toBe(544 * 1024 ** 2);
+    expect(kvBytesPerToken(kv, "fwht3+lloyd3", "hipfire")).toBe(6400);
+  });
+
+  test("local projection sizes offline without double overhead and only for its own mode", () => {
+    const hipfireFit = {
+      baseBytes: 6 * GIB,
+      bytesPerToken: 16512,
+      kvMode: "fp8",
+      contextLength: 32768,
+    };
+    const input = { engine: "hipfire" as const, weightsBytes: 5 * GIB, hipfireFit };
+    const budget = 6 * GIB + 516 * 1024 ** 2;
+    const verdict = computePreflight(
+      baseInput({
+        resolution: fakeResolution({ format: "hipfire" }),
+        variant: { id: "9b", format: "hipfire", sizeBytes: 5 * GIB },
+        hipfireFit,
+      }),
+    );
+    expect(verdict.footprintMaxBytes).toBe(budget);
+    expect(fittingHipfireContext(input, budget, 262144)).toBe(32768);
+    expect(fittingHipfireContext(input, budget - 1, 262144)).toBe(32256);
+    expect(fittingHipfireContext(input, budget, 8192)).toBe(8192);
+    const changed = { ...input, kvCacheDtype: "fwht2" };
+    expect(fittingHipfireContext(changed, budget, 262144)).toBeUndefined();
+    expect(
+      estimateFootprint({ ...changed, kv: { layers: 8, kvHeads: 4, headDim: 256 } }).maxBytes,
+    ).toBe(6 * GIB + 340 * 1024 ** 2);
+  });
+
   test("per-token bytes scale with layers, KV heads, head dim, and dtype", () => {
     // 32 layers × 8 KV heads × 128 head dim × 2 (K and V) × 2 bytes (fp16) = 131072.
     expect(kvBytesPerToken(KV)).toBe(131072);
@@ -71,17 +108,14 @@ describe("kv cache sizing", () => {
     // 34/32 bytes per element, and f32 counts its full four bytes.
     expect(kvBytesPerToken(KV, "q8")).toBe(69632);
     expect(kvBytesPerToken(KV, "q8_0")).toBe(69632);
-    // Hipfire's packed-bit presets seed a split pair (packed K beside Q8 V — the daemon's
-    // own `K FWHT-2b 68B + V Q8 272B = 340 B/head`), so they size at the axis average:
-    // fwht2 (0.25+1.0625)/2, fwht3 (0.375+1.0625)/2, fwht4 (0.5+1.0625)/2 of the 65536 base.
-    expect(kvBytesPerToken(KV, "fwht4")).toBe(51200);
-    expect(kvBytesPerToken(KV, "asym4")).toBe(51200);
-    expect(kvBytesPerToken(KV, "fwht3")).toBe(47104);
-    expect(kvBytesPerToken(KV, "turbo")).toBe(47104);
-    expect(kvBytesPerToken(KV, "fwht2")).toBe(43008);
-    // A daemon-reported split pair sizes at the same average; a bare V-axis name at its own.
-    expect(kvBytesPerToken(KV, "fwht2+q8")).toBe(43008);
-    expect(kvBytesPerToken(KV, "lloyd2")).toBe(16384);
+    // Each packed head adds a four-byte scale, including independently packed values.
+    expect(kvBytesPerToken(KV, "fwht4")).toBe(52224);
+    expect(kvBytesPerToken(KV, "asym4")).toBe(52224);
+    expect(kvBytesPerToken(KV, "fwht3")).toBe(48128);
+    expect(kvBytesPerToken(KV, "turbo")).toBe(48128);
+    expect(kvBytesPerToken(KV, "fwht2")).toBe(44032);
+    expect(kvBytesPerToken(KV, "fwht2+q8")).toBe(44032);
+    expect(kvBytesPerToken(KV, "lloyd2")).toBe(18432);
     expect(kvBytesPerToken(KV, "f32")).toBe(262144);
     expect(kvCacheBytes(KV, 8192)).toBe(1024 * 1024 * 1024);
     expect(kvCacheBytes(KV, 131072)).toBe(16 * GIB);
@@ -91,6 +125,25 @@ describe("kv cache sizing", () => {
 });
 
 describe("computePreflight memory fit", () => {
+  test("Hipfire sizes the automatic window without promising a second pool of shared RAM", () => {
+    const verdict = computePreflight(
+      baseInput({
+        resolution: fakeResolution({
+          reference: "qwen3.5:9b",
+          format: "hipfire",
+          kv: { layers: 8, kvHeads: 4, headDim: 256 },
+        }),
+        variant: { id: "9b", format: "hipfire", sizeBytes: 5 * GIB },
+        engines: [{ engine: "hipfire", formats: ["hipfire"], unloadSupport: "stop-mapped" }],
+        detections: [{ engine: "hipfire", available: true }],
+        hardware: { vramBytes: 8 * GIB, freeRamBytes: 32 * GIB },
+      }),
+    );
+    expect(verdict.contextLength).toBe(262144);
+    expect(verdict.footprintMinBytes).toBe(9.25 * GIB);
+    expect(verdict.sufficiency).toBe("insufficient_memory");
+    expect(verdict.spillBytes).toBeUndefined();
+  });
   test("~113 GB of weights exceed VRAM plus free RAM, with the spill named", () => {
     const weights = 113_000_000_000;
     const vram = 24 * GIB;

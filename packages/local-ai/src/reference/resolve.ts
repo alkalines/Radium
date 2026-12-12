@@ -555,7 +555,7 @@ function parseHfSibling(value: unknown): HfSibling | null {
  * record first and the top level only as fallback — a Qwen3.5-family config otherwise
  * yields no trained maximum and no KV evidence at all.
  */
-function extractConfigEvidence(value: unknown): ConfigEvidence {
+export function extractConfigEvidence(value: unknown): ConfigEvidence {
   const record = objectRecord(value);
   if (record === null) {
     return {};
@@ -621,10 +621,7 @@ function kvLayerCountField(record: Record<string, unknown>, physicalLayers: numb
   }
   const interval = positiveIntField(record, ["full_attention_interval"]);
   if (interval !== undefined && interval > 1) {
-    let fullCount = 0;
-    for (let index = 1; index <= physicalLayers; index += 1) {
-      if (index % interval === 0) fullCount += 1;
-    }
+    const fullCount = Math.floor(physicalLayers / interval);
     if (fullCount > 0) return fullCount;
   }
   return physicalLayers;

@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { setImmediate as nextMacrotask } from "node:timers/promises";
 import {
   localAiReportSchema,
+  localAiCommandPayloadSchema,
   type LocalAiCommandPayload,
   type LocalAiReport,
 } from "contracts/local-ai/contract";
@@ -323,6 +324,34 @@ const pullPayload: LocalAiCommandPayload = {
 };
 
 describe("LocalAiHost", () => {
+  it("only accepts an explicit owner-signed Docker daemon action without a model", async () => {
+    const command = { kind: "start", engine: "hipfire", dockerAction: "start" } as const;
+    expect(
+      localAiCommandPayloadSchema.safeParse({ ...command, engine: "vllm-docker" }).success,
+    ).toBe(false);
+    expect(localAiCommandPayloadSchema.safeParse({ ...command, modelId: "test" }).success).toBe(
+      false,
+    );
+    expect(
+      localAiCommandPayloadSchema.safeParse({ kind: "start", engine: "hipfire" }).success,
+    ).toBe(false);
+    const { env, transport, manager, host } = await setup();
+    await start(transport, host);
+    const forbidden = await signedClaim(env, command, { signer: env.member });
+    transport.add(forbidden);
+    await until(() => transport.receipts.has(forbidden.commandId));
+    expect(manager.starts).toEqual([]);
+    const claim = await signedClaim(env, command);
+    transport.add(claim);
+    await until(() => transport.receipts.has(claim.commandId));
+    expect(manager.starts).toMatchObject([
+      {
+        engine: "hipfire",
+        modelId: undefined,
+        opts: { profile: { engine: "hipfire", runMode: "docker" }, dockerAction: "start" },
+      },
+    ]);
+  });
   it("refuses a forged claim with LOCAL_AI_UNSIGNED and no engine action", async () => {
     const { env, transport, manager, host } = await setup();
     await start(transport, host);

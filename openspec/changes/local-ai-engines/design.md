@@ -1,5 +1,23 @@
 # Design
 
+## Installed Hipfire cache evidence (amendment 54)
+
+The native fit stride is layout-specific, and registry metadata can be missing or unreachable. Read a bounded HFQM prefix only for paths from the local CLI inventory, through the same host or container as the listing. Reuse the checkpoint config parser and existing report fields. The config precedes a potentially huge embedded tokenizer, so stop at the end of the config object. Keep device counters separate: they include other processes and cannot establish a model's non-cache cost.
+
+## Hipfire model unload (amendment 53)
+
+Model stop previously stopped the entire daemon, making both Docker exec and HTTP inventory fail. A crash is not required to explain the empty list. Hipfire has no native manual eviction endpoint, so restart the managed service without prewarming a default, verify readiness and residency, and keep engine stop separate. Keep an in-memory copy of the last successful listing without live residency for outages. Show recovery in the model list without inferring a crash from failed health alone.
+
+## Recover Docker daemons (amendment 52)
+
+The Docker fallback treated an image or stopped container like a responding endpoint. After a failed HTTP probe, distinguish a stopped or never-started managed daemon from a running but unreachable container. Keep the launch decision on the Worker: the sealed start command names the Docker action instead of a model, never a container name or arbitrary argv. Recheck health before recovery, reuse the fixed container and volumes, and surface Docker failures promptly. The existing report and command paths need no database change.
+
+## Hipfire full-window estimates (amendment 51)
+
+Use the installed engine's `fit --no-fetch -j` projection where available. Cache bounded, short-lived results by local artifact, including misses, rather than starting a process per slider event or persisting free-memory observations. Carry only sizing numbers and mode through the optional model report. A projection includes resident weights, scratch and page rounding, so adding generic overhead again would double-count it. When the layout changes, recompute the stride from checkpoint geometry. Without a projection use the existing advisory band with corrected stride.
+
+Web consumes the standalone package's pure preflight subpath. Hipfire's `vmm_kv_token_bytes` counts two extra bytes per FP8 head and four per packed head, omitted in §50. Its native FP8 differs from vLLM's. The full-window cost is not current usage: VMM maps pages as tokens arrive. A fitting window uses the same budget as the meter and is applied only on request. Resident reports outrank pending settings; editing previews the draft.
+
 ## Context
 
 The Gateway already routes to any owner-configured OpenAI-compatible endpoint, and the Worker already proves the patterns this change needs — signed ACP definitions and sealed ACP commands claimed atomically with payload erased on claim, notice-driven re-reads on the per-Worker downlink, and machine-authenticated reports beside advisory presence — so local AI reuses those seams instead of inventing new ones. Two existing surfaces were deliberately rejected as the management channel: sealed chat tasks are chat-bound, receipt-bearing, and stage-shaped for per-call tools (Read/Edit/Create/Bash), which fits neither workspace administration nor multi-minute pulls; and a new inference transport (worker-mediated completions) would duplicate the Gateway pipeline the AGENTS.md wiring rules say must stay single.

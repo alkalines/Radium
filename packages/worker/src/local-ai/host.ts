@@ -515,14 +515,23 @@ export class LocalAiHost {
           await this.operationOptions(payload.engine, payload.modelId, context),
         );
         return;
-      case "start":
+      case "start": {
+        const options = await this.operationOptions(payload.engine, payload.modelId, context);
+        if (payload.dockerAction) {
+          const engine = payload.engine;
+          if (engine !== "hipfire" && engine !== "ollama")
+            throw new LocalAiError("LOCAL_AI_UNSUPPORTED");
+          const stored = options.profile;
+          options.profile =
+            stored?.engine === engine
+              ? { ...stored, runMode: "docker" }
+              : { engine, runMode: "docker" };
+          options.dockerAction = payload.dockerAction;
+        }
         await this.applyResidencyDesired();
-        await this.manager.start(
-          payload.engine,
-          payload.modelId,
-          await this.operationOptions(payload.engine, payload.modelId, context),
-        );
+        await this.manager.start(payload.engine, payload.modelId, options);
         return;
+      }
       case "stop":
         await this.manager.stop(
           payload.engine,
@@ -608,7 +617,7 @@ export class LocalAiHost {
   /** Lifecycle options for a model operation, with the stored profile attached only when found. */
   private async operationOptions(
     engine: EngineId,
-    modelId: string,
+    modelId: string | undefined,
     context: OperationContext,
   ): Promise<ManagerOperationOptions> {
     const stored = (await this.config()).profileFor(engine, modelId);

@@ -67,10 +67,7 @@ export function LocalAiMeter({
       )}
     >
       <div
-        className={cn(
-          "h-full rounded-full transition-[width] duration-500 ease-out motion-reduce:transition-none",
-          stale ? "bg-signal-idle" : bandFill[band],
-        )}
+        className={cn("h-full rounded-full", stale ? "bg-signal-idle" : bandFill[band])}
         style={{ width: `${clamped}%` }}
       />
     </div>
@@ -102,24 +99,40 @@ export function LocalAiMeter({
  * (its value text says `~` for a KV-sized estimate and `at least` for the weights-only lower
  * bound), the per-GPU share under tensor parallelism, and the breakdown behind the basis. Shared
  * by the load wizard's Configure and Review steps so neither reduces the fit to headline text.
- * When no basis or no selected VRAM sizes a bar, only the breakdown line renders (callers keep
- * the headline beside it).
+ * The full headline replaces the meter if the hardware or footprint is unknown.
  */
 export function LocalAiFitMeter({ fit }: { fit: LoadFit }) {
   const valueText = fitMeterValueText(fit);
   const breakdown = fitBreakdownLine(fit);
   if (valueText === null || fit.basisBytes === undefined || fit.selectedVramBytes === undefined) {
-    return breakdown ? (
-      <span className="text-xs text-muted-foreground tabular-nums">{breakdown}</span>
-    ) : null;
+    return (
+      <div className="flex flex-col gap-1 text-xs text-muted-foreground tabular-nums">
+        <span>{fit.headline}</span>
+        {breakdown ? <span>{breakdown}</span> : null}
+      </div>
+    );
   }
+  const budget = fit.budgetBytes ?? fit.selectedVramBytes;
+  const over = fit.basisBytes - budget;
+  const label = fit.known ? "Full context" : "Weights only";
   return (
     <div className="flex flex-col gap-1.5">
       <LocalAiMeter
-        label="Estimated VRAM"
-        percent={(fit.basisBytes / (fit.budgetBytes ?? fit.selectedVramBytes)) * 100}
+        label={fit.verdict === "fits" ? `${label} · fits` : label}
+        percent={budget > 0 ? (fit.basisBytes / budget) * 100 : 100}
         valueText={valueText}
       />
+      {over > 0 ? (
+        <span
+          className={cn(
+            "text-xs tabular-nums",
+            fit.verdict === "spill" ? "text-signal-awaiting" : "text-destructive",
+          )}
+        >
+          {formatBytes(over)} over {fit.budgetBytes ? "budget" : "VRAM"}
+          {fit.verdict === "spill" ? " · may spill to RAM" : ""}
+        </span>
+      ) : null}
       {fit.perGpuBytes !== undefined ? (
         <span className="text-xs text-muted-foreground tabular-nums">
           ≈{formatBytes(fit.perGpuBytes)} per GPU across {fit.gpuCount} GPUs (tensor parallel

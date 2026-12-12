@@ -51,6 +51,7 @@ import {
   preflightNeedsPullAnyway,
   pullFormatBlock,
   sufficiencyLabel,
+  unavailableReasonLabel,
   variantSupportText,
 } from "./local-ai-preflight";
 
@@ -1169,7 +1170,7 @@ function PreflightVerdict({ preflight }: { preflight: LocalAiPreflight }) {
       : preflight.servingEngines
           .map(
             (entry) =>
-              `${engineDisplayName(entry.engine)}${entry.available ? "" : " (needs install)"}`,
+              `${engineDisplayName(entry.engine)}${entry.available ? "" : ` (${unavailableReasonLabel(entry.reason)})`}`,
           )
           .join(", ");
 

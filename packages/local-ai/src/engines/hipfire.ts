@@ -3,11 +3,13 @@ import { join } from "node:path";
 
 import { resolveDeps } from "../defaults.js";
 import { errorDetailFromText, LocalAiError } from "../errors.js";
+import { readHipfireHeader, type HipfireHeader } from "./hipfire-header.js";
 import type {
   CatalogueEntry,
   EngineAdapter,
   EngineDetection,
   EngineProfile,
+  HipfireFit,
   LocalAiDeps,
   ModelInfo,
   ModelState,
@@ -21,6 +23,9 @@ import {
   dockerFailureCode,
   dockerImageAbsent,
   dockerImagePresent,
+  offlineDockerDaemon,
+  reportOperationProgress,
+  startDockerDaemon,
   ensureDockerImagesForInstall,
 } from "./docker.js";
 import {
@@ -48,11 +53,11 @@ import {
  * kernels — installation stays an owner host decision, and ROCm/GPU-suitability failures map to
  * the fixed `LOCAL_AI_UNSUPPORTED` code. The CLI subcommand spellings below are the adapter's
  * best knowledge of the surface and live in constants so an owner-hardware check can correct
- * them in one place. Hipfire has no per-model residency distinct from its daemon, so unload is
- * honestly `stop-mapped`: it stops the daemon serving the model. A profile may instead select
+ * them in one place. Hipfire has no manual eviction endpoint, so a model stop restarts
+ * the managed service without prewarming. A profile may instead select
  * Docker mode (`runMode: "docker"`): one Radium-managed container from the published Hipfire
  * image (ROCm device passthrough, loopback publish) serves the same HTTP API, and pull/remove
- * execute inside it. Adapters are stateless per call, so a failed pull or remove never
+ * execute inside it. A failed pull or remove never
  * disturbs other models. Listed residency comes from the daemon's own `/health` report
  * (resident/loading model, served context) overlaid on the store list, and a load switches
  * residency with a one-token chat probe naming the model (upstream reloads on a model
@@ -120,7 +125,7 @@ function quantVariantOf(name: string): string | undefined {
  * Current builds report the load-summary `kv` facet as prose (`fp8 (vmm backend,
  * automatic)`, `K=fwht2 V=q8`): the first layout token is the mode, a split pair whose
  * axes agree collapses to that token, and a differing pair keeps both axes as the
- * composite `k+v` the estimators average — the daemon allocates the two axes at their
+ * composite `k+v` the estimator sizes — the daemon allocates the two axes at their
  * own sizes, so discarding either half understates the cache it actually holds.
  */
 function kvModeToken(value: unknown): string | undefined {
@@ -132,7 +137,7 @@ function kvModeToken(value: unknown): string | undefined {
   if (split !== null) {
     const [kToken, vToken] = text.split(/\s+/).map((part) => part.slice(2));
     if (kToken === undefined || vToken === undefined) return undefined;
-    return kToken === vToken
+    return kToken === vToken && !/^(fwht|turbo|asym)/.test(kToken)
       ? kToken.slice(0, 32)
       : `${kToken.slice(0, 15)}+${vToken.slice(0, 15)}`;
   }
@@ -249,6 +254,8 @@ function parseListText(text: string): ModelInfo[] {
  */
 function applyLoadSummary(model: ModelInfo, entryRecord: Record<string, unknown> | null): void {
   if (entryRecord === null) return;
+  const served = numberOf(recordOf(entryRecord.meta)?.n_ctx);
+  if (served && Number.isSafeInteger(served) && served > 0) model.contextLength = served;
   const loadSummary = recordOf(entryRecord.load_summary);
   if (loadSummary === null) return;
   const kvMode = kvModeToken(loadSummary.kv);
@@ -452,6 +459,43 @@ function parseCatalogueText(text: string): CatalogueEntry[] {
   return entries;
 }
 
+type LocalProjection = { fit: HipfireFit; trainedMaxContext?: number };
+
+function boundedContext(value: unknown, maximum: number): number | undefined {
+  const count = numberOf(value);
+  if (count && Number.isSafeInteger(count) && count > 0 && count <= maximum) return count;
+  return undefined;
+}
+
+/** Only consume a local, matching fit-1 projection. The CLI also emits JSON on refusal. */
+function parseFit(stdout: string, modelId: string): LocalProjection | undefined {
+  const report = recordOf(JSON.parse(stdout));
+  const model = recordOf(report?.model);
+  if (report?.schema !== "hipfire-fit-1" || report.input !== modelId || model?.installed !== true)
+    return;
+  const plan = recordOf(report.plan);
+  const projection = recordOf(plan?.projection);
+  if (!projection) return;
+  const weights = numberOf(projection.weights);
+  const scratch = numberOf(projection.scratch);
+  const rounding = numberOf(projection.page_rounding);
+  const bytesPerToken = numberOf(projection.bytes_per_token);
+  const kvMode = kvModeToken(projection.kv_mode);
+  const contextLength = boundedContext(plan?.max_seq, 1_048_576);
+  if (!weights || scratch === undefined || rounding === undefined || !bytesPerToken || !kvMode)
+    return;
+  const baseBytes = weights + scratch + rounding;
+  if (
+    ![weights, scratch, rounding, baseBytes, bytesPerToken].every(
+      (n) => Number.isSafeInteger(n) && n >= 0,
+    )
+  )
+    return;
+  const fit: HipfireFit = { baseBytes, bytesPerToken, kvMode };
+  if (contextLength) fit.contextLength = contextLength;
+  return { fit, trainedMaxContext: boundedContext(projection.model_ctx, 10_000_000) };
+}
+
 /** Create the Hipfire adapter; all host access goes through the injected deps. */
 export function createHipfireAdapter(deps: LocalAiDeps): EngineAdapter {
   const resolved = resolveDeps(deps);
@@ -461,7 +505,12 @@ export function createHipfireAdapter(deps: LocalAiDeps): EngineAdapter {
   const binaryName = resolved.hipfireBinary ?? "hipfire";
   const logLines: string[] = [];
   const runner = createDockerRunner(resolved);
+  const fits = new Map<
+    string,
+    { expires: number; projection?: LocalProjection; header?: HipfireHeader }
+  >();
   let ownedChild: OwnedChild | undefined;
+  let lastInventory: ModelInfo[] = [];
 
   function binaryPath(): string | null {
     return resolved.which(binaryName);
@@ -564,7 +613,9 @@ export function createHipfireAdapter(deps: LocalAiDeps): EngineAdapter {
 
   async function health(signal?: AbortSignal): Promise<boolean> {
     if (!loopback) return false;
-    return fetchOk(fetchFn, `${base}/v1/models`, signal);
+    const probe = await fetchJson(fetchFn, `${base}/health`, { signal });
+    if (probe.status === 404) return fetchOk(fetchFn, `${base}/v1/models`, signal);
+    return probe.ok;
   }
 
   /**
@@ -691,9 +742,14 @@ export function createHipfireAdapter(deps: LocalAiDeps): EngineAdapter {
     }
     const models = await fetchJson(fetchFn, `${base}/v1/models`, { signal });
     const binary = binaryPath();
-    if (models.ok) {
+    // The HTTP frontend can still list models while the inference process is down.
+    if (models.ok && (await health(signal))) {
       return availableDetection(stringOf(recordOf(models.value)?.version));
     }
+    // A stopped managed container still exists on disk and may coexist with a host CLI.
+    const offline = await offlineDockerDaemon(runner, CONTAINER_NAME, signal);
+    if (offline)
+      return { engine: ENGINE_ID, available: false, reason: offline, unloadSupport: "stop-mapped" };
     if (binary !== null) {
       // Binary present but daemon down: report available (start() spawns the daemon) with the
       // version the CLI itself reports; detection never spawns or installs anything.
@@ -707,16 +763,15 @@ export function createHipfireAdapter(deps: LocalAiDeps): EngineAdapter {
       }
       return availableDetection(version);
     }
-    // No daemon and no binary: Docker mode counts only when Hipfire is actually here —
-    // its container exists or its image is pulled. Docker alone is installable, not
-    // available, and the row then offers Install… like any not-installed engine.
+    // A pulled image can be started, but it is not a serving endpoint.
     const docker = await runner.available(signal).catch(() => ({ ok: false }));
-    if (
-      docker.ok &&
-      ((await containerExists(signal)) ||
-        (await dockerImagePresent(runner, DOCKER_DEFAULT_IMAGE, { signal })))
-    ) {
-      return availableDetection(undefined);
+    if (docker.ok && (await dockerImagePresent(runner, DOCKER_DEFAULT_IMAGE, { signal }))) {
+      return {
+        engine: ENGINE_ID,
+        available: false,
+        reason: "docker-stopped",
+        unloadSupport: "stop-mapped",
+      };
     }
     return {
       engine: ENGINE_ID,
@@ -743,7 +798,10 @@ export function createHipfireAdapter(deps: LocalAiDeps): EngineAdapter {
    * the daemon serves, with no sizes). `undefined` when no CLI answers, so HTTP still backs
    * detection and listing on a bare daemon.
    */
-  async function listFromCli(signal?: AbortSignal): Promise<ModelInfo[] | undefined> {
+  async function listFromCli(
+    resident: string | undefined,
+    signal?: AbortSignal,
+  ): Promise<ModelInfo[] | undefined> {
     const binary = binaryPath();
     let result: ProcessOutcome;
     if (binary !== null) {
@@ -755,7 +813,65 @@ export function createHipfireAdapter(deps: LocalAiDeps): EngineAdapter {
     }
     appendBoundedLines(logLines, result.stderr);
     if (result.exitCode !== 0) return undefined;
-    return parseListOutput(result.stdout);
+    const models = parseListOutput(result.stdout);
+    // Spend the first bounded probe on the resident even when it is late in the listing.
+    const active = models.find((model) => matchesResidency(model, resident));
+    const priority = active ? [active, ...models.filter((model) => model !== active)] : models;
+    await enrichSizing(priority, binary, signal);
+    return models;
+  }
+
+  async function enrichSizing(models: ModelInfo[], binary: string | null, signal?: AbortSignal) {
+    // Bound work per inventory refresh, including on builds without `fit`. Never
+    // download headers or pass arbitrary paths from the daemon to the CLI.
+    const now = resolved.now();
+    let remaining = 2;
+    for (const model of models) {
+      if (!model.sizeBytes) continue;
+      const key = JSON.stringify([binary, model.modelId, model.storePath, model.sizeBytes]);
+      let cached = fits.get(key);
+      if (!cached || cached.expires <= now) {
+        if (!remaining || signal?.aborted) continue;
+        remaining--;
+        const [projection, header] = await Promise.all([
+          /^[a-z0-9][a-z0-9._:-]{0,127}$/i.test(model.modelId)
+            ? localFit(binary, model.modelId, signal).catch(() => undefined)
+            : undefined,
+          model.storePath
+            ? readHipfireHeader(
+                model.storePath,
+                binary === null ? { runner, name: CONTAINER_NAME } : undefined,
+                signal,
+              ).catch(() => undefined)
+            : undefined,
+        ]);
+        cached = { expires: now + 300_000, projection, header };
+        fits.set(key, cached);
+      }
+      if (cached.projection) {
+        model.hipfireFit = { ...cached.projection.fit };
+        if (cached.projection.trainedMaxContext)
+          model.trainedMaxContext = cached.projection.trainedMaxContext;
+      }
+      if (cached.header) {
+        model.kv = { ...cached.header.kv };
+        model.trainedMaxContext ??= cached.header.trainedMaxContext;
+      }
+    }
+    for (const [key, cached] of fits) {
+      if (cached.expires <= now) fits.delete(key);
+    }
+  }
+
+  async function localFit(binary: string | null, modelId: string, signal?: AbortSignal) {
+    const args = ["fit", modelId, "--no-fetch", "-j"];
+    const deadline = AbortSignal.timeout(3000);
+    const options = { signal: signal ? AbortSignal.any([signal, deadline]) : deadline };
+    const result =
+      binary === null
+        ? await runner.run(["exec", CONTAINER_NAME, "hipfire", ...args], options)
+        : await resolved.process.run(binary, args, options);
+    return parseFit(result.stdout, modelId);
   }
 
   /**
@@ -857,14 +973,27 @@ export function createHipfireAdapter(deps: LocalAiDeps): EngineAdapter {
 
   async function list(signal?: AbortSignal): Promise<ModelInfo[]> {
     assertLoopback();
+    const residency = await daemonResidency(signal);
     let models: ModelInfo[] | undefined;
     try {
-      models = await listFromCli(signal);
+      models = await listFromCli(
+        residency?.kind === "detailed" ? residency.model : undefined,
+        signal,
+      );
     } catch {
       // CLI unavailable: fall back to the daemon's OpenAI-compatible listing below.
     }
-    models ??= await listFromHttp(signal);
-    const stated = withDaemonState(models, await daemonResidency(signal));
+    if (!models) {
+      try {
+        models = await listFromHttp(signal);
+      } catch (error) {
+        if (!lastInventory.length || signal?.aborted) throw error;
+        return lastInventory.map((model) => ({ ...model, state: "unknown" }));
+      }
+    }
+    // Cache store facts before the live overlay mutates them. A successful empty list clears it.
+    lastInventory = models.map((model) => ({ ...model }));
+    const stated = withDaemonState(models, residency);
     // The load summary states the resolved KV layout (a split pair included); read it
     // before the `/stats` preset echo so the resolved layout wins when both are present.
     await withResidentHttpFacts(stated, signal).catch(() => undefined);
@@ -894,8 +1023,7 @@ export function createHipfireAdapter(deps: LocalAiDeps): EngineAdapter {
 
   /**
    * Launch the Radium Docker container with upstream's ROCm passthrough and volumes,
-   * carrying the profile's saved serve settings on its serve command when it sets any
-   * (the image default is a bare `serve`; unset launches exactly as before). Models
+   * carrying saved serve settings and prewarming only a requested model. Models
    * persist in the profile store root bind-mounted at the engine's models path when one
    * is set, else named volumes that uninstall never removes.
    */
@@ -942,9 +1070,9 @@ export function createHipfireAdapter(deps: LocalAiDeps): EngineAdapter {
         // A pre-warm model (the load's target, or the model resident before a recreate)
         // rides the serve positional so a Radium-caused restart restores the owner's
         // model instead of Hipfire's configured default.
-        ...(serveArgs.length > 0 || prewarmModelId !== undefined
-          ? ["serve", ...(prewarmModelId !== undefined ? [prewarmModelId] : []), ...serveArgs]
-          : []),
+        "serve",
+        prewarmModelId ?? "--no-prewarm",
+        ...serveArgs,
       ],
       { signal },
     );
@@ -976,22 +1104,30 @@ export function createHipfireAdapter(deps: LocalAiDeps): EngineAdapter {
     profile?: EngineProfile,
     signal?: AbortSignal,
     prewarmModelId?: string,
+    recovery?: "start" | "restart",
   ): Promise<void> {
     const desired = serveArgsForProfile(profile);
     const desiredSig = JSON.stringify(desired);
     if (await health(signal)) {
-      if (desired.length === 0 || appliedDockerServeArgs === desiredSig) return;
+      if (recovery || desired.length === 0 || appliedDockerServeArgs === desiredSig) return;
       // Preserve residency across the recreate: pre-warm the operation's model when
       // one is named, else whoever is resident now — never Hipfire's default model.
       const prewarm = prewarmModelId ?? (await residentModelName(signal).catch(() => undefined));
       await recreateDockerContainer(profile, signal, prewarm);
     } else if (await containerExists(signal)) {
-      if (desired.length > 0 && appliedDockerServeArgs !== desiredSig) {
+      if (!recovery && desired.length > 0 && appliedDockerServeArgs !== desiredSig) {
         await recreateDockerContainer(profile, signal, prewarmModelId);
       } else {
-        await runner.run(["start", CONTAINER_NAME], { signal }).catch(() => undefined);
+        await startDockerDaemon(runner, CONTAINER_NAME, recovery ?? "start", signal);
       }
     } else {
+      const image =
+        profile?.engine === ENGINE_ID
+          ? (profile.image ?? DOCKER_DEFAULT_IMAGE)
+          : DOCKER_DEFAULT_IMAGE;
+      if (recovery && !(await dockerImagePresent(runner, image, { signal }))) {
+        throw new LocalAiError("LOCAL_AI_ENGINE_UNAVAILABLE");
+      }
       await launchDockerContainer(profile, signal, prewarmModelId);
     }
     const ready = await pollUntil(() => health(signal), resolved.now, DOCKER_START_TIMEOUT_MS);
@@ -1007,7 +1143,7 @@ export function createHipfireAdapter(deps: LocalAiDeps): EngineAdapter {
     const serveArgs = serveArgsForProfile(profile);
     const child = resolved.spawnOwned(binary, [
       ...DAEMON_ARGS,
-      ...(prewarmModelId !== undefined ? [prewarmModelId] : []),
+      prewarmModelId ?? "--no-prewarm",
       ...serveArgs,
     ]);
     ownedChild = child;
@@ -1121,13 +1257,80 @@ export function createHipfireAdapter(deps: LocalAiDeps): EngineAdapter {
     return info;
   }
 
+  /** Restart lazy containers in place. Older commands prewarm on every restart, so
+   * rebuild those with the original local image and model mount, even after a Worker restart. */
+  async function idleDockerDaemon(profile?: EngineProfile, signal?: AbortSignal) {
+    const format = '{"cmd":{{json .Config.Cmd}},"image":{{json .Image}},"mounts":{{json .Mounts}}}';
+    const result = await runner.run(["inspect", "-f", format, CONTAINER_NAME], { signal });
+    if (result.exitCode !== 0) throw new LocalAiError("LOCAL_AI_ENGINE_UNAVAILABLE");
+    const config = recordOf(JSON.parse(result.stdout));
+    if (arrayOf(config?.cmd).includes("--no-prewarm")) {
+      await startDockerDaemon(runner, CONTAINER_NAME, "restart", signal);
+      return;
+    }
+    const image = stringOf(config?.image);
+    const mount = arrayOf(config?.mounts)
+      .map(recordOf)
+      .find((entry) => entry?.Destination === "/home/hipfire/.hipfire/models");
+    const storeRoot = mount?.Type === "bind" ? stringOf(mount.Source) : undefined;
+    if (
+      !image ||
+      !/^sha256:[a-f0-9]{64}$/.test(image) ||
+      (!storeRoot && mount?.Name !== MODELS_VOLUME)
+    ) {
+      throw new LocalAiError("LOCAL_AI_UNSUPPORTED");
+    }
+    await recreateDockerContainer(
+      {
+        ...(profile?.engine === ENGINE_ID ? profile : {}),
+        engine: ENGINE_ID,
+        runMode: "docker",
+        image,
+        storeRoot,
+      },
+      signal,
+    );
+  }
+
+  /** Only restart a managed process. An external binary may have unrelated launch settings. */
+  async function restartIdle(profile?: EngineProfile, signal?: AbortSignal): Promise<void> {
+    const docker =
+      profileRunMode(profile) === "docker" ||
+      (!ownedChild && !binaryPath() && (await containerExists(signal)));
+    if (docker) {
+      await idleDockerDaemon(profile, signal);
+    } else {
+      const binary = binaryPath();
+      if (!binary || !ownedChild) throw new LocalAiError("LOCAL_AI_UNSUPPORTED");
+      await stopDaemon(profile, signal);
+      spawnBinaryDaemon(binary, profile);
+    }
+    const ready = await pollUntil(
+      () => health(signal),
+      resolved.now,
+      docker ? DOCKER_START_TIMEOUT_MS : START_TIMEOUT_MS,
+    );
+    if (!ready) throw new LocalAiError("LOCAL_AI_ENGINE_UNAVAILABLE");
+  }
+
   async function unloadModel(modelId: string, options?: OperationOptions): Promise<ModelInfo> {
-    await stopDaemon(options?.profile, options?.signal);
+    const { profile, signal } = options ?? {};
     const info =
-      (await inspect(modelId, options?.signal).catch(() => null)) ??
-      makeHipfireModel(modelId, undefined, "unloaded");
-    info.state = "unloaded";
-    return info;
+      lastInventory.find((model) => model.modelId === modelId) ??
+      makeHipfireModel(modelId, undefined, "unknown");
+    const before = await daemonResidency(signal);
+    if (before?.kind !== "detailed" || !before.statusOk || before.loadingModel) {
+      throw new LocalAiError("LOCAL_AI_ENGINE_UNAVAILABLE");
+    }
+    // A queued unload must not evict another request's newer resident.
+    if (!matchesResidency(info, before.model)) return { ...info, state: "unloaded" };
+    reportOperationProgress(options, "running");
+    await restartIdle(profile, signal);
+    const after = await daemonResidency(signal);
+    if (after?.kind !== "detailed" || !after.statusOk || after.model || after.loadingModel) {
+      throw new LocalAiError("LOCAL_AI_FAILED");
+    }
+    return { ...info, state: "unloaded" };
   }
 
   return {
@@ -1197,6 +1400,7 @@ export function createHipfireAdapter(deps: LocalAiDeps): EngineAdapter {
         if (removed.exitCode !== 0 && !dockerImageAbsent(removed)) {
           throw new LocalAiError(dockerFailureCode(removed, "LOCAL_AI_FAILED"));
         }
+        lastInventory = [];
       } catch (error) {
         request.onProgress?.({ state: "failed" });
         throw error instanceof LocalAiError ? error : new LocalAiError("LOCAL_AI_FAILED");
@@ -1258,6 +1462,7 @@ export function createHipfireAdapter(deps: LocalAiDeps): EngineAdapter {
           errorDetailFromText(`${result.stderr}\n${result.stdout}`),
         );
       }
+      lastInventory = lastInventory.filter((model) => model.modelId !== modelId);
     },
 
     load(modelId, options) {
@@ -1273,7 +1478,12 @@ export function createHipfireAdapter(deps: LocalAiDeps): EngineAdapter {
     async start(modelId, options) {
       assertLoopback(options?.profile);
       if (modelId !== undefined) return loadModel(modelId, options);
-      await ensureServing(options?.profile, options?.signal);
+      if (options?.dockerAction) {
+        reportOperationProgress(options, "running");
+        await ensureServingDocker(options.profile, options.signal, undefined, options.dockerAction);
+      } else {
+        await ensureServing(options?.profile, options?.signal);
+      }
       return null;
     },
 

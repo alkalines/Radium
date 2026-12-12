@@ -367,7 +367,8 @@ describe("ollama install", () => {
         which: stub.which,
       });
       const detection = await adapter.detect();
-      expect(detection.available).toBe(true);
+      expect(detection.available).toBe(false);
+      expect(detection.reason).toBe("docker-stopped");
       await adapter.install?.({ runMode: "docker" });
       const pull = stub.calls.find((call) => call.args[0] === "pull");
       expect(pull?.args).toEqual(["pull", "ollama/ollama"]);

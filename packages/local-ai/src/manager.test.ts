@@ -860,6 +860,27 @@ describe("LocalAiManager model facts and hardware", () => {
     expect(saved.some((fact) => fact.modelId === "qwen3.5:9b" && fact.kv?.layers === 8)).toBe(true);
   });
 
+  test("installed Hipfire geometry survives a Worker restart without a hub lookup", async () => {
+    const kv = { layers: 8, kvHeads: 4, headDim: 256 };
+    const saved: ModelFacts[] = [];
+    const calls: string[] = [];
+    const hipfire = new FakeAdapter(
+      { models: [{ ...hipfire9b, kv, trainedMaxContext: 262144 }] },
+      "hipfire",
+    );
+    await makeManager(hipfire, {
+      fetch: hipfireEvidenceFetch(calls),
+      saveModelFacts: (facts) => saved.push(...facts),
+    }).snapshot();
+    const restarted = makeManager(new FakeAdapter({ models: [hipfire9b] }, "hipfire"), {
+      loadModelFacts: async () => saved,
+      fetch: hipfireEvidenceFetch(calls),
+    });
+    const model = (await restarted.snapshot()).models.find((entry) => entry.engine === "hipfire");
+    expect(model).toMatchObject({ kv, trainedMaxContext: 262144 });
+    expect(calls).toEqual([]);
+  });
+
   test("a snapshot learns missing Hipfire evidence once and persists it", async () => {
     const calls: string[] = [];
     const saved: ModelFacts[] = [];

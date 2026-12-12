@@ -60,6 +60,8 @@ export const LOCAL_AI_UNAVAILABLE_REASONS = [
   "binary-missing",
   "docker-unavailable",
   "docker-permission-denied",
+  "docker-stopped",
+  "docker-unresponsive",
   "service-unreachable",
   "non-loopback-refused",
   "engine-error",
@@ -174,8 +176,19 @@ export const localAiCommandPayloadSchema = z.discriminatedUnion("kind", [
     .object({ kind: z.literal("remove"), engine: localAiEngineSchema, modelId: modelIdSchema })
     .strict(),
   z
-    .object({ kind: z.literal("start"), engine: localAiEngineSchema, modelId: modelIdSchema })
-    .strict(),
+    .object({
+      kind: z.literal("start"),
+      engine: localAiEngineSchema,
+      modelId: modelIdSchema.optional(),
+      dockerAction: z.enum(["start", "restart"]).optional(),
+    })
+    .strict()
+    .refine((command) =>
+      command.dockerAction === undefined
+        ? command.modelId !== undefined
+        : command.modelId === undefined &&
+          (command.engine === "hipfire" || command.engine === "ollama"),
+    ),
   z
     .object({ kind: z.literal("stop"), engine: localAiEngineSchema, modelId: modelIdSchema })
     .strict(),
@@ -486,6 +499,15 @@ export const localAiModelReportSchema = z
     sizeBytes: z.number().int().nonnegative().optional(),
     /** Engine-measured non-KV footprint (weights plus runtime) from the last start on this Worker, when the engine reports it; sizes later fits at the real total. */
     measuredFootprintBytes: z.number().int().nonnegative().optional(),
+    hipfireFit: z
+      .object({
+        baseBytes: z.number().int().positive(),
+        bytesPerToken: z.number().int().positive(),
+        kvMode: z.string().trim().min(1).max(32),
+        contextLength: z.number().int().positive().optional(),
+      })
+      .strict()
+      .optional(),
     format: z.string().trim().min(1).max(64).optional(),
     architecture: z.string().trim().min(1).max(128).optional(),
     quantVariant: z.string().trim().min(1).max(128).optional(),

@@ -375,3 +375,21 @@
 - [x] 50.2 Estimator arithmetic (`preflight.ts` + web mirror): the dtype multiplier resolves split tokens (`k+v` averaged axis sizes) and packed-bit presets at their seeded pair average with Q8 V; whole-cache modes unchanged; tests pinning both sides (superseding 49.4's whole-cache packed-bit expectations)
 - [x] 50.3 Hipfire adapter (`engines/hipfire.ts`): load-summary split facets normalize to the composite token (equal axes collapse as today); HTTP enrichment runs before the `/stats` overlay so the resolved layout wins; serve (re)starts thread a pre-warm model — the load/start operation's model, else the resident model read before the stop — as the serve positional on the owned spawn and the container command, signature and no-model behaviour unchanged; stub tests for composite parsing, enrichment precedence, and pre-warm argv in both modes
 - [x] 50.4 Verify: local-ai + worker + web tests, typechecks where touched, `vite:build`, targeted lint/format, `openspec validate --all --strict`; the prompting daemon log already proves the split layout and pre-warm switch on the owner's gfx1200 hardware, and the positional pre-warm on other builds remains the owner-hardware confirmation
+
+## 51. Hipfire full-window sizing and load UI
+
+- [x] 51.1 Share package sizing, account for per-head scales and local fit projections, and carry the optional projection through Worker reports.
+- [x] 51.2 Offer fitting context, correct default and resident precedence, and simplify repeated status, meter and dialog copy.
+- [x] 51.3 Verify package, Worker and web regressions, typechecks, web build, scoped lint and formatting and strict OpenSpec validation. Local AI, contracts and Worker typechecks passed; the separate web typecheck still reports errors outside Local AI. Real AMD memory use and Hipfire CLI execution remain hardware checks.
+
+## 52. Recover Docker daemons
+
+- [x] 52.1 Detect offline Docker daemons, expose signed owner Start and Restart in Backends and verify adapter, Worker, contract and web behavior. Stub Docker and signed Worker unit checks passed; live container recovery remains an owner-host check.
+
+## 53. Hipfire unload and outages
+
+- [x] 53.1 Restart idle on model unload, preserve last known inventory on failed reads, warn and offer recovery in the model list, and verify regressions. Adapter, Worker and Web unit tests and the Web build passed. Live Hipfire recovery needs an owner-host check.
+
+## 54. Offline KV arithmetic
+
+- [x] 54.1 Read installed Hipfire config, show full-window KV terms and separate actual device use, and verify offline sizing and failure paths. Verified the published Qwen3.5-9B MQ6 header and stubbed Docker inventory; comparison with live GPU usage remains an owner-host check.

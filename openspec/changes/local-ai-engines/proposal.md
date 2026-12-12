@@ -6,6 +6,14 @@ Radium can route to hosted providers and to any OpenAI-compatible HTTP endpoint 
 
 ## What Changes
 
+- Read cache dimensions from installed Hipfire weights in `packages/local-ai` so offline loads and precision changes retain a KV estimate. Show the arithmetic and separate live device use from the Web model projection.
+
+- Keep Hipfire usable after model unload and warn owners in the Web model list when the Worker loses the Docker service.
+
+- Let owners recover an offline Hipfire or Ollama Docker daemon from Backends through the existing signed Worker start command. Model-scoped containers still start from their model rows.
+
+- Hipfire load sizing: `packages/local-ai` and Web share full-window cache and fit estimates. The Worker carries optional local Hipfire projections through `packages/contracts`. Owners can choose a fitting context without trial loads. This is advisory sizing, not live GPU telemetry or a change to routing.
+
 - A new standalone machine-side package (`packages/local-ai`) manages local inference engines behind one engine interface: detection, model pull/list/inspect/load/unload/remove, start/stop/health, bounded logs, quantization-variant selection at pull time, and per-engine tuning — usable without any Radium server.
 - Engine adapters in scope: Docker Model Runner (DMR) via its native management endpoints, native vLLM from its Docker image (the ROCm-capable path DMR does not officially release), Ollama, Hipfire (AMD/ROCm-native, OpenAI-compatible daemon), and operator-supplied **custom images** for model-specific servers (for example a vLLM Unlimited OCR build whose code stock vLLM does not support).
 - Models carry declared **capabilities** beyond chat completions (embeddings, image generation, OCR, and future kinds such as video); only capabilities the Gateway can route today are advertised as routable models, the rest are reported and stored, never silently forced into the chat-completions shape.

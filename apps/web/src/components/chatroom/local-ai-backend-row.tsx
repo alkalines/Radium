@@ -35,6 +35,7 @@ export function LocalAiBackendRow({
   actionsDisabled,
   defaultsProfile,
   onInstall,
+  onRecover,
   onConfigure,
   onUninstall,
 }: {
@@ -42,11 +43,13 @@ export function LocalAiBackendRow({
   actionsDisabled: boolean;
   defaultsProfile?: { residentBudget?: { maxModels: number } };
   onInstall: () => void;
+  onRecover: (action: "start" | "restart") => void;
   onConfigure: () => void;
   onUninstall?: () => void;
 }) {
   const engineReport = entry.engineReport;
   const status = entry.status;
+  const action = entry.dockerAction;
   const name = entry.title;
   const loadedCount = entry.loadedCount;
   const nonLoopback =
@@ -75,6 +78,16 @@ export function LocalAiBackendRow({
         }
       >
         <AgentStatus state={status.state} label={status.label} />
+        {action ? (
+          <Button
+            variant="outline"
+            size="sm"
+            disabled={actionsDisabled}
+            onClick={() => onRecover(action)}
+          >
+            {action === "restart" ? "Restart" : "Start"}
+          </Button>
+        ) : null}
         <DropdownMenu>
           <DropdownMenuTrigger asChild>
             <Button

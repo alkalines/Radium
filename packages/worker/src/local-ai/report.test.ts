@@ -62,6 +62,20 @@ function snapshot(overrides: Partial<LocalAiSnapshot> = {}): LocalAiSnapshot {
 }
 
 describe("buildLocalAiReport", () => {
+  it("preserves a Hipfire admission projection through wire validation", () => {
+    const hipfireFit = {
+      baseBytes: 6_000_000_000,
+      bytesPerToken: 16512,
+      kvMode: "fp8",
+      contextLength: 32768,
+    };
+    const report = buildLocalAiReport(
+      "worker-1",
+      snapshot({ models: [{ ...model(0), engine: "hipfire", hipfireFit }] }),
+      1234,
+    );
+    expect(localAiReportSchema.parse(report).models[0]?.hipfireFit).toEqual(hipfireFit);
+  });
   it("maps a snapshot onto a parsing wire report", () => {
     const report = buildLocalAiReport("worker-1", snapshot(), 1234);
     expect(report).not.toBeNull();

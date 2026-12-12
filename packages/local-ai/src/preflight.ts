@@ -12,11 +12,43 @@ import type {
   EngineDetection,
   EngineId,
   HardwareSnapshot,
+  HipfireFit,
   KvEvidence,
   ResolvedReference,
   ResolvedVariant,
   UnavailableReason,
 } from "./types.js";
+
+/**
+ * Hipfire's schema-default served context (`memory.max_seq`'s built-in default): what a
+ * tag with no Hipfire-lowered default loads at. The Qwen3.5/3.6/3.8, DeepSeek-V4-Flash,
+ * and Muse Glimmer tag families carry higher lowered defaults (see
+ * {@link hipfireTagDefaultContextLength}); sizing a blanket 32,768 for those understates
+ * the KV cache Hipfire actually allocates roughly eightfold.
+ */
+export const HIPFIRE_DEFAULT_CONTEXT_LENGTH = 32768;
+
+/** Hipfire's highest accepted served context (`memory.max_seq` bounds, 512–1,048,576). */
+export const HIPFIRE_MAX_CONTEXT_LENGTH = 1048576;
+
+/**
+ * The default served context Hipfire itself lowers for a registry tag family (its
+ * tag-policy layer, which explicit owner config still overrides): Qwen3.5/3.6/3.8 serve
+ * at 262,144, DeepSeek-V4-Flash at 1,048,576, Muse Glimmer at 131,072, and every other
+ * tag at the 32,768 schema default. Draft/DFlash sidecars carry no lowered default.
+ * Accepts registry tags (`qwen3.5:9b`) and store file names alike (`qwen3.5-9b.mq4`).
+ */
+export function hipfireTagDefaultContextLength(modelId: string | undefined): number {
+  if (modelId === undefined) return HIPFIRE_DEFAULT_CONTEXT_LENGTH;
+  const name = (modelId.split("/").at(-1) ?? modelId).toLowerCase();
+  if (name.includes("draft") || name.includes("dflash")) return HIPFIRE_DEFAULT_CONTEXT_LENGTH;
+  if (name.startsWith("qwen3.5") || name.startsWith("qwen3.6") || name.startsWith("qwen3.8")) {
+    return 262144;
+  }
+  if (name.startsWith("deepseek-v4-flash") || name.startsWith("deepseek4")) return 1048576;
+  if (name.startsWith("muse-glimmer")) return 131072;
+  return HIPFIRE_DEFAULT_CONTEXT_LENGTH;
+}
 
 /** Runtime-overhead multiplier applied to a KV-sized footprint estimate. */
 export const PREFLIGHT_OVERHEAD_MULTIPLIER = 1.15;
@@ -66,6 +98,7 @@ export interface PreflightInput {
   /** Free bytes at the target store root when measured; the snapshot's figure is the fallback. */
   diskFreeBytes?: number;
   importHint?: PreflightImportHint;
+  hipfireFit?: HipfireFit;
   kvCacheDtype?: string;
 }
 
@@ -130,26 +163,39 @@ interface EvidenceInput {
   experimentalContext?: boolean;
 }
 
-/**
- * KV-cache bytes per token: layers × KV heads × head dimension × 2 (K and V) × dtype bytes.
- * Documented element sizes count exactly: the `fp8` family one byte, Hipfire's 8-bit KV
- * modes (`q8`/`q8_0`/`int8`, Q8_0 groups of 32 = 34 bytes) 34/32 bytes, Hipfire's packed-bit
- * axes (`fwhtN`/`asymN`/`turboN`/`lloydN`) N/8 bytes, and `f32` four bytes. Split layouts
- * (a reported `K=… V=…` pair, or a packed-bit preset seeding one) average their two axes
- * — see {@link kvDtypeMultiplier}. `float16`/`bfloat16`/`auto`, an omitted dtype, and any
- * unrecognized name count the conservative two bytes.
- */
-export function kvBytesPerToken(kv: KvEvidence, kvCacheDtype?: string): number {
-  return kvCacheBytes(kv, 1, kvCacheDtype);
+/** Hipfire's VMM token stride includes scales per head, not just the packed elements. */
+function axisBytes(name: string, width: number, hipfire: boolean): number {
+  if (name === "fp8") return width + (hipfire ? 2 : 0);
+  if (name === "fp8_e4m3" || name === "fp8_e5m2") return width;
+  if (name === "f32" || name === "float32") return width * 4;
+  if (name === "q8" || name === "q8_0" || name === "int8") return Math.ceil(width / 32) * 34;
+  const packed = /^(?:fwht|asym|turbo|lloyd)([234])$/.exec(name);
+  if (packed) return 4 + Math.ceil((width * Number(packed[1])) / 8);
+  return width * 2;
 }
 
-/** KV-cache bytes for a token count, rounded up to whole bytes. */
-export function kvCacheBytes(kv: KvEvidence, tokens: number, kvCacheDtype?: string): number {
-  if (!(tokens > 0)) {
-    return 0;
-  }
-  const rawBytesPerToken = kv.layers * kv.kvHeads * kv.headDim * 2;
-  return Math.ceil(tokens * rawBytesPerToken * kvDtypeMultiplier(kvCacheDtype));
+/** Full-attention K and V strides. Packed K presets use Q8 values unless explicitly split. */
+export function kvBytesPerToken(kv: KvEvidence, kvCacheDtype?: string, engine?: EngineId): number {
+  const hipfire = engine === "hipfire";
+  const mode = kvCacheDtype?.trim().toLowerCase();
+  const layout = hipfire && (!mode || mode === "auto") ? "q8" : (mode ?? "");
+  const [k = "", v] = layout.replace(/\bturbo\b/g, "fwht3").split(/\s*\+\s*/);
+  const value = v ?? (/^(fwht|asym|turbo)[234]$/.test(k) ? "q8" : k);
+  return (
+    kv.layers *
+    kv.kvHeads *
+    (axisBytes(k, kv.headDim, hipfire) + axisBytes(value, kv.headDim, hipfire))
+  );
+}
+
+/** Full-window cache cost, not the pages currently resident. */
+export function kvCacheBytes(
+  kv: KvEvidence,
+  tokens: number,
+  kvCacheDtype?: string,
+  engine?: EngineId,
+): number {
+  return tokens > 0 ? Math.ceil(tokens * kvBytesPerToken(kv, kvCacheDtype, engine)) : 0;
 }
 
 /**
@@ -189,11 +235,22 @@ export function computePreflight(input: PreflightInput): PreflightVerdict {
   const weightsBytes = input.variant?.sizeBytes;
   const servingEngines = servingEnginesFor(format, input.engines, input.detections);
 
-  const kvBytes =
-    input.resolution.kv !== undefined && input.contextLength !== undefined
-      ? kvCacheBytes(input.resolution.kv, input.contextLength, input.kvCacheDtype)
-      : undefined;
-  const footprint = footprintBand(weightsBytes, kvBytes);
+  const hipfire = format === "hipfire";
+  let contextLength = input.contextLength;
+  if (hipfire && contextLength === undefined && (input.hipfireFit || input.resolution.kv)) {
+    contextLength = Math.min(
+      input.hipfireFit?.contextLength ?? hipfireTagDefaultContextLength(input.resolution.reference),
+      input.resolution.trainedMaxContext ?? HIPFIRE_MAX_CONTEXT_LENGTH,
+    );
+  }
+  const footprint = estimateFootprint({
+    engine: hipfire ? "hipfire" : undefined,
+    weightsBytes,
+    kv: input.resolution.kv,
+    contextLength,
+    hipfireFit: input.hipfireFit,
+    kvCacheDtype: input.kvCacheDtype,
+  });
 
   const storageBytes = input.importHint !== undefined ? input.importHint.addedBytes : weightsBytes;
   const diskFreeBytes = input.diskFreeBytes ?? input.hardware?.diskFreeBytes;
@@ -201,7 +258,8 @@ export function computePreflight(input: PreflightInput): PreflightVerdict {
     diskFreeBytes !== undefined && storageBytes !== undefined && storageBytes > diskFreeBytes;
 
   const memory = memoryFit(input.hardware, footprint);
-  const { vramBytes, freeRamBytes, known: hardwareKnown, spillBytes } = memory;
+  const { vramBytes, freeRamBytes, known: hardwareKnown } = memory;
+  const spillBytes = hipfire ? undefined : memory.spillBytes;
 
   const sufficiency = sufficiencyFor({
     format,
@@ -218,12 +276,12 @@ export function computePreflight(input: PreflightInput): PreflightVerdict {
     importHint: input.importHint,
     weightsBytes,
     footprintKnown: footprint.known,
-    kvBytes,
-    kvCacheDtype: input.kvCacheDtype,
+    kvBytes: footprint.kvBytes,
+    kvCacheDtype: footprint.kvCacheDtype,
     hardwareKnown,
     insufficientDisk,
     spillBytes,
-    contextLength: input.contextLength,
+    contextLength,
     trainedMaxContext: input.resolution.trainedMaxContext,
     experimentalContext: input.experimentalContext,
   });
@@ -231,13 +289,13 @@ export function computePreflight(input: PreflightInput): PreflightVerdict {
   return {
     reference: input.resolution.reference,
     variantId: input.variant?.id,
-    contextLength: input.contextLength,
+    contextLength,
     experimentalContext: input.experimentalContext,
     storeRoot: input.storeRoot,
     servingEngines,
     storageBytes,
     footprintMinBytes: footprint.minBytes,
-    footprintMaxBytes: footprint.maxBytes,
+    footprintMaxBytes: footprint.minBytes === undefined ? undefined : footprint.maxBytes,
     footprintKnown: footprint.known,
     vramBytes,
     freeRamBytes,
@@ -248,70 +306,6 @@ export function computePreflight(input: PreflightInput): PreflightVerdict {
     import: input.importHint,
     evidence,
   };
-}
-
-/**
- * Bytes per KV element by single-axis layout name. Hipfire's packed-bit axes (`fwhtN`
- * and the `asymN`/`turboN`/`lloydN` spellings of the same layouts) store N packed bits
- * per element — the band's overhead multiplier covers their per-head/token scales.
- * Q8_0 stores a group of 32 elements in 34 bytes (data plus scale).
- */
-const KV_AXIS_BYTES_PER_ELEMENT: Record<string, number> = {
-  fp8: 1,
-  fp8_e4m3: 1,
-  fp8_e5m2: 1,
-  q8: 34 / 32,
-  q8_0: 34 / 32,
-  int8: 34 / 32,
-  fwht4: 4 / 8,
-  asym4: 4 / 8,
-  turbo4: 4 / 8,
-  lloyd4: 4 / 8,
-  fwht3: 3 / 8,
-  asym3: 3 / 8,
-  turbo3: 3 / 8,
-  turbo: 3 / 8,
-  lloyd3: 3 / 8,
-  fwht2: 2 / 8,
-  asym2: 2 / 8,
-  turbo2: 2 / 8,
-  lloyd2: 2 / 8,
-  bf16: 2,
-  float16: 2,
-  f16: 2,
-  f32: 4,
-  float32: 4,
-};
-
-/** Bytes per element for one KV axis layout; unrecognized names take the conservative 2. */
-function kvAxisBytesPerElement(name: string): number {
-  return KV_AXIS_BYTES_PER_ELEMENT[name] ?? 2;
-}
-
-/**
- * Bytes per KV element for a reported or saved cache dtype. A split layout (`k+v`, the
- * adapter's normalization of a daemon-reported `K=… V=…` pair) averages its two axes.
- * A bare packed-bit preset (`fwhtN`/`asymN`/`turboN`) seeds a split pair — packed K
- * beside Q8 V, as Hipfire's own load log reports (`K FWHT-2b 68B + V Q8 272B = 340
- * B/head`) — so it averages against Q8 instead of sizing the whole cache at the K
- * axis alone. Whole-cache modes size at their axis size; anything unrecognized takes
- * the conservative two bytes.
- */
-function kvDtypeMultiplier(kvCacheDtype: string | undefined): number {
-  const name = kvCacheDtype?.trim().toLowerCase();
-  if (name === undefined || name === "") return 2;
-  const plus = name.indexOf("+");
-  if (plus > 0) {
-    return (
-      (kvAxisBytesPerElement(name.slice(0, plus).trim()) +
-        kvAxisBytesPerElement(name.slice(plus + 1).trim())) /
-      2
-    );
-  }
-  if (/^(fwht[234]|asym[234]|turbo[234]?)$/.test(name)) {
-    return (kvAxisBytesPerElement(name) + kvAxisBytesPerElement("q8")) / 2;
-  }
-  return kvAxisBytesPerElement(name);
 }
 
 /** Every matrix engine that serves `format`, with observed availability and its fixed reason. */
@@ -339,27 +333,84 @@ function servingEnginesFor(
   return serving;
 }
 
-/**
- * The footprint band: weights plus the KV term at the chosen context, widened by the overhead
- * multiplier and fixed overhead when KV evidence sizes it; the bare weights as a labelled lower
- * bound when it does not; wholly unknown when the weights are unknown.
- */
-function footprintBand(
-  weightsBytes: number | undefined,
-  kvBytes: number | undefined,
-): FootprintBand {
-  if (weightsBytes === undefined) {
-    return { known: false };
+/** Inputs shared by package preflight and interactive load previews. */
+export interface FootprintInput {
+  engine?: EngineId;
+  weightsBytes?: number;
+  measuredFootprintBytes?: number;
+  hipfireFit?: HipfireFit;
+  kv?: KvEvidence;
+  contextLength?: number;
+  kvCacheDtype?: string;
+}
+
+export interface FootprintEstimate extends FootprintBand {
+  maxBytes: number | null;
+  weightsBytes?: number;
+  kvBytes?: number;
+  kvCacheDtype?: string;
+  contextLength?: number;
+}
+
+/** A projected stride is specific to its resolved mode, never a substitute for geometry. */
+function cacheLayout(input: FootprintInput, projection?: HipfireFit) {
+  let kvCacheDtype = input.kvCacheDtype?.trim().toLowerCase();
+  if (input.engine === "hipfire" && (!kvCacheDtype || kvCacheDtype === "auto")) {
+    kvCacheDtype = projection?.kvMode ?? "q8";
   }
-  if (kvBytes === undefined) {
-    return { minBytes: weightsBytes, maxBytes: null, known: false };
+  if (projection && projection.kvMode === kvCacheDtype) {
+    return { kvCacheDtype, stride: projection.bytesPerToken };
   }
-  const minBytes = weightsBytes + kvBytes;
-  return {
-    minBytes,
-    maxBytes: Math.ceil(minBytes * PREFLIGHT_OVERHEAD_MULTIPLIER) + PREFLIGHT_FIXED_OVERHEAD_BYTES,
-    known: true,
-  };
+  const stride = input.kv && kvBytesPerToken(input.kv, kvCacheDtype, input.engine);
+  return { kvCacheDtype, stride };
+}
+
+/** An engine projection already includes scratch and page rounding. Never tax it twice. */
+export function estimateFootprint(input: FootprintInput): FootprintEstimate {
+  const { weightsBytes, measuredFootprintBytes } = input;
+  const projection = input.engine === "hipfire" ? input.hipfireFit : undefined;
+  const contextLength = input.contextLength ?? projection?.contextLength;
+  const base = projection?.baseBytes ?? measuredFootprintBytes ?? weightsBytes;
+  if (base === undefined) return { known: false, maxBytes: null };
+  const { stride, kvCacheDtype } = cacheLayout(input, projection);
+  if (!stride || !contextLength || contextLength < 1) {
+    return {
+      minBytes: measuredFootprintBytes ?? weightsBytes ?? base,
+      weightsBytes,
+      maxBytes: null,
+      known: false,
+    };
+  }
+  const kvBytes = Math.ceil(stride * contextLength);
+  const minBytes = base + kvBytes;
+  let maxBytes = minBytes;
+  if (!projection) {
+    const multiplier = measuredFootprintBytes === undefined ? PREFLIGHT_OVERHEAD_MULTIPLIER : 1;
+    maxBytes = Math.ceil(minBytes * multiplier) + PREFLIGHT_FIXED_OVERHEAD_BYTES;
+  }
+  return { minBytes, maxBytes, known: true, weightsBytes, kvBytes, contextLength, kvCacheDtype };
+}
+
+/** Largest supported 512-token step within the advisory budget, capped by the trained window. */
+export function fittingHipfireContext(
+  input: FootprintInput,
+  budgetBytes: number,
+  limit: number,
+): number | undefined {
+  let low = 0;
+  let high = Math.floor(Math.min(limit, HIPFIRE_MAX_CONTEXT_LENGTH) / 512);
+  while (low < high) {
+    const mid = Math.ceil((low + high) / 2);
+    const { maxBytes } = estimateFootprint({
+      ...input,
+      engine: "hipfire",
+      contextLength: mid * 512,
+    });
+    if (maxBytes === null) return undefined;
+    if (maxBytes <= budgetBytes) low = mid;
+    else high = mid - 1;
+  }
+  return low > 0 ? low * 512 : undefined;
 }
 
 /**
@@ -412,6 +463,8 @@ function sufficiencyFor(args: {
   if (args.estimate <= args.vramBytes) {
     return "fits_gpu";
   }
+  // Hipfire does not promise KV offload, and unified memory is not a second pool.
+  if (args.format === "hipfire") return "insufficient_memory";
   if (args.estimate <= args.vramBytes + args.freeRamBytes) {
     return "fits_with_offload";
   }

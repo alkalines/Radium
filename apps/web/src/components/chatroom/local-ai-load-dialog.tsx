@@ -11,7 +11,6 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { Button } from "@/components/ui/button";
-import { Tag } from "@/components/harness/group-list";
 import {
   candidateFitText,
   effectiveModelFacts,
@@ -276,28 +275,15 @@ export function LocalAiLoadDialog({
 
   const lines = draft?.profile ? summaryLines(draft.profile) : [];
   const blocked = draft?.error !== null && draft !== null;
-  let stepLabel = "Review";
-  if (step === 0 && mode === "load") stepLabel = "Configure";
-  else if (step === 0 && mode === "unload") stepLabel = "Unload";
-  else if (step === 0) stepLabel = "Default loads";
-  let description: string;
-  if (mode === "unload") {
-    description = `Choose the backend running ${title} on ${workerName} to unload.`;
-  } else if (showSelector && mode === "load") {
-    description = `Choose the engine to load ${title} on ${workerName}, check its fit, then review.`;
-  } else if (savedProfile) {
-    description = "Reusing your saved settings from the last load — adjust anything, then review.";
-  } else if (mode === "load") {
-    description = `These settings apply when the model starts on ${workerName}. Check the fit, then review.`;
-  } else {
-    description = `Saved values apply on the next (re)start on ${workerName}; the running model keeps its current settings until then.`;
-  }
-  let confirmNote = "Confirming saves these settings for the next (re)start.";
-  if (candidate.kind === "import") {
-    confirmNote = `Confirming saves these settings, imports the existing weights on ${engineDisplayName(candidate.engine)}, then queues the load.`;
-  } else if (mode === "load") {
-    confirmNote = "Confirming saves these settings, then queues the load.";
-  }
+  const description = [
+    workerName,
+    !showSelector && step === 0 ? engineDisplayName(candidate.engine) : undefined,
+    mode !== "unload" && step === 1 ? "Review" : undefined,
+    mode !== "unload" && savedProfile && step === 0 ? "Saved settings" : undefined,
+    effectiveModel.quantVariant,
+  ]
+    .filter(Boolean)
+    .join(" · ");
   let footerAction: ReactNode;
   if (mode === "unload") {
     footerAction = <span />;
@@ -336,6 +322,9 @@ export function LocalAiLoadDialog({
       <p className="text-sm text-muted-foreground">
         Already loaded on {engineDisplayName(candidate.engine)}.
         {loadedFitText ? ` ${loadedFitText} reserved.` : ""}
+        {candidate.engine === "hipfire"
+          ? " Unloading briefly restarts Hipfire and interrupts active requests. Downloaded models stay on disk."
+          : ""}
       </p>
       <div>
         <Button
@@ -367,13 +356,14 @@ export function LocalAiLoadDialog({
         workerName={workerName}
         initialProfile={savedProfile}
         currentContextLength={
+          effectiveModel.contextLength ??
           effectiveModel.endpoint?.contextLength ??
-          candidate.engineReport.endpoint?.contextLength ??
-          effectiveModel.contextLength
+          candidate.engineReport.endpoint?.contextLength
         }
         trainedMaxContext={effectiveFacts.trainedMaxContext}
         weightsBytes={effectiveFacts.weightsBytes}
         measuredFootprintBytes={effectiveFacts.measuredFootprintBytes}
+        hipfireFit={effectiveModel.hipfireFit}
         kv={effectiveFacts.kv}
         kvCacheDtype={effectiveFacts.kvCacheDtype}
         declaration={effectiveModel.declaration}
@@ -415,23 +405,7 @@ export function LocalAiLoadDialog({
           <DialogTitle>{dialogTitle}</DialogTitle>
           <DialogDescription>{description}</DialogDescription>
         </DialogHeader>
-        <div className="flex flex-wrap items-center gap-1.5">
-          <Tag>{engineDisplayName(candidate.engine)}</Tag>
-          {savedProfile ? <Tag>Saved settings</Tag> : null}
-          {candidate.engineReport.version ? (
-            <span className="font-mono text-[13px] text-muted-foreground">
-              {candidate.engineReport.version}
-            </span>
-          ) : null}
-          {effectiveModel.format ? (
-            <span className="text-xs text-muted-foreground">{effectiveModel.format}</span>
-          ) : null}
-        </div>
-        <p className="text-xs text-muted-foreground tabular-nums">
-          Step {step + 1} of 2 · {stepLabel}
-        </p>
-
-        {showSelector ? (
+        {showSelector && step === 0 ? (
           <div className="flex flex-col gap-1.5">
             <span className="text-sm font-medium">Engine</span>
             <div className="flex flex-col gap-1.5" role="radiogroup" aria-label="Engine">
@@ -455,7 +429,6 @@ export function LocalAiLoadDialog({
                   >
                     <span className="flex flex-wrap items-center gap-1.5 text-sm font-medium">
                       {engineDisplayName(entry.engine)}
-                      {entry.model?.state === "loaded" ? <Tag>Loaded</Tag> : null}
                     </span>
                     <span className="text-xs text-muted-foreground tabular-nums">
                       {candidateDetail(entry)}
@@ -464,12 +437,6 @@ export function LocalAiLoadDialog({
                 );
               })}
             </div>
-            {candidate.kind === "import" ? (
-              <span className="text-xs text-muted-foreground">
-                These weights already exist on this machine — confirming imports them on{" "}
-                {engineDisplayName(candidate.engine)} first, then loads.
-              </span>
-            ) : null}
           </div>
         ) : null}
 
@@ -479,21 +446,7 @@ export function LocalAiLoadDialog({
 
         {step === 1 ? (
           <div className="flex flex-col gap-3">
-            {draft?.fit ? (
-              <div className="flex flex-col gap-1.5">
-                <p
-                  className={cn(
-                    "text-sm tabular-nums",
-                    draft.fit.verdict === "shortfall" && "text-destructive",
-                    draft.fit.verdict === "spill" && "text-signal-awaiting",
-                    draft.fit.verdict === "unknown" && "text-muted-foreground",
-                  )}
-                >
-                  {draft.fit.headline}
-                </p>
-                <LocalAiFitMeter fit={draft.fit} />
-              </div>
-            ) : null}
+            {draft?.fit ? <LocalAiFitMeter fit={draft.fit} /> : null}
             {lines.length > 0 ? (
               <dl className="flex flex-col gap-1.5">
                 {lines.map((line) => (
@@ -519,7 +472,11 @@ export function LocalAiLoadDialog({
                 {draft.error}
               </p>
             ) : null}
-            <p className="text-xs text-muted-foreground">{confirmNote}</p>
+            {candidate.kind === "import" ? (
+              <p className="text-xs text-muted-foreground">
+                Imports the existing weights before loading.
+              </p>
+            ) : null}
           </div>
         ) : null}
 

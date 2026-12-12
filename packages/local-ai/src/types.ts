@@ -22,6 +22,8 @@ export type UnavailableReason =
   | "binary-missing"
   | "docker-unavailable"
   | "docker-permission-denied"
+  | "docker-stopped"
+  | "docker-unresponsive"
   | "service-unreachable"
   | "non-loopback-refused"
   | "engine-error";
@@ -81,6 +83,8 @@ export interface ModelInfo {
    * the download size; absent reads as unmeasured.
    */
   measuredFootprintBytes?: number;
+  /** Local admission projection, not measured usage or a persisted hardware fact. */
+  hipfireFit?: HipfireFit;
   format?: string;
   architecture?: string;
   quantVariant?: string;
@@ -247,6 +251,8 @@ export type EngineProfile =
 
 /** Options shared by lifecycle operations. */
 export interface OperationOptions {
+  /** Explicit recovery of a managed daemon only, never a model load. */
+  dockerAction?: "start" | "restart";
   signal?: AbortSignal;
   profile?: EngineProfile;
   /** Reported as the operation advances; never held open by a caller. */
@@ -468,6 +474,14 @@ export interface KvEvidence {
   layers: number;
   kvHeads: number;
   headDim: number;
+}
+
+/** Hipfire's pre-load projection for one artifact and its default cache layout. */
+export interface HipfireFit {
+  baseBytes: number;
+  bytesPerToken: number;
+  kvMode: string;
+  contextLength?: number;
 }
 
 /** A model reference resolved without downloading weights. */
