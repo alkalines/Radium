@@ -6,7 +6,7 @@ import {
 import { fromBase64Url, localAiCommandStatement, openBox } from "radium-crypto";
 import { z } from "zod";
 
-/** Commands older than this are refused as stale; the server erases claimed payloads, so no replay follows. */
+/** Commands older than this are refused as stale; the server erases claimed payloads, so no replay follows. `refresh` is exempt from the age check (see below). */
 const COMMAND_WINDOW_MS = 15 * 60_000;
 /** Tolerated clock skew of a command's `issuedAt` into the future. */
 const COMMAND_SKEW_MS = 5 * 60_000;
@@ -76,7 +76,8 @@ function servedBytes(text: string): Uint8Array {
  * Verify one claimed local-AI command before any engine action: the workspace owner's signature
  * over {@link localAiCommandStatement} (every kind is owner-only), then the sealed envelope under
  * the `local_ai_commands` AAD, its contracts schema and kind, freshness (15-minute window, 5-minute
- * future skew), and the persisted one-shot replay guard.
+ * future skew; a queued `refresh` is exempt from the age check so it still runs on reconnect), and
+ * the persisted one-shot replay guard.
  * @throws LocalAiRefusal with the fixed code to finish failed with. Trust failures (for example an
  *   unverifiable roster) propagate unchanged: the payload is already single-claim consumed, so the
  *   host finishes those as `LOCAL_AI_FAILED` rather than retrying an impossible re-verification.
@@ -135,18 +136,24 @@ export async function verifyLocalAiCommand(
   const { issuedAt, command: payload } = envelope.data;
   if (payload.kind !== claim.kind) throw new LocalAiRefusal("LOCAL_AI_UNSIGNED");
 
-  if (issuedAt > now + COMMAND_SKEW_MS || now - issuedAt > COMMAND_WINDOW_MS) {
+  // A queued `refresh` is read-only and idempotent (it only re-scans and reports), so an offline
+  // Worker claim still runs on reconnect however old it is; every other kind keeps the age window.
+  // The future-skew check and the one-shot replay guard below apply to `refresh` unchanged.
+  if (
+    issuedAt > now + COMMAND_SKEW_MS ||
+    (payload.kind !== "refresh" && now - issuedAt > COMMAND_WINDOW_MS)
+  ) {
     throw new LocalAiRefusal("LOCAL_AI_EXPIRED");
   }
   // Persist the replay guard so a re-presented captured command cannot execute twice. The claim
   // outlives the acceptance window by the skew allowance, so an expired-at-boundary replay still
-  // reports replayed rather than silently re-running.
-  if (
-    !(await trust.claimOnce(
-      `local-ai-command:${claim.clientId}`,
-      issuedAt + COMMAND_WINDOW_MS + COMMAND_SKEW_MS,
-    ))
-  ) {
+  // reports replayed rather than silently re-running. An aged `refresh` would make the
+  // issuedAt-based expiry already past (guard never binds), so anchor its guard at `now`.
+  const replayExpiresAt =
+    payload.kind === "refresh"
+      ? Math.max(issuedAt, now) + COMMAND_WINDOW_MS + COMMAND_SKEW_MS
+      : issuedAt + COMMAND_WINDOW_MS + COMMAND_SKEW_MS;
+  if (!(await trust.claimOnce(`local-ai-command:${claim.clientId}`, replayExpiresAt))) {
     throw new LocalAiRefusal("LOCAL_AI_REPLAYED");
   }
   return { clientId: claim.clientId, payload };

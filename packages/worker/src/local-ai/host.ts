@@ -33,8 +33,8 @@ import { buildLocalAiReport } from "./report.js";
 import { LocalAiRefusal, verifyLocalAiCommand, type VerifiedLocalAiCommand } from "./signed.js";
 import type { LocalAiClaim, LocalAiTransport } from "./transport.js";
 
-/** Minimum spacing between progress-driven reports during one long operation. */
-const PROGRESS_REPORT_MS = 2_000;
+/** Minimum spacing between progress-driven reports during one long operation. Each report rebuilds a full engine snapshot, so this stays well above the progress-tick cadence and below the 30s periodic report. */
+const PROGRESS_REPORT_MS = 15_000;
 /** Bounded wait for in-flight engine work during shutdown. */
 const CLOSE_TAILS_MS = 2_000;
 

@@ -49,6 +49,8 @@ function runWithStdin(
       exitCode: code ?? 1,
     });
   });
+  // Swallow stdin EPIPE if the child exits before reading it; exit/error still arrive via close/error.
+  child.stdin.on("error", () => {});
   child.stdin.end(stdin);
   return promise;
 }

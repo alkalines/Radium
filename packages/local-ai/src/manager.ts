@@ -716,6 +716,9 @@ export class LocalAiManager {
         },
       });
       this.recordAction({ engine, modelId, action: "loaded", reason: "on-demand" });
+      // The pre-load reconcile counted only the residents before this load; reconciling
+      // again bounds the now-resident set by the budget. Best-effort: the load succeeded.
+      await this.reconcile(opts?.signal).catch(() => undefined);
       return model;
     });
   }
@@ -760,13 +763,20 @@ export class LocalAiManager {
   ): Promise<ModelInfo | null> {
     return this.track("start", opts?.clientId, engine, modelId, async (report) => {
       const { clientId: _clientId, ...options } = opts ?? {};
-      return this.adapter(engine).start(modelId, {
+      const started = await this.adapter(engine).start(modelId, {
         ...options,
         onProgress: (progress) => {
           this.applyProgress(report, progress);
           options.onProgress?.(progress);
         },
       });
+      // Starting a model makes it resident like a load, so it counts against the budget
+      // too; a daemon-only start (no model) adds no resident. Best-effort, as in load:
+      // the start already succeeded, so a failed reconcile must not report it failed.
+      if (modelId !== undefined) {
+        await this.reconcile(opts?.signal).catch(() => undefined);
+      }
+      return started;
     });
   }
 

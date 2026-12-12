@@ -123,6 +123,24 @@ describe("verifyLocalAiCommand", () => {
     });
   });
 
+  it("accepts an aged queued refresh, guards its replay, and refuses a future-dated refresh", async () => {
+    const env = await environment();
+    const trust = fakeTrust(env);
+    const refresh: LocalAiCommandPayload = { kind: "refresh" };
+    const aged = await signedLocalAi(env, refresh, { issuedAt: Date.now() - 2 * 60 * 60_000 });
+    await expect(verifyLocalAiCommand(trust, aged)).resolves.toEqual({
+      clientId: aged.clientId,
+      payload: refresh,
+    });
+    await expect(verifyLocalAiCommand(trust, aged)).rejects.toMatchObject({
+      code: "LOCAL_AI_REPLAYED",
+    });
+    const future = await signedLocalAi(env, refresh, { issuedAt: Date.now() + 10 * 60_000 });
+    await expect(verifyLocalAiCommand(trust, future)).rejects.toMatchObject({
+      code: "LOCAL_AI_EXPIRED",
+    });
+  });
+
   it("refuses a replayed command the second time it is presented", async () => {
     const env = await environment();
     const trust = fakeTrust(env);

@@ -24,6 +24,9 @@ const WRITE_HELPER_TIMEOUT_MS = 30_000;
  * The `sh -c` helper performing one staged write inside the sandbox: the target path rides argv
  * as `$1` (never interpolated into the script), content rides stdin, parents are created first,
  * and create/move destinations use noclobber (`set -C`) so a racing file cannot be overwritten.
+ * A move with content stages into a temp sibling of the destination, verifies the staged byte
+ * count against the expected length (`$3`) before linking it into place exclusively, and only
+ * then removes the source — a truncated or failed write cleans up its temp and keeps the source.
  */
 export function sandboxWriteHelper(request: {
   op: string;
@@ -52,10 +55,15 @@ export function sandboxWriteHelper(request: {
           argv: [
             "sh",
             "-c",
-            'mkdir -p "$(dirname -- "$2")" && set -C && cat > "$2" && rm -- "$1"',
+            'tmp="$2.sbx-tmp-$$"; trap \'rm -f -- "$tmp"\' 0; trap "exit 1" HUP INT TERM; ' +
+              'mkdir -p "$(dirname -- "$2")" || exit 1; set -C; cat > "$tmp" || exit 1; set +C; ' +
+              'bytes=$(cat "$tmp" | wc -c) || exit 1; [ "$bytes" -eq "$3" ] || exit 1; ' +
+              '[ ! -e "$2" ] && [ ! -L "$2" ] || exit 1; ln -- "$tmp" "$2" || exit 1; ' +
+              'rm -f -- "$tmp" || { rm -f -- "$2"; exit 1; }; rm -- "$1" || { rm -f -- "$2"; exit 1; }',
             "sh",
             request.path,
             request.moveTo!,
+            String(Buffer.byteLength(content, "utf8")),
           ],
           stdin: content,
         };

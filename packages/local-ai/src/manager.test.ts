@@ -28,6 +28,9 @@ interface FakeOptions {
   importLocalImpl?: (request: LocalImportRequest) => Promise<ModelInfo>;
   installImpl?: () => Promise<{ status: "installed" }>;
   pullModel?: ModelInfo;
+  loadImpl?: (modelId: string) => Promise<ModelInfo>;
+  unloadImpl?: (modelId: string) => Promise<ModelInfo>;
+  startImpl?: (modelId: string) => Promise<ModelInfo>;
 }
 
 /** A recording adapter stub; engine mechanics are covered by each adapter's own suite. */
@@ -102,16 +105,19 @@ class FakeAdapter implements EngineAdapter {
 
   async remove(): Promise<void> {}
 
-  async load(): Promise<ModelInfo> {
+  async load(modelId: string): Promise<ModelInfo> {
+    if (this.options.loadImpl) return this.options.loadImpl(modelId);
     return { ...this.makeModel(), state: "loaded" };
   }
 
   async unload(modelId: string): Promise<ModelInfo> {
     this.unloadCalls.push(modelId);
+    if (this.options.unloadImpl) return this.options.unloadImpl(modelId);
     return { ...this.makeModel(modelId), state: "unloaded" };
   }
 
-  async start(): Promise<ModelInfo | null> {
+  async start(modelId?: string): Promise<ModelInfo | null> {
+    if (modelId !== undefined && this.options.startImpl) return this.options.startImpl(modelId);
     return this.makeModel();
   }
 
@@ -486,6 +492,16 @@ describe("LocalAiManager.snapshot", () => {
 });
 
 describe("LocalAiManager residency", () => {
+  const NOW = 1_700_000_000_000;
+  const loadedModel = (modelId: string, lastUsedAt: number): ModelInfo => ({
+    engine: "ollama",
+    modelId,
+    capabilities: [],
+    capabilitiesKnown: false,
+    state: "loaded",
+    lastUsedAt,
+  });
+
   test("reconcile evictions are recorded and visible in snapshot.actions", async () => {
     const loaded: ModelInfo = {
       engine: "ollama",
@@ -516,6 +532,106 @@ describe("LocalAiManager residency", () => {
     expect(ollama.unloadCalls).toEqual(["m1"]);
     const snapshot = await manager.snapshot();
     expect(snapshot.actions).toEqual(records);
+  });
+
+  test("load reconciles again after loading so residency stays within budget", async () => {
+    const models = [loadedModel("a", NOW - 3_600_000)];
+    const ollama = new FakeAdapter({
+      models,
+      loadImpl: async (modelId) => {
+        const loaded = loadedModel(modelId, NOW);
+        models.push(loaded);
+        return loaded;
+      },
+    });
+    const manager = makeManager(ollama);
+    manager.setResidencyDesired({
+      perModel: new Map(),
+      budgets: new Map([["ollama", { maxModels: 1 }]]),
+    });
+
+    const model = await manager.load("ollama", "b", { clientId: "cmd-load-b" });
+
+    expect(model.modelId).toBe("b");
+    expect(ollama.unloadCalls).toEqual(["a"]);
+    expect(manager.operations().find((op) => op.clientId === "cmd-load-b")?.state).toBe(
+      "succeeded",
+    );
+    const snapshot = await manager.snapshot();
+    expect(snapshot.actions).toContainEqual({
+      engine: "ollama",
+      modelId: "a",
+      action: "evicted",
+      reason: "budget",
+      at: NOW,
+    });
+  });
+
+  test("a failing post-load reconcile does not fail the completed load", async () => {
+    const models = [loadedModel("a", NOW - 3_600_000)];
+    const ollama = new FakeAdapter({
+      models,
+      loadImpl: async (modelId) => {
+        const loaded = loadedModel(modelId, NOW);
+        models.push(loaded);
+        return loaded;
+      },
+      unloadImpl: async () => {
+        throw new LocalAiError("LOCAL_AI_FAILED");
+      },
+    });
+    const manager = makeManager(ollama);
+    manager.setResidencyDesired({
+      perModel: new Map(),
+      budgets: new Map([["ollama", { maxModels: 1 }]]),
+    });
+
+    const model = await manager.load("ollama", "b", { clientId: "cmd-load-b-fail" });
+
+    expect(model.modelId).toBe("b");
+    expect(ollama.unloadCalls).toEqual(["a"]);
+    expect(manager.operations().find((op) => op.clientId === "cmd-load-b-fail")?.state).toBe(
+      "succeeded",
+    );
+  });
+
+  test("starting a model reconciles after the start so residency stays within budget", async () => {
+    const models = [loadedModel("a", NOW - 3_600_000)];
+    const ollama = new FakeAdapter({
+      models,
+      startImpl: async (modelId) => {
+        const started = loadedModel(modelId, NOW);
+        models.push(started);
+        return started;
+      },
+    });
+    const manager = makeManager(ollama);
+    manager.setResidencyDesired({
+      perModel: new Map(),
+      budgets: new Map([["ollama", { maxModels: 1 }]]),
+    });
+
+    const model = await manager.start("ollama", "b", { clientId: "cmd-start-b" });
+
+    expect(model?.modelId).toBe("b");
+    expect(ollama.unloadCalls).toEqual(["a"]);
+    expect(manager.operations().find((op) => op.clientId === "cmd-start-b")?.state).toBe(
+      "succeeded",
+    );
+  });
+
+  test("a daemon-only start adds no resident and does not reconcile", async () => {
+    const models = [loadedModel("a", NOW - 3_600_000), loadedModel("b", NOW)];
+    const ollama = new FakeAdapter({ models });
+    const manager = makeManager(ollama);
+    manager.setResidencyDesired({
+      perModel: new Map(),
+      budgets: new Map([["ollama", { maxModels: 1 }]]),
+    });
+
+    await manager.start("ollama", undefined, { clientId: "cmd-start-daemon" });
+
+    expect(ollama.unloadCalls).toEqual([]);
   });
 });
 

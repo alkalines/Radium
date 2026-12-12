@@ -472,6 +472,8 @@ export class SandboxManager {
       });
       child.once("error", (error) => finish(null, error));
       child.once("close", (code) => finish(code));
+      // Swallow stdin EPIPE if the child exits before reading it; exit/error still arrive via close/error.
+      child.stdin.on("error", () => {});
       if (options.stdin !== undefined) child.stdin.end(options.stdin);
       else child.stdin.end();
     });
