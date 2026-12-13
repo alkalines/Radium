@@ -766,6 +766,7 @@ function AddCustomModel({
         "presence_penalty",
       ];
       if (tools) supported_parameters.push("tools", "tool_choice", "parallel_tool_calls");
+      if (reasoning) supported_parameters.push("reasoning");
 
       await addModels.mutateAsync({
         workspace: workspaceId,

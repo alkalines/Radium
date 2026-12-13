@@ -42,7 +42,12 @@ export type RoutedResult<T> = {
   reportLateFailure: (failure: UpstreamFailure) => Promise<void>;
 };
 
-/** Routing gave up; `status` and `retryAfterMs` describe the last observed failure. */
+/**
+ * Routing gave up; `status` and `retryAfterMs` describe the last observed failure.
+ * `canFallbackModel` is true only when every attempt for the model failed with a
+ * continue-decision failure before any output: the shared pipeline may then try the
+ * next listed model. Stop rules, invalid requests, aborts and emitted output are false.
+ */
 export class RoutingError extends Error {
   constructor(
     message: string,
@@ -51,10 +56,25 @@ export class RoutingError extends Error {
     readonly provider?: string,
     readonly upstreamCode?: string | number,
     readonly upstreamType?: string,
+    readonly canFallbackModel: boolean = false,
   ) {
     super(message);
     this.name = "RoutingError";
   }
+}
+
+/**
+ * Whether exhausted attempts for one model may fall through to the next listed model.
+ * Only failures the routing policy would fail over from (`continue`) qualify, and never
+ * after an abort or emitted output; `stop` decisions already cover error-rule stops,
+ * invalid requests and committed streams, and the explicit guards cover error rules
+ * that would otherwise override them.
+ */
+export function modelFallbackEligible(
+  failure: UpstreamFailure,
+  decision: FailureDecision,
+): boolean {
+  return failure.kind !== "aborted" && !failure.outputStarted && decision.action === "continue";
 }
 
 /** CLIProxyAPI waits at least this long before re-trying a provider that just returned 429. */
@@ -185,6 +205,10 @@ export async function routeWithFailover<T>(
     unavailable?.message ?? "No provider is available.",
     429,
     unavailable?.retryAfterMs,
+    undefined,
+    undefined,
+    undefined,
+    true,
   );
 }
 
@@ -256,6 +280,7 @@ function routingErrorFrom(last: {
     last.provider,
     last.failure.code,
     last.failure.type,
+    modelFallbackEligible(last.failure, last.decision),
   );
 }
 

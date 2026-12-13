@@ -12,7 +12,7 @@ import type {
   ChatCompletions_RequestBody_Type,
   ChatCompletions_Streaming_Chunk_Type,
 } from "./openai/types";
-import { routingPreferencesFromRequest } from "./routing/preferences";
+import { routingOptions } from "./routing/extensions";
 import { clientSessionId, extractRoutingSession } from "./routing/session";
 
 export type { SettledGeneration } from "./pipeline";
@@ -96,24 +96,24 @@ export async function createCompletion(
     stream: request.stream ?? false,
     serviceTier: request.service_tier ?? undefined,
     inferenceMode: request.inference_mode,
-    preferences: routingPreferencesFromRequest(request.provider),
+    ...routingOptions(request),
     session,
     clientSession: clientSessionId(request, context.headers),
-    attemptNonStreaming: async (provider, settle) => ({
+    attemptNonStreaming: async (provider, settle, _generationId, model) => ({
       ok: true,
       value: await NonStreamingCompletion(
-        request,
+        model === request.model ? request : { ...request, model },
         provider,
         settle,
         context.signal,
         context.completionOptions,
       ),
     }),
-    attemptStreaming: async (provider, settle) => ({
+    attemptStreaming: async (provider, settle, _generationId, model) => ({
       ok: true,
       value: {
         stream: await StreamCompletion(
-          request,
+          model === request.model ? request : { ...request, model },
           provider,
           settle,
           context.signal,

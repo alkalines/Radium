@@ -109,6 +109,7 @@ type Generation = {
   ttftMs: number;
   generationMs: number;
   providerId?: string;
+  finishReason?: string;
   servedServiceTier?: string;
   estimatedCost?: number;
   reportedCost?: number;
@@ -128,7 +129,7 @@ export class TelemetryCapture implements GatewayCaptureHandle {
   private responseOutput:
     | { message?: OutputMessage; id?: string; finishReason?: string }
     | undefined;
-  private opaqueOutput: { payload: unknown; id?: string; finishReason?: string } | undefined;
+  private opaqueOutput: { payload: unknown; finishReason?: string } | undefined;
   private generation: Generation | undefined;
   private readonly inputs: Promise<PreparedInputs | undefined>;
   private finishing: Promise<void> | undefined;
@@ -184,7 +185,6 @@ export class TelemetryCapture implements GatewayCaptureHandle {
       };
       this.opaqueOutput = {
         payload,
-        id: text("id"),
         finishReason: text("finish_reason") ?? text("stop_reason") ?? text("status"),
       };
     } catch {
@@ -208,6 +208,7 @@ export class TelemetryCapture implements GatewayCaptureHandle {
       ttftMs: generation.ttft,
       generationMs: generation.genTime,
       providerId: generation.genId,
+      finishReason: generation.finishReason,
       servedServiceTier: generation.serviceTier,
       estimatedCost: generation.estimatedCost,
       reportedCost: generation.reportedCost,
@@ -373,6 +374,7 @@ export class TelemetryCapture implements GatewayCaptureHandle {
         finishReason:
           this.streamOutput.finishReason ??
           this.responseOutput?.finishReason ??
+          this.generation?.finishReason ??
           this.opaqueOutput?.finishReason,
         usage: this.generation?.usage,
         requestedServiceTier: options.requestedServiceTier,
@@ -381,10 +383,7 @@ export class TelemetryCapture implements GatewayCaptureHandle {
         reportedCost: this.generation?.reportedCost,
         upstreamInferenceCost: this.generation?.upstreamInferenceCost,
         providerGenerationId:
-          this.generation?.providerId ??
-          this.streamOutput.providerId ??
-          this.responseOutput?.id ??
-          this.opaqueOutput?.id,
+          this.generation?.providerId ?? this.streamOutput.providerId ?? this.responseOutput?.id,
         attempts: this.attempts.map(({ message: _message, ...attempt }) => attempt),
         sealedError,
         system: inputs.system,

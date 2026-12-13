@@ -7,6 +7,7 @@ import {
   OpenAI_Message_Tool,
   OpenAI_Message_User,
 } from "./messages";
+import { routingFields } from "../routing/extensions";
 
 /*
  * OpenAI/OpenRouter-compatible Chat Completions wire format accepted by
@@ -17,22 +18,12 @@ import {
  * Validators
  */
 
-const providerSort = z.enum(["price", "throughput", "latency"]);
+/** Re-exported for existing importers; the schema itself lives with the shared routing extensions. */
+export { ProviderPreferences } from "../routing/extensions";
 
-/** OpenRouter-compatible `provider` preferences supported by Radium routing. */
-export const ProviderPreferences = z
-  .object({
-    order: z.optional(z.array(z.string())),
-    allow_fallbacks: z.optional(z.boolean()),
-    only: z.optional(z.array(z.string())),
-    ignore: z.optional(z.array(z.string())),
-    sort: z.optional(
-      z.union([
-        providerSort,
-        z.object({ by: providerSort, partition: z.optional(z.enum(["model", "none"])) }),
-      ]),
-    ),
-  })
+/** Ephemeral prompt-cache directive, as on Messages content blocks and Responses parts. */
+export const ChatCacheControl = z
+  .object({ type: z.literal("ephemeral"), ttl: z.optional(z.enum(["5m", "1h"])) })
   .strict();
 
 export const ChatCompletions_RequestBody = z
@@ -48,13 +39,10 @@ export const ChatCompletions_RequestBody = z
       ]),
     ),
     model: z.string(),
-    /**
-     * Radium routing preferences: a provider slug pins the request to that provider; the
-     * OpenRouter-compatible object filters and orders the workspace's providers.
-     */
-    provider: z.optional(z.union([z.string(), ProviderPreferences])),
-    /** OpenRouter-compatible session identity used for session-affinity routing. */
-    session_id: z.optional(z.string()),
+    /** Shared routing extensions: `provider`, `session_id`, `models`, `min_p`, `top_a`, `repetition_penalty`. */
+    ...routingFields,
+    /** Top-level prompt-cache directive, shared with the Messages and Responses surfaces. */
+    cache_control: z.optional(ChatCacheControl),
     /** Trace context is consumed by Gateway telemetry and is not forwarded upstream. */
     trace: z.optional(z.record(z.string(), z.unknown())),
     audio: z.nullish(
@@ -255,9 +243,6 @@ export const ChatCompletions_RequestBody = z
     ),
     // Unofficial
     top_k: z.optional(z.int().min(0)),
-    repetition_penalty: z.optional(z.number().min(0).max(2)),
-    min_p: z.optional(z.number().min(0).max(1)),
-    top_a: z.optional(z.number().min(0).max(1)),
     plugins: z.optional(
       z.array(
         z.object({
@@ -283,6 +268,7 @@ export const ChatCompletions_RequestBody = z
         max_tokens: z.nullish(z.number()),
         enabled: z.nullish(z.boolean()),
         exclude: z.nullish(z.boolean()),
+        summary: z.nullish(z.string()),
       }),
     ),
   })

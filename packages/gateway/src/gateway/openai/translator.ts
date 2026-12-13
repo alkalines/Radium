@@ -21,6 +21,8 @@ import {
   type RawFacts,
   type genCallbackType,
 } from "../pipeline";
+import { mediaTypeForUrl, mediaUrl } from "../media";
+import { routerReasoning } from "../reasoning";
 import { ReasoningDetail } from "./messages";
 
 export { CompletionRequestError, CompletionStreamError } from "../pipeline";
@@ -173,31 +175,60 @@ export function openAIToModelMessages(
                           }
                         : {}),
                     };
-                  if ("image_url" in part)
+                  if ("image_url" in part) {
+                    const value = part.image_url.url;
+                    const inline = /^data:image\/[^;,]+;base64,/i.test(value);
                     return {
                       type: "image" as const,
-                      image: new URL(part.image_url.url),
+                      image: inline ? new URL(value) : mediaUrl(value),
                       ...(part.image_url.detail
                         ? { providerOptions: { openai: { imageDetail: part.image_url.detail } } }
                         : {}),
                     };
-                  if ("input_audio" in part)
+                  }
+                  if ("input_audio" in part) {
+                    const value = part.input_audio.data;
+                    if (!/^https?:\/\//i.test(value))
+                      throw new CompletionRequestError(
+                        "Inline audio is not supported; send audio as an HTTP(S) URL in input_audio.data.",
+                      );
+                    const url = mediaUrl(value);
                     return {
                       type: "file" as const,
-                      data: part.input_audio.data,
-                      mediaType: `audio/${part.input_audio.format}`,
+                      data: url,
+                      mediaType: mediaTypeForUrl(url, `audio/${part.input_audio.format}`),
                     };
-                  if ("file" in part && part.file.file_data) {
-                    const data = part.file.file_data;
-                    const match = /^data:([^;,]+);base64,(.*)$/s.exec(data);
-                    if (!match)
-                      throw new CompletionRequestError("file_data must be a base64 data URL.");
-                    return {
-                      type: "file" as const,
-                      data: match[2]!,
-                      mediaType: match[1]!,
-                      filename: part.file.filename,
-                    };
+                  }
+                  if ("file" in part) {
+                    const file = part.file;
+                    const value = file.file_data ?? file.file_url;
+                    if (value) {
+                      if (/^data:/i.test(value)) {
+                        const match = /^data:([^;,]+);base64,(.*)$/s.exec(value);
+                        if (!match || !match[1]!.startsWith("image/"))
+                          throw new CompletionRequestError(
+                            "Inline file data is not supported for non-image files; send file_data as an HTTP(S) URL.",
+                          );
+                        return {
+                          type: "file" as const,
+                          data: match[2]!,
+                          mediaType: match[1]!,
+                          ...(file.filename ? { filename: file.filename } : {}),
+                        };
+                      }
+                      const url = mediaUrl(value);
+                      return {
+                        type: "file" as const,
+                        data: url,
+                        mediaType: mediaTypeForUrl(url),
+                        ...(file.filename ? { filename: file.filename } : {}),
+                      };
+                    }
+                    if (file.file_id)
+                      throw new CompletionRequestError(
+                        "file_id references are not supported; send the file as an HTTP(S) URL in file_data.",
+                      );
+                    throw new CompletionRequestError("Unsupported user content part or file ID.");
                   }
                   throw new CompletionRequestError("Unsupported user content part or file ID.");
                 },
@@ -226,22 +257,32 @@ export function openAIToModelMessages(
           const metadata = detail.provider_metadata;
           const { provider_metadata: _extension, ...fields } = detail;
           const canonical = z.record(z.string(), z.json().optional()).parse(fields);
-          const native: NonNullable<LanguageModelV4CallOptions["providerOptions"]> = {
+          // Keep the client's full detail (format, index, summary, signature, data) for
+          // OpenRouter replay; the pipeline aggregates every part's details message-wide.
+          const native = {
             openrouter: { reasoning_details: [canonical] },
+            ...(detail.format === "openai-responses-v1"
+              ? {
+                  openai: {
+                    ...(detail.id ? { itemId: detail.id } : {}),
+                    ...(typeof detail.data === "string"
+                      ? { reasoningEncryptedContent: detail.data }
+                      : {}),
+                  },
+                }
+              : detail.format === "anthropic-claude-v1"
+                ? {
+                    anthropic: {
+                      ...(typeof detail.data === "string" ? { redactedData: detail.data } : {}),
+                      ...(typeof detail.signature === "string"
+                        ? { signature: detail.signature }
+                        : {}),
+                    },
+                  }
+                : detail.format === "google-gemini-v1" && typeof detail.signature === "string"
+                  ? { google: { signature: detail.signature } }
+                  : {}),
           };
-          if (detail.format === "openai-responses-v1") {
-            native.openai = {
-              ...(detail.id ? { itemId: detail.id } : {}),
-              ...(typeof detail.data === "string"
-                ? { reasoningEncryptedContent: detail.data }
-                : {}),
-            };
-          } else if (detail.format === "anthropic-claude-v1") {
-            native.anthropic = {
-              ...(typeof detail.data === "string" ? { redactedData: detail.data } : {}),
-              ...(typeof detail.signature === "string" ? { signature: detail.signature } : {}),
-            };
-          }
           if (!text && detail.format === "openai-responses-v1" && detail.id) {
             const previous = content.findLast(
               (part) =>
@@ -250,7 +291,10 @@ export function openAIToModelMessages(
             if (previous?.type === "reasoning" && previous.providerOptions) {
               previous.providerOptions.openai = {
                 ...previous.providerOptions.openai,
-                ...native.openai,
+                ...(detail.id ? { itemId: detail.id } : {}),
+                ...(typeof detail.data === "string"
+                  ? { reasoningEncryptedContent: detail.data }
+                  : {}),
               };
               const routerDetails = previous.providerOptions.openrouter?.reasoning_details;
               previous.providerOptions.openrouter = {
@@ -394,39 +438,66 @@ function opaqueReasoningDetails(
       return parsed.success ? [{ ...parsed.data, provider_metadata: metadata }] : [];
     });
   }
-  const encrypted = metadata.openai?.reasoningEncryptedContent;
-  const redacted = metadata.anthropic?.redactedData;
+  const continuation = routerReasoning(metadata);
+  const encrypted =
+    typeof metadata.openai?.reasoningEncryptedContent === "string"
+      ? metadata.openai.reasoningEncryptedContent
+      : continuation.encrypted;
+  const redacted =
+    typeof metadata.anthropic?.redactedData === "string"
+      ? metadata.anthropic.redactedData
+      : continuation.redacted;
   const data =
     typeof encrypted === "string" ? encrypted : typeof redacted === "string" ? redacted : undefined;
-  return data
+  if (data)
+    return [
+      {
+        type: "reasoning.encrypted",
+        id:
+          typeof metadata.openai?.itemId === "string"
+            ? metadata.openai.itemId
+            : (continuation.id ?? id),
+        index,
+        data,
+        format:
+          typeof encrypted === "string"
+            ? encrypted === continuation.encrypted && continuation.format
+              ? continuation.format
+              : "openai-responses-v1"
+            : (continuation.format ?? "anthropic-claude-v1"),
+        provider_metadata: metadata,
+      },
+    ];
+  return continuation.signature
     ? [
         {
-          type: "reasoning.encrypted",
-          id: typeof metadata.openai?.itemId === "string" ? metadata.openai.itemId : id,
+          type: "reasoning.text",
+          id: continuation.id ?? id,
           index,
-          data,
-          format: typeof encrypted === "string" ? "openai-responses-v1" : "anthropic-claude-v1",
+          signature: continuation.signature,
+          format: continuation.format ?? "anthropic-claude-v1",
           provider_metadata: metadata,
         },
       ]
     : [];
 }
 
-/** Cache-control TTLs declared by a Chat Completions request (messages and function tools). */
-export function openAICacheTtls(reqData: ChatCompletions_RequestBody_Type): Set<string> {
-  const ttls = new Set<string>();
+/** Cache-control TTLs declared by a Chat Completions request (top level, messages and function tools). */
+export function openAICacheTtls(reqData: ChatCompletions_RequestBody_Type) {
+  const ttls: string[] = [];
+  if (reqData.cache_control) ttls.push(reqData.cache_control.ttl ?? "5m");
   for (const message of reqData.messages) {
     if (!Array.isArray(message.content)) continue;
     for (const part of message.content) {
-      if ("cache_control" in part && part.cache_control) ttls.add(part.cache_control.ttl ?? "5m");
+      if ("cache_control" in part && part.cache_control) ttls.push(part.cache_control.ttl ?? "5m");
     }
   }
   for (const definition of reqData.tools ?? []) {
     if (definition.type === "function" && definition.cache_control) {
-      ttls.add(definition.cache_control.ttl ?? "5m");
+      ttls.push(definition.cache_control.ttl ?? "5m");
     }
   }
-  return ttls;
+  return new Set(ttls);
 }
 
 /** Request keys the pipeline refuses outright, in check order (first present wins). */
@@ -437,16 +508,12 @@ const UNSUPPORTED_KEYS = [
   "logit_bias",
   "logprobs",
   "top_logprobs",
-  "repetition_penalty",
-  "min_p",
-  "top_a",
   "plugins",
   "web_search_options",
   "functions",
   "function_call",
   "metadata",
   "safety_identifier",
-  "verbosity",
 ] as const;
 
 /**
@@ -463,6 +530,7 @@ export function openAIToCanonical(
     ? (options.internalCall.prompt as unknown as ModelMessage[])
     : openAIToModelMessages(reqData.messages);
   const explicitCaching =
+    reqData.cache_control !== undefined ||
     reqData.messages.some(
       (message) =>
         Array.isArray(message.content) &&
@@ -492,9 +560,16 @@ export function openAIToCanonical(
             effort: reqData.reasoning?.effort ?? reqData.reasoning_effort,
             enabled: reqData.reasoning?.enabled ?? undefined,
             max_tokens: reqData.reasoning?.max_tokens ?? undefined,
+            exclude: reqData.reasoning?.exclude ?? undefined,
           }
         : undefined,
     reasoningEffort: reqData.reasoning?.effort ?? reqData.reasoning_effort,
+    reasoningSummary: reqData.reasoning?.summary ?? undefined,
+    textVerbosity: reqData.verbosity ?? undefined,
+    minP: reqData.min_p ?? undefined,
+    topA: reqData.top_a ?? undefined,
+    repetitionPenalty: reqData.repetition_penalty ?? undefined,
+    cacheControl: reqData.cache_control,
     serviceTier: reqData.service_tier,
     user: reqData.user,
     parallelToolCalls: reqData.parallel_tool_calls,
@@ -571,9 +646,11 @@ export async function StreamCompletion(
   })();
   const createdDateUnix = Math.floor(requestStartedAt / 1000);
   let generationId: string;
+  let cancelled = false;
   return new ReadableStream({
     async start(controller) {
       const writeOpenAIChunk = (response: ChatCompletions_Streaming_Chunk_Type) => {
+        if (cancelled) return;
         controller.enqueue(JSON.stringify(response));
       };
 
@@ -645,7 +722,16 @@ export async function StreamCompletion(
                 : {}),
               ...(typeof metadata?.anthropic?.signature === "string"
                 ? { signature: metadata.anthropic.signature, format: "anthropic-claude-v1" }
-                : {}),
+                : typeof metadata?.google?.signature === "string"
+                  ? { signature: metadata.google.signature, format: "google-gemini-v1" }
+                  : routerReasoning(metadata).signature
+                    ? {
+                        signature: routerReasoning(metadata).signature,
+                        ...(routerReasoning(metadata).format
+                          ? { format: routerReasoning(metadata).format }
+                          : {}),
+                      }
+                    : {}),
               ...(metadata ? { provider_metadata: metadata } : {}),
             };
             const opaque =
@@ -825,11 +911,15 @@ export async function StreamCompletion(
         }
       }
 
-      // End of the stream
-      controller.enqueue("[DONE]");
-      controller.close();
+      // End of the stream. A cancelled stream must not be written to again; the
+      // pipeline owns cancellation from here and settlement runs in cancel().
+      if (!cancelled) {
+        controller.enqueue("[DONE]");
+        controller.close();
+      }
     },
     async cancel(reason?) {
+      cancelled = true;
       abort.abort(reason);
       await settlement.settle();
     },
@@ -947,6 +1037,13 @@ export async function NonStreamingCompletion(
         if (typeof chunk.providerMetadata?.anthropic?.signature === "string") {
           detail.signature = chunk.providerMetadata.anthropic.signature;
           detail.format = "anthropic-claude-v1";
+        } else if (typeof chunk.providerMetadata?.google?.signature === "string") {
+          detail.signature = chunk.providerMetadata.google.signature;
+          detail.format = "google-gemini-v1";
+        } else if (routerReasoning(chunk.providerMetadata).signature) {
+          detail.signature = routerReasoning(chunk.providerMetadata).signature;
+          if (routerReasoning(chunk.providerMetadata).format)
+            detail.format = routerReasoning(chunk.providerMetadata).format;
         }
         if (chunk.type === "reasoning-delta" && chunk.delta !== "[REDACTED]") {
           if (chunk.delta) settlement.markOutput();

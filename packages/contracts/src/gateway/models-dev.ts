@@ -14,6 +14,7 @@ import type {
   ProviderNpm as AIProviderNpmPackage,
   ProviderPricing,
   ProviderSnapshot,
+  supportedParameterSchema,
 } from "./provider";
 
 const experimentalBodySchema = z
@@ -103,27 +104,7 @@ export type ModelsDevApi = Record<string, ModelsDevProvider>;
 
 /* --------------------------- import payload types -------------------------- */
 
-export type SupportedParameter =
-  | "temperature"
-  | "top_p"
-  | "top_k"
-  | "frequency_penalty"
-  | "presence_penalty"
-  | "repetition_penalty"
-  | "min_p"
-  | "top_a"
-  | "seed"
-  | "max_tokens"
-  | "logit_bias"
-  | "logprobs"
-  | "top_logprobs"
-  | "response_format"
-  | "structured_outputs"
-  | "stop"
-  | "tools"
-  | "tool_choice"
-  | "parallel_tool_calls"
-  | "verbosity";
+export type SupportedParameter = z.infer<typeof supportedParameterSchema>;
 
 export type GlobalModelInput = {
   name: string;
@@ -250,6 +231,7 @@ function mapModalities(list: string[] | undefined, fallback: string[]): string[]
 
 function deriveSupportedParameters(model: ModelsDevModel): SupportedParameter[] {
   const params = new Set<SupportedParameter>(["max_tokens", "stop", "seed"]);
+  if (model.reasoning) params.add("reasoning");
   if (model.temperature !== false) {
     params.add("temperature");
     params.add("top_p");

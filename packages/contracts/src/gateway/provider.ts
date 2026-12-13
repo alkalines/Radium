@@ -94,6 +94,7 @@ export const supportedParameterSchema = z.enum([
   "tool_choice",
   "parallel_tool_calls",
   "verbosity",
+  "reasoning",
 ]);
 
 /** One model a provider offers, keyed by the global model slug (`model`). */

@@ -21,9 +21,11 @@ type Behaviour =
   | { kind: "tool" }
   | { kind: "error"; status: number; body: string }
   | { kind: "streamError"; text?: string }
+  | { kind: "openingError" }
   | { kind: "reject" };
 const behaviours = new Map<string, Behaviour>();
 const hits = new Map<string, number>();
+const googleStorage = new Map<string, boolean | undefined>();
 let upstream: Server<undefined>;
 let googleUpstream: Server<undefined>;
 
@@ -133,7 +135,7 @@ function failingStream(text: string) {
 }
 
 const googleUsage = {
-  total_tokens: 15,
+  total_tokens: 17,
   total_input_tokens: 10,
   total_output_tokens: 5,
   total_thought_tokens: 2,
@@ -242,8 +244,35 @@ beforeAll(async () => {
           { status: 404 },
         );
       }
-      const body = (await request.json()) as { model?: string; stream?: boolean };
+      const body = (await request.json()) as { model?: string; stream?: boolean; store?: boolean };
+      googleStorage.set(key, body.store);
       const behaviour = behaviours.get(key) ?? { kind: "error", status: 401, body: "{}" };
+      if (behaviour.kind === "openingError") {
+        const frames = [
+          {
+            event_type: "interaction.created",
+            interaction: {
+              id: "early-id",
+              status: "in_progress",
+              object: "interaction",
+              model: body.model,
+            },
+          },
+          { event_type: "step.start", index: 0, step: { type: "thought" } },
+          {
+            event_type: "error",
+            error: { code: 500, status: "INTERNAL", message: "failed before first token" },
+          },
+        ];
+        return new Response(
+          frames
+            .map((frame) => `event: ${frame.event_type}\ndata: ${JSON.stringify(frame)}\n\n`)
+            .join(""),
+          {
+            headers: { "content-type": "text/event-stream" },
+          },
+        );
+      }
       if (behaviour.kind === "reject") {
         return Response.json(
           {
@@ -566,7 +595,9 @@ describe("OpenAI Responses surface", () => {
       name: "lookup",
       arguments: '{"n":1}',
     });
-    expect(await completionsOf(setup.apiKey.id)).toHaveLength(1);
+    const rows = await completionsOf(setup.apiKey.id);
+    expect(rows).toHaveLength(1);
+    expect(rows[0]).toMatchObject({ providerGenId: "upstream-1", finishReason: "tool_calls" });
   });
 
   test("streaming Responses request emits typed events ending in response.completed", async () => {
@@ -588,6 +619,9 @@ describe("OpenAI Responses surface", () => {
     expect(names[0]).toBe("response.created");
     expect(names.at(-1)).toBe("response.completed");
     expect(names).toContain("response.output_text.delta");
+    expect(events.map(({ data }) => typeof data === "object" && data?.sequence_number)).toEqual(
+      events.map((_, index) => index),
+    );
     expect(await completionsOf(setup.apiKey.id)).toHaveLength(1);
   });
 
@@ -615,6 +649,7 @@ describe("Gemini Interactions surface", () => {
     const google = await addGoogleProvider(setup, [{ kind: "ok", text: "Hello from Gemini" }]);
     const response = await post("/api/google/v1beta/interactions", setup.apiKey.key, {
       model: setup.slug,
+      store: false,
       input: [{ type: "user_input", content: [{ type: "text", text: "hi" }] }],
     });
     expect(response.status).toBe(200);
@@ -634,6 +669,7 @@ describe("Gemini Interactions surface", () => {
     expect(rows[0]?.provider).toBe("g");
     expect(rows[0]?.credentialId).toBe(google.credentialIds[0]);
     expect(hits.get(google.keys[0]!)).toBe(1);
+    expect(googleStorage.get(google.keys[0]!)).toBe(false);
   });
 
   test("streaming Interactions request emits step events and records usage", async () => {
@@ -663,7 +699,11 @@ describe("Gemini Interactions surface", () => {
   test("previous_interaction_id and background are refused with Google-envelope 400s", async () => {
     const setup = await openAIWorkspace([]);
     const google = await addGoogleProvider(setup, [{ kind: "ok" }]);
-    for (const extra of [{ previous_interaction_id: "v1_x" }, { background: true }]) {
+    for (const extra of [
+      { previous_interaction_id: "v1_x" },
+      { background: true },
+      { store: true },
+    ]) {
       const response = await post("/api/google/v1beta/interactions", setup.apiKey.key, {
         model: setup.slug,
         input: "hi",
@@ -745,6 +785,9 @@ describe("cross-surface guarantees", () => {
     ).json()) as { data: unknown[] };
     expect(openaiModels.data).toEqual([]);
     expect(anthropicModels.data).toEqual([]);
+    expect(await (await get("/api/google/v1beta/models", setup.apiKey.key)).json()).toEqual({
+      models: [],
+    });
     expect(
       (
         await post("/api/anthropic/v1/messages", setup.apiKey.key, {
@@ -769,90 +812,244 @@ describe("cross-surface guarantees", () => {
     expect(hits.get(google.keys[0]!)).toBeUndefined();
   });
 
-  test("a pre-payload 429 cools down and fails over; a mid-stream failure is never retried", async () => {
-    const limited = await openAIWorkspace([
-      { kind: "error", status: 429, body: JSON.stringify({ error: { message: "slow down" } }) },
-      { kind: "ok", text: "second" },
-    ]);
-    await fillFirst(limited, "p", limited.credentialIds[0]!);
-    const failover = await postKey("/api/anthropic/v1/messages", limited.apiKey.key, {
-      model: limited.slug,
-      messages: [{ role: "user", content: "hi" }],
-      stream: true,
-    });
-    expect(failover.status).toBe(200);
-    const failoverText = await failover.text();
-    expect(failoverText).toContain("second");
-    expect(failoverText).toContain("message_stop");
-    expect(hits.get(limited.keys[0]!)).toBe(1);
-    expect(hits.get(limited.keys[1]!)).toBe(1);
-    const { cooldowns } = await limited.owner.caller.gateway.routing.configuration({
-      workspace: limited.workspace,
-    });
-    expect(cooldowns).toMatchObject([{ credential: limited.credentialIds[0], reason: "quota" }]);
+  const surfaces = [
+    {
+      path: "/api/openai/v1/chat/completions",
+      input: { messages: [{ role: "user", content: "hi" }] },
+      terminal: "[DONE]",
+    },
+    {
+      path: "/api/anthropic/v1/messages",
+      input: { messages: [{ role: "user", content: "hi" }] },
+      terminal: "message_stop",
+    },
+    { path: "/api/openai/v1/responses", input: { input: "hi" }, terminal: "response.completed" },
+    {
+      path: "/api/google/v1beta/interactions",
+      input: { input: "hi" },
+      terminal: "interaction.completed",
+    },
+  ];
 
-    const broken = await openAIWorkspace([
-      { kind: "streamError", text: "partial" },
-      { kind: "ok", text: "second" },
-    ]);
-    await fillFirst(broken, "p", broken.credentialIds[0]!);
-    const midStream = await postKey("/api/anthropic/v1/messages", broken.apiKey.key, {
-      model: broken.slug,
-      messages: [{ role: "user", content: "hi" }],
-      stream: true,
-    });
-    expect(midStream.status).toBe(200);
-    const midText = await midStream.text();
-    expect(midText).toContain("partial");
-    expect(midText).toContain("event: error");
-    expect(midText).not.toContain("message_stop");
-    // Output already started: the second credential is never tried.
-    expect(hits.get(broken.keys[0]!)).toBe(1);
-    expect(hits.get(broken.keys[1]!)).toBeUndefined();
-  });
+  for (const { path, input, terminal } of surfaces) {
+    test(`${path}: failover before output, never after output`, async () => {
+      const limited = await openAIWorkspace([
+        { kind: "error", status: 429, body: JSON.stringify({ error: { message: "slow down" } }) },
+        { kind: "ok", text: "second" },
+      ]);
+      await fillFirst(limited, "p", limited.credentialIds[0]!);
+      const failover = await post(path, limited.apiKey.key, {
+        model: limited.slug,
+        ...input,
+        stream: true,
+      });
+      expect(failover.status).toBe(200);
+      const failoverText = await failover.text();
+      expect(failoverText).toContain("second");
+      expect(failoverText).toContain(terminal);
+      expect(await completionsOf(limited.apiKey.id)).toHaveLength(1);
+      expect(hits.get(limited.keys[0]!)).toBe(1);
+      expect(hits.get(limited.keys[1]!)).toBe(1);
+      const { cooldowns } = await limited.owner.caller.gateway.routing.configuration({
+        workspace: limited.workspace,
+      });
+      expect(cooldowns).toMatchObject([{ credential: limited.credentialIds[0], reason: "quota" }]);
 
-  test("capture on records a Responses request with attempts; capture off stores nothing but usage", async () => {
-    const captured = await openAIWorkspace([
-      { kind: "error", status: 429, body: JSON.stringify({ error: { message: "slow down" } }) },
-      { kind: "ok", text: "second" },
-    ]);
-    await fillFirst(captured, "p", captured.credentialIds[0]!);
-    await captured.owner.caller.telemetry.setSettings({
-      workspace: captured.workspace,
+      const broken = await openAIWorkspace([
+        { kind: "streamError", text: "partial" },
+        { kind: "ok", text: "second" },
+      ]);
+      await fillFirst(broken, "p", broken.credentialIds[0]!);
+      const midStream = await post(path, broken.apiKey.key, {
+        model: broken.slug,
+        ...input,
+        stream: true,
+      });
+      expect(midStream.status).toBe(200);
+      const midText = await midStream.text();
+      expect(midText).toContain("partial");
+      expect(midText).toContain("error");
+      expect(midText).not.toContain(terminal);
+      expect(await completionsOf(broken.apiKey.id)).toHaveLength(1);
+      // Output already started: the second credential is never tried.
+      expect(hits.get(broken.keys[0]!)).toBe(1);
+      expect(hits.get(broken.keys[1]!)).toBeUndefined();
+    });
+
+    test(`${path}: capture records attempts only when enabled`, async () => {
+      const captured = await openAIWorkspace([
+        { kind: "error", status: 429, body: JSON.stringify({ error: { message: "slow down" } }) },
+        { kind: "ok", text: "second" },
+      ]);
+      await fillFirst(captured, "p", captured.credentialIds[0]!);
+      await captured.owner.caller.telemetry.setSettings({
+        workspace: captured.workspace,
+        enabled: true,
+        recordInputs: true,
+        recordOutputs: true,
+      });
+      const response = await post(path, captured.apiKey.key, {
+        model: captured.slug,
+        ...input,
+      });
+      expect(response.status).toBe(200);
+      await response.json();
+      const rows = await db
+        .select()
+        .from(telemetryRequests)
+        .where(eq(telemetryRequests.workspaceId, captured.workspace));
+      expect(rows).toHaveLength(1);
+      expect(rows[0]?.status).toBe("ok");
+      expect(rows[0]?.attempts.map((attempt) => attempt.provider)).toEqual(["p", "p"]);
+      expect(rows[0]?.paramsBlobId).not.toBeNull();
+      expect(rows[0]?.outputNodeId).not.toBeNull();
+      if (path.endsWith("/chat/completions")) expect(rows[0]?.inputNodeId).not.toBeNull();
+      else expect(rows[0]?.inputNodeId).toBeNull();
+
+      const uncaptured = await openAIWorkspace([{ kind: "ok" }]);
+      const offResponse = await post(path, uncaptured.apiKey.key, {
+        model: uncaptured.slug,
+        ...input,
+      });
+      expect(offResponse.status).toBe(200);
+      await offResponse.json();
+      const offRows = await db
+        .select()
+        .from(telemetryRequests)
+        .where(eq(telemetryRequests.workspaceId, uncaptured.workspace));
+      expect(offRows).toHaveLength(0);
+      expect(await completionsOf(uncaptured.apiKey.id)).toHaveLength(1);
+    });
+
+    test(`${path}: provider restrictions survive fallback, opt-in metadata identifies the winner`, async () => {
+      const setup = await openAIWorkspace([{ kind: "ok" }]);
+      const base = {
+        ...input,
+        models: ["unknown-primary", setup.slug],
+        session_id: "test-session",
+      };
+      const blocked = await post(path, setup.apiKey.key, {
+        ...base,
+        provider: { only: ["not-p"] },
+      });
+      expect(blocked.status).toBe(400);
+      expect(hits.get(setup.keys[0]!)).toBeUndefined();
+      const response = await post(
+        path,
+        setup.apiKey.key,
+        { ...base, provider: { only: ["p"] } },
+        { "x-openrouter-metadata": "enabled" },
+      );
+      expect(response.status).toBe(200);
+      expect(await response.json()).toMatchObject({
+        model: setup.slug,
+        openrouter_metadata: {
+          requested: "unknown-primary",
+          strategy: "fallback",
+          endpoints: { available: [{ provider: "p", selected: true }] },
+        },
+      });
+      const rows = await completionsOf(setup.apiKey.id);
+      expect(rows).toHaveLength(1);
+      expect(rows[0]?.clientSession).toBe("test-session");
+    });
+
+    test(`${path}: stateless Google upstream even when store is omitted`, async () => {
+      const setup = await openAIWorkspace([]);
+      const google = await addGoogleProvider(setup, [{ kind: "ok" }]);
+      const response = await post(
+        path,
+        setup.apiKey.key,
+        { ...input, model: setup.slug, stream: true },
+        { "x-openrouter-metadata": "enabled" },
+      );
+      expect(response.status).toBe(200);
+      const text = await response.text();
+      expect(text).toContain(terminal);
+      expect(text).toContain('"openrouter_metadata"');
+      expect(googleStorage.get(google.keys[0]!)).toBe(false);
+    });
+  }
+
+  test("authenticated state refusals are captured without attempts", async () => {
+    const setup = await openAIWorkspace([{ kind: "ok" }]);
+    await setup.owner.caller.telemetry.setSettings({
+      workspace: setup.workspace,
       enabled: true,
-      recordInputs: true,
-      recordOutputs: true,
+      recordInputs: false,
+      recordOutputs: false,
     });
-    const response = await post("/api/openai/v1/responses", captured.apiKey.key, {
-      model: captured.slug,
-      input: "hi",
-    });
-    expect(response.status).toBe(200);
-    await response.json();
+    for (const path of ["/api/openai/v1/responses", "/api/google/v1beta/interactions"]) {
+      const response = await post(path, setup.apiKey.key, {
+        model: setup.slug,
+        input: "hi",
+        store: true,
+      });
+      expect(response.status).toBe(400);
+    }
     const rows = await db
       .select()
       .from(telemetryRequests)
-      .where(eq(telemetryRequests.workspaceId, captured.workspace));
-    expect(rows).toHaveLength(1);
-    expect(rows[0]?.status).toBe("ok");
-    expect(rows[0]?.attempts.map((attempt) => attempt.provider)).toEqual(["p", "p"]);
-    expect(rows[0]?.paramsBlobId).not.toBeNull();
-    expect(rows[0]?.outputNodeId).not.toBeNull();
-    // No fabricated input transcript nodes: the request had no Chat Completions messages.
-    expect(rows[0]?.inputNodeId).toBeNull();
+      .where(eq(telemetryRequests.workspaceId, setup.workspace));
+    expect(rows).toHaveLength(2);
+    for (const row of rows) expect(row).toMatchObject({ status: "error", attempts: [] });
+    expect(hits.get(setup.keys[0]!)).toBeUndefined();
+  });
 
-    const uncaptured = await openAIWorkspace([{ kind: "ok" }]);
-    const offResponse = await post("/api/anthropic/v1/messages", uncaptured.apiKey.key, {
-      model: uncaptured.slug,
-      messages: [{ role: "user", content: "hi" }],
+  test("failure after opening but before a delta records the committed attempt once", async () => {
+    const setup = await openAIWorkspace([]);
+    const google = await addGoogleProvider(setup, [{ kind: "openingError" }, { kind: "ok" }]);
+    await fillFirst(setup, "g", google.credentialIds[0]!);
+    const response = await post("/api/google/v1beta/interactions", setup.apiKey.key, {
+      model: setup.slug,
+      input: "hi",
+      stream: true,
     });
-    expect(offResponse.status).toBe(200);
-    await offResponse.json();
-    const offRows = await db
-      .select()
-      .from(telemetryRequests)
-      .where(eq(telemetryRequests.workspaceId, uncaptured.workspace));
-    expect(offRows).toHaveLength(0);
-    expect(await completionsOf(uncaptured.apiKey.id)).toHaveLength(1);
+    const text = await response.text();
+    expect(text).toContain("event: interaction.created");
+    expect(text).toContain("event: error");
+    expect(hits.get(google.keys[1]!)).toBeUndefined();
+    const rows = await completionsOf(setup.apiKey.id);
+    expect(rows).toHaveLength(1);
+    expect(rows[0]).toMatchObject({ providerGenId: "early-id", finishReason: "error" });
+  });
+
+  test("model discovery pages move across the same routable set in both directions", async () => {
+    const setup = await openAIWorkspace([{ kind: "ok" }]);
+    const other = `m-${crypto.randomUUID()}`;
+    await setup.owner.caller.gateway.providers.import({
+      workspace: setup.workspace,
+      provider: {
+        slug: "p",
+        name: "Fake",
+        npm: "@ai-sdk/openai-compatible",
+        env: ["API_KEY"],
+        api: `http://127.0.0.1:${upstream.port}/v1`,
+      },
+      models: [model(setup.slug), model(other)],
+    });
+    const list = async (query: string) =>
+      (await (await get(`/api/anthropic/v1/models?limit=1${query}`, setup.apiKey.key)).json()) as {
+        data: { id: string }[];
+        has_more: boolean;
+      };
+    const first = await list("");
+    expect(first.has_more).toBe(true);
+    const second = await list(`&after_id=${first.data[0]!.id}`);
+    expect(second.has_more).toBe(false);
+    expect([first.data[0]!.id, second.data[0]!.id].sort()).toEqual([setup.slug, other].sort());
+    expect((await list(`&before_id=${second.data[0]!.id}`)).data).toEqual(first.data);
+    const google = (await (
+      await get("/api/google/v1beta/models?pageSize=1", setup.apiKey.key)
+    ).json()) as { nextPageToken: string; models: { baseModelId: string }[] };
+    const next = (await (
+      await get(
+        `/api/google/v1beta/models?pageSize=1&pageToken=${google.nextPageToken}`,
+        setup.apiKey.key,
+      )
+    ).json()) as { models: { baseModelId: string }[] };
+    expect([...google.models, ...next.models].map((m) => m.baseModelId).sort()).toEqual(
+      [setup.slug, other].sort(),
+    );
   });
 });

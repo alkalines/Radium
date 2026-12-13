@@ -1,3 +1,4 @@
+import type { ProviderPricing } from "contracts/gateway/provider";
 import type { RoutingStrategy } from "contracts/routing/settings";
 
 /**
@@ -13,6 +14,16 @@ export type SelectionCandidate = {
   offerKey?: string;
   priority: number;
   weight: number;
+  /**
+   * The offer's `supported_parameters` (OpenRouter names). Absent means unknown, which
+   * fails closed when a request sets `require_parameters`.
+   */
+  supportedParameters?: readonly string[];
+  /**
+   * The offer's frozen per-token USD quote for this request (service tier / inference
+   * mode applied). Absent means unknown, which fails closed under a `max_price` ceiling.
+   */
+  pricing?: ProviderPricing;
 };
 
 /** Routing identity of a selection candidate: its explicit id, else its provider slug. */

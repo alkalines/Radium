@@ -8,7 +8,11 @@ import {
   type ToolSet,
   wrapLanguageModel,
 } from "ai";
-import type { LanguageModelV4CallOptions, LanguageModelV4StreamPart } from "@ai-sdk/provider";
+import type {
+  JSONValue,
+  LanguageModelV4CallOptions,
+  LanguageModelV4StreamPart,
+} from "@ai-sdk/provider";
 
 import type {
   CaptureContext,
@@ -18,6 +22,7 @@ import type {
   GatewayDeps,
 } from "../deps";
 import type { RoutedProvider } from "./connector";
+import { collectRouterContinuations, RouterContinuations } from "./reasoning";
 import { GatewayRequestError } from "./routable";
 import {
   type AttemptOutcome,
@@ -75,11 +80,18 @@ export type CompletionOptions = {
 };
 
 /** Provider facts read from raw upstream chunks while a stream runs. */
-export type RawFacts = { serviceTier?: string; cacheWrite1h?: number };
+export type RawFacts = {
+  serviceTier?: string;
+  cacheWrite1h?: number;
+  providerId?: string;
+  finishReason?: string;
+  stopSequence?: string;
+};
 
 /** Called after a generation settles; timing values are milliseconds and callback failures are non-fatal. */
 export type genCallbackType = (genCompletion: {
   genId?: string;
+  finishReason?: string;
   usage: CompletionUsage;
   genTime: number;
   ttft: number;
@@ -130,7 +142,16 @@ export type CanonicalRequest = {
   seed?: number;
   presencePenalty?: number;
   frequencyPenalty?: number;
-  reasoning?: { effort?: string; enabled?: boolean; max_tokens?: number };
+  reasoning?: { effort?: string; enabled?: boolean; max_tokens?: number; exclude?: boolean };
+  reasoningSummary?: string;
+  textVerbosity?: string;
+  minP?: number;
+  topA?: number;
+  repetitionPenalty?: number;
+  cacheControl?: { type: "ephemeral"; ttl?: "5m" | "1h" };
+  /** Built by the translators from validated fields, never raw request options. */
+  googleOptions?: Record<string, JSONValue>;
+  openaiOptions?: Record<string, JSONValue>;
   /** Merged reasoning effort (`reasoning.effort` over the wire-level effort field). */
   reasoningEffort?: string;
   /** Raw requested service tier (`auto` means none); the pipeline canonicalizes it. */
@@ -166,6 +187,71 @@ export type AISDKStreamHooks = {
   options?: CompletionOptions;
   rawFacts?: RawFacts;
 };
+
+function anthropicOptions(request: CanonicalRequest, tier: string | undefined) {
+  const settings: Record<string, JSONValue> = {};
+  if (tier === "standard_only") settings.serviceTier = tier;
+  else if (tier) settings.speed = tier === "default" ? "standard" : "fast";
+  if (request.parallelToolCalls === false) settings.disableParallelToolUse = true;
+  if (request.cacheControl) settings.cacheControl = request.cacheControl;
+  if (request.reasoning?.max_tokens) {
+    settings.thinking = { type: "enabled", budgetTokens: request.reasoning.max_tokens };
+  } else if (request.reasoning?.enabled != null) {
+    settings.thinking = { type: request.reasoning.enabled ? "adaptive" : "disabled" };
+  }
+  if (request.reasoningEffort)
+    settings.effort = request.reasoningEffort === "minimal" ? "low" : request.reasoningEffort;
+  return settings;
+}
+
+/** Only the selected provider gets options; storage policy overrides every request. */
+function connectorOptions(
+  request: CanonicalRequest,
+  provider: RoutedProvider,
+  tier: string | undefined,
+): Record<string, Record<string, JSONValue>> | undefined {
+  switch (provider.info.npm) {
+    case "@ai-sdk/openai":
+    case "@opencoredev/loginwithchatgpt-ai": {
+      const reasoning = provider.info.inferenceMode?.provider_body.reasoning;
+      const openai: Record<string, JSONValue> = {
+        ...request.openaiOptions,
+        store: false,
+        reasoningSummary: request.reasoningSummary ?? "auto",
+      };
+      if (request.textVerbosity) openai.textVerbosity = request.textVerbosity;
+      if (reasoning) openai.reasoningMode = reasoning.mode;
+      if (tier) openai.serviceTier = tier;
+      if (request.reasoningEffort) openai.reasoningEffort = request.reasoningEffort;
+      if (request.promptCacheKey) openai.promptCacheKey = request.promptCacheKey;
+      if (request.parallelToolCalls !== undefined)
+        openai.parallelToolCalls = request.parallelToolCalls;
+      return { openai };
+    }
+    case "@ai-sdk/google": {
+      const google: Record<string, JSONValue> = { ...request.googleOptions, store: false };
+      if (tier) google.serviceTier = tier === "default" ? "standard" : tier;
+      if (request.reasoningEffort) google.thinkingLevel = request.reasoningEffort;
+      return { google };
+    }
+    case "@ai-sdk/anthropic":
+      return { anthropic: anthropicOptions(request, tier) };
+    case "@ai-sdk/openai-compatible":
+    case "radium-local-ai":
+      if (tier)
+        return {
+          [provider.info.name.split(".")[0]?.trim() ?? provider.info.name]: { service_tier: tier },
+        };
+  }
+  return undefined;
+}
+
+function structuredOutput(format: CanonicalResponseFormat | undefined) {
+  if (format?.type === "json_object") return Output.json();
+  if (format?.type !== "json_schema") return undefined;
+  const { schema, name, description } = format.json_schema;
+  return Output.object({ schema: jsonSchema(schema ?? {}), name, description });
+}
 
 /**
  * Build the AI SDK `streamText` call for one routed attempt from a canonical request:
@@ -240,14 +326,61 @@ export function createAISDKStream(
   if (
     npm !== "@openrouter/ai-sdk-provider" &&
     npm !== "@ai-sdk/anthropic" &&
-    canonical.explicitCaching
+    (canonical.explicitCaching || canonical.cacheControl)
   ) {
     throw new CompletionRequestError(
       "Explicit cache directives are not supported by this provider.",
       true,
     );
   }
+  if (tier === "standard_only" && npm !== "@ai-sdk/anthropic") {
+    throw new CompletionRequestError("standard_only requires an Anthropic provider.", true);
+  }
   const responsesProvider = npm === "@ai-sdk/openai" || npm === "@opencoredev/loginwithchatgpt-ai";
+  const router = npm === "@openrouter/ai-sdk-provider";
+  if (
+    canonical.googleOptions &&
+    Object.keys(canonical.googleOptions).length &&
+    npm !== "@ai-sdk/google"
+  ) {
+    throw new CompletionRequestError(
+      "The requested Interactions settings require a Google provider.",
+      true,
+    );
+  }
+  if (
+    ((canonical.openaiOptions && Object.keys(canonical.openaiOptions).length) ||
+      canonical.textVerbosity) &&
+    !responsesProvider
+  ) {
+    throw new CompletionRequestError(
+      "The requested Responses settings require an OpenAI provider.",
+      true,
+    );
+  }
+  if (canonical.reasoningSummary && !responsesProvider && !router) {
+    throw new CompletionRequestError(
+      "Reasoning summaries are not supported by this provider.",
+      true,
+    );
+  }
+  if (
+    !router &&
+    (canonical.minP != null || canonical.topA != null || canonical.repetitionPenalty != null)
+  ) {
+    throw new CompletionRequestError(
+      "min_p, top_a and repetition_penalty require an OpenRouter provider.",
+      true,
+    );
+  }
+  if (
+    canonical.parallelToolCalls === false &&
+    !responsesProvider &&
+    !router &&
+    npm !== "@ai-sdk/anthropic"
+  ) {
+    throw new CompletionRequestError("This provider cannot disable parallel tool calls.", true);
+  }
   if (
     responsesProvider &&
     (canonical.present.stop ||
@@ -276,9 +409,22 @@ export function createAISDKStream(
     throw new CompletionRequestError("This compatible connector does not support top_k.", true);
   const settings = {
     parallelToolCalls: canonical.parallelToolCalls,
-    reasoning: canonical.reasoningEffort || canonical.reasoning ? canonical.reasoning : undefined,
+    reasoning:
+      canonical.reasoningSummary && router
+        ? { ...canonical.reasoning, summary: canonical.reasoningSummary }
+        : canonical.reasoning,
     user: canonical.user,
-    ...(npm === "@openrouter/ai-sdk-provider" && tier ? { extraBody: { service_tier: tier } } : {}),
+    ...(router
+      ? {
+          extraBody: {
+            service_tier: tier,
+            min_p: canonical.minP,
+            top_a: canonical.topA,
+            repetition_penalty: canonical.repetitionPenalty,
+            cache_control: canonical.cacheControl,
+          },
+        }
+      : {}),
   };
   const baseModel = provider.connector(provider.info.modelId, settings);
   if (typeof baseModel === "string")
@@ -294,6 +440,8 @@ export function createAISDKStream(
     frequencyPenalty: canonical.frequencyPenalty,
     serviceTier: tier,
     reasoningEffort: canonical.reasoningEffort,
+    reasoningSummary: canonical.reasoningSummary,
+    textVerbosity: canonical.textVerbosity,
     reasoningMode: modeBody?.reasoning?.mode,
     responseFormat:
       canonical.responseFormat?.type === "text" ? undefined : canonical.responseFormat,
@@ -317,6 +465,7 @@ export function createAISDKStream(
     middleware: {
       specificationVersion: "v4",
       async transformParams({ params }) {
+        if (router && !options?.internalCall) collectRouterContinuations(params.prompt);
         if (!options?.internalCall) return params;
         const providerOptions = { ...options.internalCall.providerOptions };
         for (const [name, values] of Object.entries(params.providerOptions ?? {})) {
@@ -331,6 +480,8 @@ export function createAISDKStream(
         };
       },
       async wrapStream({ doStream }) {
+        const continuations =
+          router && !canonical.reasoning?.exclude ? new RouterContinuations() : undefined;
         options?.onModelStreamStart?.();
         const result = await doStream();
         return {
@@ -351,6 +502,42 @@ export function createAISDKStream(
                     );
                 }
                 options?.onModelStreamPart?.(part);
+                // streamText would fetch a generated file URL itself. Interactions clients
+                // need the original URI (which may even be a provider storage reference).
+                if (
+                  npm === "@ai-sdk/google" &&
+                  !options?.internalCall &&
+                  part.type === "file" &&
+                  part.data.type === "url"
+                ) {
+                  controller.enqueue({
+                    type: "custom",
+                    kind: "google.media_url",
+                    providerMetadata: {
+                      google: { uri: part.data.url.href, mediaType: part.mediaType },
+                    },
+                  });
+                  return;
+                }
+                continuations?.observe(part, controller);
+                if (rawFacts && part.type === "response-metadata" && part.id)
+                  rawFacts.providerId = part.id;
+                if (rawFacts && part.type === "finish") {
+                  const { raw, unified } = part.finishReason;
+                  rawFacts.finishReason =
+                    unified === "tool-calls" ? "tool_calls" : (raw ?? unified);
+                  const served = part.providerMetadata?.google?.serviceTier;
+                  if (typeof served === "string")
+                    rawFacts.serviceTier = served === "standard" ? "default" : served;
+                }
+                if (
+                  canonical.reasoning?.exclude &&
+                  (part.type === "reasoning-start" ||
+                    part.type === "reasoning-delta" ||
+                    part.type === "reasoning-end" ||
+                    part.type === "reasoning-file")
+                )
+                  return;
                 if (
                   part.type === "raw" &&
                   rawFacts &&
@@ -358,12 +545,11 @@ export function createAISDKStream(
                   typeof part.rawValue === "object"
                 ) {
                   const event = part.rawValue as Record<string, unknown>;
+                  const nested = event.message ?? event.response;
                   const message =
-                    event.message && typeof event.message === "object"
-                      ? (event.message as Record<string, unknown>)
-                      : event.response && typeof event.response === "object"
-                        ? (event.response as Record<string, unknown>)
-                        : event;
+                    nested && typeof nested === "object"
+                      ? (nested as Record<string, unknown>)
+                      : event;
                   const usage =
                     message.usage && typeof message.usage === "object"
                       ? (message.usage as Record<string, unknown>)
@@ -371,6 +557,14 @@ export function createAISDKStream(
                   const tierValue = message.service_tier ?? usage.service_tier;
                   const speed = usage.speed;
                   if (npm === "@ai-sdk/anthropic") {
+                    if (
+                      event.delta &&
+                      typeof event.delta === "object" &&
+                      "stop_sequence" in event.delta &&
+                      typeof event.delta.stop_sequence === "string"
+                    ) {
+                      rawFacts.stopSequence = event.delta.stop_sequence;
+                    }
                     const creation = usage.cache_creation;
                     if (
                       creation &&
@@ -391,22 +585,12 @@ export function createAISDKStream(
       },
     },
   });
-  const openaiOptions = {
-    store: false,
-    reasoningSummary: "auto",
-    ...(modeBody?.reasoning ? { reasoningMode: modeBody.reasoning.mode } : {}),
-    ...(tier ? { serviceTier: tier === "fast" ? "priority" : tier } : {}),
-    ...(canonical.reasoningEffort ? { reasoningEffort: canonical.reasoningEffort } : {}),
-    ...(canonical.promptCacheKey ? { promptCacheKey: canonical.promptCacheKey } : {}),
-    ...(canonical.parallelToolCalls !== undefined
-      ? { parallelToolCalls: canonical.parallelToolCalls }
-      : {}),
-  };
   if (
     tier &&
     npm === "@ai-sdk/anthropic" &&
     tier !== "default" &&
     tier !== "priority" &&
+    tier !== "standard_only" &&
     tier !== "fast"
   )
     throw new CompletionRequestError(`Anthropic does not support service tier ${tier}.`, true);
@@ -421,9 +605,38 @@ export function createAISDKStream(
       "This compatible model does not advertise the requested service tier.",
       true,
     );
+  const tools = canonical.buildTools();
+  if (
+    !responsesProvider &&
+    npm !== "@ai-sdk/anthropic" &&
+    Object.values(tools).some((tool) => tool.strict)
+  ) {
+    throw new CompletionRequestError(
+      "This connector cannot enforce strict function schemas.",
+      true,
+    );
+  }
   return streamText({
     model,
     messages: canonical.messages,
+    // Public callers supply URLs for the provider, not permission for the server to fetch them.
+    experimental_download: options?.internalCall
+      ? undefined
+      : async (files) =>
+          files.map(({ url, isUrlSupportedByModel }) => {
+            if (!["http:", "https:"].includes(url.protocol) || url.username || url.password) {
+              throw new CompletionRequestError(
+                "Expected an HTTP(S) media URL without credentials.",
+              );
+            }
+            if (!isUrlSupportedByModel && npm !== "@ai-sdk/google" && !responsesProvider) {
+              throw new CompletionRequestError(
+                "This provider cannot accept the supplied media URL.",
+                true,
+              );
+            }
+            return null;
+          }),
     // Clients intentionally control their own system and developer messages through this
     // authenticated API endpoint.
     allowSystemInMessages: true,
@@ -431,49 +644,11 @@ export function createAISDKStream(
     headers: modeHeaders,
     maxOutputTokens: canonical.maxOutputTokens,
     stopSequences: canonical.stopSequences,
-    tools: canonical.buildTools(),
+    tools,
     toolChoice: canonical.toolChoice,
     maxRetries: 0,
-    ...(canonical.responseFormat?.type === "json_schema"
-      ? {
-          output: Output.object({
-            schema: jsonSchema(canonical.responseFormat.json_schema.schema ?? {}),
-            name: canonical.responseFormat.json_schema.name,
-            description: canonical.responseFormat.json_schema.description,
-          }),
-        }
-      : canonical.responseFormat?.type === "json_object"
-        ? { output: Output.json() }
-        : {}),
-    providerOptions:
-      npm === "@ai-sdk/openai" || npm === "@opencoredev/loginwithchatgpt-ai"
-        ? { openai: openaiOptions }
-        : npm === "@ai-sdk/anthropic"
-          ? {
-              anthropic: {
-                ...(tier ? { speed: tier === "default" ? "standard" : "fast" } : {}),
-                ...(canonical.reasoning?.max_tokens
-                  ? { thinking: { type: "enabled", budgetTokens: canonical.reasoning.max_tokens } }
-                  : canonical.reasoning?.enabled === false
-                    ? { thinking: { type: "disabled" } }
-                    : canonical.reasoning?.enabled === true
-                      ? { thinking: { type: "adaptive" } }
-                      : {}),
-                ...(canonical.reasoningEffort
-                  ? {
-                      effort:
-                        canonical.reasoningEffort === "minimal" ? "low" : canonical.reasoningEffort,
-                    }
-                  : {}),
-              },
-            }
-          : compatibleLike && tier
-            ? {
-                [provider.info.name.split(".")[0]?.trim() ?? provider.info.name]: {
-                  service_tier: tier,
-                },
-              }
-            : undefined,
+    output: structuredOutput(canonical.responseFormat),
+    providerOptions: connectorOptions(canonical, provider, tier),
     temperature: canonical.temperature,
     topP: canonical.topP,
     includeRawChunks: true,
@@ -571,8 +746,8 @@ export class GenerationSettlement {
       rawFacts: RawFacts;
       cacheTtls: ReadonlySet<string>;
       providerDispatched: () => boolean;
-      genId: () => string | undefined;
-      onSettled: genCallbackType;
+      genId?: () => string | undefined;
+      onSettled: genCallbackType & { committed?: () => boolean };
       startedAt: number;
     },
   ) {}
@@ -612,7 +787,7 @@ export class GenerationSettlement {
     const { result, rawFacts, cacheTtls, providerDispatched, genId, onSettled, startedAt } =
       this.args;
     // An attempt that failed before any output is retried elsewhere; record only the winner.
-    if (this.streamError !== undefined && this.firstTokenAt === undefined) return;
+    if (this.errored && !this.hasOutput && !onSettled.committed?.()) return;
     let usageUnavailable = false;
     const usage = await Promise.resolve(result.usage).catch(() => {
       // Some adapters reject usage after dispatch; retain the zero-usage fallback only then.
@@ -625,7 +800,8 @@ export class GenerationSettlement {
 
     try {
       await onSettled({
-        genId: genId(),
+        genId: rawFacts.providerId ?? genId?.(),
+        finishReason: this.errored ? "error" : rawFacts.finishReason,
         ...(!usageUnavailable ? await settlementMetadata(result) : {}),
         ...(rawFacts.serviceTier ? { serviceTier: rawFacts.serviceTier } : {}),
         usageUnavailable,
@@ -687,6 +863,7 @@ export type PipelineCompletionContext = {
 /** One translator stream: wire payloads plus the assembled response for opaque capture. */
 export type TranslatorStream = {
   stream: ReadableStream<string>;
+  errorFrame?: (failure: UpstreamFailure) => string;
   /** Complete wire response; captured (new surfaces) once the stream ends successfully. */
   finalPayload?: () => unknown;
 };
@@ -739,6 +916,8 @@ export type RunCompletionArgs<T> = {
   serviceTier?: string;
   inferenceMode?: string;
   preferences?: RoutingPreferences;
+  models?: readonly string[];
+  refusal?: string;
   session: Promise<RoutingSession | undefined>;
   /** The client's own session id for direct calls (never for Chatroom turns). */
   clientSession?: string;
@@ -746,11 +925,13 @@ export type RunCompletionArgs<T> = {
     provider: RoutedProvider,
     settle: (generation: Generation) => Promise<void>,
     generationId: string,
+    model: string,
   ) => Promise<AttemptOutcome<T>>;
   attemptStreaming?: (
     provider: RoutedProvider,
     settle: (generation: Generation) => Promise<void>,
     generationId: string,
+    model: string,
   ) => Promise<AttemptOutcome<TranslatorStream>>;
 };
 
@@ -792,50 +973,43 @@ export async function runCompletion<T>(args: RunCompletionArgs<T>): Promise<Resp
       : undefined;
 
   try {
-    const [plan, routingSession] = await Promise.all([
-      planRouting(context.deps.store.db, {
-        workspaceId: context.workspaceId,
-        model: args.model,
-        serviceTier: args.serviceTier,
-        inferenceMode: args.inferenceMode,
-        preferences: args.preferences ?? { allowFallbacks: true },
-      }),
-      args.session,
-    ]);
-    const routing: RoutingRequest = { plan, session: routingSession, signal: context.signal };
-
-    if (args.stream) {
-      return await streamingCompletion(args, routing, generationId, capture);
+    const metadata =
+      context.headers?.get("x-openrouter-metadata") === "enabled"
+        ? new RoutingMetadata(args.model)
+        : undefined;
+    if (args.refusal) throw new GatewayRequestError(args.refusal);
+    const models = args.models?.length ? [...new Set([args.model, ...args.models])] : [args.model];
+    for (const model of models) {
+      context.signal?.throwIfAborted();
+      try {
+        const [plan, session] = await Promise.all([
+          planRouting(context.deps.store.db, {
+            workspaceId: context.workspaceId,
+            model,
+            serviceTier: args.serviceTier,
+            inferenceMode: args.inferenceMode,
+            preferences: args.preferences ?? { allowFallbacks: true },
+          }),
+          args.session,
+        ]);
+        const routing: RoutingRequest = { plan, session, signal: context.signal };
+        const selected = model === args.model ? args : { ...args, model };
+        if (metadata) metadata.plan = plan;
+        return await (args.stream
+          ? streamingCompletion(selected, routing, generationId, capture, metadata)
+          : jsonCompletion(selected, routing, generationId, capture, metadata));
+      } catch (error) {
+        if (
+          model === models.at(-1) ||
+          !(
+            error instanceof GatewayRequestError ||
+            (error instanceof RoutingError && error.canFallbackModel)
+          )
+        )
+          throw error;
+      }
     }
-
-    const attempt = args.attemptNonStreaming;
-    if (!attempt) throw new Error("runCompletion requires a non-streaming attempt.");
-    const routed = await routeWithFailover(
-      context.deps,
-      routing,
-      withAttemptRecording(capture, context.signal, async (provider) => {
-        try {
-          const value = await attempt(
-            provider,
-            (settled) =>
-              settleGeneration(args, provider, settled, {
-                genId: generationId,
-                canceled: false,
-                capture,
-              }),
-            generationId,
-          );
-          return value.ok ? { ok: true as const, value: value.value } : value;
-        } catch (error) {
-          return { ok: false as const, failure: completionFailure(error, false) };
-        }
-      }),
-    );
-
-    spec.captureResponse?.(capture, routed.value);
-    spec.rewriteId?.(routed.value, generationId, routed.provider.info.slug);
-    await capture?.finish({ status: "ok" });
-    return Response.json(routed.value);
+    throw new GatewayRequestError("No eligible model.");
   } catch (error) {
     await capture?.finish(captureFailure(error, context.signal));
     const response = spec.errorResponse(error);
@@ -844,11 +1018,96 @@ export async function runCompletion<T>(args: RunCompletionArgs<T>): Promise<Resp
   }
 }
 
+/** Only exposed on opt-in. No endpoint URLs, credential identities or failed prompts. */
+class RoutingMetadata {
+  attempts = 0;
+
+  plan?: RoutingRequest["plan"];
+  constructor(private readonly requested: string) {}
+
+  forProvider(slug: string) {
+    const plan = this.plan;
+    if (!plan) return undefined;
+    const available = plan.providers.map(({ slug: provider }) => ({
+      provider,
+      model: plan.model,
+      selected: provider === slug,
+    }));
+    return {
+      requested: this.requested,
+      strategy: this.requested === plan.model ? "direct" : "fallback",
+      attempt: this.attempts,
+      is_byok: true,
+      summary: `available=${available.length}, selected=${slug}`,
+      endpoints: { total: available.length, available },
+    };
+  }
+}
+
+async function jsonCompletion<T>(
+  args: RunCompletionArgs<T>,
+  routing: RoutingRequest,
+  generationId: string,
+  capture: GatewayCaptureHandle | undefined,
+  metadata: RoutingMetadata | undefined,
+): Promise<Response> {
+  const { context, spec } = args;
+  const attempt = args.attemptNonStreaming;
+  if (!attempt) throw new Error("runCompletion requires a non-streaming attempt.");
+  const routed = await routeWithFailover(
+    context.deps,
+    routing,
+    withAttemptRecording(capture, context.signal, async (provider) => {
+      if (metadata) metadata.attempts++;
+      try {
+        const value = await attempt(
+          provider,
+          (settled) =>
+            settleGeneration(args, provider, settled, {
+              genId: generationId,
+              canceled: () => false,
+              capture,
+            }),
+          generationId,
+          args.model,
+        );
+        return value.ok ? { ok: true as const, value: value.value } : value;
+      } catch (error) {
+        return { ok: false as const, failure: completionFailure(error, false) };
+      }
+    }),
+  );
+
+  if (metadata && routed.value && typeof routed.value === "object") {
+    Object.assign(routed.value, {
+      openrouter_metadata: metadata.forProvider(routed.provider.info.slug),
+    });
+  }
+  spec.captureResponse?.(capture, routed.value);
+  spec.rewriteId?.(routed.value, generationId, routed.provider.info.slug);
+  await capture?.finish(terminalCapture(routed.value));
+  return Response.json(routed.value);
+}
+
+/** Responses and Interactions can terminate with a failed object over HTTP 200. */
+function terminalCapture(payload: unknown): CaptureResult {
+  if (
+    payload &&
+    typeof payload === "object" &&
+    "status" in payload &&
+    payload.status === "failed"
+  ) {
+    return { status: "error", error: { message: "Provider generation failed." } };
+  }
+  return { status: "ok" };
+}
+
 async function streamingCompletion<T>(
   args: RunCompletionArgs<T>,
   routing: RoutingRequest,
   generationId: string,
   capture: GatewayCaptureHandle | undefined,
+  metadata: RoutingMetadata | undefined,
 ): Promise<Response> {
   const { context, spec } = args;
   const attempt = args.attemptStreaming;
@@ -862,23 +1121,27 @@ async function streamingCompletion<T>(
     withAttemptRecording(capture, context.signal, async (provider) => {
       // Only the committed attempt may record usage; failed attempts are retried elsewhere.
       let committed = false;
+      if (metadata) metadata.attempts++;
       frameState.providerSlug = provider.info.slug;
       try {
-        const outcome = await attempt(
-          provider,
-          async (settled) => {
-            if (!committed) return;
-            // The listener may synchronously cancel the stream; read its state afterwards.
-            await settleGeneration(args, provider, settled, {
-              genId: generationId,
-              providerGenId: frameState.providerGenerationId,
-              finishReason: frameState.finishReason,
-              canceled: streamCanceled,
-              capture,
-            });
+        // A short response can finish before read() observes the first queued payload.
+        let pending: Generation | undefined;
+        const record = (generation: Generation) =>
+          settleGeneration(args, provider, generation, {
+            genId: generationId,
+            providerGenId: frameState.providerGenerationId,
+            finishReason: frameState.finishReason,
+            canceled: () => streamCanceled || context.signal?.aborted === true,
+            capture,
+          });
+        const settle = Object.assign(
+          async (generation: Generation) => {
+            if (committed) await record(generation);
+            else pending = generation;
           },
-          generationId,
+          { committed: () => committed },
         );
+        const outcome = await attempt(provider, settle, generationId, args.model);
         if (!outcome.ok) return outcome;
         const reader = outcome.value.stream.getReader();
         const first = await reader.read();
@@ -891,6 +1154,7 @@ async function streamingCompletion<T>(
           return { ok: false as const, failure };
         }
         committed = true;
+        if (pending) await record(pending);
         return { ok: true as const, value: { ...outcome.value, reader, first: first.value } };
       } catch (error) {
         return { ok: false as const, failure: completionFailure(error, false) };
@@ -904,15 +1168,37 @@ async function streamingCompletion<T>(
   frameState.providerSlug = providerSlug;
   const encoder = new TextEncoder();
   const body = new ReadableStream<Uint8Array>({
+    // Opt-in Chat metadata belongs on the final JSON chunk before [DONE].
     async start(controller) {
       const send = (text: string) => controller.enqueue(encoder.encode(text));
+      let pendingChat: string | undefined;
+      const attachMetadata = (json: string) =>
+        JSON.stringify({
+          ...JSON.parse(json),
+          openrouter_metadata: metadata?.forProvider(providerSlug),
+        });
       const forward = (providerPayload: string) => {
         spec.captureChunk?.(capture, providerPayload, frameState);
         const transformed = spec.transformChunk
           ? spec.transformChunk(providerPayload, frameState)
           : providerPayload;
         if (transformed === undefined) return;
-        send(spec.frame ? spec.frame(transformed) : `data: ${transformed}\n\n`);
+        if (metadata && spec.protocol === "chat-completions") {
+          if (pendingChat) send(`data: ${pendingChat}\n\n`);
+          pendingChat = transformed;
+        } else if (
+          metadata &&
+          /^(?:event: (?:response\.(?:completed|incomplete)|message_stop|interaction\.completed))\n/.test(
+            transformed,
+          )
+        ) {
+          send(
+            transformed.replace(
+              /^data: (.+)$/m,
+              (_, json: string) => `data: ${attachMetadata(json)}`,
+            ),
+          );
+        } else send(spec.frame ? spec.frame(transformed) : `data: ${transformed}\n\n`);
       };
 
       let result: CaptureResult = { status: "ok" };
@@ -923,13 +1209,17 @@ async function streamingCompletion<T>(
           if (next.done) break;
           forward(next.value);
         }
+        if (pendingChat) send(`data: ${attachMetadata(pendingChat)}\n\n`);
         if (spec.endFrame) send(spec.endFrame);
       } catch (error) {
         if (!streamCanceled) {
           // Output already reached the client, so the failure is reported, never retried.
           const failure = completionFailure(error, true);
           await routed.reportLateFailure(failure);
-          send(spec.streamErrorFrame(failure, providerSlug));
+          if (pendingChat) send(`data: ${pendingChat}\n\n`);
+          send(
+            translatorStream.errorFrame?.(failure) ?? spec.streamErrorFrame(failure, providerSlug),
+          );
           result =
             failure.kind === "aborted" || context.signal?.aborted
               ? { status: "aborted", canceled: true }
@@ -939,6 +1229,8 @@ async function streamingCompletion<T>(
       // A canceled stream is finished by `cancel`, after the translator settled usage.
       if (streamCanceled) return;
       spec.captureFinal?.(capture, translatorStream);
+      if (capture && result.status === "ok")
+        result = terminalCapture(translatorStream.finalPayload?.());
       await capture?.finish(result);
       controller.close();
     },
@@ -1012,7 +1304,7 @@ async function settleGeneration<T>(
     genId: string;
     providerGenId?: string;
     finishReason?: string;
-    canceled: boolean;
+    canceled: () => boolean;
     capture: GatewayCaptureHandle | undefined;
   },
 ) {
@@ -1045,10 +1337,10 @@ async function settleGeneration<T>(
     target: provider.info,
     requestedServiceTier: args.serviceTier,
     stream: args.stream,
-    canceled: details.canceled,
+    canceled: details.canceled(),
     genId: details.genId,
-    providerGenId: generation.genId || details.providerGenId || details.genId,
-    finishReason: details.finishReason || "stop",
+    providerGenId: generation.genId || details.providerGenId || "",
+    finishReason: generation.finishReason ?? details.finishReason ?? "stop",
     generation,
   });
 }

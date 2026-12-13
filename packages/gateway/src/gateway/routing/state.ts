@@ -372,6 +372,8 @@ export async function planRouting(
       ...(provider.offerKey ? { offerKey: provider.offerKey } : {}),
       priority: provider.routing.priority,
       weight: provider.routing.weight,
+      supportedParameters: provider.model.supported_parameters,
+      ...(provider.quote ? { pricing: provider.quote } : {}),
     })),
     request.preferences,
     metrics,

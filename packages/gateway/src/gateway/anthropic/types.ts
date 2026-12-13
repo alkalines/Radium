@@ -1,5 +1,7 @@
 import * as z from "zod";
 
+import { routingFields } from "../routing/extensions";
+
 /*
  * Anthropic Messages wire format accepted by `POST /api/anthropic/v1/messages` (and listed by
  * `GET /api/anthropic/v1/models`). The request schema is the only runtime-parsed shape; unknown
@@ -12,12 +14,33 @@ const cacheControl = z.object({
   ttl: z.optional(z.enum(["5m", "1h"])),
 });
 
+const imageSource = z.union([
+  z.object({ type: z.literal("base64"), media_type: z.string(), data: z.string() }).loose(),
+  z.object({ type: z.literal("url"), url: z.string() }).loose(),
+  z.object({ type: z.literal("file"), file_id: z.string() }).loose(),
+]);
+
 const imageBlock = z.object({
   type: z.literal("image"),
-  source: z.union([
-    z.object({ type: z.literal("base64"), media_type: z.string(), data: z.string() }).loose(),
-    z.object({ type: z.literal("url"), url: z.string() }).loose(),
-  ]),
+  source: imageSource,
+  cache_control: z.optional(cacheControl),
+});
+
+const documentSource = z.union([
+  z.object({ type: z.literal("url"), url: z.string() }).loose(),
+  z.object({ type: z.literal("base64"), media_type: z.string(), data: z.string() }).loose(),
+  z.object({ type: z.literal("file"), file_id: z.string() }).loose(),
+  z
+    .object({ type: z.literal("text"), media_type: z.optional(z.string()), data: z.string() })
+    .loose(),
+]);
+
+const documentBlock = z.object({
+  type: z.literal("document"),
+  source: documentSource,
+  title: z.optional(z.string()),
+  context: z.optional(z.string()),
+  citations: z.optional(z.object({ enabled: z.boolean() }).loose()),
   cache_control: z.optional(cacheControl),
 });
 
@@ -34,6 +57,7 @@ const textBlock = z.object({
 export const MessagesRequestContentBlock = z.union([
   textBlock,
   imageBlock,
+  documentBlock,
   z.object({
     type: z.literal("tool_use"),
     id: z.string(),
@@ -43,8 +67,11 @@ export const MessagesRequestContentBlock = z.union([
   z.object({
     type: z.literal("tool_result"),
     tool_use_id: z.string(),
-    content: z.optional(z.union([z.string(), z.array(z.union([textBlock, imageBlock]))])),
+    content: z.optional(
+      z.union([z.string(), z.array(z.union([textBlock, imageBlock, documentBlock]))]),
+    ),
     is_error: z.optional(z.boolean()),
+    cache_control: z.optional(cacheControl),
   }),
   z.object({
     type: z.literal("thinking"),
@@ -65,7 +92,7 @@ const message = z.object({
 });
 
 /** `POST /v1/messages` request body. `max_tokens` is required by Anthropic; the translator fills it. */
-export const Messages_RequestBody = z.object({
+export const Messages_RequestBody = z.strictObject({
   model: z.string(),
   messages: z.array(message).min(1),
   system: z.optional(z.union([z.string(), z.array(textBlock)])),
@@ -79,9 +106,11 @@ export const Messages_RequestBody = z.object({
     z.array(
       z
         .object({
+          type: z.optional(z.string()),
           name: z.optional(z.string()),
           description: z.optional(z.string()),
           input_schema: z.optional(z.any()),
+          strict: z.optional(z.boolean()),
           cache_control: z.optional(cacheControl),
         })
         .loose(),
@@ -104,8 +133,36 @@ export const Messages_RequestBody = z.object({
       })
       .loose(),
   ),
+  output_config: z.optional(
+    z
+      .object({
+        format: z.optional(
+          z
+            .object({
+              type: z.literal("json_schema"),
+              schema: z.record(z.string(), z.unknown()),
+              name: z.optional(z.string()),
+              strict: z.optional(z.boolean()),
+            })
+            .loose(),
+        ),
+        effort: z.optional(z.enum(["low", "medium", "high", "xhigh", "max"])),
+      })
+      .loose(),
+  ),
+  reasoning: z.optional(
+    z
+      .object({
+        exclude: z.optional(z.boolean()),
+        max_tokens: z.optional(z.number()),
+        effort: z.optional(z.string()),
+      })
+      .loose(),
+  ),
+  cache_control: z.optional(cacheControl),
   metadata: z.optional(z.object({ user_id: z.optional(z.string()) }).loose()),
   service_tier: z.optional(z.string()),
+  ...routingFields,
 });
 
 export type Messages_RequestBody_Type = z.infer<typeof Messages_RequestBody>;
@@ -165,8 +222,10 @@ export const Messages_Response = z.object({
     z.literal("stop_sequence"),
     z.literal("tool_use"),
     z.literal("refusal"),
+    z.literal("pause_turn"),
+    z.literal("model_context_window_exceeded"),
   ]),
-  stop_sequence: z.null(),
+  stop_sequence: z.string().nullable(),
   usage: Messages_Usage,
 });
 
@@ -221,7 +280,7 @@ export const Messages_StreamEvent = z.union([
     type: z.literal("message_delta"),
     delta: z.object({
       stop_reason: Messages_Response["shape"]["stop_reason"],
-      stop_sequence: z.null(),
+      stop_sequence: z.string().nullable(),
     }),
     usage: Messages_Usage,
   }),

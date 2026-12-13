@@ -7,6 +7,7 @@ import {
   CompletionRequestError,
   CompletionStreamError,
   NonStreamingCompletion,
+  openAIToCanonical,
   openAIToModelMessages,
   StreamCompletion,
 } from "./translator";
@@ -151,14 +152,14 @@ test('reasoning_effort "none" is accepted and flows to the connector and provide
   assert.equal(openai?.reasoningEffort, "none");
 });
 
-test("rejects unsupported price constraints instead of silently routing without them", () => {
+test("accepts price constraints so routing can enforce them instead of ignoring them", () => {
   assert.equal(
     ChatCompletions_RequestBody.safeParse({
       model: "test",
       messages: [],
       provider: { max_price: { prompt: 1 } },
     }).success,
-    false,
+    true,
   );
 });
 
@@ -443,4 +444,269 @@ test("an unsupported-setting warning at stream start surfaces as a capability st
         error.upstreamError.capability &&
         !error.outputStarted),
   );
+});
+
+test("extended sampling, verbosity and reasoning controls map to the canonical request", () => {
+  const canonical = openAIToCanonical(
+    {
+      model: "test",
+      messages: [{ role: "user", content: "hello" }],
+      min_p: 0.1,
+      top_a: 0.2,
+      repetition_penalty: 1.1,
+      verbosity: "low",
+      reasoning: { exclude: true, summary: "concise", effort: "low" },
+    },
+    fakeRoutedProvider("@ai-sdk/openai"),
+  );
+  assert.equal(canonical.minP, 0.1);
+  assert.equal(canonical.topA, 0.2);
+  assert.equal(canonical.repetitionPenalty, 1.1);
+  assert.equal(canonical.textVerbosity, "low");
+  assert.equal(canonical.reasoningSummary, "concise");
+  assert.equal(canonical.reasoning?.exclude, true);
+  assert.equal(canonical.reasoningEffort, "low");
+  assert.equal(canonical.unsupportedKey, undefined);
+});
+
+test("URL documents forward as URLs and inline non-image files and file ids are refused", () => {
+  const [message] = openAIToModelMessages([
+    {
+      role: "user",
+      content: [
+        {
+          type: "file",
+          file: { file_data: "https://example.com/report.pdf?sig=x", filename: "report.pdf" },
+        },
+      ],
+    },
+  ]);
+  assert.equal(message?.role, "user");
+  const part =
+    message?.role === "user" && Array.isArray(message.content) ? message.content[0] : undefined;
+  assert.equal(part?.type, "file");
+  if (part?.type === "file") {
+    assert.equal(part.data instanceof URL, true);
+    assert.equal(String(part.data), "https://example.com/report.pdf?sig=x");
+    assert.equal(part.mediaType, "application/pdf");
+    assert.equal(part.filename, "report.pdf");
+  }
+  assert.throws(
+    () =>
+      openAIToModelMessages([
+        {
+          role: "user",
+          content: [{ type: "file", file: { file_data: "data:application/pdf;base64,JVBERi0=" } }],
+        },
+      ]),
+    (error: unknown) => error instanceof CompletionRequestError,
+  );
+  assert.throws(
+    () =>
+      openAIToModelMessages([
+        { role: "user", content: [{ type: "file", file: { file_id: "file-123" } }] },
+      ]),
+    (error: unknown) => error instanceof CompletionRequestError,
+  );
+});
+
+test("inline images are preserved while non-HTTP media URLs are refused", () => {
+  const [inline] = openAIToModelMessages([
+    {
+      role: "user",
+      content: [{ type: "image_url", image_url: { url: "data:image/png;base64,AAA" } }],
+    },
+  ]);
+  const inlinePart =
+    inline?.role === "user" && Array.isArray(inline.content) ? inline.content[0] : undefined;
+  assert.equal(inlinePart?.type, "image");
+  if (inlinePart?.type === "image")
+    assert.equal(String(inlinePart.image), "data:image/png;base64,AAA");
+  assert.throws(
+    () =>
+      openAIToModelMessages([
+        {
+          role: "user",
+          content: [{ type: "image_url", image_url: { url: "ftp://example.com/x.png" } }],
+        },
+      ]),
+    (error: unknown) => error instanceof CompletionRequestError,
+  );
+  assert.throws(
+    () =>
+      openAIToModelMessages([
+        {
+          role: "user",
+          content: [{ type: "image_url", image_url: { url: "https://u:p@example.com/x.png" } }],
+        },
+      ]),
+    (error: unknown) => error instanceof CompletionRequestError,
+  );
+});
+
+test("inline audio is refused and audio URLs forward with an inferred media type", () => {
+  assert.throws(
+    () =>
+      openAIToModelMessages([
+        {
+          role: "user",
+          content: [{ type: "input_audio", input_audio: { data: "QUJD", format: "wav" } }],
+        },
+      ]),
+    (error: unknown) => error instanceof CompletionRequestError,
+  );
+  const [message] = openAIToModelMessages([
+    {
+      role: "user",
+      content: [
+        {
+          type: "input_audio",
+          input_audio: { data: "https://example.com/clip.wav", format: "wav" },
+        },
+      ],
+    },
+  ]);
+  const part =
+    message?.role === "user" && Array.isArray(message.content) ? message.content[0] : undefined;
+  assert.equal(part?.type, "file");
+  if (part?.type === "file") assert.equal(part.mediaType, "audio/wav");
+});
+
+test("signed and encrypted reasoning replay bridges to OpenRouter provider options", () => {
+  const [signed] = openAIToModelMessages([
+    {
+      role: "assistant",
+      content: "",
+      reasoning_details: [
+        {
+          type: "reasoning.text",
+          id: "r1",
+          index: 0,
+          text: "thinking",
+          signature: "sig-1",
+          format: "anthropic-claude-v1",
+        },
+      ],
+    },
+  ]);
+  const signedPart =
+    signed?.role === "assistant" && Array.isArray(signed.content) ? signed.content[0] : undefined;
+  assert.equal(signedPart?.type, "reasoning");
+  if (signedPart?.type === "reasoning") {
+    assert.deepEqual(signedPart.providerOptions?.openrouter?.reasoning_details, [
+      {
+        format: "anthropic-claude-v1",
+        id: "r1",
+        index: 0,
+        type: "reasoning.text",
+        text: "thinking",
+        signature: "sig-1",
+      },
+    ]);
+    assert.equal(signedPart.providerOptions?.anthropic?.signature, "sig-1");
+  }
+
+  const [encrypted] = openAIToModelMessages([
+    {
+      role: "assistant",
+      content: "",
+      reasoning_details: [
+        { type: "reasoning.encrypted", id: "rs_1", format: "openai-responses-v1", data: "cipher" },
+      ],
+    },
+  ]);
+  const encryptedPart =
+    encrypted?.role === "assistant" && Array.isArray(encrypted.content)
+      ? encrypted.content[0]
+      : undefined;
+  assert.equal(encryptedPart?.type, "reasoning");
+  if (encryptedPart?.type === "reasoning") {
+    assert.deepEqual(encryptedPart.providerOptions?.openrouter?.reasoning_details, [
+      { format: "openai-responses-v1", id: "rs_1", type: "reasoning.encrypted", data: "cipher" },
+    ]);
+    assert.equal(encryptedPart.providerOptions?.openai?.reasoningEncryptedContent, "cipher");
+    assert.equal(encryptedPart.providerOptions?.openai?.itemId, "rs_1");
+  }
+
+  const [google] = openAIToModelMessages([
+    {
+      role: "assistant",
+      content: "",
+      reasoning_details: [
+        {
+          type: "reasoning.text",
+          id: "g1",
+          index: 2,
+          text: "pondering",
+          signature: "gsig",
+          format: "google-gemini-v1",
+        },
+      ],
+    },
+  ]);
+  const googlePart =
+    google?.role === "assistant" && Array.isArray(google.content) ? google.content[0] : undefined;
+  assert.equal(googlePart?.type, "reasoning");
+  if (googlePart?.type === "reasoning") {
+    assert.equal(googlePart.providerOptions?.google?.signature, "gsig");
+    assert.deepEqual(googlePart.providerOptions?.openrouter?.reasoning_details, [
+      {
+        format: "google-gemini-v1",
+        id: "g1",
+        index: 2,
+        type: "reasoning.text",
+        text: "pondering",
+        signature: "gsig",
+      },
+    ]);
+  }
+});
+
+test("top-level cache_control maps to the canonical cache directive", () => {
+  const parsed = ChatCompletions_RequestBody.safeParse({
+    model: "test",
+    messages: [{ role: "user", content: "hello" }],
+    cache_control: { type: "ephemeral", ttl: "1h" },
+  });
+  assert.equal(parsed.success, true);
+  if (!parsed.success) return;
+  const canonical = openAIToCanonical(parsed.data, fakeRoutedProvider("@ai-sdk/openai"));
+  assert.deepEqual(canonical.cacheControl, { type: "ephemeral", ttl: "1h" });
+  assert.equal(canonical.explicitCaching, true);
+});
+
+test("native Google thought signatures surface with the google-gemini-v1 format", async () => {
+  const provider = fakeRoutedProvider("@ai-sdk/google", () => {
+    const parts: LanguageModelV4StreamPart[] = [
+      { type: "stream-start", warnings: [] },
+      { type: "reasoning-start", id: "r0", providerMetadata: { google: { signature: "gsig" } } },
+      { type: "reasoning-delta", id: "r0", delta: "pondering" },
+      { type: "reasoning-end", id: "r0", providerMetadata: { google: { signature: "gsig" } } },
+      { type: "text-start", id: "t0" },
+      { type: "text-delta", id: "t0", delta: "answer" },
+      { type: "text-end", id: "t0" },
+      {
+        type: "finish",
+        finishReason: { unified: "stop", raw: "stop" },
+        usage: {
+          inputTokens: { total: 1, noCache: 1, cacheRead: undefined, cacheWrite: undefined },
+          outputTokens: { total: 1, text: 1, reasoning: undefined },
+        },
+      },
+    ];
+    return new ReadableStream({
+      start(controller) {
+        for (const part of parts) controller.enqueue(part);
+        controller.close();
+      },
+    });
+  });
+  const response = await NonStreamingCompletion(
+    { model: "test", messages: [{ role: "user", content: "hello" }] },
+    provider,
+    async () => undefined,
+  );
+  const detail = response.choices[0]?.message.reasoning_details?.[0];
+  assert.equal(detail?.signature, "gsig");
+  assert.equal(detail?.format, "google-gemini-v1");
 });

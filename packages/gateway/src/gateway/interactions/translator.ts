@@ -1,3 +1,5 @@
+import type { JSONValue } from "@ai-sdk/provider";
+import * as z from "zod";
 import {
   jsonSchema,
   tool,
@@ -8,6 +10,8 @@ import {
 } from "ai";
 
 import type { RoutedProvider } from "../connector";
+import { mediaTypeForUrl, mediaUrl } from "../media";
+
 import {
   CompletionRequestError,
   CompletionStreamError,
@@ -16,21 +20,27 @@ import {
   runCompletion,
   throwStreamError,
   type CanonicalRequest,
+  type CanonicalToolChoice,
+  type CanonicalResponseFormat,
   type PipelineCompletionContext,
   type ProtocolSpec,
+  type RawFacts,
   type TranslatorStream,
   type genCallbackType,
 } from "../pipeline";
+import { routerReasoning, routerReplay } from "../reasoning";
 import { GatewayRequestError } from "../routable";
 import { RoutingError } from "../routing/execute";
 import { boundedMessage, type UpstreamFailure } from "../routing/failures";
 import { extractRoutingSessionFromTexts, explicitClientSessionId } from "../routing/session";
+import { routingOptions } from "../routing/extensions";
 import {
   googleStatusName,
   type InteractionsContentBlock_Type,
-  type InteractionsInputItem_Type,
   type InteractionsStep_Type,
   type Interactions_StreamEvent_Type,
+  type InteractionsResponseFormatEntry_Type,
+  type InteractionsToolChoice_Type,
   type Interactions_RequestBody_Type,
   type Interactions_Response_Type,
   type InteractionsUsage_Type,
@@ -81,18 +91,17 @@ export function googleStreamErrorFrame(failure: UpstreamFailure, _providerSlug: 
   return `event: error\ndata: ${JSON.stringify(event)}\n\n`;
 }
 
-/** Whether a stream part carries model content (vs. lifecycle parts like `start`). */
-function isContentPart(part: TextStreamPart<ToolSet>): boolean {
-  return (
-    part.type === "text-start" ||
-    part.type === "text-delta" ||
-    part.type === "reasoning-start" ||
-    part.type === "reasoning-delta" ||
-    part.type === "tool-input-start" ||
-    part.type === "tool-input-delta" ||
-    part.type === "tool-call"
-  );
-}
+// The installed Interactions SDK translates image/video deltas to files but passes
+// audio and document deltas only as raw events. Do not drop these modalities.
+const additionalMedia = z.object({
+  event_type: z.literal("step.delta"),
+  delta: z.object({
+    type: z.enum(["audio", "document"]),
+    mime_type: z.string().optional(),
+    data: z.string().optional(),
+    uri: z.string().optional(),
+  }),
+});
 
 function frameEvent(event: Interactions_StreamEvent_Type): string {
   return `event: ${event.event_type}\ndata: ${JSON.stringify(event)}\n\n`;
@@ -115,25 +124,67 @@ function contentBlocksText(
   return text || undefined;
 }
 
+const mediaFallbacks: { [kind: string]: string } = {
+  audio: "audio/mpeg",
+  video: "video/mp4",
+  document: "application/pdf",
+  image: "image/png",
+};
+
+type MediaBlock = {
+  type: "image" | "audio" | "video" | "document";
+  data?: string;
+  mime_type?: string;
+  uri?: string;
+};
+
+function assertImageBlock(block: MediaBlock) {
+  if (block.mime_type && !block.mime_type.startsWith("image/")) {
+    throw new CompletionRequestError("Image blocks require an image media type.");
+  }
+  if (block.data?.startsWith("data:")) {
+    throw new CompletionRequestError("Image data must be raw base64, not a data URL.");
+  }
+}
+
+function filePart(block: MediaBlock): { type: "file"; data: string | URL; mediaType: string } {
+  if (block.type === "image") assertImageBlock(block);
+  if (block.uri) {
+    const url = mediaUrl(block.uri);
+    return {
+      type: "file",
+      data: url,
+      mediaType:
+        block.mime_type ?? mediaTypeForUrl(url, mediaFallbacks[block.type] ?? "application/pdf"),
+    };
+  }
+  if (block.data && block.type === "image") {
+    return { type: "file", data: block.data, mediaType: block.mime_type ?? "image/png" };
+  }
+  if (block.data) {
+    throw new CompletionRequestError(
+      block.type + " blocks require a uri; inline data is not supported on this surface.",
+    );
+  }
+  throw new CompletionRequestError(block.type + " blocks require data or a uri.");
+}
+
 function userParts(blocks: InteractionsContentBlock_Type[] | undefined): UserPart[] {
   const parts: UserPart[] = [];
   for (const block of blocks ?? []) {
     if (block.type === "text") {
       parts.push({ type: "text", text: block.text });
     } else if (block.type === "image") {
+      assertImageBlock(block);
       if (block.data) {
-        parts.push({
-          type: "image",
-          image: block.data,
-          mediaType: block.mime_type,
-        } as UserPart);
+        parts.push({ type: "image", image: block.data, mediaType: block.mime_type } as UserPart);
       } else if (block.uri) {
-        parts.push({ type: "image", image: new URL(block.uri) } as UserPart);
+        parts.push({ type: "image", image: mediaUrl(block.uri) } as UserPart);
       } else {
         throw new CompletionRequestError("Image blocks require data or a uri.");
       }
     } else {
-      throw new CompletionRequestError(`Unsupported content block type ${block.type}.`);
+      parts.push(filePart(block) as UserPart);
     }
   }
   return parts;
@@ -166,26 +217,90 @@ export function interactionsSessionTexts(request: Interactions_RequestBody_Type)
   return { system: systemText(request), user, assistant };
 }
 
-function toolResultOutput(
-  item: Extract<InteractionsInputItem_Type, { type: "function_result" }>,
-): { type: "text" | "error-text"; value: string } | { type: "content"; value: UserPart[] } {
+type ToolContentPart =
+  | { type: "text"; text: string }
+  | {
+      type: "file";
+      data: { type: "url"; url: URL } | { type: "data"; data: string };
+      mediaType: string;
+    };
+
+type FunctionResultItem = { result?: unknown; is_error?: boolean; signature?: string };
+
+function resultBlocks(result: unknown[]): InteractionsContentBlock_Type[] {
+  const blocks: InteractionsContentBlock_Type[] = [];
+  for (const entry of result) {
+    if (!entry || typeof entry !== "object") {
+      throw new CompletionRequestError("function_result content blocks must be objects.");
+    }
+    const block = entry as { [key: string]: unknown };
+    const kind = block.type;
+    if (kind === "text") {
+      if (typeof block.text !== "string") {
+        throw new CompletionRequestError("function_result text blocks require text.");
+      }
+      blocks.push({ type: "text", text: block.text });
+    } else if (kind === "image" || kind === "audio" || kind === "video" || kind === "document") {
+      if (block.data !== undefined && typeof block.data !== "string") {
+        throw new CompletionRequestError("function_result media blocks require string data.");
+      }
+      if (block.uri !== undefined && typeof block.uri !== "string") {
+        throw new CompletionRequestError("function_result media blocks require a string uri.");
+      }
+      if (block.mime_type !== undefined && typeof block.mime_type !== "string") {
+        throw new CompletionRequestError(
+          "function_result media blocks require a string mime_type.",
+        );
+      }
+      blocks.push({
+        type: kind,
+        data: block.data as string | undefined,
+        mime_type: block.mime_type as string | undefined,
+        uri: block.uri as string | undefined,
+      });
+    } else {
+      throw new CompletionRequestError("Unsupported function_result content block type.");
+    }
+  }
+  return blocks;
+}
+
+function toolResultOutput(item: FunctionResultItem) {
   const result = item.result;
-  let output:
+  type Output =
     | { type: "text" | "error-text"; value: string }
-    | { type: "content"; value: UserPart[] };
+    | { type: "content"; value: ToolContentPart[] };
+  let output: Output;
   if (typeof result === "string" || result === undefined) {
     output = { type: "text", value: result ?? "" };
   } else if (Array.isArray(result)) {
-    const blocks = result as InteractionsContentBlock_Type[];
+    const blocks = resultBlocks(result);
     if (blocks.every((block) => block.type === "text")) {
       output = { type: "text", value: contentBlocksText(blocks) ?? "" };
     } else {
-      output = { type: "content", value: userParts(blocks) };
+      const value: ToolContentPart[] = blocks.map((block) => {
+        if (block.type === "text") return { type: "text", text: block.text };
+        const part = filePart(block);
+        return {
+          type: "file",
+          data:
+            part.data instanceof URL
+              ? { type: "url", url: part.data }
+              : { type: "data", data: part.data },
+          mediaType: part.mediaType,
+        };
+      });
+      output = { type: "content", value };
     }
   } else {
     output = { type: "text", value: JSON.stringify(result) };
   }
   if (item.is_error) {
+    if (output.type === "content" && output.value.some((part) => part.type !== "text")) {
+      throw new CompletionRequestError(
+        "Error function results cannot carry media content on this surface.",
+      );
+    }
     const text =
       output.type === "content"
         ? output.value.map((part) => (part.type === "text" ? part.text : "")).join("")
@@ -193,6 +308,58 @@ function toolResultOutput(
     return { type: "error-text", value: text };
   }
   return output;
+}
+
+type ThoughtItem = {
+  signature?: string;
+  encrypted?: string;
+  redacted?: string;
+  id?: string;
+  summary?: { type: string; text: string }[];
+};
+
+function thoughtAssistantPart(item: ThoughtItem): AssistantPart {
+  const text = (item.summary ?? [])
+    .filter((part) => part.type === "text")
+    .map((part) => part.text)
+    .join("\n");
+  const replay = routerReplay({
+    signature: item.signature,
+    encrypted: item.encrypted,
+    redacted: item.redacted,
+    id: item.id,
+    text,
+  });
+  return {
+    type: "reasoning",
+    text,
+    providerOptions: {
+      ...(item.signature ? { google: { signature: item.signature } } : {}),
+      ...(replay.reasoning_details.length > 0 ? { openrouter: replay } : {}),
+    },
+  } as AssistantPart;
+}
+
+function functionResultMessage(
+  item: FunctionResultItem & { call_id?: string; id?: string; name?: string },
+  toolNamesByCallId: Map<string, string>,
+) {
+  const callId = item.call_id ?? item.id;
+  if (!callId) {
+    throw new CompletionRequestError("function_result steps require a call_id.");
+  }
+  return {
+    role: "tool",
+    content: [
+      {
+        type: "tool-result",
+        toolCallId: callId,
+        toolName: item.name ?? toolNamesByCallId.get(callId) ?? callId,
+        output: toolResultOutput(item),
+        ...(item.signature ? { providerOptions: { google: { signature: item.signature } } } : {}),
+      },
+    ],
+  } as ModelMessage;
 }
 
 /** Convert an Interactions request body into canonical model messages. */
@@ -240,19 +407,16 @@ export function interactionsToModelMessages(
       messages.push({ role: "user", content: parts.length > 0 ? parts : "" });
     } else if (item.type === "model_output") {
       flushUser();
-      const text = contentBlocksText(item.content);
-      if (text) pendingAssistant.push({ type: "text", text });
+      for (const block of item.content ?? []) {
+        if (block.type === "text") {
+          pendingAssistant.push({ type: "text", text: block.text });
+        } else {
+          pendingAssistant.push(filePart(block) as AssistantPart);
+        }
+      }
     } else if (item.type === "thought") {
       flushUser();
-      const text = (item.summary ?? [])
-        .filter((part) => part.type === "text")
-        .map((part) => part.text)
-        .join("\n");
-      pendingAssistant.push({
-        type: "reasoning",
-        text,
-        ...(item.signature ? { providerOptions: { google: { signature: item.signature } } } : {}),
-      } as AssistantPart);
+      pendingAssistant.push(thoughtAssistantPart(item));
     } else if (item.type === "function_call") {
       flushUser();
       toolNamesByCallId.set(item.id, item.name);
@@ -261,25 +425,12 @@ export function interactionsToModelMessages(
         toolCallId: item.id,
         toolName: item.name,
         input: item.arguments ?? {},
+        ...(item.signature ? { providerOptions: { google: { signature: item.signature } } } : {}),
       } as AssistantPart);
     } else if (item.type === "function_result") {
       flushAssistant();
       flushUser();
-      const callId = item.call_id ?? item.id;
-      if (!callId) {
-        throw new CompletionRequestError("function_result steps require a call_id.");
-      }
-      messages.push({
-        role: "tool",
-        content: [
-          {
-            type: "tool-result",
-            toolCallId: callId,
-            toolName: item.name ?? toolNamesByCallId.get(callId) ?? callId,
-            output: toolResultOutput(item),
-          },
-        ],
-      } as ModelMessage);
+      messages.push(functionResultMessage(item, toolNamesByCallId));
     } else {
       throw new CompletionRequestError(`Unsupported input step type ${item.type}.`);
     }
@@ -289,54 +440,162 @@ export function interactionsToModelMessages(
   return messages;
 }
 
-function interactionsReasoning(
-  thinking: { thinking_budget?: number; thinking_level?: string } | undefined,
-) {
+function interactionsReasoning(request: Interactions_RequestBody_Type) {
+  const generation = request.generation_config;
+  const thinking = generation?.thinking_config;
+  const level = generation?.thinking_level ?? thinking?.thinking_level;
+  const exclude = thinking?.include_thoughts === false;
   if (thinking?.thinking_budget !== undefined) {
-    return { enabled: thinking.thinking_budget > 0, max_tokens: thinking.thinking_budget };
+    return {
+      enabled: thinking.thinking_budget > 0,
+      max_tokens: thinking.thinking_budget,
+      ...(exclude ? { exclude: true } : {}),
+    };
   }
-  if (thinking?.thinking_level) return { effort: thinking.thinking_level };
+  if (level) return { effort: level, ...(exclude ? { exclude: true } : {}) };
+  if (exclude) return { exclude: true };
   return undefined;
+}
+
+function interactionsToolChoice(
+  choice: InteractionsToolChoice_Type | undefined,
+): CanonicalToolChoice | undefined {
+  if (choice === undefined) return undefined;
+  if (choice === "auto") return "auto";
+  if (choice === "any") return "required";
+  if (choice === "none") return "none";
+  const allowed = choice.allowed_tools;
+  if (!["validated", "valid", "auto", "any"].includes(allowed.mode)) {
+    throw new CompletionRequestError(
+      "Unsupported tool_choice allowed_tools mode " + allowed.mode + ".",
+    );
+  }
+  if (allowed.tools.length !== 1) {
+    throw new CompletionRequestError(
+      "tool_choice allowed_tools with more than one tool is not supported on this surface.",
+    );
+  }
+  return { type: "tool", toolName: allowed.tools[0]! };
+}
+
+function googleFormatEntry(entry: InteractionsResponseFormatEntry_Type) {
+  const out: { [key: string]: JSONValue } = { type: entry.type };
+  if ("mime_type" in entry && entry.mime_type) out.mimeType = entry.mime_type;
+  if (entry.type === "text" && entry.schema) {
+    out.schema = entry.schema as JSONValue;
+    out.mimeType ??= "application/json";
+  }
+  if (entry.type === "image") {
+    if (entry.aspect_ratio) out.aspectRatio = entry.aspect_ratio;
+    if (entry.image_size) out.imageSize = entry.image_size;
+    if (entry.background) out.background = entry.background;
+  }
+  if (entry.type === "video") {
+    if (entry.aspect_ratio) out.aspectRatio = entry.aspect_ratio;
+    if (entry.resolution) out.resolution = entry.resolution;
+    if (entry.duration) out.duration = entry.duration;
+    if (entry.delivery) out.delivery = entry.delivery;
+    if (entry.gcs_uri) out.gcsUri = entry.gcs_uri;
+  }
+  return out;
+}
+
+function interactionsResponseFormat(request: Interactions_RequestBody_Type) {
+  let entries: InteractionsResponseFormatEntry_Type[] = [];
+  if (Array.isArray(request.response_format)) entries = request.response_format;
+  else if (request.response_format) entries = [request.response_format];
+  // Output.object buffers partial JSON until parseable, reordering text around media.
+  // Let the native provider apply mixed formats in the client's original order instead.
+  if (
+    entries.length > 1 ||
+    entries.some((entry) => entry.type !== "text") ||
+    request.response_modalities?.some((type) => type !== "text")
+  ) {
+    return { responseFormat: undefined, nativeEntries: entries.map(googleFormatEntry) };
+  }
+  const textEntry = entries.find((entry) => entry.type === "text");
+  let responseFormat: CanonicalResponseFormat | undefined;
+  if (textEntry?.type === "text" && textEntry.schema) {
+    responseFormat = {
+      type: "json_schema",
+      json_schema: {
+        name: textEntry.name ?? "response",
+        description: textEntry.description,
+        schema: textEntry.schema,
+        strict: textEntry.strict,
+      },
+    };
+  } else if (textEntry?.type === "text" && textEntry.mime_type === "application/json") {
+    responseFormat = { type: "json_object" };
+  } else if (textEntry) {
+    responseFormat = { type: "text" };
+  }
+  return { responseFormat, nativeEntries: [] };
+}
+
+function buildInteractionsTools(request: Interactions_RequestBody_Type): ToolSet {
+  const tools: ToolSet = {};
+  for (const definition of request.tools ?? []) {
+    if (definition.type !== "function" || !definition.name) {
+      throw new CompletionRequestError(
+        "Only function tools are supported on the Interactions surface.",
+        true,
+      );
+    }
+    tools[definition.name] = tool({
+      description: definition.description,
+      inputSchema: jsonSchema(definition.parameters ?? { type: "object", properties: {} }),
+      strict: definition.strict,
+      ...(definition.cache_control
+        ? {
+            providerOptions: {
+              anthropic: { cacheControl: definition.cache_control },
+              openrouter: { cacheControl: definition.cache_control },
+            },
+          }
+        : {}),
+    });
+  }
+  return tools;
+}
+
+function interactionsGoogleOptions(
+  request: Interactions_RequestBody_Type,
+  nativeEntries: { [key: string]: JSONValue }[],
+) {
+  const options: { [key: string]: JSONValue } = {};
+  const summaries = request.generation_config?.thinking_summaries;
+  if (summaries) options.thinkingSummaries = summaries;
+  if (request.response_modalities) options.responseModalities = [...request.response_modalities];
+  if (nativeEntries.length > 0) options.responseFormat = nativeEntries;
+  return Object.keys(options).length > 0 ? options : undefined;
 }
 
 /** Convert an Interactions request for one routed attempt into the canonical pipeline request. */
 export function interactionsToCanonical(request: Interactions_RequestBody_Type): CanonicalRequest {
   const generation = request.generation_config;
   const thinking = generation?.thinking_config;
+  const thinkingLevel = generation?.thinking_level ?? thinking?.thinking_level;
+  const format = interactionsResponseFormat(request);
+  const googleOptions = interactionsGoogleOptions(request, format.nativeEntries);
   return {
     messages: interactionsToModelMessages(request),
-    buildTools: () => {
-      const tools: ToolSet = {};
-      for (const definition of request.tools ?? []) {
-        if (definition.type !== "function" || !definition.name) {
-          throw new CompletionRequestError(
-            "Only function tools are supported on the Interactions surface.",
-            true,
-          );
-        }
-        tools[definition.name] = tool({
-          description: definition.description,
-          inputSchema: jsonSchema(definition.parameters ?? { type: "object", properties: {} }),
-          ...(definition.cache_control
-            ? {
-                providerOptions: {
-                  anthropic: { cacheControl: definition.cache_control },
-                  openrouter: { cacheControl: definition.cache_control },
-                },
-              }
-            : {}),
-        });
-      }
-      return tools;
-    },
+    buildTools: () => buildInteractionsTools(request),
     maxOutputTokens: generation?.max_output_tokens,
     stopSequences: generation?.stop_sequences,
     temperature: generation?.temperature,
     topP: generation?.top_p,
     topK: generation?.top_k,
     seed: generation?.seed,
-    reasoning: interactionsReasoning(thinking),
-    reasoningEffort: thinking?.thinking_level,
+    toolChoice: interactionsToolChoice(generation?.tool_choice ?? request.tool_choice),
+    reasoning: interactionsReasoning(request),
+    reasoningEffort: thinkingLevel,
+    serviceTier: request.service_tier === "standard" ? "default" : request.service_tier,
+    minP: request.min_p,
+    topA: request.top_a,
+    repetitionPenalty: request.repetition_penalty,
+    responseFormat: format.responseFormat,
+    googleOptions,
     explicitCaching: (request.tools ?? []).some((definition) => definition.cache_control),
     present: {
       stop: generation?.stop_sequences != null,
@@ -348,10 +607,33 @@ export function interactionsToCanonical(request: Interactions_RequestBody_Type):
   };
 }
 
+type OutputContent =
+  | { type: "text"; text: string }
+  | {
+      type: "image" | "audio" | "video" | "document";
+      data?: string;
+      mime_type?: string;
+      uri?: string;
+    };
+
 type BlockState =
-  | { kind: "thought"; text: string; signature?: string }
-  | { kind: "text"; text: string }
-  | { kind: "function"; id: string; name: string; argsText: string; input?: unknown };
+  | {
+      kind: "thought";
+      text: string;
+      signature?: string;
+      encrypted?: string;
+      redacted?: string;
+      reasoningId?: string;
+    }
+  | { kind: "model_output"; content: OutputContent[] }
+  | {
+      kind: "function";
+      id: string;
+      name: string;
+      argsText: string;
+      input?: unknown;
+      signature?: string;
+    };
 
 function providerField(
   part: TextStreamPart<ToolSet>,
@@ -364,9 +646,25 @@ function providerField(
 }
 
 function thoughtSignature(part: TextStreamPart<ToolSet>): string | undefined {
+  const metadata = "providerMetadata" in part ? part.providerMetadata : undefined;
   return (
-    providerField(part, "google", "signature") ?? providerField(part, "anthropic", "signature")
+    providerField(part, "google", "signature") ??
+    providerField(part, "anthropic", "signature") ??
+    routerReasoning(metadata).signature
   );
+}
+function reasoningContinuation(part: TextStreamPart<ToolSet>) {
+  const metadata = "providerMetadata" in part ? part.providerMetadata : undefined;
+  const routed = routerReasoning(metadata);
+  return {
+    signature:
+      providerField(part, "google", "signature") ??
+      providerField(part, "anthropic", "signature") ??
+      routed.signature,
+    encrypted: providerField(part, "openai", "reasoningEncryptedContent") ?? routed.encrypted,
+    redacted: providerField(part, "anthropic", "redactedData") ?? routed.redacted,
+    reasoningId: routed.id,
+  };
 }
 
 /** Accumulates SDK stream parts into Interaction steps, emitting step events when streaming. */
@@ -377,22 +675,31 @@ class InteractionsAssembler {
 
   constructor(private readonly emit?: (event: Interactions_StreamEvent_Type) => void) {}
 
+  providerMetadata: unknown;
+
   private step(block: BlockState): InteractionsStep_Type {
     if (block.kind === "thought") {
       return {
         type: "thought",
         ...(block.signature ? { signature: block.signature } : {}),
+        ...(block.encrypted ? { encrypted: block.encrypted } : {}),
+        ...(block.redacted ? { redacted: block.redacted } : {}),
+        ...(block.reasoningId ? { id: block.reasoningId } : {}),
         ...(block.text ? { summary: [{ type: "text" as const, text: block.text }] } : {}),
       };
     }
-    if (block.kind === "text") {
-      return { type: "model_output", content: [{ type: "text", text: block.text }] };
+    if (block.kind === "model_output") {
+      return {
+        type: "model_output",
+        content: block.content.length > 0 ? block.content : [{ type: "text", text: "" }],
+      };
     }
     return {
       type: "function_call",
       id: block.id,
       name: block.name,
       arguments: toolArguments(block),
+      ...(block.signature ? { signature: block.signature } : {}),
     };
   }
 
@@ -408,7 +715,13 @@ class InteractionsAssembler {
       ? never
       : Extract<Interactions_StreamEvent_Type, { event_type: "step.start" }>["step"];
     if (block.kind === "function") {
-      step = { type: "function_call", id: block.id, name: block.name, arguments: {} };
+      step = {
+        type: "function_call",
+        id: block.id,
+        name: block.name,
+        arguments: {},
+        signature: block.signature,
+      };
     } else if (block.kind === "thought") {
       step = { type: "thought" };
     } else {
@@ -445,7 +758,31 @@ class InteractionsAssembler {
       case "tool-call":
         this.handleToolParts(part, settlement);
         break;
+      case "raw": {
+        const raw = part.rawValue;
+        if (!raw || typeof raw !== "object" || !("delta" in raw)) break;
+        const { delta } = raw;
+        if (
+          !delta ||
+          typeof delta !== "object" ||
+          !("type" in delta) ||
+          (delta.type !== "audio" && delta.type !== "document")
+        )
+          break;
+        const media = additionalMedia.safeParse(raw);
+        if (media.success && (media.data.delta.data || media.data.delta.uri)) {
+          this.appendOutputMedia(media.data.delta, settlement);
+        }
+        break;
+      }
+      case "file":
+        this.handleFilePart(part, settlement);
+        break;
+      case "custom":
+        this.handleCustomPart(part, settlement);
+        break;
       case "finish": {
+        this.providerMetadata = "providerMetadata" in part ? part.providerMetadata : undefined;
         const reason: unknown = part.finishReason;
         if (typeof reason === "string") {
           this.finishReason = reason;
@@ -469,26 +806,26 @@ class InteractionsAssembler {
   }
 
   private handleTextParts(
-    part: Extract<TextStreamPart<ToolSet>, { type: "text-start" | "text-delta" | "text-end" }>,
+    part: { type: "text-start" | "text-delta" | "text-end"; id: string; text?: string },
     settlement: GenerationSettlement,
   ) {
     switch (part.type) {
       case "text-start":
-        this.openBlock(part.id, { kind: "text", text: "" });
+        this.openBlock(part.id, { kind: "model_output", content: [] });
         break;
       case "text-delta": {
         const index = this.open.get(part.id);
         const block = index === undefined ? undefined : this.blocks[index];
-        if (block?.kind !== "text") break;
-        if (part.text) settlement.markOutput();
-        block.text += part.text;
-        if (part.text) {
-          this.emit?.({
-            event_type: "step.delta",
-            index: index!,
-            delta: { type: "text", text: part.text },
-          });
-        }
+        if (block?.kind !== "model_output" || !part.text) break;
+        settlement.markOutput();
+        const last = block.content[block.content.length - 1];
+        if (last?.type === "text") last.text += part.text;
+        else block.content.push({ type: "text", text: part.text });
+        this.emit?.({
+          event_type: "step.delta",
+          index: index!,
+          delta: { type: "text", text: part.text },
+        });
         break;
       }
       case "text-end": {
@@ -502,6 +839,62 @@ class InteractionsAssembler {
     }
   }
 
+  private appendOutputMedia(content: OutputContent, settlement: GenerationSettlement) {
+    settlement.markOutput();
+    let index = [...this.open.values()].find((i) => this.blocks[i]?.kind === "model_output");
+    let key = "";
+    if (index === undefined) {
+      key = "file:" + String(this.blocks.length);
+      index = this.openBlock(key, { kind: "model_output", content: [] });
+    }
+    const block = this.blocks[index]!;
+    if (block.kind !== "model_output") return;
+    block.content.push(content);
+    this.emit?.({
+      event_type: "step.delta",
+      index,
+      delta: content,
+    } as Interactions_StreamEvent_Type);
+    if (key) {
+      this.stopBlock(index);
+      this.open.delete(key);
+    }
+  }
+
+  private handleFilePart(
+    part: { type: "file"; file: { base64: string; mediaType: string } },
+    settlement: GenerationSettlement,
+  ) {
+    const mediaType = part.file.mediaType;
+    const top = mediaType.split("/")[0];
+    const kind = top === "image" || top === "video" || top === "audio" ? top : "document";
+    this.appendOutputMedia(
+      { type: kind, data: part.file.base64, mime_type: mediaType },
+      settlement,
+    );
+  }
+
+  private handleCustomPart(
+    part: {
+      type: "custom";
+      kind: string;
+      providerMetadata?: { [provider: string]: { [field: string]: unknown } };
+    },
+    settlement: GenerationSettlement,
+  ) {
+    if (part.kind !== "google.media_url") return;
+    const google = part.providerMetadata?.google;
+    const uri = typeof google?.uri === "string" ? google.uri : undefined;
+    if (!uri) return;
+    const declared = typeof google?.mediaType === "string" ? google.mediaType : undefined;
+    const parsed = URL.parse(uri);
+    if (!parsed) return;
+    const mediaType = declared ?? mediaTypeForUrl(parsed, "application/octet-stream");
+    const top = mediaType.split("/")[0];
+    const kind = top === "image" || top === "video" || top === "audio" ? top : "document";
+    this.appendOutputMedia({ type: kind, uri, mime_type: mediaType }, settlement);
+  }
+
   private handleReasoningParts(
     part: Extract<
       TextStreamPart<ToolSet>,
@@ -511,11 +904,7 @@ class InteractionsAssembler {
   ) {
     switch (part.type) {
       case "reasoning-start":
-        this.openBlock(part.id, {
-          kind: "thought",
-          text: "",
-          signature: thoughtSignature(part),
-        });
+        this.openBlock(part.id, { kind: "thought", text: "", ...reasoningContinuation(part) });
         break;
       case "reasoning-delta": {
         const index = this.open.get(part.id);
@@ -537,13 +926,16 @@ class InteractionsAssembler {
         const index = this.open.get(part.id);
         const block = index === undefined ? undefined : this.blocks[index];
         if (index === undefined || block?.kind !== "thought") break;
-        const signature = thoughtSignature(part) ?? block.signature;
-        if (signature) {
-          block.signature = signature;
+        const cont = reasoningContinuation(part);
+        if (cont.signature) block.signature = cont.signature;
+        if (cont.encrypted) block.encrypted = cont.encrypted;
+        if (cont.redacted) block.redacted = cont.redacted;
+        if (cont.reasoningId) block.reasoningId = cont.reasoningId;
+        if (block.signature) {
           this.emit?.({
             event_type: "step.delta",
             index,
-            delta: { type: "thought_signature", signature },
+            delta: { type: "thought_signature", signature: block.signature },
           });
         }
         this.stopBlock(index);
@@ -551,6 +943,15 @@ class InteractionsAssembler {
         break;
       }
     }
+  }
+
+  private emitSignatureDelta(index: number, signature: string | undefined) {
+    if (!signature) return;
+    this.emit?.({
+      event_type: "step.delta",
+      index,
+      delta: { type: "arguments_delta", arguments: "", signature },
+    });
   }
 
   private handleToolParts(
@@ -567,6 +968,7 @@ class InteractionsAssembler {
           id: part.id,
           name: part.toolName,
           argsText: "",
+          signature: thoughtSignature(part),
         });
         break;
       case "tool-input-delta": {
@@ -592,13 +994,16 @@ class InteractionsAssembler {
           const block = this.blocks[index];
           if (block?.kind === "function") {
             block.input = part.input;
+            block.signature = thoughtSignature(part) ?? block.signature;
             if (!block.argsText) {
               block.argsText = text;
               this.emit?.({
                 event_type: "step.delta",
                 index,
-                delta: { type: "arguments_delta", arguments: text },
+                delta: { type: "arguments_delta", arguments: text, signature: block.signature },
               });
+            } else {
+              this.emitSignatureDelta(index, block.signature);
             }
           }
           this.stopBlock(index);
@@ -610,11 +1015,12 @@ class InteractionsAssembler {
             name: part.toolName,
             argsText: text,
             input: part.input,
+            signature: thoughtSignature(part),
           });
           this.emit?.({
             event_type: "step.delta",
             index: at,
-            delta: { type: "arguments_delta", arguments: text },
+            delta: { type: "arguments_delta", arguments: text, signature: thoughtSignature(part) },
           });
           this.stopBlock(at);
           this.open.delete(part.toolCallId);
@@ -639,17 +1045,84 @@ function toolArguments(block: Extract<BlockState, { kind: "function" }>): Record
   }
 }
 
-function interactionsUsage(usage: LanguageModelUsage): InteractionsUsage_Type {
+function modalityTokens(value: unknown): { modality: string; tokens: number }[] | undefined {
+  if (!Array.isArray(value)) return undefined;
+  const out: { modality: string; tokens: number }[] = [];
+  for (const entry of value) {
+    if (entry && typeof entry === "object") {
+      const record = entry as { [key: string]: unknown };
+      if (typeof record.modality === "string" && typeof record.tokens === "number") {
+        out.push({ modality: record.modality, tokens: record.tokens });
+      }
+    }
+  }
+  return out.length > 0 ? out : undefined;
+}
+
+function usageBreakdown(raw: { [key: string]: unknown }, providerMetadata?: unknown) {
+  const out: {
+    total_tool_use_tokens?: number;
+    input_tokens_by_modality?: { modality: string; tokens: number }[];
+    output_tokens_by_modality?: { modality: string; tokens: number }[];
+    cached_tokens_by_modality?: { modality: string; tokens: number }[];
+    tool_use_tokens_by_modality?: { modality: string; tokens: number }[];
+  } = {};
+  if (typeof raw.total_tool_use_tokens === "number") {
+    out.total_tool_use_tokens = raw.total_tool_use_tokens;
+  }
+  const inputByModality = modalityTokens(raw.input_tokens_by_modality);
+  if (inputByModality) out.input_tokens_by_modality = inputByModality;
+  const cachedByModality = modalityTokens(raw.cached_tokens_by_modality);
+  if (cachedByModality) out.cached_tokens_by_modality = cachedByModality;
+  const toolByModality = modalityTokens(raw.tool_use_tokens_by_modality);
+  if (toolByModality) out.tool_use_tokens_by_modality = toolByModality;
+  let outputByModality = modalityTokens(raw.output_tokens_by_modality);
+  if (!outputByModality) {
+    const meta: unknown = providerMetadata;
+    const metaRecord =
+      meta && typeof meta === "object" ? (meta as { [key: string]: unknown }) : undefined;
+    const googleMeta: unknown = metaRecord?.google;
+    const googleRecord =
+      googleMeta && typeof googleMeta === "object"
+        ? (googleMeta as { [key: string]: unknown })
+        : undefined;
+    const byModality: unknown = googleRecord?.outputTokensByModality;
+    if (byModality && typeof byModality === "object") {
+      outputByModality = Object.entries(byModality as { [key: string]: unknown })
+        .filter((entry): entry is [string, number] => typeof entry[1] === "number")
+        .map(([modality, tokens]) => ({ modality, tokens }));
+    }
+  }
+  if (outputByModality && outputByModality.length > 0) {
+    out.output_tokens_by_modality = outputByModality;
+  }
+  return out;
+}
+
+function interactionsUsage(
+  usage: LanguageModelUsage,
+  providerMetadata?: unknown,
+): InteractionsUsage_Type {
   const input = usage.inputTokens ?? 0;
   const output = usage.outputTokens ?? 0;
   const reasoning = usage.outputTokenDetails.reasoningTokens;
   const cached = usage.inputTokenDetails.cacheReadTokens;
+  const raw = usage.raw ?? {};
+  const rawNum = (key: string) => (typeof raw[key] === "number" ? (raw[key] as number) : undefined);
+  const thought = rawNum("total_thought_tokens") ?? reasoning;
+  const textOutput =
+    rawNum("total_output_tokens") ??
+    usage.outputTokenDetails.textTokens ??
+    Math.max(0, output - (thought ?? 0));
+  const totalInput = rawNum("total_input_tokens") ?? input;
+  const totalCached = rawNum("total_cached_tokens") ?? cached;
   return {
-    total_tokens: usage.totalTokens ?? input + output,
-    total_input_tokens: input,
-    total_output_tokens: output,
-    ...(cached != null ? { total_cached_tokens: cached } : {}),
-    ...(reasoning != null ? { total_thought_tokens: reasoning } : {}),
+    total_tokens: rawNum("total_tokens") ?? usage.totalTokens ?? totalInput + output,
+    total_input_tokens: totalInput,
+    total_output_tokens: textOutput,
+    ...(totalCached != null ? { total_cached_tokens: totalCached } : {}),
+    ...(thought != null ? { total_thought_tokens: thought } : {}),
+    ...usageBreakdown(raw, providerMetadata),
   };
 }
 
@@ -660,18 +1133,31 @@ function buildInteraction(
     generationId: string;
     startedAt: number;
     usage: InteractionsUsage_Type | null;
+    servedModel?: string;
+    rawFacts?: RawFacts;
   },
 ): Interactions_Response_Type {
   const now = new Date(args.startedAt).toISOString();
+  const rawTier = args.rawFacts?.serviceTier ?? args.request.service_tier;
+  const tier = rawTier === "default" ? "standard" : rawTier;
+  const hasFunction = assembler.blocks.some((block) => block.kind === "function");
+  let status = "completed";
+  if (assembler.finishReason === "tool-calls" || hasFunction) status = "requires_action";
+  else if (assembler.finishReason === "length") status = "incomplete";
+  else if (assembler.finishReason === "error") status = "failed";
   return {
     id: args.generationId,
     object: "interaction",
-    model: args.request.model,
-    status: assembler.finishReason === "tool-calls" ? "requires_action" : "completed",
+    model: args.servedModel ?? args.request.model,
+    status,
     created: now,
     updated: now,
     steps: assembler.steps(),
     usage: args.usage,
+    ...(tier ? { service_tier: tier } : {}),
+    ...(args.request.response_modalities
+      ? { response_modalities: [...args.request.response_modalities] }
+      : {}),
   };
 }
 
@@ -685,7 +1171,7 @@ function runAttempts(
   const abort = new AbortController();
   const startedAt = Date.now();
   let providerDispatched = false;
-  const rawFacts: { serviceTier?: string; cacheWrite1h?: number } = {};
+  const rawFacts: RawFacts = {};
   const result = createAISDKStream(
     interactionsToCanonical(request),
     provider,
@@ -702,11 +1188,10 @@ function runAttempts(
     rawFacts,
     cacheTtls: new Set(),
     providerDispatched: () => providerDispatched,
-    genId: () => generationId,
     onSettled: settle,
     startedAt,
   });
-  return { abort, startedAt, result, settlement };
+  return { abort, startedAt, result, settlement, rawFacts };
 }
 
 /** Adapt an Interactions request to a non-streaming Interaction using the AI SDK. */
@@ -716,8 +1201,9 @@ export async function InteractionsNonStreamingCompletion(
   settle: genCallbackType,
   generationId: string,
   requestSignal?: AbortSignal | null,
-): Promise<Interactions_Response_Type> {
-  const { result, settlement, startedAt } = runAttempts(
+  servedModel?: string,
+) {
+  const { result, settlement, startedAt, rawFacts } = runAttempts(
     request,
     provider,
     settle,
@@ -736,7 +1222,9 @@ export async function InteractionsNonStreamingCompletion(
     request,
     generationId,
     startedAt,
-    usage: interactionsUsage(await result.usage),
+    usage: interactionsUsage(await result.usage, assembler.providerMetadata),
+    servedModel,
+    rawFacts,
   });
   await settlement.settle();
   return interaction;
@@ -749,8 +1237,9 @@ export async function InteractionsStreamCompletion(
   settle: genCallbackType,
   generationId: string,
   requestSignal?: AbortSignal | null,
+  servedModel?: string,
 ): Promise<TranslatorStream> {
-  const { abort, result, settlement, startedAt } = runAttempts(
+  const { abort, result, settlement, startedAt, rawFacts } = runAttempts(
     request,
     provider,
     settle,
@@ -779,7 +1268,11 @@ export async function InteractionsStreamCompletion(
               id: generationId,
               status: "in_progress",
               object: "interaction",
-              model: request.model,
+              model: servedModel ?? request.model,
+              ...(request.service_tier ? { service_tier: request.service_tier } : {}),
+              ...(request.response_modalities
+                ? { response_modalities: [...request.response_modalities] }
+                : {}),
             },
           }),
         );
@@ -787,17 +1280,19 @@ export async function InteractionsStreamCompletion(
       try {
         for await (const part of result.stream) {
           assembler.handle(part, settlement);
-          if (isContentPart(part)) open();
+          if (buffered.length) open();
           flush();
         }
         open();
         assembler.closeOpen();
-        const usage = interactionsUsage(await result.usage);
+        const usage = interactionsUsage(await result.usage, assembler.providerMetadata);
         finalInteraction = buildInteraction(assembler, {
           request,
           generationId,
           startedAt,
           usage,
+          servedModel,
+          rawFacts,
         });
         flush();
         controller.enqueue(
@@ -807,8 +1302,14 @@ export async function InteractionsStreamCompletion(
               id: generationId,
               status: finalInteraction.status,
               object: "interaction",
-              model: request.model,
+              model: finalInteraction.model,
               usage,
+              ...(finalInteraction.service_tier
+                ? { service_tier: finalInteraction.service_tier }
+                : {}),
+              ...(finalInteraction.response_modalities
+                ? { response_modalities: finalInteraction.response_modalities }
+                : {}),
             },
           }),
         );
@@ -845,43 +1346,44 @@ const interactionsSpec: ProtocolSpec<Interactions_Response_Type> = {
 };
 
 /**
- * Route one Interactions request over the Gateway pipeline. The surface is stateless in v1:
- * `previous_interaction_id` and `background: true` are refused with explicit 400s before
- * routing, never silently dropped.
+ * Route one Interactions request over the Gateway pipeline. The surface is stateless:
+ * `previous_interaction_id`, `background: true`, `store: true`, agents and environments
+ * are refused through the shared pipeline refusal (explicit 400), never silently dropped.
  */
 export async function createInteractionsCompletion(
   request: Interactions_RequestBody_Type,
   context: PipelineCompletionContext,
-): Promise<Response> {
+) {
+  let refusal: string | undefined;
   if (request.previous_interaction_id) {
-    return Response.json(
-      googleErrorBody("previous_interaction_id is not supported by this Gateway.", 400),
-      { status: 400 },
-    );
-  }
-  if (request.background === true) {
-    return Response.json(
-      googleErrorBody("background: true is not supported by this Gateway.", 400),
-      {
-        status: 400,
-      },
-    );
+    refusal = "previous_interaction_id is not supported by this Gateway.";
+  } else if (request.background === true) {
+    refusal = "background: true is not supported by this Gateway.";
+  } else if (request.store === true) {
+    refusal = "store: true is not supported by this Gateway; Interactions requests are stateless.";
+  } else if (request.agent !== undefined) {
+    refusal = "agent interactions are not supported by this Gateway.";
+  } else if (request.environment !== undefined) {
+    refusal = "environment interactions are not supported by this Gateway.";
   }
   const session = extractRoutingSessionFromTexts(
     interactionsSessionTexts(request),
     context.headers,
     context.chat?.chatId,
     { workspace: context.workspaceId, secret: context.deps.config.authSecret },
-    {},
+    { session_id: request.session_id },
   );
   return runCompletion({
     context,
     spec: interactionsSpec,
     model: request.model,
     stream: request.stream ?? false,
+    serviceTier: request.service_tier === "standard" ? "default" : request.service_tier,
+    refusal,
+    ...routingOptions(request),
     session,
-    clientSession: explicitClientSessionId(context.headers, {}),
-    attemptNonStreaming: async (provider, settle, generationId) => ({
+    clientSession: explicitClientSessionId(context.headers, { session_id: request.session_id }),
+    attemptNonStreaming: async (provider, settle, generationId, model) => ({
       ok: true,
       value: await InteractionsNonStreamingCompletion(
         request,
@@ -889,9 +1391,10 @@ export async function createInteractionsCompletion(
         settle,
         generationId,
         context.signal,
+        model,
       ),
     }),
-    attemptStreaming: async (provider, settle, generationId) => ({
+    attemptStreaming: async (provider, settle, generationId, model) => ({
       ok: true,
       value: await InteractionsStreamCompletion(
         request,
@@ -899,6 +1402,7 @@ export async function createInteractionsCompletion(
         settle,
         generationId,
         context.signal,
+        model,
       ),
     }),
   });

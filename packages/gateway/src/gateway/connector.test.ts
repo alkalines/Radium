@@ -1,12 +1,39 @@
 import assert from "node:assert/strict";
 import { test } from "bun:test";
 
-import { isSupportedNpm } from "contracts/gateway/models-dev";
+import { isSupportedNpm, mapModelsDevModel } from "contracts/gateway/models-dev";
 import { providerNpmSchema } from "contracts/gateway/provider";
 
 import type { GatewayDeps } from "../deps";
 import { createRoutedProvider, type RoutedProvider } from "./connector";
 import type { RoutableTarget } from "./routing/state";
+import { applyRoutingPreferences } from "./routing/preferences";
+
+test("require_parameters distinguishes reasoning offers from text-only imports", () => {
+  const candidates = [false, true].map((reasoning) => {
+    const id = reasoning ? "think" : "text";
+    const { provider } = mapModelsDevModel("test", { id, name: id, reasoning });
+    return {
+      provider: id,
+      priority: 0,
+      weight: 1,
+      supportedParameters: provider.supported_parameters,
+    };
+  });
+  const eligible = applyRoutingPreferences(
+    candidates,
+    {
+      allowFallbacks: true,
+      requireParameters: true,
+      requiredParameters: ["reasoning"],
+    },
+    new Map(),
+  );
+  assert.deepEqual(
+    eligible.map((candidate) => candidate.provider),
+    ["think"],
+  );
+});
 
 test("google providers connect through the Interactions model factory", () => {
   const routed: RoutedProvider = createRoutedProvider(

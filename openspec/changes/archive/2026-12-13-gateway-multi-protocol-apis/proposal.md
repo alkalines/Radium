@@ -12,6 +12,7 @@ The Gateway speaks only OpenAI Chat Completions inbound (`POST /api/openai/v1/ch
 - Extract the completion pipeline (routing failover, one-usage-row settlement, telemetry capture attempts) out of the Chat Completions adapter into a protocol-neutral core, with one translator folder per wire format; `createCompletion` becomes the thin Chat Completions adapter over that core and its observable behavior does not change.
 - Add `@ai-sdk/google` as a supported provider adapter package whose chat models call `google.interactions(...)`; Google providers imported from models.dev become connectable for the first time.
 - Every new surface authenticates by Gateway key with immediate revocation, records exactly one usage row per committed completion, honors the capture setting, never retries after emitted stream output, and answers configuration and capability errors explicitly instead of silently dropping unsupported parameters.
+- Support workspace routing preferences, ordered model fallback, opt-in routing metadata, price and parameter restrictions, session affinity, reasoning replay, structured output and URL media across compatible surfaces. Add Google model discovery and Anthropic pagination.
 
 ## Capabilities
 
@@ -37,3 +38,4 @@ The Gateway speaks only OpenAI Chat Completions inbound (`POST /api/openai/v1/ch
 - Stateful chaining on the new surfaces: `previous_response_id` (Responses) and `previous_interaction_id` (Interactions) are refused explicitly in v1 rather than silently ignored, because the Gateway does not persist upstream response/interaction state and a chained request must never be routed to a different provider than the one that issued the id. Server-side state held by the Gateway is a later change.
 - Background execution (`background=true`), stored-response retrieval/cancel/delete endpoints, and provider-hosted tools beyond what the AI SDK translators already map.
 - Vertex AI authentication: the new Google connector covers API-key (AI Studio) providers only.
+- Plugins, server tools, beta configuration, additional authentication methods, zero-data-retention policy and file uploads. Documents, files, audio and video are URL-only; existing inline images remain supported.

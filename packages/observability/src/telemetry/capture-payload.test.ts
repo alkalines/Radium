@@ -82,7 +82,7 @@ test("a Responses payload captures as opaque params/output blobs with attempts a
     outcome: "ok",
   });
   handle.outputPayload(payload);
-  handle.recordGeneration(generation);
+  handle.recordGeneration({ ...generation, genId: "upstream-id", finishReason: "tool_calls" });
   await handle.finish({ status: "ok" });
 
   expect(captured).toBeDefined();
@@ -98,7 +98,8 @@ test("a Responses payload captures as opaque params/output blobs with attempts a
   // Attempts, usage and provider attribution survive exactly as for Chat Completions.
   expect(captured.attempts.map((attempt) => attempt.provider)).toEqual(["p1", "p2"]);
   expect(captured.provider).toBe("p2");
-  expect(captured.providerGenerationId).toBe("resp_1");
+  expect(captured.providerGenerationId).toBe("upstream-id");
+  expect(captured.finishReason).toBe("tool_calls");
   expect(captured.usage).toMatchObject({ inputTokens: 3, outputTokens: 2 });
   expect(captured.status).toBe("ok");
 });
@@ -135,6 +136,7 @@ test("record flags gate the opaque payload content on non-Chat-Completions surfa
 
   expect(capturedRequests).toHaveLength(2);
   expect(capturedRequests[0]?.params.canonical).toBeUndefined();
+  expect(capturedRequests[0]?.providerGenerationId).toBeUndefined();
   expect(capturedRequests[0]?.output?.blob.canonical).toBeDefined();
   expect(capturedRequests[1]?.params.canonical).toBeDefined();
   expect(capturedRequests[1]?.output?.blob.canonical).toBeUndefined();

@@ -27,3 +27,14 @@
 - [x] 5.1 Assert in host tests that revocation, tombstoned-provider absence, cooldown failover (no retry after first payload), and capture-on/off behavior hold on all four surfaces; verify with `bun run --cwd packages/server test src/gateway`
 - [x] 5.2 Run `bun run --cwd packages/server typecheck`, `bun run lint packages/gateway packages/contracts packages/server`, `bun run format:check` on touched paths, and `openspec validate gateway-multi-protocol-apis --strict`; verify all pass
 - [x] 5.3 Update the README maps touched by the new surfaces (`packages/gateway/src/gateway/README.md` entry HTTP/services, `packages/observability/src/telemetry/README.md` capture port) to name the new routes and the generalized capture hook; verify by re-reading the maps against the landed entry files
+
+## 6. Protocol compatibility and review
+
+- [x] 6.1 Chat Completions: preserve reasoning, sampling and URL-only file semantics; verify adapter regressions.
+- [x] 6.2 Messages: preserve signatures, cache and stop facts, structured output, strict and multimodal function turns and URL documents; verify native event fixtures.
+- [x] 6.3 Responses: preserve replay, configuration and structured tool outputs, support compaction and URL files and number terminal-aware events; verify JSON and SSE.
+- [x] 6.4 Interactions: honor native thinking, format, modality, tier, function and URL media controls, stateless requests and usage; verify adapter fixtures.
+- [x] 6.5 OpenRouter: apply shared preferences, parameter and price filters, model alternatives, reasoning and session extensions, metadata and sampling; verify restricted routing.
+- [x] 6.6 Integrate discovery, connector options, safe URL forwarding, capture, settlement and cancellation; cover failover and capture across surfaces in host tests.
+- [x] 6.7 Independently review each API, resolve findings, then review the integrated changes and verify adapter fixtures, types and formatting.
+- [x] 6.8 Verify the Gateway, Chatroom turn and telemetry capture host suites against the isolated Postgres and Valkey test services.

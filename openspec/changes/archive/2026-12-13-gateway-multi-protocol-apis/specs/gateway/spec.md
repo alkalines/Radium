@@ -63,6 +63,61 @@ All Gateway surfaces SHALL authenticate with the same Gateway key read (revocati
 - **WHEN** an owner tombstones a provider
 - **THEN** its models are absent from both model listings and completions to them fail as unroutable on every surface
 
+### Requirement: Protocol controls survive routing
+
+The Gateway SHALL honor workspace provider filters, ordering, sorting, fallback, parameter requirements, price ceilings and session affinity across protocols. It SHALL support ordered model alternatives and opt-in routing metadata without exposing credentials. Unsupported explicit controls MUST NOT silently weaken the request. File, document, audio and video inputs SHALL use HTTP(S) URLs only, forwarded without downloading them on the Gateway. Inline images remain supported.
+
+#### Scenario: Restricted fallback
+
+- **WHEN** the primary model cannot serve a request and the client lists fallback models and a provider allowlist
+- **THEN** the Gateway tries eligible alternatives in order under the same restrictions, never after stream commitment, and reports the served model
+
+#### Scenario: URL-only documents
+
+- **WHEN** a client sends a PDF URL
+- **THEN** the Gateway forwards the URL to an eligible provider or reports a capability error, and refuses inline documents and provider file ids
+
+### Requirement: Clients can replay and interpret provider results
+
+The Gateway SHALL preserve signed and encrypted reasoning for stateless continuation, client function results, strict schemas, supported sampling, cache, reasoning and parallel-call controls, and native token breakdowns. Responses SHALL preserve configuration, metadata, supported includes and compaction history and number stream events in order.
+
+#### Scenario: Truncated Responses stream
+
+- **WHEN** a generation reaches its output limit
+- **THEN** the client receives the partial output with incomplete status, the reason and a numbered incomplete terminal event rather than success
+
+#### Scenario: Signed tool continuation
+
+- **WHEN** a client replays signed reasoning with a tool call and a multimodal result
+- **THEN** the original signature and ordered content reach a compatible provider without being flattened or discarded
+
+### Requirement: Gemini generation is stateless
+
+Interactions SHALL disable upstream storage and honor native thinking, output format, modality, tier and function controls.
+
+#### Scenario: Mixed media in stateless generation
+
+- **WHEN** a Gemini call requests text and media without specifying storage
+- **THEN** the upstream request disables storage and the client receives text and media in generation order, preserving provider URIs
+
+### Requirement: Model discovery honors protocol pagination
+
+Google model discovery and paginated Messages discovery SHALL expose the same routable set as Chat Completions.
+
+#### Scenario: Model cursors
+
+- **WHEN** a client follows successive Google page tokens or Messages model cursors
+- **THEN** each routable model appears once for an unchanged catalogue and an invalid cursor returns 400
+
+### Requirement: Stream commitment precedes token timing
+
+The Gateway SHALL settle committed streams even when no text token arrives.
+
+#### Scenario: Early committed failure
+
+- **WHEN** a stream fails after its opening payload but before its first text delta
+- **THEN** exactly one usage record is settled without retry and cancellation and finish information reflect the actual outcome
+
 ## MODIFIED Requirements
 
 ### Requirement: OpenAI-compatible routes speak the wire format

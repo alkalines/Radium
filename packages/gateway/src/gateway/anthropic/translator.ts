@@ -19,6 +19,7 @@ import {
   type CanonicalRequest,
   type PipelineCompletionContext,
   type ProtocolSpec,
+  type RawFacts,
   type TranslatorStream,
   type genCallbackType,
 } from "../pipeline";
@@ -27,6 +28,9 @@ import { GatewayRequestError } from "../routable";
 import { RoutingError } from "../routing/execute";
 import { boundedMessage, type UpstreamFailure } from "../routing/failures";
 import { extractRoutingSessionFromTexts, explicitClientSessionId } from "../routing/session";
+import { mediaTypeForUrl, mediaUrl } from "../media";
+import { routerReasoning, routerReplay } from "../reasoning";
+import { routingOptions } from "../routing/extensions";
 import {
   anthropicErrorStatusType,
   type Messages_Response_Type,
@@ -133,70 +137,236 @@ function cacheProviderOptions(cacheControl: { ttl?: string } | undefined) {
     : {};
 }
 
-function userImagePart(
-  block: Extract<MessagesRequestContentBlock_Type, { type: "image" }>,
-): UserPart {
+function userImagePart(block: MessagesRequestContentBlock_Type): UserPart {
+  if (block.type !== "image") throw new CompletionRequestError("Expected an image block.");
   if (block.source.type === "base64") {
+    if (!block.source.media_type.startsWith("image/")) {
+      throw new CompletionRequestError("Image blocks require an image media type.");
+    }
     return {
       type: "image",
       image: block.source.data,
       mediaType: block.source.media_type,
+      ...cacheProviderOptions(block.cache_control),
     } as UserPart;
   }
-  return { type: "image", image: new URL(block.source.url) } as UserPart;
+  if (block.source.type === "file") {
+    throw new CompletionRequestError(
+      "Image file_id sources are not supported; use a URL or base64 data.",
+    );
+  }
+  const url = mediaUrl(block.source.url);
+  if (!mediaTypeForUrl(url, "image/png").startsWith("image/")) {
+    throw new CompletionRequestError("Image blocks require an image media type.");
+  }
+  return {
+    type: "image",
+    image: url,
+    ...cacheProviderOptions(block.cache_control),
+  } as UserPart;
 }
 
-type AnthropicToolOutput =
-  | { type: "text"; value: string }
-  | { type: "error-text"; value: string }
-  | {
-      type: "content";
-      value: Array<
-        { type: "text"; text: string } | { type: "image"; image: string | URL; mediaType?: string }
-      >;
+function documentMediaType(block: MessagesRequestContentBlock_Type): {
+  url: URL;
+  mediaType: string;
+  title?: string;
+} {
+  if (block.type !== "document") throw new CompletionRequestError("Expected a document block.");
+  if (block.citations?.enabled) {
+    throw new CompletionRequestError(
+      "Document citations are not supported on the Messages surface.",
+    );
+  }
+  if (block.source.type === "base64") {
+    throw new CompletionRequestError(
+      "Base64 documents are not supported; provide an HTTP(S) document URL.",
+    );
+  }
+  if (block.source.type === "file") {
+    throw new CompletionRequestError(
+      "Document file_id sources are not supported; provide an HTTP(S) document URL.",
+    );
+  }
+  if (block.source.type === "text") {
+    throw new CompletionRequestError(
+      "Inline text documents are not supported; provide an HTTP(S) document URL.",
+    );
+  }
+  const url = mediaUrl(block.source.url);
+  const mediaType = mediaTypeForUrl(url);
+  const supported =
+    mediaType === "application/pdf" || mediaType === "text/plain" || mediaType.startsWith("image/");
+  if (!supported) {
+    throw new CompletionRequestError(
+      `Unsupported document media type ${mediaType}; only PDF, text and image documents are supported.`,
+    );
+  }
+  return { url, mediaType, title: block.title };
+}
+
+function documentProviderOptions(block: MessagesRequestContentBlock_Type) {
+  if (block.type !== "document") throw new CompletionRequestError("Expected a document block.");
+  if (!block.cache_control && !block.context && !block.citations) return {};
+  return {
+    providerOptions: {
+      anthropic: {
+        ...(block.cache_control ? { cacheControl: block.cache_control } : {}),
+        ...(block.context ? { context: block.context } : {}),
+        ...(block.citations ? { citations: block.citations } : {}),
+      },
+      ...(block.cache_control ? { openrouter: { cacheControl: block.cache_control } } : {}),
+    },
+  };
+}
+
+function userDocumentPart(block: MessagesRequestContentBlock_Type): UserPart {
+  if (block.type !== "document") throw new CompletionRequestError("Expected a document block.");
+  const { url, mediaType, title } = documentMediaType(block);
+  return {
+    type: "file",
+    data: { type: "url", url },
+    mediaType,
+    ...(title ? { filename: title } : {}),
+    ...documentProviderOptions(block),
+  } as UserPart;
+}
+function toolContentPart(block: MessagesRequestContentBlock_Type) {
+  if (block.type === "text") {
+    return { type: "text", text: block.text, ...cacheProviderOptions(block.cache_control) };
+  }
+  if (block.type === "image") {
+    if (block.source.type === "base64") {
+      if (!block.source.media_type.startsWith("image/")) {
+        throw new CompletionRequestError("Image blocks require an image media type.");
+      }
+      return {
+        type: "file",
+        data: { type: "data", data: block.source.data },
+        mediaType: block.source.media_type,
+        ...cacheProviderOptions(block.cache_control),
+      };
+    }
+    if (block.source.type === "file") {
+      throw new CompletionRequestError(
+        "Image file_id sources are not supported; use a URL or base64 data.",
+      );
+    }
+    const url = mediaUrl(block.source.url);
+    const inferred = mediaTypeForUrl(url, "image/png");
+    if (!inferred.startsWith("image/")) {
+      throw new CompletionRequestError("Image blocks require an image media type.");
+    }
+    return {
+      type: "file",
+      data: { type: "url", url },
+      mediaType: inferred,
+      ...cacheProviderOptions(block.cache_control),
     };
+  }
+  if (block.type === "document") {
+    const { url, mediaType, title } = documentMediaType(block);
+    return {
+      type: "file",
+      data: { type: "url", url },
+      mediaType,
+      ...(title ? { filename: title } : {}),
+      ...documentProviderOptions(block),
+    };
+  }
+  throw new CompletionRequestError(`Unsupported tool-result content block type ${block.type}.`);
+}
 
 function toolResultMessage(
-  block: Extract<MessagesRequestContentBlock_Type, { type: "tool_result" }>,
-  toolNamesByCallId: Map<string, string>,
+  block: MessagesRequestContentBlock_Type,
+  toolNamesByCallId: { get(id: string): string | undefined },
 ): ModelMessage {
+  if (block.type !== "tool_result")
+    throw new CompletionRequestError("Expected a tool_result block.");
   const content = block.content;
-  let output: AnthropicToolOutput;
+  const toolName = toolNamesByCallId.get(block.tool_use_id) ?? block.tool_use_id;
+  const cacheOptions = cacheProviderOptions(block.cache_control);
   if (typeof content === "string" || content === undefined) {
-    output = { type: "text", value: content ?? "" };
-  } else if (content.every((part) => part.type === "text")) {
-    output = { type: "text", value: content.map((part) => part.text).join("") };
-  } else {
-    const parts: Array<
-      { type: "text"; text: string } | { type: "image"; image: string | URL; mediaType?: string }
-    > = [];
-    for (const part of content) {
-      if (part.type === "text") parts.push({ type: "text", text: part.text });
-      else if (part.source.type === "base64")
-        parts.push({ type: "image", image: part.source.data, mediaType: part.source.media_type });
-      else parts.push({ type: "image", image: new URL(part.source.url) });
-    }
-    output = { type: "content", value: parts };
+    return {
+      role: "tool",
+      content: [
+        {
+          type: "tool-result",
+          toolCallId: block.tool_use_id,
+          toolName,
+          output: block.is_error
+            ? { type: "error-text", value: content ?? "" }
+            : { type: "text", value: content ?? "" },
+          ...cacheOptions,
+        },
+      ],
+    } as ModelMessage;
+  }
+  const hasMedia = content.some((part) => part.type !== "text");
+  if (block.is_error && hasMedia) {
+    throw new CompletionRequestError(
+      "Error tool results with media are not supported; the AI SDK cannot carry both an error flag and media content.",
+    );
   }
   if (block.is_error) {
-    let text = "";
-    if (output.type === "text") text = output.value;
-    else if (output.type === "content") {
-      text = output.value.map((part) => (part.type === "text" ? part.text : "")).join("");
-    }
-    output = { type: "error-text", value: text };
+    const text = content.map((part) => (part.type === "text" ? part.text : "")).join("");
+    return {
+      role: "tool",
+      content: [
+        {
+          type: "tool-result",
+          toolCallId: block.tool_use_id,
+          toolName,
+          output: { type: "error-text", value: text },
+          ...cacheOptions,
+        },
+      ],
+    } as ModelMessage;
   }
+  const parts = content.map((part) => toolContentPart(part));
   return {
     role: "tool",
     content: [
       {
         type: "tool-result",
         toolCallId: block.tool_use_id,
-        toolName: toolNamesByCallId.get(block.tool_use_id) ?? block.tool_use_id,
-        output,
+        toolName,
+        output: { type: "content", value: parts },
+        ...cacheOptions,
       },
     ],
   } as ModelMessage;
+}
+
+function thinkingPart(block: MessagesRequestContentBlock_Type): AssistantPart {
+  if (block.type !== "thinking") throw new CompletionRequestError("Expected a thinking block.");
+  const replay = routerReplay({
+    signature: block.signature,
+    text: block.thinking,
+    format: "anthropic-claude-v1",
+  });
+  return {
+    type: "reasoning",
+    text: block.thinking,
+    providerOptions: {
+      ...(block.signature ? { anthropic: { signature: block.signature } } : {}),
+      ...(replay.reasoning_details.length > 0 ? { openrouter: replay } : {}),
+    },
+  } as AssistantPart;
+}
+
+function redactedPart(block: MessagesRequestContentBlock_Type): AssistantPart {
+  if (block.type !== "redacted_thinking") {
+    throw new CompletionRequestError("Expected a redacted_thinking block.");
+  }
+  const replay = routerReplay({ redacted: block.data, format: "anthropic-claude-v1" });
+  return {
+    type: "reasoning",
+    text: "",
+    providerOptions: {
+      anthropic: { redactedData: block.data },
+      ...(replay.reasoning_details.length > 0 ? { openrouter: replay } : {}),
+    },
+  } as AssistantPart;
 }
 
 /** Convert a Messages request body into canonical model messages. */
@@ -239,6 +409,8 @@ export function anthropicToModelMessages(request: Messages_RequestBody_Type): Mo
           } as UserPart);
         } else if (block.type === "image") {
           pending.push(userImagePart(block));
+        } else if (block.type === "document") {
+          pending.push(userDocumentPart(block));
         } else if (block.type === "tool_result") {
           flush();
           messages.push(toolResultMessage(block, toolNamesByCallId));
@@ -254,19 +426,9 @@ export function anthropicToModelMessages(request: Messages_RequestBody_Type): Mo
       if (block.type === "text") {
         parts.push({ type: "text", text: block.text });
       } else if (block.type === "thinking") {
-        parts.push({
-          type: "reasoning",
-          text: block.thinking,
-          ...(block.signature
-            ? { providerOptions: { anthropic: { signature: block.signature } } }
-            : {}),
-        } as AssistantPart);
+        parts.push(thinkingPart(block));
       } else if (block.type === "redacted_thinking") {
-        parts.push({
-          type: "reasoning",
-          text: "",
-          providerOptions: { anthropic: { redactedData: block.data } },
-        } as AssistantPart);
+        parts.push(redactedPart(block));
       } else if (block.type === "tool_use") {
         toolNamesByCallId.set(block.id, block.name);
         parts.push({
@@ -294,25 +456,45 @@ export function anthropicCacheTtls(request: Messages_RequestBody_Type): Set<stri
   const add = (cacheControl: { ttl?: "5m" | "1h" } | undefined) => {
     if (cacheControl) ttls.add(cacheControl.ttl ?? "5m");
   };
+  add(request.cache_control);
   if (Array.isArray(request.system)) for (const block of request.system) add(block.cache_control);
   for (const message of request.messages) {
     if (typeof message.content === "string") continue;
     for (const block of message.content) {
-      if (block.type === "text" || block.type === "image") add(block.cache_control);
-      if (block.type === "tool_result" && Array.isArray(block.content)) {
-        for (const part of block.content) add(part.cache_control);
-      }
+      if (block.type === "text" || block.type === "image" || block.type === "document")
+        add(block.cache_control);
+      if (block.type === "tool_result") add(block.cache_control);
+      const toolParts =
+        block.type === "tool_result" && Array.isArray(block.content) ? block.content : [];
+      for (const part of toolParts) add(part.cache_control);
     }
   }
   for (const toolDef of request.tools ?? []) add(toolDef.cache_control);
   return ttls;
 }
 
-function anthropicReasoning(thinking: Messages_RequestBody_Type["thinking"]) {
-  if (!thinking) return undefined;
-  if (thinking.type === "enabled") return { enabled: true, max_tokens: thinking.budget_tokens };
-  if (thinking.type === "adaptive") return { enabled: true };
-  return { enabled: false };
+function anthropicReasoning(request: Messages_RequestBody_Type) {
+  const thinking = request.thinking;
+  const exclude = request.reasoning?.exclude;
+  let reasoning: CanonicalRequest["reasoning"];
+  if (thinking?.type === "enabled") {
+    if (thinking.budget_tokens === undefined) {
+      throw new CompletionRequestError(
+        "thinking budget_tokens is required when thinking is enabled.",
+      );
+    }
+    reasoning = { enabled: true, max_tokens: thinking.budget_tokens };
+  } else if (thinking?.type === "adaptive") {
+    reasoning = { enabled: true };
+  } else if (thinking?.type === "disabled") {
+    reasoning = { enabled: false };
+  } else if (request.reasoning?.max_tokens !== undefined) {
+    reasoning = { enabled: true, max_tokens: request.reasoning.max_tokens };
+  } else if (exclude !== undefined) {
+    reasoning = { enabled: true };
+  }
+  if (reasoning && exclude !== undefined) reasoning = { ...reasoning, exclude };
+  return reasoning;
 }
 
 function anthropicToolChoice(
@@ -332,12 +514,16 @@ export function anthropicToCanonical(
   provider: RoutedProvider,
 ): CanonicalRequest {
   const offerMax = provider.info.model.max_output;
-  const thinking = request.thinking;
   return {
     messages: anthropicToModelMessages(request),
     buildTools: () => {
       const tools: ToolSet = {};
       for (const definition of request.tools ?? []) {
+        if (definition.type && definition.type !== "custom") {
+          throw new CompletionRequestError(
+            `Server tool type ${definition.type} is not supported on the Messages surface.`,
+          );
+        }
         if (!definition.name || !definition.input_schema) {
           throw new CompletionRequestError(
             "Only function tools are supported on the Messages surface.",
@@ -347,6 +533,7 @@ export function anthropicToCanonical(
         tools[definition.name] = tool({
           description: definition.description,
           inputSchema: jsonSchema(definition.input_schema),
+          ...(definition.strict !== undefined ? { strict: definition.strict } : {}),
           ...(definition.cache_control
             ? {
                 providerOptions: {
@@ -365,7 +552,24 @@ export function anthropicToCanonical(
     temperature: request.temperature,
     topP: request.top_p,
     topK: request.top_k,
-    reasoning: anthropicReasoning(thinking),
+    reasoning: anthropicReasoning(request),
+    reasoningEffort: request.output_config?.effort ?? request.reasoning?.effort,
+    responseFormat: request.output_config?.format
+      ? {
+          type: "json_schema" as const,
+          json_schema: {
+            name: request.output_config.format.name ?? "response",
+            schema: request.output_config.format.schema,
+            ...(request.output_config.format.strict !== undefined
+              ? { strict: request.output_config.format.strict }
+              : {}),
+          },
+        }
+      : undefined,
+    cacheControl: request.cache_control,
+    minP: request.min_p,
+    topA: request.top_a,
+    repetitionPenalty: request.repetition_penalty,
     serviceTier: request.service_tier,
     user: request.metadata?.user_id,
     parallelToolCalls: request.tool_choice?.disable_parallel_tool_use === true ? false : undefined,
@@ -382,7 +586,7 @@ export function anthropicToCanonical(
 
 type BlockState =
   | { kind: "text"; text: string }
-  | { kind: "thinking"; text: string; signature?: string }
+  | { kind: "thinking"; text: string; signature?: string; signatureEmitted?: boolean }
   | { kind: "redacted"; data: string }
   | { kind: "tool"; id: string; name: string; inputText: string; input?: unknown };
 
@@ -396,11 +600,35 @@ function providerField(
   return typeof value === "string" ? value : undefined;
 }
 
+function reasoningFacts(metadata: unknown) {
+  const routed = routerReasoning(metadata);
+  const anthropic =
+    metadata && typeof metadata === "object" && "anthropic" in metadata
+      ? metadata.anthropic
+      : undefined;
+  const anthropicSignature =
+    anthropic && typeof anthropic === "object" && "signature" in anthropic
+      ? anthropic.signature
+      : undefined;
+  const anthropicRedacted =
+    anthropic && typeof anthropic === "object" && "redactedData" in anthropic
+      ? anthropic.redactedData
+      : undefined;
+  return {
+    signature: typeof anthropicSignature === "string" ? anthropicSignature : routed.signature,
+    redacted: typeof anthropicRedacted === "string" ? anthropicRedacted : routed.redacted,
+    encrypted: routed.encrypted,
+    id: routed.id,
+  };
+}
+
 /** Accumulates SDK stream parts into Messages blocks, emitting SSE events when streaming. */
 class AnthropicAssembler {
   readonly blocks: BlockState[] = [];
   private readonly open = new Map<string, number>();
   finishReason: string | undefined;
+  rawFinishReason: string | undefined;
+  matchedStopSequence: string | undefined;
 
   constructor(private readonly emit?: (event: Messages_StreamEvent_Type) => void) {}
 
@@ -443,20 +671,17 @@ class AnthropicAssembler {
       case "tool-call":
         this.handleToolParts(part, settlement);
         break;
-      case "finish": {
-        const reason: unknown = part.finishReason;
-        if (typeof reason === "string") {
-          this.finishReason = reason;
-        } else {
-          const record =
-            typeof reason === "object" && reason !== null
-              ? (reason as Record<string, unknown>)
-              : undefined;
-          const unified = record?.unified;
-          this.finishReason = typeof unified === "string" ? unified : undefined;
-        }
+      case "finish-step":
+        this.noteFinish(
+          part.finishReason,
+          part.rawFinishReason,
+          providerField(part, "anthropic", "stopSequence"),
+        );
         break;
-      }
+      case "finish":
+        this.noteFinish(part.finishReason, part.rawFinishReason, undefined);
+        break;
+
       case "error": {
         settlement.markError(part.error);
         throw new CompletionStreamError(part.error, settlement.hasOutput);
@@ -464,6 +689,22 @@ class AnthropicAssembler {
       default:
         break;
     }
+  }
+
+  private noteFinish(
+    reason: unknown,
+    rawFinishReason: string | undefined,
+    stopSequence: string | undefined,
+  ) {
+    if (typeof reason === "string") {
+      this.finishReason = reason;
+    } else if (reason && typeof reason === "object") {
+      const record = reason as { unified?: unknown; raw?: unknown };
+      this.finishReason = typeof record.unified === "string" ? record.unified : undefined;
+      if (typeof record.raw === "string") this.rawFinishReason = record.raw;
+    }
+    if (rawFinishReason) this.rawFinishReason = rawFinishReason;
+    if (stopSequence) this.matchedStopSequence = stopSequence;
   }
 
   private handleTextParts(
@@ -509,6 +750,20 @@ class AnthropicAssembler {
     }
   }
 
+  private noteSignature(index: number, signature: string | undefined): boolean {
+    const block = this.blockAt(index);
+    if (!signature || block?.kind !== "thinking") return false;
+    if (signature === block.signature && block.signatureEmitted) return false;
+    block.signature = signature;
+    block.signatureEmitted = true;
+    this.emit?.({
+      type: "content_block_delta",
+      index,
+      delta: { type: "signature_delta", signature },
+    });
+    return true;
+  }
+
   private handleReasoningParts(
     part: Extract<
       TextStreamPart<ToolSet>,
@@ -518,31 +773,28 @@ class AnthropicAssembler {
   ) {
     switch (part.type) {
       case "reasoning-start": {
-        const redacted = providerField(part, "anthropic", "redactedData");
-        if (redacted) {
+        const facts = reasoningFacts(part.providerMetadata);
+        if (facts.redacted) {
           this.openBlock(
             part.id,
-            { kind: "redacted", data: redacted },
+            { kind: "redacted", data: facts.redacted },
             {
               type: "content_block_start",
               index: this.blocks.length,
-              content_block: { type: "redacted_thinking", data: redacted },
+              content_block: { type: "redacted_thinking", data: facts.redacted },
             },
           );
         } else {
-          this.openBlock(
+          const index = this.openBlock(
             part.id,
-            {
-              kind: "thinking",
-              text: "",
-              signature: providerField(part, "anthropic", "signature"),
-            },
+            { kind: "thinking", text: "", signature: facts.signature },
             {
               type: "content_block_start",
               index: this.blocks.length,
               content_block: { type: "thinking", thinking: "", signature: "" },
             },
           );
+          this.noteSignature(index, facts.signature);
         }
         break;
       }
@@ -550,6 +802,12 @@ class AnthropicAssembler {
         const index = this.open.get(part.id);
         const block = index === undefined ? undefined : this.blockAt(index);
         if (block?.kind !== "thinking") break;
+        const facts = reasoningFacts(part.providerMetadata);
+        if (this.noteSignature(index!, facts.signature)) settlement.markOutput();
+        if (facts.redacted && !block.text) {
+          this.blocks[index!] = { kind: "redacted", data: facts.redacted };
+          break;
+        }
         if (!part.text || part.text === "[REDACTED]") break;
         settlement.markOutput();
         block.text += part.text;
@@ -564,18 +822,10 @@ class AnthropicAssembler {
         const index = this.open.get(part.id);
         const block = index === undefined ? undefined : this.blockAt(index);
         if (index === undefined) break;
-        const signature = providerField(part, "anthropic", "signature");
-        if (signature && block?.kind === "thinking") {
-          block.signature = signature;
-          this.emit?.({
-            type: "content_block_delta",
-            index,
-            delta: { type: "signature_delta", signature },
-          });
-        }
-        const redacted = providerField(part, "anthropic", "redactedData");
-        if (redacted && block?.kind === "thinking" && !block.text) {
-          this.blocks[index] = { kind: "redacted", data: redacted };
+        const facts = reasoningFacts(part.providerMetadata);
+        this.noteSignature(index, facts.signature);
+        if (facts.redacted && block?.kind === "thinking" && !block.text) {
+          this.blocks[index] = { kind: "redacted", data: facts.redacted };
         }
         this.stopBlock(index);
         this.open.delete(part.id);
@@ -693,13 +943,23 @@ class AnthropicAssembler {
     });
   }
 
-  stopReason(): Messages_Response_Type["stop_reason"] {
-    if (this.finishReason === "length") return "max_tokens";
-    if (this.finishReason === "content-filter") return "refusal";
-    if (this.finishReason === "tool-calls" || this.blocks.some((b) => b.kind === "tool")) {
-      return "tool_use";
+  stopReason(rawFacts?: RawFacts): Messages_Response_Type["stop_reason"] {
+    const raw = rawFacts?.finishReason ?? this.rawFinishReason;
+    const unified = this.finishReason;
+    if (raw === "model_context_window_exceeded") return "model_context_window_exceeded";
+    if (raw === "stop_sequence" || rawFacts?.stopSequence || this.matchedStopSequence) {
+      return "stop_sequence";
     }
+    if (raw === "pause_turn") return "pause_turn";
+    if (raw === "max_tokens" || unified === "length") return "max_tokens";
+    if (raw === "refusal" || unified === "content-filter") return "refusal";
+    if (raw === "tool_use" || unified === "tool-calls") return "tool_use";
+    if (this.blocks.some((b) => b.kind === "tool")) return "tool_use";
     return "end_turn";
+  }
+
+  stopSequenceOf(rawFacts?: RawFacts): string | null {
+    return rawFacts?.stopSequence ?? this.matchedStopSequence ?? null;
   }
 }
 
@@ -720,15 +980,19 @@ function toolInputObject(block: Extract<BlockState, { kind: "tool" }>): Record<s
 function anthropicUsage(
   usage: LanguageModelUsage,
   request: Messages_RequestBody_Type,
-  rawFacts: { cacheWrite1h?: number },
+  rawFacts: RawFacts,
 ): Messages_Usage_Type {
   const facts = cacheFactsFromTtls(anthropicCacheTtls(request), usage, rawFacts);
+  const cacheRead = usage.inputTokenDetails.cacheReadTokens ?? 0;
   const cacheWrite = usage.inputTokenDetails.cacheWriteTokens ?? 0;
+  const noCache =
+    usage.inputTokenDetails.noCacheTokens ??
+    Math.max(0, (usage.inputTokens ?? 0) - cacheRead - cacheWrite);
   return {
-    input_tokens: usage.inputTokens ?? 0,
+    input_tokens: noCache,
     output_tokens: usage.outputTokens ?? 0,
     cache_creation_input_tokens: cacheWrite,
-    cache_read_input_tokens: usage.inputTokenDetails.cacheReadTokens ?? 0,
+    cache_read_input_tokens: cacheRead,
     ...(facts.oneHour !== undefined
       ? {
           cache_creation: {
@@ -745,15 +1009,17 @@ function assembleMessage(
   usage: Messages_Usage_Type,
   request: Messages_RequestBody_Type,
   generationId: string,
+  model?: string,
+  rawFacts?: RawFacts,
 ): Messages_Response_Type {
   return {
     id: messageIdFor(generationId),
     type: "message",
     role: "assistant",
-    model: request.model,
+    model: model ?? request.model,
     content: assembler.content(),
-    stop_reason: assembler.stopReason(),
-    stop_sequence: null,
+    stop_reason: assembler.stopReason(rawFacts),
+    stop_sequence: assembler.stopSequenceOf(rawFacts),
     usage,
   };
 }
@@ -765,11 +1031,12 @@ export async function AnthropicNonStreamingCompletion(
   settle: genCallbackType,
   generationId: string,
   requestSignal?: AbortSignal | null,
+  servedModel?: string,
 ): Promise<Messages_Response_Type> {
   const abort = new AbortController();
   const startedAt = Date.now();
   let providerDispatched = false;
-  const rawFacts: { cacheWrite1h?: number; serviceTier?: string } = {};
+  const rawFacts: RawFacts = {};
   const result = createAISDKStream(
     anthropicToCanonical(request, provider),
     provider,
@@ -786,7 +1053,6 @@ export async function AnthropicNonStreamingCompletion(
     rawFacts,
     cacheTtls: anthropicCacheTtls(request),
     providerDispatched: () => providerDispatched,
-    genId: () => messageIdFor(generationId),
     onSettled: settle,
     startedAt,
   });
@@ -803,6 +1069,8 @@ export async function AnthropicNonStreamingCompletion(
     anthropicUsage(await result.usage, request, rawFacts),
     request,
     generationId,
+    servedModel,
+    rawFacts,
   );
   await settlement.settle();
   return message;
@@ -815,11 +1083,12 @@ export async function AnthropicStreamCompletion(
   settle: genCallbackType,
   generationId: string,
   requestSignal?: AbortSignal | null,
+  servedModel?: string,
 ): Promise<TranslatorStream> {
   const abort = new AbortController();
   const startedAt = Date.now();
   let providerDispatched = false;
-  const rawFacts: { cacheWrite1h?: number; serviceTier?: string } = {};
+  const rawFacts: RawFacts = {};
   const result = createAISDKStream(
     anthropicToCanonical(request, provider),
     provider,
@@ -836,7 +1105,6 @@ export async function AnthropicStreamCompletion(
     rawFacts,
     cacheTtls: anthropicCacheTtls(request),
     providerDispatched: () => providerDispatched,
-    genId: () => messageIdFor(generationId),
     onSettled: settle,
     startedAt,
   });
@@ -863,7 +1131,7 @@ export async function AnthropicStreamCompletion(
             id: messageIdFor(generationId),
             type: "message",
             role: "assistant",
-            model: request.model,
+            model: servedModel ?? request.model,
             content: [],
             stop_reason: null,
             stop_sequence: null,
@@ -885,11 +1153,21 @@ export async function AnthropicStreamCompletion(
         open();
         assembler.closeOpen();
         const usage = anthropicUsage(await result.usage, request, rawFacts);
-        finalMessage = assembleMessage(assembler, usage, request, generationId);
+        finalMessage = assembleMessage(
+          assembler,
+          usage,
+          request,
+          generationId,
+          servedModel,
+          rawFacts,
+        );
         flush();
         send({
           type: "message_delta",
-          delta: { stop_reason: assembler.stopReason(), stop_sequence: null },
+          delta: {
+            stop_reason: assembler.stopReason(rawFacts),
+            stop_sequence: assembler.stopSequenceOf(rawFacts),
+          },
           usage,
         });
         send({ type: "message_stop" });
@@ -934,26 +1212,35 @@ const anthropicSpec: ProtocolSpec<Messages_Response_Type> = {
 export async function createAnthropicCompletion(
   request: Messages_RequestBody_Type,
   context: PipelineCompletionContext,
-): Promise<Response> {
+) {
+  const serverTool = (request.tools ?? []).find(
+    (definition) => definition.type && definition.type !== "custom",
+  );
+  const refusal = serverTool
+    ? `Server tool type ${serverTool.type} is not supported on the Messages surface.`
+    : undefined;
   const texts = anthropicSessionTexts(request);
   const session = extractRoutingSessionFromTexts(
     texts,
     context.headers,
     context.chat?.chatId,
     { workspace: context.workspaceId, secret: context.deps.config.authSecret },
-    { user: request.metadata?.user_id },
+    { user: request.metadata?.user_id, session_id: request.session_id },
   );
   return runCompletion({
     context,
     spec: anthropicSpec,
     model: request.model,
     stream: request.stream ?? false,
-    serviceTier: request.service_tier,
+    serviceTier: request.service_tier === "standard_only" ? "default" : request.service_tier,
+    ...routingOptions(request),
+    ...(refusal ? { refusal } : {}),
     session,
     clientSession: explicitClientSessionId(context.headers, {
       user: request.metadata?.user_id,
+      session_id: request.session_id,
     }),
-    attemptNonStreaming: async (provider, settle, generationId) => ({
+    attemptNonStreaming: async (provider, settle, generationId, model) => ({
       ok: true,
       value: await AnthropicNonStreamingCompletion(
         request,
@@ -961,9 +1248,10 @@ export async function createAnthropicCompletion(
         settle,
         generationId,
         context.signal,
+        model,
       ),
     }),
-    attemptStreaming: async (provider, settle, generationId) => ({
+    attemptStreaming: async (provider, settle, generationId, model) => ({
       ok: true,
       value: await AnthropicStreamCompletion(
         request,
@@ -971,6 +1259,7 @@ export async function createAnthropicCompletion(
         settle,
         generationId,
         context.signal,
+        model,
       ),
     }),
   });

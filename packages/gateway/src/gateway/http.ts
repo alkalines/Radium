@@ -7,8 +7,7 @@ import type { z } from "zod";
 import { workspaceSettings } from "platform/db/schema/workspaces";
 import type { GatewayDeps } from "../deps";
 import type { Database } from "platform/ports/types";
-import { anthropicErrorBody } from "./anthropic/translator";
-import { createAnthropicCompletion } from "./anthropic/translator";
+import { anthropicErrorBody, createAnthropicCompletion } from "./anthropic/translator";
 import { createCompletion } from "./completions";
 import { createInteractionsCompletion, googleErrorBody } from "./interactions/translator";
 import { authenticateGatewayKey, bearerToken, type GatewayKeyIdentity } from "./keys";
@@ -110,7 +109,17 @@ async function completionRoute<T>(
   } catch {
     return Response.json(route.errorBody("The request body must be JSON.", 400), { status: 400 });
   }
-  const parsed = route.schema.safeParse(body);
+  // OpenRouter also accepts an ordered list without a separate primary model.
+  // Preserve the original request for capture and validate the entire list below.
+  const input =
+    body &&
+    typeof body === "object" &&
+    !("model" in body) &&
+    "models" in body &&
+    Array.isArray(body.models)
+      ? { ...body, model: body.models[0] }
+      : body;
+  const parsed = route.schema.safeParse(input);
   if (!parsed.success) {
     const first = parsed.error.issues[0];
     const detail = first ? `${first.path.join(".")}: ${first.message}` : "request body is invalid";
@@ -151,7 +160,7 @@ function directCapture(args: CompletionRouteArgs<unknown>) {
  * - `POST /api/anthropic/v1/messages` + `GET /api/anthropic/v1/models`: Anthropic Messages
  *   (`x-api-key` or Bearer).
  * - `POST /api/openai/v1/responses`: OpenAI Responses (shares the OpenAI models listing).
- * - `POST /api/google/v1beta/interactions`: Gemini Interactions.
+ * - `POST /api/google/v1beta/interactions` + `GET /api/google/v1beta/models`: Gemini Interactions.
  */
 export function createGatewayRoutes(resolveDeps: () => Promise<GatewayDeps>) {
   const app = new Hono();
@@ -287,7 +296,26 @@ export function createGatewayRoutes(resolveDeps: () => Promise<GatewayDeps>) {
     if (!auth.ok) return auth.response;
 
     const routable = await deps.store.listRoutableModels(auth.identity.workspaceId);
-    const data = routable.map(({ model, providers }) => {
+    const { limit: size, after_id: after, before_id: before } = c.req.query();
+    const limit = Number(size ?? 20);
+    if (
+      !Number.isInteger(limit) ||
+      limit < 1 ||
+      limit > 1000 ||
+      (after !== undefined && before !== undefined)
+    ) {
+      return c.json(anthropicErrorBody("Use a limit of 1–1000 and at most one cursor.", 400), 400);
+    }
+    routable.sort((a, b) => b.model.launchDate.getTime() - a.model.launchDate.getTime());
+    const cursor = before ?? after;
+    const index =
+      cursor === undefined ? -1 : routable.findIndex(({ model }) => model.slug === cursor);
+    if (cursor !== undefined && index < 0) {
+      return c.json(anthropicErrorBody("Unknown model cursor.", 400), 400);
+    }
+    const start = before === undefined ? index + 1 : Math.max(0, index - limit);
+    const end = before === undefined ? start + limit : index;
+    const data = routable.slice(start, end).map(({ model, providers }) => {
       const offer = providers[0]!.offer;
       return {
         id: model.slug,
@@ -300,9 +328,40 @@ export function createGatewayRoutes(resolveDeps: () => Promise<GatewayDeps>) {
     });
     return c.json({
       data,
-      has_more: false,
+      has_more: before === undefined ? end < routable.length : start > 0,
       first_id: data[0]?.id ?? null,
       last_id: data.at(-1)?.id ?? null,
+    });
+  });
+
+  app.get("/api/google/v1beta/models", async (c) => {
+    const deps = await resolveDeps();
+    const auth = await authenticate(deps, c.req.raw, { errorBody: googleErr });
+    if (!auth.ok) return auth.response;
+    const { pageSize, pageToken } = c.req.query();
+    const limit = Number(pageSize ?? 50);
+    if (!Number.isInteger(limit) || limit < 1 || limit > 1000) {
+      return c.json(googleErrorBody("pageSize must be between 1 and 1000.", 400), 400);
+    }
+    const routable = await deps.store.listRoutableModels(auth.identity.workspaceId);
+    const start =
+      pageToken === undefined ? 0 : routable.findIndex(({ model }) => model.slug === pageToken) + 1;
+    if (pageToken !== undefined && !start) {
+      return c.json(googleErrorBody("Invalid pageToken.", 400), 400);
+    }
+    const page = routable.slice(start, start + limit);
+    return c.json({
+      models: page.map(({ model, providers }) => ({
+        name: `models/${model.slug}`,
+        baseModelId: model.slug,
+        displayName: model.name,
+        description: model.description,
+        version: model.launchDate.toISOString().slice(0, 10),
+        inputTokenLimit: providers[0]!.offer.context,
+        outputTokenLimit: providers[0]!.offer.max_output,
+        supportedGenerationMethods: ["interactions"],
+      })),
+      ...(start + limit < routable.length ? { nextPageToken: page.at(-1)?.model.slug } : {}),
     });
   });
 

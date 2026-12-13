@@ -15,3 +15,8 @@ When capture is enabled for a Gateway key's workspace, Messages, Responses, and 
 
 - **WHEN** a key's workspace has capture settings disabled and a Messages request succeeds
 - **THEN** no telemetry request is stored for it, exactly as a Chat Completions call behaves today, while its usage row still appears in Gateway Logs
+
+#### Scenario: Authenticated stateful request is refused
+
+- **WHEN** capture is enabled and a validly shaped request asks for unavailable stored conversation state
+- **THEN** the refusal is captured with no upstream attempt, respecting recording flags and distinguishing client response ids from provider generation ids

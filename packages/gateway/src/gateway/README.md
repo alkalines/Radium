@@ -5,7 +5,7 @@ The model-routing boundary: workspace providers, credentials, API keys, the mode
 ## Start here
 
 - **Entry routers:** `router.ts` (`gatewayRouter`) with `providers-router.ts`, `credentials-router.ts`, `keys-router.ts`, `models-router.ts`, `routing-router.ts` (limits nest under `gateway.limits`).
-- **Entry HTTP:** `http.ts` (`createGatewayRoutes(resolveDeps)` — `POST /api/openai/v1/chat/completions`, `POST /api/openai/v1/responses`, `GET /api/openai/v1/models`, `POST /api/anthropic/v1/messages` + `GET /api/anthropic/v1/models` (`x-api-key` or Bearer), `POST /api/google/v1beta/interactions`); `../index.ts` (`createGateway`) binds routes/completions/internal models to one deps object.
+- **Entry HTTP:** `http.ts` (`createGatewayRoutes(resolveDeps)` — `POST /api/openai/v1/chat/completions`, `POST /api/openai/v1/responses`, `GET /api/openai/v1/models`, `POST /api/anthropic/v1/messages` + `GET /api/anthropic/v1/models` (`x-api-key` or Bearer), `POST /api/google/v1beta/interactions` + `GET /api/google/v1beta/models`); `../index.ts` (`createGateway`) binds routes/completions/internal models to one deps object.
 - **Services:** `pipeline.ts` (the protocol-neutral core — `createAISDKStream` canonical construction, settlement, `runCompletion` routing/failover/capture), `completions.ts` (`createCompletion` — the thin Chat Completions adapter over the pipeline that chatroom reuses; do not add a second model router), `connector.ts`, `routable.ts` (the one routable-set definition), `credentials.ts`, `keys.ts`, `providers.ts`, `internal-model.ts`, `usage.ts`, plus `routing/` and the per-format translators `openai/`, `anthropic/`, `responses/`, `interactions/`.
 
 ## Allowed upstream imports
