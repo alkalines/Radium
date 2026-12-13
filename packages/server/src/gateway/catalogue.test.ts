@@ -32,7 +32,11 @@ async function team() {
 }
 
 /** A model entry whose global slug is unique to this test run. */
-function model(slug: string, input = "0.000001", type: "chat" | "embedding" = "chat"): ImportModel {
+function model(
+  slug: string,
+  input = "0.000001",
+  type: "chat" | "embedding" | "decisions" = "chat",
+): ImportModel {
   return {
     global: {
       name: slug,
@@ -386,6 +390,64 @@ describe("default and title models", () => {
     await owner.caller.gateway.models.setDefaultModel({ workspace, model: null });
     expect(await member.caller.workspaces.settings({ workspace })).toMatchObject({
       defaultModel: null,
+    });
+  });
+
+  test("decisions title model accepts only routable decisions models and reads as unset when unroutable", async () => {
+    const { owner, member, workspace } = await team();
+    const decisionsSlug = `d-${crypto.randomUUID()}`;
+    const chatSlug = `m-${crypto.randomUUID()}`;
+    await owner.caller.gateway.providers.import({
+      workspace,
+      provider: provider("p"),
+      models: [model(decisionsSlug, "0.000001", "decisions"), model(chatSlug)],
+    });
+    await owner.caller.gateway.credentials.create({
+      workspace,
+      provider: "p",
+      values: { API_KEY: "k-1" },
+    });
+
+    // A chat model cannot be the decisions title model; a decisions model cannot be the title model.
+    await expect(
+      owner.caller.gateway.models.setTitleDecisionsModel({ workspace, model: chatSlug }),
+    ).rejects.toMatchObject({ code: "BAD_REQUEST" });
+    await expect(
+      owner.caller.gateway.models.setTitleModel({ workspace, model: decisionsSlug }),
+    ).rejects.toMatchObject({ code: "BAD_REQUEST" });
+    await expect(
+      member.caller.gateway.models.setTitleDecisionsModel({
+        workspace,
+        model: decisionsSlug,
+      }),
+    ).rejects.toMatchObject({ code: "FORBIDDEN" });
+
+    await owner.caller.gateway.models.setTitleDecisionsModel({
+      workspace,
+      model: decisionsSlug,
+    });
+    expect(await member.caller.workspaces.settings({ workspace })).toMatchObject({
+      titleDecisionsModel: decisionsSlug,
+    });
+    // The decisions listing carries it; the chat listing does not.
+    expect(
+      (await member.caller.gateway.models.availableDecisions({ workspace })).map(
+        (entry) => entry.slug,
+      ),
+    ).toContain(decisionsSlug);
+    expect(
+      (await member.caller.gateway.models.available({ workspace })).map((entry) => entry.slug),
+    ).not.toContain(decisionsSlug);
+
+    await owner.caller.gateway.providers.setEnabled({ workspace, slug: "p", enabled: false });
+    expect(await member.caller.workspaces.settings({ workspace })).toMatchObject({
+      titleDecisionsModel: null,
+    });
+    await owner.caller.gateway.providers.setEnabled({ workspace, slug: "p", enabled: true });
+
+    await owner.caller.gateway.models.setTitleDecisionsModel({ workspace, model: null });
+    expect(await member.caller.workspaces.settings({ workspace })).toMatchObject({
+      titleDecisionsModel: null,
     });
   });
 });

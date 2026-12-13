@@ -10,7 +10,15 @@ import { announceChatChange, chatAudience } from "./audience";
 import { readLease, requestStop } from "./generation";
 import { currentChatPublicKey } from "./keys";
 import { invalidSealedContent, sealChatTitle } from "./sealing";
-import { generateChatTitle, MAX_TITLE_PROMPT_CHARS, titleModelFor } from "./titles";
+import {
+  chatCaptureContext,
+  generateChatTitle,
+  generateChatTitleByExtraction,
+  MAX_TITLE_PROMPT_CHARS,
+  titleDecisionsModelFor,
+  titleModelFor,
+  type ChatTitle,
+} from "./titles";
 
 export const generationProcedures = {
   /**
@@ -46,36 +54,63 @@ export const generationProcedures = {
         userId: ctx.identity.id,
       });
       if (!key || !workspace) invalidSealedContent();
+      const decisionsSlug = await titleDecisionsModelFor(ctx.db, workspace);
       const slug = await titleModelFor(ctx.db, workspace);
-      if (!slug) {
+      if (!slug && !decisionsSlug) {
         throw new TRPCError({
           code: "PRECONDITION_FAILED",
           message: "No model can generate titles.",
         });
       }
-
-      if (!ctx.completionModel) {
+      if (!ctx.completionModel && !decisionsSlug) {
         throw new TRPCError({
           code: "INTERNAL_SERVER_ERROR",
           message: "Completions are not wired.",
         });
       }
-      let title;
-      try {
-        title = await generateChatTitle(
-          ctx.completionModel(
-            {
-              workspaceId: workspace.id,
-              chat: { chatId: ctx.chat.id, userId: ctx.identity.id },
-            },
-            slug,
-            {},
-          ),
-          input.prompt,
-        );
-      } catch {
-        // Provider errors can echo the prompt; report only that it failed.
-        throw new TRPCError({ code: "BAD_GATEWAY", message: "Title generation failed." });
+      const capture = chatCaptureContext(workspace, ctx.identity.id);
+      let title: ChatTitle | undefined;
+      if (decisionsSlug && ctx.decisionsExtraction) {
+        try {
+          title = await generateChatTitleByExtraction(
+            ctx.decisionsExtraction(
+              {
+                workspaceId: workspace.id,
+                chat: { chatId: ctx.chat.id, userId: ctx.identity.id },
+                capture,
+              },
+              decisionsSlug,
+            ),
+            input.prompt,
+          );
+        } catch {
+          // Extraction failed; the LLM title path below is the fallback.
+        }
+      }
+      if (!title) {
+        if (!ctx.completionModel || !slug) {
+          throw new TRPCError({
+            code: "PRECONDITION_FAILED",
+            message: "No model can generate titles.",
+          });
+        }
+        try {
+          title = await generateChatTitle(
+            ctx.completionModel(
+              {
+                workspaceId: workspace.id,
+                chat: { chatId: ctx.chat.id, userId: ctx.identity.id },
+                capture,
+              },
+              slug,
+              {},
+            ),
+            input.prompt,
+          );
+        } catch {
+          // Provider errors can echo the prompt; report only that it failed.
+          throw new TRPCError({ code: "BAD_GATEWAY", message: "Title generation failed." });
+        }
       }
       const sealed = await sealChatTitle(
         { workspace: workspace.id, e2eeId: ctx.chat.e2eeId, ...key },

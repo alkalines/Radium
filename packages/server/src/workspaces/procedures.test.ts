@@ -110,6 +110,7 @@ describe("workspaceProcedure", () => {
     expect(settings).toEqual({
       defaultModel: null,
       titleModel: null,
+      titleDecisionsModel: null,
       enableChainOfThought: true,
       telemetry: DEFAULT_TELEMETRY_SETTINGS,
       builtinToolSets: [],
@@ -128,6 +129,7 @@ describe("workspaceProcedure", () => {
     expect(settings).toMatchObject({
       defaultModel: "openai/gpt-5",
       titleModel: null,
+      titleDecisionsModel: null,
       enableChainOfThought: false,
       workerTools: ["read", "bash"],
       routing: { ...DEFAULT_ROUTING_SETTINGS, strategy: "fill-first" },

@@ -24,7 +24,12 @@
 #### Scenario: Usage prefers reported cost
 
 - **WHEN** the upstream reports a cost in its usage block
-- **THEN** the recorded row carries that reported cost, and falls back to the offer's input rate over input tokens only when no cost is reported
+- **THEN** the recorded row carries that reported cost, and falls back to the catalogue pricing estimate when no cost is reported
+
+#### Scenario: Estimate fields are served where supported
+
+- **WHEN** a client sends an `estimate` or `forecast` field to a model routed through a provider that supports those field types
+- **THEN** the response carries the distribution answer as the upstream produced it, and on a provider without support the attempt fails over as a capability error before any upstream call
 
 ### Requirement: Refusals and missing answers pass through, never coerced
 

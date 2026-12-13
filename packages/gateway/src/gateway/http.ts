@@ -9,6 +9,8 @@ import type { GatewayDeps } from "../deps";
 import type { Database } from "platform/ports/types";
 import { anthropicErrorBody, createAnthropicCompletion } from "./anthropic/translator";
 import { createCompletion } from "./completions";
+import { createDecisions, createExtraction } from "./decisions/service";
+import { Decisions_RequestBody, Extractions_RequestBody } from "./decisions/types";
 import { createEmbedding } from "./embeddings";
 import { Embeddings_RequestBody } from "./embeddings/types";
 import { createInteractionsCompletion, googleErrorBody } from "./interactions/translator";
@@ -160,6 +162,8 @@ function directCapture(args: CompletionRouteArgs<unknown>) {
  *
  * - `POST /api/openai/v1/chat/completions` + `GET /api/openai/v1/models`: OpenAI-compatible.
  * - `POST /api/openai/v1/embeddings`: OpenAI-compatible embeddings (embedding-type models only).
+ * - `POST /api/gateway/v1/decisions` + `POST /api/gateway/v1/extractions`: OpenRouter-shaped
+ *   alpha decisions/extractions (decisions-type models only).
  * - `POST /api/anthropic/v1/messages` + `GET /api/anthropic/v1/models`: Anthropic Messages
  *   (`x-api-key` or Bearer).
  * - `POST /api/openai/v1/responses`: OpenAI Responses (shares the OpenAI models listing).
@@ -193,6 +197,42 @@ export function createGatewayRoutes(resolveDeps: () => Promise<GatewayDeps>) {
       errorBody: openAIErrorBody,
       create: async (args) =>
         createEmbedding(args.data, {
+          deps,
+          workspaceId: args.identity.workspaceId,
+          apiKeyId: args.identity.apiKeyId,
+          headers: args.headers,
+          signal: args.signal,
+          rawBody: args.rawBody,
+          capture: directCapture(args),
+        }),
+    });
+  });
+
+  app.post("/api/gateway/v1/decisions", async (c) => {
+    const deps = await resolveDeps();
+    return completionRoute(c, deps, {
+      schema: Decisions_RequestBody,
+      errorBody: openAIErrorBody,
+      create: async (args) =>
+        createDecisions(args.data, {
+          deps,
+          workspaceId: args.identity.workspaceId,
+          apiKeyId: args.identity.apiKeyId,
+          headers: args.headers,
+          signal: args.signal,
+          rawBody: args.rawBody,
+          capture: directCapture(args),
+        }),
+    });
+  });
+
+  app.post("/api/gateway/v1/extractions", async (c) => {
+    const deps = await resolveDeps();
+    return completionRoute(c, deps, {
+      schema: Extractions_RequestBody,
+      errorBody: openAIErrorBody,
+      create: async (args) =>
+        createExtraction(args.data, {
           deps,
           workspaceId: args.identity.workspaceId,
           apiKeyId: args.identity.apiKeyId,

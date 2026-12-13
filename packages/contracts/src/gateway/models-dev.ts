@@ -112,7 +112,7 @@ export type GlobalModelInput = {
   name: string;
   slug: string;
   launch_date: number;
-  type: "chat" | "embedding" | "image-generation";
+  type: "chat" | "embedding" | "decisions" | "image-generation";
   description: string;
   warning?: string;
   model_weights?: string;
@@ -336,6 +336,17 @@ function mapFlatCost(cost: ModelsDevCost) {
  * embedding (`nomic-embed-text`), so the id/name signal covers those. The
  * import UI keeps the mapped type editable, covering derivation misses.
  */
+/**
+ * Whether a models.dev entry is a decisions model. The signal is the output modality: System One
+ * decision models (OpenRouter lists them by `output_modalities=decisions`) declare `decisions`
+ * among their output modalities, and the entry may also carry an explicit `type: "decisions"`.
+ * The import UI keeps the mapped type editable, covering derivation misses.
+ */
+function isDecisionsModel(model: ModelsDevModel): boolean {
+  if (model.type === "decisions") return true;
+  return model.modalities?.output?.includes("decisions") ?? false;
+}
+
 function isEmbeddingModel(model: ModelsDevModel): boolean {
   if (model.type === "embedding") return true;
   if (model.modalities?.output?.includes("embedding")) return true;
@@ -390,13 +401,17 @@ export function mapModelsDevModel(providerId: string, model: ModelsDevModel): Ma
     }
   }
 
+  let type: GlobalModelInput["type"] = "chat";
+  if (isDecisionsModel(model)) type = "decisions";
+  else if (isEmbeddingModel(model)) type = "embedding";
+
   return {
     upstreamId: model.id,
     global: {
       name: model.name,
       slug,
       launch_date: Number.isNaN(launchTimestamp) ? Date.now() : launchTimestamp,
-      type: isEmbeddingModel(model) ? "embedding" : "chat",
+      type,
       description: "",
       reasoning: Boolean(model.reasoning),
       features: deriveFeatures(model),

@@ -1,6 +1,13 @@
-import { generateText, type LanguageModel } from "ai";
+import {
+  experimental_extract,
+  generateText,
+  type Experimental_ExtractionModel,
+  type LanguageModel,
+} from "ai";
 import { and, asc, eq, sql } from "drizzle-orm";
 import { z } from "zod";
+
+import type { WorkspaceSettings } from "contracts/workspaces/settings";
 
 import { models } from "gateway/db/schema/gateway";
 import { routableModelSlugs } from "gateway/routable";
@@ -81,6 +88,76 @@ export async function generateChatTitle(model: LanguageModel, prompt: string): P
     maxOutputTokens: 80,
   });
   return titleFromText(result.text);
+}
+
+/**
+ * Generates a title by extracting typed `title`/`emoji` text fields from the first prompt.
+ * A null value falls back to the answer's guess; when neither is present (or the model refuses
+ * or fails) the call throws and callers fall through to the LLM title path. Provider errors
+ * propagate to the caller, which must not forward their messages (they can echo the prompt).
+ */
+export async function generateChatTitleByExtraction(
+  model: Experimental_ExtractionModel,
+  prompt: string,
+): Promise<ChatTitle> {
+  const { answers } = await experimental_extract({
+    model,
+    state: prompt.slice(0, MAX_TITLE_PROMPT_CHARS),
+    fields: {
+      title: {
+        type: "text",
+        instructions:
+          "A concise chat title composed from the message: no emoji, 2 to 5 words, at most 32 characters.",
+      },
+      emoji: {
+        type: "text",
+        instructions: "Exactly one emoji that represents the message.",
+      },
+    },
+  });
+  const title = answers.title?.value ?? answers.title?.guess ?? "";
+  if (!title.trim()) throw new Error("Extraction returned no title.");
+  return sanitizeTitle({
+    emoji: answers.emoji?.value ?? answers.emoji?.guess ?? "",
+    title,
+  });
+}
+
+/**
+ * The chat-attributed capture context for title generation: the same telemetry settings the
+ * turn runs under (workspace flags narrowed by the Chatroom recording switch, attributed to the
+ * acting user), or `undefined` when workspace capture is disabled.
+ */
+export function chatCaptureContext(
+  workspace: { settings: WorkspaceSettings },
+  userId: string,
+): { settings: WorkspaceSettings["telemetry"]; userId: string } | undefined {
+  const { telemetry } = workspace.settings;
+  if (!telemetry.enabled) return undefined;
+  return {
+    settings: telemetry.recordChatroomContent
+      ? telemetry
+      : { ...telemetry, recordInputs: false, recordOutputs: false },
+    userId,
+  };
+}
+
+/**
+ * The decisions model titles extract with: the workspace's configured title decisions model,
+ * when routable now; `null` otherwise (titles then use the LLM path exactly as before).
+ */
+export async function titleDecisionsModelFor(
+  db: Database,
+  workspace: { id: string; settings: { titleDecisionsModel: string | null } },
+): Promise<string | null> {
+  const slug = workspace.settings.titleDecisionsModel;
+  if (!slug) return null;
+  const [model] = await db
+    .select({ slug: models.slug })
+    .from(models)
+    .where(and(eq(models.slug, slug), eq(models.type, "decisions")));
+  if (!model) return null;
+  return (await routableModelSlugs(db, workspace.id, [slug])).has(slug) ? slug : null;
 }
 
 /** Text of the first user message of a UI message history, for the title prompt. */

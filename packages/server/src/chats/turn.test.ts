@@ -6,7 +6,9 @@ import { fromBase64Url, openBox, toBase64Url } from "radium-crypto";
 
 import { createApp } from "../http/app";
 import { getTestServices } from "../test/auth";
-import { titleFromText } from "chatroom/chats/titles";
+import { Experimental_ExtractionMockModelV4 } from "ai/test";
+
+import { generateChatTitleByExtraction, titleFromText } from "chatroom/chats/titles";
 import { type ChatTestUser, createKeyedChat, keyedTeam } from "../test/chats";
 
 /*
@@ -284,5 +286,64 @@ describe("titles", () => {
     });
     expect(titleFromText("🎉 Party time")).toEqual({ emoji: "🎉", title: "Party time" });
     expect(titleFromText("Hello world")).toEqual({ emoji: "💬", title: "Hello world" });
+  });
+
+  test("extraction titles sanitize extracted values and use guesses for nulls", async () => {
+    const values = new Experimental_ExtractionMockModelV4({
+      doExtract: async ({ state }) => {
+        expect(state).toEqual([{ type: "text", text: "fix the blank checkout page" }]);
+        return {
+          answers: {
+            title: { type: "text", value: "Blank Checkout Page" },
+            emoji: { type: "text", value: "🛒" },
+          },
+          warnings: [],
+        };
+      },
+    });
+    expect(await generateChatTitleByExtraction(values, "fix the blank checkout page")).toEqual({
+      emoji: "🛒",
+      title: "Blank Checkout Page",
+    });
+
+    const guesses = new Experimental_ExtractionMockModelV4({
+      doExtract: async () => ({
+        answers: {
+          title: { type: "text", value: null, guess: "Guessed Title" },
+          emoji: { type: "text", value: null, guess: "🧾" },
+        },
+        warnings: [],
+      }),
+    });
+    expect(await generateChatTitleByExtraction(guesses, "anything")).toEqual({
+      emoji: "🧾",
+      title: "Guessed Title",
+    });
+  });
+
+  test("empty extraction titles and refusals fail so callers fall back to the LLM path", async () => {
+    const empty = new Experimental_ExtractionMockModelV4({
+      doExtract: async () => ({
+        answers: {
+          title: { type: "text", value: null },
+          emoji: { type: "text", value: null },
+        },
+        warnings: [],
+      }),
+    });
+    await expect(generateChatTitleByExtraction(empty, "anything")).rejects.toThrow(
+      "Extraction returned no title.",
+    );
+
+    const refusing = new Experimental_ExtractionMockModelV4({
+      doExtract: async () => ({
+        answers: {
+          title: { type: "refusal" },
+          emoji: { type: "refusal" },
+        },
+        warnings: [],
+      }),
+    });
+    await expect(generateChatTitleByExtraction(refusing, "anything")).rejects.toThrow();
   });
 });

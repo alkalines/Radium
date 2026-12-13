@@ -17,6 +17,7 @@ import type {
   ChatReader,
   ChatWorkerNotifier,
   CompletionPort,
+  DecisionsExtractionPort,
   NotificationPort,
   NotifyWorkspaceWorkers,
   RoutableModelList,
@@ -71,6 +72,8 @@ export interface Services {
   notifyBestEffort: NotificationPort;
   /** Gateway internal-model creation for chatroom turns/titles (see `CompletionPort`). */
   completionModel: CompletionPort;
+  /** Gateway internal extraction-model creation for chatroom titles (see `DecisionsExtractionPort`). */
+  decisionsExtraction: DecisionsExtractionPort;
   /** Workers chat-selection policy for chatroom (see `WorkerSelectionPort`). */
   workerSelection: WorkerSelectionPort;
   /** ACP chat reads/bindings for chatroom (see `AcpChatPort`). */
@@ -135,6 +138,8 @@ export async function createServices(env: ServerEnv, ports: Ports): Promise<Serv
   // imports none of those domains.
   const completionModel: CompletionPort = (context, modelId, selection) =>
     gateway.createInternalModel(context, modelId, selection);
+  const decisionsExtraction: DecisionsExtractionPort = (context, modelId) =>
+    gateway.createInternalExtractionModel(context, modelId);
   const workerSelection: WorkerSelectionPort = {
     none: NO_WORKER_SELECTION,
     selectionOf: chatWorkerSelection,
@@ -156,6 +161,7 @@ export async function createServices(env: ServerEnv, ports: Ports): Promise<Serv
     secrets,
     chatStreams,
     completion: completionModel,
+    decisionsExtraction,
     chatTools: {
       buildWorkerTools: (deps, scope) =>
         buildWorkerChatTools({ ...deps, authSecret: env.BETTER_AUTH_SECRET }, scope),
@@ -199,6 +205,7 @@ export async function createServices(env: ServerEnv, ports: Ports): Promise<Serv
       notifyWorkspaceWorkers(db, kv, workspaceId, "trust"),
     notifyBestEffort: (db, input) => observability.notifyBestEffort(db, input),
     completionModel,
+    decisionsExtraction,
     workerSelection,
     acpChat,
     notifyChatWorkers,

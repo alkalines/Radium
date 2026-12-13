@@ -1,0 +1,1 @@
+ALTER TABLE "models" DROP CONSTRAINT "models_type_check", ADD CONSTRAINT "models_type_check" CHECK ("type" in ('chat', 'embedding', 'decisions', 'image-generation'));

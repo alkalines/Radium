@@ -62,7 +62,7 @@ export const models = pgTable(
       .notNull()
       .references(() => authors.id, { onDelete: "restrict" }),
     launchDate: timestamp("launch_date", { withTimezone: true, mode: "date" }).notNull(),
-    type: text("type").$type<"chat" | "embedding" | "image-generation">().notNull(),
+    type: text("type").$type<"chat" | "embedding" | "decisions" | "image-generation">().notNull(),
     description: text("description").notNull(),
     warning: text("warning"),
     /** Link to published weights. */
@@ -74,7 +74,10 @@ export const models = pgTable(
     createdAt: timestamp("created_at", { withTimezone: true, mode: "date" }).notNull().defaultNow(),
   },
   (table) => [
-    check("models_type_check", sql`${table.type} in ('chat', 'embedding', 'image-generation')`),
+    check(
+      "models_type_check",
+      sql`${table.type} in ('chat', 'embedding', 'decisions', 'image-generation')`,
+    ),
   ],
 );
 

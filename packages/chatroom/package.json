@@ -14,11 +14,11 @@
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {
-    "@ai-sdk/mcp": "^2.0.93",
+    "@ai-sdk/mcp": "^2.0.115",
     "@exalabs/ai-sdk": "^2.1.0",
     "@opencode/codemode": "2.2.6",
     "@trpc/server": "^11.32.2",
-    "ai": "^7.0.165",
+    "ai": "^7.1.5",
     "contracts": "workspace:*",
     "drizzle-orm": "1.0.0-rc.6",
     "effect": "4.1.0",

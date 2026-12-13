@@ -48,6 +48,12 @@ for (const exclude of [false, true]) {
       info: { modelId: "test", npm: "@openrouter/ai-sdk-provider" } as RoutedProvider["info"],
       connector: (model, settings) => router.chat(model, settings as OpenRouterChatSettings),
       embeddingModel: (modelId) => router.textEmbeddingModel(modelId),
+      decisionModel: () => {
+        throw new Error("decision model unused");
+      },
+      extractionModel: () => {
+        throw new Error("extraction model unused");
+      },
     };
     const rawFacts: RawFacts = {};
     const result = createAISDKStream(

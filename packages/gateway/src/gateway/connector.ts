@@ -4,8 +4,17 @@ import { createOpenAI } from "@ai-sdk/openai";
 import { createOpenAICompatible } from "@ai-sdk/openai-compatible";
 import { createChatGPTProxyProvider } from "@opencoredev/loginwithchatgpt-ai";
 import { createOpenRouter, type OpenRouterChatSettings } from "@openrouter/ai-sdk-provider";
+import type {
+  Experimental_DecisionModelV4,
+  Experimental_ExtractionModelV4,
+} from "@ai-sdk/provider";
 import type { ProviderNpm } from "contracts/gateway/provider";
 import type { EmbeddingModel, LanguageModel } from "ai";
+
+import {
+  createOpenRouterDecisionModel,
+  createOpenRouterExtractionModel,
+} from "./decisions/openrouter-models";
 
 import type { GatewayDeps } from "../deps";
 import { createRadiumLocalAiProvider } from "./local-ai-provider";
@@ -43,15 +52,37 @@ type Connector = (model: string, settings?: ConnectorModelSettings) => LanguageM
 /** Embedding model factory of one provider adapter; throws a capability error when unsupported. */
 type EmbeddingConnector = (modelId: string) => EmbeddingModel;
 
+/** Decision model factory of one provider adapter; throws a capability error when unsupported. */
+type DecisionConnector = (modelId: string) => Experimental_DecisionModelV4;
+
+/** Extraction model factory of one provider adapter; throws a capability error when unsupported. */
+type ExtractionConnector = (modelId: string) => Experimental_ExtractionModelV4;
+
 type ConnectorFactory = (config: ConnectorConfig) => {
   model: Connector;
   embeddingModel: EmbeddingConnector;
+  decisionModel: DecisionConnector;
+  extractionModel: ExtractionConnector;
 };
 
 /** Embedding capability refusal for adapters with no embeddings API (Anthropic, ChatGPT subscriptions). */
 function embeddingUnsupported(npm: string): EmbeddingConnector {
   return () => {
     throw new CompletionRequestError(`This provider (${npm}) does not support embeddings.`, true);
+  };
+}
+
+/** Decision capability refusal for adapters with no decision-model API. */
+function decisionUnsupported(npm: string): DecisionConnector {
+  return () => {
+    throw new CompletionRequestError(`This provider (${npm}) does not support decisions.`, true);
+  };
+}
+
+/** Extraction capability refusal for adapters with no extraction-model API. */
+function extractionUnsupported(npm: string): ExtractionConnector {
+  return () => {
+    throw new CompletionRequestError(`This provider (${npm}) does not support extractions.`, true);
   };
 }
 
@@ -77,6 +108,22 @@ const connectors: Record<ProviderNpm, ConnectorFactory> = {
       model: (model, settings) =>
         openRouter().chat(model, (settings ?? {}) as OpenRouterChatSettings),
       embeddingModel: (modelId) => openRouter().textEmbeddingModel(modelId),
+      // The stable provider package has no decision/extraction model for the alpha APIs (only
+      // the legacy evaluation model), so the gateway owns both over the alpha endpoints.
+      decisionModel: (modelId) =>
+        createOpenRouterDecisionModel(modelId, {
+          apiKey: config.apiKey,
+          baseURL: config.baseURL,
+          headers: appHeaders,
+          fetch: config.fetch,
+        }),
+      extractionModel: (modelId) =>
+        createOpenRouterExtractionModel(modelId, {
+          apiKey: config.apiKey,
+          baseURL: config.baseURL,
+          headers: appHeaders,
+          fetch: config.fetch,
+        }),
     };
   },
   "@ai-sdk/openai": (config) => {
@@ -90,6 +137,8 @@ const connectors: Record<ProviderNpm, ConnectorFactory> = {
     return {
       model: (model) => openAI().responses(model),
       embeddingModel: (modelId) => openAI().embeddingModel(modelId),
+      decisionModel: (modelId) => openAI().decisionModel(modelId),
+      extractionModel: (modelId) => openAI().extractionModel(modelId),
     };
   },
   "@ai-sdk/openai-compatible": (config) => {
@@ -106,19 +155,26 @@ const connectors: Record<ProviderNpm, ConnectorFactory> = {
     return {
       model: (model) => compatible()(model),
       embeddingModel: (modelId) => compatible().embeddingModel(modelId),
+      decisionModel: decisionUnsupported("@ai-sdk/openai-compatible"),
+      extractionModel: extractionUnsupported("@ai-sdk/openai-compatible"),
     };
   },
-  "@ai-sdk/anthropic": (config) => ({
-    model: (model) =>
+  "@ai-sdk/anthropic": (config) => {
+    const anthropic = () =>
       createAnthropic({
         apiKey: config.apiKey,
         baseURL: config.baseURL,
         headers: appHeaders,
         fetch: config.fetch,
-      }).chat(model),
-    // Anthropic has no embeddings API.
-    embeddingModel: embeddingUnsupported("@ai-sdk/anthropic"),
-  }),
+      });
+    return {
+      model: (model) => anthropic().chat(model),
+      // Anthropic has no embeddings API.
+      embeddingModel: embeddingUnsupported("@ai-sdk/anthropic"),
+      decisionModel: (modelId) => anthropic().decisionModel(modelId),
+      extractionModel: (modelId) => anthropic().extractionModel(modelId),
+    };
+  },
   // Google AI Studio (API-key) providers speak the Interactions API for chat; Vertex
   // (`@ai-sdk/google-vertex`, OAuth/service-account auth) stays unsupported.
   "@ai-sdk/google": (config) => {
@@ -132,6 +188,8 @@ const connectors: Record<ProviderNpm, ConnectorFactory> = {
     return {
       model: (model) => google().interactions(model),
       embeddingModel: (modelId) => google().embedding(modelId),
+      decisionModel: (modelId) => google().decisionModel(modelId),
+      extractionModel: (modelId) => google().extractionModel(modelId),
     };
   },
   // The one workspace Radium Local AI provider: routing picked one engine offer for this
@@ -149,6 +207,8 @@ const connectors: Record<ProviderNpm, ConnectorFactory> = {
     return {
       model: (model) => provider.languageModel(model),
       embeddingModel: (modelId) => provider.embeddingModel(modelId),
+      decisionModel: decisionUnsupported("radium-local-ai"),
+      extractionModel: extractionUnsupported("radium-local-ai"),
     };
   },
   "@opencoredev/loginwithchatgpt-ai": (config) => {
@@ -168,6 +228,8 @@ const connectors: Record<ProviderNpm, ConnectorFactory> = {
       },
       // ChatGPT subscriptions serve chat completions only.
       embeddingModel: embeddingUnsupported("@opencoredev/loginwithchatgpt-ai"),
+      decisionModel: decisionUnsupported("@opencoredev/loginwithchatgpt-ai"),
+      extractionModel: extractionUnsupported("@opencoredev/loginwithchatgpt-ai"),
     };
   },
 };
@@ -178,6 +240,10 @@ export type RoutedProvider = {
   connector: Connector;
   /** Embedding model factory for one attempt; throws a capability error when unsupported. */
   embeddingModel: EmbeddingConnector;
+  /** Decision model factory for one attempt; throws a capability error when unsupported. */
+  decisionModel: DecisionConnector;
+  /** Extraction model factory for one attempt; throws a capability error when unsupported. */
+  extractionModel: ExtractionConnector;
   /** Usage-limit meters read from this attempt's upstream responses, when the provider has an adapter. */
   limits?: LimitCapture;
 };
@@ -234,6 +300,8 @@ export function createRoutedProvider(
     info: target,
     connector: factory.model,
     embeddingModel: factory.embeddingModel,
+    decisionModel: factory.decisionModel,
+    extractionModel: factory.extractionModel,
     ...(limits ? { limits } : {}),
   };
 }

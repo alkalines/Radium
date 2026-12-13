@@ -50,13 +50,15 @@ const availableModelSchema = z.object({
 const modelChoiceInput = z.object({ model: z.string().min(1).max(256).nullable() });
 
 /**
- * Store the default or title model after checking the workspace can route it now. A model that
- * later stops being routable is kept in storage and read as unset (`workspaces.settings`).
+ * Store the default, title, or decisions title model after checking the workspace can route it
+ * now and its catalogue type fits the setting. A model that later stops being routable is kept
+ * in storage and read as unset (`workspaces.settings`).
  */
 async function writeModelSetting(
   ctx: { db: Database; kv: Kv },
   workspace: { id: string; ownerId: string },
-  column: "defaultModel" | "titleModel",
+  column: "defaultModel" | "titleModel" | "titleDecisionsModel",
+  requiredType: "chat" | "decisions",
   model: string | null,
 ) {
   if (model !== null && !(await routableModelSlugs(ctx.db, workspace.id, [model])).has(model)) {
@@ -71,10 +73,10 @@ async function writeModelSetting(
       .from(models)
       .where(eq(models.slug, model))
       .limit(1);
-    if (row && row.type !== "chat") {
+    if (row && row.type !== requiredType) {
       throw new TRPCError({
         code: "BAD_REQUEST",
-        message: `Model ${model} is not a chat model.`,
+        message: `Model ${model} is not a ${requiredType} model.`,
       });
     }
   }
@@ -82,54 +84,81 @@ async function writeModelSetting(
   await invalidate(ctx.kv, await workspaceAudience(ctx.db, workspace), [settingsKey(workspace.id)]);
 }
 
+/** One routable catalogue entry of a given type, in the member-facing picker shape. */
+async function availableModelsOfType(
+  ctx: { db: Database },
+  workspaceId: string,
+  type: "chat" | "decisions",
+) {
+  const routable = (await listRoutableModels(ctx.db, workspaceId)).filter(
+    (entry) => entry.model.type === type,
+  );
+  return routable.map(({ model, author, providers }) => ({
+    slug: model.slug,
+    name: model.name,
+    type: model.type,
+    description: model.description,
+    warning: model.warning,
+    modelWeights: model.modelWeights,
+    launchDate: model.launchDate.getTime(),
+    reasoning: model.reasoning,
+    features: model.features,
+    architecture: model.architecture,
+    defaultParameters: model.defaultParameters,
+    author,
+    providers: providers.map((provider) => {
+      // Offer endpoints are host-local engine URLs: owner configuration detail, never
+      // part of the member-facing model list.
+      const { endpoint: _endpoint, ...offer } = provider.offer;
+      return {
+        ...offer,
+        id: provider.slug,
+        name: provider.name,
+        logo: provider.logo,
+      };
+    }),
+  }));
+}
+
 export const modelsRouter = router({
   /**
    * Chat models the workspace can route now (an enabled provider with an enabled credential
    * offers them), with their author and per-provider offers. Owner and members: the model
-   * picker. Embedding-type models are excluded; they serve only through `/embeddings`.
+   * picker. Embedding- and decisions-type models are excluded; they serve only through their
+   * own surfaces.
    */
   available: workspaceProcedure.output(z.array(availableModelSchema)).query(async ({ ctx }) => {
-    const routable = (await listRoutableModels(ctx.db, ctx.workspace.id)).filter(
-      ({ model }) => model.type === "chat",
-    );
-    return routable.map(({ model, author, providers }) => ({
-      slug: model.slug,
-      name: model.name,
-      type: model.type,
-      description: model.description,
-      warning: model.warning,
-      modelWeights: model.modelWeights,
-      launchDate: model.launchDate.getTime(),
-      reasoning: model.reasoning,
-      features: model.features,
-      architecture: model.architecture,
-      defaultParameters: model.defaultParameters,
-      author,
-      providers: providers.map((provider) => {
-        // Offer endpoints are host-local engine URLs: owner configuration detail, never
-        // part of the member-facing model list.
-        const { endpoint: _endpoint, ...offer } = provider.offer;
-        return {
-          ...offer,
-          id: provider.slug,
-          name: provider.name,
-          logo: provider.logo,
-        };
-      }),
-    }));
+    return availableModelsOfType(ctx, ctx.workspace.id, "chat");
   }),
+
+  /**
+   * Decisions models the workspace can route now, for the decisions title-model picker.
+   * Owner and members, like `available`.
+   */
+  availableDecisions: workspaceProcedure
+    .output(z.array(availableModelSchema))
+    .query(async ({ ctx }) => {
+      return availableModelsOfType(ctx, ctx.workspace.id, "decisions");
+    }),
 
   /** Model preselected for new chats; must be routable. Owner only. */
   setDefaultModel: ownedWorkspaceProcedure
     .input(modelChoiceInput)
     .mutation(async ({ ctx, input }) => {
-      await writeModelSetting(ctx, ctx.workspace, "defaultModel", input.model);
+      await writeModelSetting(ctx, ctx.workspace, "defaultModel", "chat", input.model);
     }),
 
   /** Model used for chat titles; must be routable. Owner only. */
   setTitleModel: ownedWorkspaceProcedure
     .input(modelChoiceInput)
     .mutation(async ({ ctx, input }) => {
-      await writeModelSetting(ctx, ctx.workspace, "titleModel", input.model);
+      await writeModelSetting(ctx, ctx.workspace, "titleModel", "chat", input.model);
+    }),
+
+  /** Decisions model used to extract chat titles; must be routable and decisions-typed. Owner only. */
+  setTitleDecisionsModel: ownedWorkspaceProcedure
+    .input(modelChoiceInput)
+    .mutation(async ({ ctx, input }) => {
+      await writeModelSetting(ctx, ctx.workspace, "titleDecisionsModel", "decisions", input.model);
     }),
 });

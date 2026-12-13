@@ -1,10 +1,14 @@
-import type { LanguageModelV4 } from "@ai-sdk/provider";
+import type { Experimental_ExtractionModelV4, LanguageModelV4 } from "@ai-sdk/provider";
 import type { Hono } from "hono";
 
 import { createCompletion, type CompletionContext } from "./gateway/completions";
 import { createEmbedding, type EmbeddingContext } from "./gateway/embeddings";
 import type { Embeddings_RequestBody_Type } from "./gateway/embeddings/types";
 import { createGatewayRoutes } from "./gateway/http";
+import {
+  createInternalExtractionModel,
+  type InternalExtractionContext,
+} from "./gateway/decisions/internal-model";
 import {
   createInternalModel,
   type InternalModelContext,
@@ -44,6 +48,11 @@ export type GatewayService = {
     modelId: string,
     selection: InternalModelSelection,
   ): LanguageModelV4;
+  /** Trusted in-process extraction model over these deps (see `gateway/decisions/internal-model`). */
+  createInternalExtractionModel(
+    context: Omit<InternalExtractionContext, "deps">,
+    modelId: string,
+  ): Experimental_ExtractionModelV4;
   /** Recompute due budgets and poll due credentials (the `limits:poll` task). */
   runLimitsPoll(): Promise<{ budgets: number; polled: number }>;
   /** Which of `slugs` the workspace can route right now, through the store seam. */
@@ -62,6 +71,8 @@ export function createGateway(deps: GatewayDeps): GatewayService {
     createEmbedding: (request, context) => createEmbedding(request, { ...context, deps }),
     createInternalModel: (context, modelId, selection) =>
       createInternalModel({ ...context, deps }, modelId, selection),
+    createInternalExtractionModel: (context, modelId) =>
+      createInternalExtractionModel({ ...context, deps }, modelId),
     runLimitsPoll: () =>
       runLimitsPoll({
         db: deps.store.db,

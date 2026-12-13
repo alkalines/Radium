@@ -4,7 +4,25 @@ import { test } from "bun:test";
 import { mapModelsDevModel, type ModelsDevModel } from "contracts/gateway/models-dev";
 
 /** Fixture payloads mirroring the live models.dev entries the spike pinned. */
-const fixtures: Array<{ model: ModelsDevModel; type: "chat" | "embedding" }> = [
+const fixtures: Array<{ model: ModelsDevModel; type: "chat" | "embedding" | "decisions" }> = [
+  {
+    // System One decision model: output modality signal (OpenRouter lists decisions models so).
+    model: {
+      id: "typesafe/jev-1.13",
+      name: "Jev 1.13",
+      modalities: { input: ["text", "image"], output: ["decisions"] },
+    },
+    type: "decisions",
+  },
+  {
+    model: {
+      id: "some-decider",
+      name: "Some Decider",
+      type: "decisions",
+      modalities: { input: ["text"], output: ["text"] },
+    },
+    type: "decisions",
+  },
   {
     // OpenAI's typed entry: `type: "embedding"`, output modality stays `text`.
     model: {
@@ -47,7 +65,7 @@ const fixtures: Array<{ model: ModelsDevModel; type: "chat" | "embedding" }> = [
   },
 ];
 
-test("mapModelsDevModel classifies embedding entries by type, modality, and name signals", () => {
+test("mapModelsDevModel classifies embedding and decisions entries by type, modality, and name signals", () => {
   for (const { model, type } of fixtures) {
     assert.equal(mapModelsDevModel("openai", model).global.type, type, model.id);
   }

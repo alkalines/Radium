@@ -31,11 +31,15 @@ export function PreferencesPanel() {
   const { data: models } = useQuery(
     trpc.gateway.models.available.queryOptions(workspaceInput, { enabled }),
   );
+  const { data: decisionsModels } = useQuery(
+    trpc.gateway.models.availableDecisions.queryOptions(workspaceInput, { enabled }),
+  );
   const { data: workspaceDefaults } = useQuery(
     trpc.workspaces.settings.queryOptions(workspaceInput, { enabled }),
   );
   const defaultModel = workspaceDefaults?.defaultModel;
   const titleModel = workspaceDefaults?.titleModel;
+  const titleDecisionsModel = workspaceDefaults?.titleDecisionsModel;
   const chainOfThoughtEnabled = workspaceDefaults?.enableChainOfThought;
   const systemPrompt = workspaceDefaults?.systemPrompt;
   // The server also announces every change on the live feed; refreshing here makes the switch follow at once.
@@ -49,14 +53,21 @@ export function PreferencesPanel() {
   const setTitleModel = useMutation(
     trpc.gateway.models.setTitleModel.mutationOptions(refreshSettings),
   );
+  const setTitleDecisionsModel = useMutation(
+    trpc.gateway.models.setTitleDecisionsModel.mutationOptions(refreshSettings),
+  );
   const updateSettings = useMutation(
     trpc.workspaces.updateSettings.mutationOptions(refreshSettings),
   );
 
   const [open, setOpen] = useState(false);
   const [titleOpen, setTitleOpen] = useState(false);
+  const [decisionsTitleOpen, setDecisionsTitleOpen] = useState(false);
   const selected = models?.find((model) => model.slug === defaultModel);
   const selectedTitleModel = models?.find((model) => model.slug === titleModel);
+  const selectedDecisionsTitleModel = decisionsModels?.find(
+    (model) => model.slug === titleDecisionsModel,
+  );
   const chatModels =
     models?.filter(
       (model) =>
@@ -89,6 +100,20 @@ export function PreferencesPanel() {
     [isAuthenticated, setTitleModel, workspaceId],
   );
 
+  const persistTitleDecisionsModel = useCallback(
+    async (model: string | null) => {
+      if (!isAuthenticated || !workspaceId) return;
+      try {
+        await setTitleDecisionsModel.mutateAsync({ workspace: workspaceId, model });
+      } catch (error) {
+        toast.error(
+          error instanceof Error ? error.message : "Failed to update decisions title model.",
+        );
+      }
+    },
+    [isAuthenticated, setTitleDecisionsModel, workspaceId],
+  );
+
   const persistSettings = useCallback(
     async (update: WorkspaceSettingsUpdate, failure: string) => {
       if (!isAuthenticated || !workspaceId) return;
@@ -103,6 +128,7 @@ export function PreferencesPanel() {
 
   const signInRequired = !sessionLoading && !isAuthenticated;
   const modelsLoading = sessionLoading || (enabled && models === undefined);
+  const decisionsModelsLoading = sessionLoading || (enabled && decisionsModels === undefined);
   const chainOfThoughtLoading = chainOfThoughtEnabled === undefined;
   const systemPromptLoading = systemPrompt === undefined;
 
@@ -150,6 +176,27 @@ export function PreferencesPanel() {
             onOpenChange={setTitleOpen}
             onSelect={(slug) => void persistTitleModel(slug)}
             onReset={() => void persistTitleModel(null)}
+          />
+        </Row>
+        <Row
+          title="Decisions title model"
+          description="Extracts titles as typed fields. Unset uses the LLM title model."
+        >
+          <ModelPicker
+            models={decisionsModels ?? []}
+            selectedSlug={titleDecisionsModel}
+            label={
+              selectedDecisionsTitleModel
+                ? modelDisplayName(selectedDecisionsTitleModel)
+                : "Auto (LLM titles)"
+            }
+            isLoading={decisionsModelsLoading}
+            signInRequired={signInRequired}
+            disabled={!isAuthenticated}
+            open={decisionsTitleOpen}
+            onOpenChange={setDecisionsTitleOpen}
+            onSelect={(slug) => void persistTitleDecisionsModel(slug)}
+            onReset={() => void persistTitleDecisionsModel(null)}
           />
         </Row>
       </GroupList>

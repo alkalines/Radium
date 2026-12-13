@@ -1,0 +1,38 @@
+{
+  "type": "diff",
+  "version": "10",
+  "dialect": "postgres",
+  "id": "f32b96f0-29bc-4dfe-891b-c3e476756085",
+  "prevIds": [
+    "2a0d3de9-7745-47e2-9a24-c561f7ebc7df"
+  ],
+  "footprints": [
+    {
+      "statementType": "alter_check",
+      "statementTarget": [
+        "table",
+        "public",
+        "models"
+      ],
+      "writes": [
+        "s|ck|public.models.models_type_check"
+      ],
+      "reads": [
+        "n|tbl|public.models",
+        "n|sch|public",
+        "n|col|public.models.type",
+        "e|col|public.models.type"
+      ],
+      "sqlHash": "c2ba4e5059e9936b"
+    }
+  ],
+  "deltas": [
+    {
+      "op": "alter",
+      "key": "checks\u0000[\"public\",\"models\",\"models_type_check\"]",
+      "set": {
+        "value": "\"type\" in ('chat', 'embedding', 'decisions', 'image-generation')"
+      }
+    }
+  ]
+}

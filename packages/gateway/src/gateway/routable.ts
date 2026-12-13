@@ -90,9 +90,9 @@ export function routableCandidateId(
 
 /**
  * Refuse an operation the catalogue type cannot serve, before any routing or upstream call:
- * embedding models serve only embeddings, chat models only completions (decisions evaluations
- * route like completions until their own surface gates them). An unknown slug passes through so
- * {@link resolveRoutableProviders} keeps answering the 404. The mismatch is an explicit 400.
+ * embedding models serve only embeddings, decisions models only decisions/extractions, chat
+ * models only completions. An unknown slug passes through so {@link resolveRoutableProviders}
+ * keeps answering the 404. The mismatch is an explicit 400.
  */
 export async function assertModelKind(
   db: Database,
@@ -105,19 +105,12 @@ export async function assertModelKind(
     .where(eq(models.slug, modelSlug))
     .limit(1);
   if (!row) return;
-  const required = kind === "embedding" ? "embedding" : "chat";
+  let required: "chat" | "embedding" | "decisions" = "chat";
+  if (kind === "embedding") required = "embedding";
+  else if (kind === "decisions") required = "decisions";
   if (row.type === required) return;
-  if (kind === "embedding") {
-    throw new GatewayRequestError(
-      row.type === "chat"
-        ? `Model ${modelSlug} is a chat model, not an embedding model.`
-        : `Model ${modelSlug} is a ${row.type} model, not an embedding model.`,
-    );
-  }
   throw new GatewayRequestError(
-    row.type === "embedding"
-      ? `Model ${modelSlug} is an embedding model, not a chat model.`
-      : `Model ${modelSlug} is a ${row.type} model and cannot serve ${kind} requests.`,
+    `Model ${modelSlug} is a ${row.type} model, not a ${required} model.`,
   );
 }
 
