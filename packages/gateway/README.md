@@ -1,13 +1,13 @@
 # gateway
 
-The model-routing boundary, extracted from `packages/server` by the `extract-gateway-package` change: workspace providers, credentials, API keys, the model catalogue, routing/selection state, per-credential usage limits with polling, ChatGPT subscription login, and the OpenAI-compatible HTTP surface. This package is used as `gateway/...`; it depends only on `platform`, `contracts`, and AI SDK provider packages — never on `packages/server`, telemetry, or notifications. The host composition root (`packages/server/src/http/services.ts`) wires those sinks in as ports.
+The model-routing boundary, extracted from `packages/server` by the `extract-gateway-package` change: workspace providers, credentials, API keys, the model catalogue, routing/selection state, per-credential usage limits with polling, ChatGPT subscription login, and the multi-protocol HTTP surfaces (OpenAI Chat Completions/Responses, Anthropic Messages, Gemini Interactions). This package is used as `gateway/...`; it depends only on `platform`, `contracts`, and AI SDK provider packages — never on `packages/server`, telemetry, or notifications. The host composition root (`packages/server/src/http/services.ts`) wires those sinks in as ports.
 
 ## Exports
 
-- `.` (`src/index.ts`) — `createGateway(deps)`, the service factory the host calls once per process: bound OpenAI/subscription Hono routes, `createCompletion`, `createInternalModel`, `runLimitsPoll`, and the routable-set reads through the store seam.
+- `.` (`src/index.ts`) — `createGateway(deps)`, the service factory the host calls once per process: bound multi-protocol/subscription Hono routes, `createCompletion`, `createInternalModel`, `runLimitsPoll`, and the routable-set reads through the store seam.
 - `./deps` — `GatewayDeps`, `GatewayConfig`, `gatewayConfig`, `createGatewayDeps`, `GatewayStore`/`createDrizzleGatewayStore`, and the `capture`/`notify` port types.
 - `./gateway/router` — the tRPC fragment mounted as `gateway.*` (limits nest under `gateway.limits`); `./gateway/http` — `createGatewayRoutes(resolveDeps)`; `./subscriptions/routes` — `createSubscriptionRoutes(resolveDeps)`.
-- `./gateway/*`, `./limits/*`, `./subscriptions/*` — deep modules (services, routers, routing state, OpenAI translation, limit adapters, subscription flows), with root aliases (`./routable`, `./completions`, `./internal-model`, `./credentials`, `./keys`, `./usage`, `./routing/*`, `./openai/*`) for the host consumers that import one service directly.
+- `./gateway/*`, `./limits/*`, `./subscriptions/*` — deep modules (services, routers, routing state, OpenAI translation, limit adapters, subscription flows), with root aliases (`./routable`, `./completions`, `./pipeline`, `./internal-model`, `./credentials`, `./keys`, `./usage`, `./routing/*`, `./openai/*`, `./anthropic/*`, `./responses/*`, `./interactions/*`) for the host consumers that import one service directly.
 - `./db/schema` — this package's Drizzle fragments (`gw_*` tables keep their monolith names). The host aggregates them with the platform fragments (`packages/server/src/db/schema/index.ts`) for the one migration history.
 
 ## Boundaries

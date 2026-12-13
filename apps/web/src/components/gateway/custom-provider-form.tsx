@@ -24,6 +24,7 @@ import { useGatewayRefresh } from "./use-gateway-refresh";
 const DEFAULT_ENV: Partial<Record<AIProviderNpmPackage, string>> = {
   "@ai-sdk/openai": "OPENAI_API_KEY",
   "@ai-sdk/anthropic": "ANTHROPIC_API_KEY",
+  "@ai-sdk/google": "GOOGLE_GENERATIVE_AI_API_KEY",
   "@openrouter/ai-sdk-provider": "OPENROUTER_API_KEY",
   "@ai-sdk/openai-compatible": "API_KEY",
 };

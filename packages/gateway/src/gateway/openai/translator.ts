@@ -1,21 +1,30 @@
 import {
-  Output,
   jsonSchema,
   type ModelMessage,
-  streamText,
   tool,
   toUIMessageStream,
   type UIMessageChunk,
   type ToolSet,
-  wrapLanguageModel,
 } from "ai";
 import { openai } from "@ai-sdk/openai";
 import * as z from "zod";
-import type { LanguageModelV4CallOptions, LanguageModelV4StreamPart } from "@ai-sdk/provider";
-import type { CompletionUsage } from "contracts/gateway/usage";
+import type { LanguageModelV4CallOptions } from "@ai-sdk/provider";
 import type { RoutedProvider } from "../connector";
-import { inferenceModeTier } from "../routing/selection";
+import {
+  CompletionRequestError,
+  CompletionStreamError,
+  GenerationSettlement,
+  createAISDKStream,
+  settlementMetadata,
+  type CanonicalRequest,
+  type CompletionOptions,
+  type RawFacts,
+  type genCallbackType,
+} from "../pipeline";
 import { ReasoningDetail } from "./messages";
+
+export { CompletionRequestError, CompletionStreamError } from "../pipeline";
+export type { CompletionOptions, genCallbackType } from "../pipeline";
 import type {
   ChatCompletions_NotStreaming_ResponseBody_Type,
   ChatCompletions_RequestBody_Type,
@@ -39,50 +48,12 @@ async function* readChunks<T>(stream: ReadableStream<T>): AsyncGenerator<T> {
   }
 }
 
-const emptyGenerationUsage = {
-  inputTokens: 0,
-  inputTokenDetails: { cacheReadTokens: null, cacheWriteTokens: null },
-  raw: undefined,
-  outputTokens: 0,
-  outputTokenDetails: { reasoningTokens: null },
-};
-
-/**
- * An upstream error reported inside the AI SDK stream. `outputStarted` is true once content
- * was produced, which makes the request unsafe to retry on another provider.
- */
-export class CompletionStreamError extends Error {
-  constructor(
-    readonly upstreamError: unknown,
-    readonly outputStarted: boolean,
-  ) {
-    super(upstreamError instanceof Error ? upstreamError.message : String(upstreamError));
-    this.name = "CompletionStreamError";
-  }
-}
-
 /** Keep the raw AI SDK error for routing while the UI stream carries only its message. */
 function captureStreamError(onError: (error: unknown) => void) {
   return (error: unknown) => {
     onError(error);
     return error instanceof Error ? error.message : String(error);
   };
-}
-
-/**
- * Invalid or unsupported Chat Completions semantics; safe to return as HTTP 400. A
- * `capability` error depends on the chosen connector, so routing may try the next
- * provider; without it the request is invalid for every provider and routing stops.
- */
-export class CompletionRequestError extends Error {
-  readonly status = 400;
-  constructor(
-    message: string,
-    readonly capability = false,
-  ) {
-    super(message);
-    this.name = "CompletionRequestError";
-  }
 }
 
 function parseTools(request: ChatCompletions_RequestBody_Type, provider: RoutedProvider) {
@@ -393,389 +364,13 @@ function openAIContentToText(content: unknown) {
     .join("");
 }
 
-function parseToolInput(input: string) {
+export function parseToolInput(input: string) {
   try {
     return JSON.parse(input);
   } catch {
     throw new CompletionRequestError("Function tool arguments must be valid JSON.");
   }
 }
-/** Trusted internal adapter hooks. Never populate these from an external HTTP request. */
-export type CompletionOptions = {
-  internalCall?: LanguageModelV4CallOptions;
-  onModelStreamStart?: () => void;
-  onModelStreamPart?: (part: LanguageModelV4StreamPart) => void;
-};
-type RawFacts = { serviceTier?: string; cacheWrite1h?: number };
-
-function getAISDKStream(
-  reqData: ChatCompletions_RequestBody_Type,
-  provider: RoutedProvider,
-  abortSignal: AbortSignal,
-  onProviderCall?: () => void,
-  options?: CompletionOptions,
-  rawFacts?: RawFacts,
-): ReturnType<typeof streamText> {
-  const parsedToolChoice = parseToolChoice(reqData);
-  // The trusted internal prompt is already the provider's V4 prompt; middleware restores it
-  // exactly after SDK setup so provider metadata and tool declarations remain untouched.
-  const modelMessages = options?.internalCall
-    ? (options.internalCall.prompt as unknown as ModelMessage[])
-    : openAIToModelMessages(reqData.messages);
-  const npm = provider.info.npm;
-  // The custom local-AI provider delegates to OpenAI-compatible engines, so it shares
-  // every capability limit keyed to that connector below.
-  const compatibleLike = npm === "@ai-sdk/openai-compatible" || npm === "radium-local-ai";
-  const modeBody = provider.info.inferenceMode?.provider_body;
-  const requestedTier = reqData.service_tier === "auto" ? undefined : reqData.service_tier;
-  const modeTier = inferenceModeTier(modeBody);
-  const effectiveTier = requestedTier ?? modeTier;
-  const tier = effectiveTier === "fast" ? "priority" : effectiveTier;
-  const modeHeaders =
-    !requestedTier || tier === modeTier ? provider.info.inferenceMode?.provider_headers : undefined;
-  if (
-    modeBody?.reasoning &&
-    npm !== "@ai-sdk/openai" &&
-    npm !== "@opencoredev/loginwithchatgpt-ai"
-  ) {
-    throw new CompletionRequestError(
-      "This connector does not support the selected reasoning mode.",
-      true,
-    );
-  }
-  if (reqData.n && reqData.n !== 1) throw new CompletionRequestError("Only n=1 is supported.");
-  for (const key of [
-    "audio",
-    "modalities",
-    "prediction",
-    "logit_bias",
-    "logprobs",
-    "top_logprobs",
-    "repetition_penalty",
-    "min_p",
-    "top_a",
-    "plugins",
-    "web_search_options",
-    "functions",
-    "function_call",
-    "metadata",
-    "safety_identifier",
-    "verbosity",
-  ] as const) {
-    if (reqData[key] != null) throw new CompletionRequestError(`${key} is not supported.`);
-  }
-  if (reqData.store === true)
-    throw new CompletionRequestError("Stored upstream responses are not supported.");
-  if (reqData.stream_options?.include_obfuscation)
-    throw new CompletionRequestError("Stream obfuscation is not supported.");
-  if (
-    reqData.response_format?.type === "json_schema" &&
-    reqData.response_format.json_schema.strict === false
-  ) {
-    throw new CompletionRequestError("Non-strict JSON schema output is not supported.");
-  }
-  if (reqData.response_format?.type === "json_schema" && compatibleLike) {
-    throw new CompletionRequestError(
-      "This compatible connector cannot guarantee JSON schema output.",
-      true,
-    );
-  }
-  if (
-    npm !== "@openrouter/ai-sdk-provider" &&
-    npm !== "@ai-sdk/anthropic" &&
-    (reqData.reasoning?.enabled != null || reqData.reasoning?.max_tokens != null)
-  ) {
-    throw new CompletionRequestError(
-      "This provider does not support reasoning enabled or max_tokens.",
-      true,
-    );
-  }
-  if (compatibleLike && (reqData.reasoning_effort || reqData.reasoning?.effort)) {
-    throw new CompletionRequestError(
-      "Reasoning effort is not supported by this compatible connector.",
-      true,
-    );
-  }
-  const explicitCaching =
-    reqData.messages.some(
-      (message) =>
-        Array.isArray(message.content) &&
-        message.content.some((part) => "cache_control" in part && part.cache_control),
-    ) ||
-    reqData.tools?.some((definition) => definition.type === "function" && definition.cache_control);
-  if (npm !== "@openrouter/ai-sdk-provider" && npm !== "@ai-sdk/anthropic" && explicitCaching) {
-    throw new CompletionRequestError(
-      "Explicit cache directives are not supported by this provider.",
-      true,
-    );
-  }
-  const responsesProvider = npm === "@ai-sdk/openai" || npm === "@opencoredev/loginwithchatgpt-ai";
-  if (
-    responsesProvider &&
-    (reqData.stop != null ||
-      reqData.top_k != null ||
-      reqData.seed != null ||
-      reqData.frequency_penalty != null ||
-      reqData.presence_penalty != null)
-  ) {
-    throw new CompletionRequestError(
-      "OpenAI Responses does not support stop, top_k, seed, or frequency/presence penalties.",
-      true,
-    );
-  }
-  if (
-    npm === "@ai-sdk/anthropic" &&
-    (reqData.seed != null || reqData.frequency_penalty != null || reqData.presence_penalty != null)
-  ) {
-    throw new CompletionRequestError(
-      "Anthropic does not support seed or frequency/presence penalties.",
-      true,
-    );
-  }
-  if (compatibleLike && reqData.top_k != null)
-    throw new CompletionRequestError("This compatible connector does not support top_k.", true);
-  const settings = {
-    parallelToolCalls: reqData.parallel_tool_calls,
-    reasoning:
-      reqData.reasoning_effort || reqData.reasoning
-        ? {
-            effort: reqData.reasoning?.effort ?? reqData.reasoning_effort,
-            enabled: reqData.reasoning?.enabled ?? undefined,
-            max_tokens: reqData.reasoning?.max_tokens ?? undefined,
-          }
-        : undefined,
-    user: reqData.user,
-    ...(npm === "@openrouter/ai-sdk-provider" && tier ? { extraBody: { service_tier: tier } } : {}),
-  };
-  const baseModel = provider.connector(provider.info.modelId, settings);
-  if (typeof baseModel === "string")
-    throw new CompletionRequestError("A routed provider must supply a concrete model.", true);
-  const requestedFeatures = new Set<string>();
-  const explicitSettings = {
-    stopSequences: reqData.stop,
-    topK: reqData.top_k,
-    topP: reqData.top_p,
-    temperature: reqData.temperature,
-    seed: reqData.seed,
-    presencePenalty: reqData.presence_penalty,
-    frequencyPenalty: reqData.frequency_penalty,
-    serviceTier: tier,
-    reasoningEffort: reqData.reasoning?.effort ?? reqData.reasoning_effort,
-    reasoningMode: modeBody?.reasoning?.mode,
-    responseFormat: reqData.response_format?.type === "text" ? undefined : reqData.response_format,
-  };
-  for (const [name, value] of Object.entries(explicitSettings))
-    if (value != null) requestedFeatures.add(name);
-  for (const name of [
-    "stopSequences",
-    "topK",
-    "topP",
-    "temperature",
-    "seed",
-    "presencePenalty",
-    "frequencyPenalty",
-    "responseFormat",
-  ] as const) {
-    if (options?.internalCall?.[name] != null) requestedFeatures.add(name);
-  }
-  const model = wrapLanguageModel({
-    model: baseModel,
-    middleware: {
-      specificationVersion: "v4",
-      async transformParams({ params }) {
-        if (!options?.internalCall) return params;
-        const providerOptions = { ...options.internalCall.providerOptions };
-        for (const [name, values] of Object.entries(params.providerOptions ?? {})) {
-          providerOptions[name] = { ...providerOptions[name], ...values };
-        }
-        return {
-          ...params,
-          ...options.internalCall,
-          abortSignal: params.abortSignal,
-          headers: { ...options.internalCall.headers, ...params.headers },
-          providerOptions,
-        };
-      },
-      async wrapStream({ doStream }) {
-        options?.onModelStreamStart?.();
-        const result = await doStream();
-        return {
-          ...result,
-          stream: result.stream.pipeThrough(
-            new TransformStream({
-              transform(part, controller) {
-                if (part.type === "stream-start") {
-                  const unsupported = part.warnings.find(
-                    (warning) =>
-                      warning.type === "unsupported" && requestedFeatures.has(warning.feature),
-                  );
-                  if (unsupported?.type === "unsupported")
-                    throw new CompletionRequestError(
-                      unsupported.details ??
-                        `Unsupported provider setting: ${unsupported.feature}.`,
-                      true,
-                    );
-                }
-                options?.onModelStreamPart?.(part);
-                if (
-                  part.type === "raw" &&
-                  rawFacts &&
-                  part.rawValue &&
-                  typeof part.rawValue === "object"
-                ) {
-                  const event = part.rawValue as Record<string, unknown>;
-                  const message =
-                    event.message && typeof event.message === "object"
-                      ? (event.message as Record<string, unknown>)
-                      : event.response && typeof event.response === "object"
-                        ? (event.response as Record<string, unknown>)
-                        : event;
-                  const usage =
-                    message.usage && typeof message.usage === "object"
-                      ? (message.usage as Record<string, unknown>)
-                      : {};
-                  const tierValue = message.service_tier ?? usage.service_tier;
-                  const speed = usage.speed;
-                  if (npm === "@ai-sdk/anthropic") {
-                    const creation = usage.cache_creation;
-                    if (
-                      creation &&
-                      typeof creation === "object" &&
-                      "ephemeral_1h_input_tokens" in creation &&
-                      typeof creation.ephemeral_1h_input_tokens === "number"
-                    )
-                      rawFacts.cacheWrite1h = creation.ephemeral_1h_input_tokens;
-                    if (speed === "fast") rawFacts.serviceTier = "priority";
-                    else if (speed === "standard") rawFacts.serviceTier = "default";
-                  } else if (typeof tierValue === "string") rawFacts.serviceTier = tierValue;
-                }
-                controller.enqueue(part);
-              },
-            }),
-          ),
-        };
-      },
-    },
-  });
-  const openaiOptions = {
-    store: false,
-    reasoningSummary: "auto",
-    ...(modeBody?.reasoning ? { reasoningMode: modeBody.reasoning.mode } : {}),
-    ...(tier ? { serviceTier: tier === "fast" ? "priority" : tier } : {}),
-    ...(reqData.reasoning_effort || reqData.reasoning?.effort
-      ? { reasoningEffort: reqData.reasoning?.effort ?? reqData.reasoning_effort }
-      : {}),
-    ...(reqData.prompt_cache_key ? { promptCacheKey: reqData.prompt_cache_key } : {}),
-    ...(reqData.parallel_tool_calls !== undefined
-      ? { parallelToolCalls: reqData.parallel_tool_calls }
-      : {}),
-  };
-  if (
-    tier &&
-    npm === "@ai-sdk/anthropic" &&
-    tier !== "default" &&
-    tier !== "priority" &&
-    tier !== "fast"
-  )
-    throw new CompletionRequestError(`Anthropic does not support service tier ${tier}.`, true);
-  if (
-    tier &&
-    compatibleLike &&
-    !provider.info.service_tiers?.some(
-      (entry) => entry.id === tier || (tier === "priority" && entry.id === "fast"),
-    )
-  )
-    throw new CompletionRequestError(
-      "This compatible model does not advertise the requested service tier.",
-      true,
-    );
-  return streamText({
-    model,
-    messages: modelMessages,
-    // OpenAI-compatible clients intentionally control their own system and
-    // developer messages through this authenticated API endpoint.
-    allowSystemInMessages: true,
-    abortSignal,
-    headers: modeHeaders,
-    maxOutputTokens: reqData.max_completion_tokens ?? reqData.max_tokens ?? undefined,
-    stopSequences:
-      reqData.stop == null
-        ? undefined
-        : Array.isArray(reqData.stop)
-          ? reqData.stop
-          : [reqData.stop],
-    tools: parseTools(reqData, provider),
-    toolChoice: parsedToolChoice,
-    maxRetries: 0,
-    ...(reqData.response_format?.type === "json_schema"
-      ? {
-          output: Output.object({
-            schema: jsonSchema(reqData.response_format.json_schema.schema ?? {}),
-            name: reqData.response_format.json_schema.name,
-            description: reqData.response_format.json_schema.description,
-          }),
-        }
-      : reqData.response_format?.type === "json_object"
-        ? { output: Output.json() }
-        : {}),
-    providerOptions:
-      npm === "@ai-sdk/openai" || npm === "@opencoredev/loginwithchatgpt-ai"
-        ? { openai: openaiOptions }
-        : npm === "@ai-sdk/anthropic"
-          ? {
-              anthropic: {
-                ...(tier ? { speed: tier === "default" ? "standard" : "fast" } : {}),
-                ...(reqData.reasoning?.max_tokens
-                  ? { thinking: { type: "enabled", budgetTokens: reqData.reasoning.max_tokens } }
-                  : reqData.reasoning?.enabled === false
-                    ? { thinking: { type: "disabled" } }
-                    : reqData.reasoning?.enabled === true
-                      ? { thinking: { type: "adaptive" } }
-                      : {}),
-                ...(reqData.reasoning?.effort || reqData.reasoning_effort
-                  ? {
-                      effort:
-                        (reqData.reasoning?.effort ?? reqData.reasoning_effort) === "minimal"
-                          ? "low"
-                          : (reqData.reasoning?.effort ?? reqData.reasoning_effort),
-                    }
-                  : {}),
-              },
-            }
-          : compatibleLike && tier
-            ? {
-                [provider.info.name.split(".")[0]?.trim() ?? provider.info.name]: {
-                  service_tier: tier,
-                },
-              }
-            : undefined,
-    temperature: reqData.temperature,
-    topP: reqData.top_p,
-    includeRawChunks: true,
-    topK: reqData.top_k,
-    presencePenalty: reqData.presence_penalty ?? undefined,
-    frequencyPenalty: reqData.frequency_penalty ?? undefined,
-    seed: reqData.seed,
-    onLanguageModelCallStart: onProviderCall,
-  });
-}
-
-/** Called after a generation settles; timing values are milliseconds and callback failures are non-fatal. */
-export type genCallbackType = (genCompletion: {
-  genId?: string;
-  usage: CompletionUsage;
-  genTime: number;
-  ttft: number;
-  serviceTier?: string;
-  reportedCost?: number;
-  upstreamInferenceCost?: number;
-  estimatedCost?: number;
-  costSource?: "reported" | "estimated";
-  provider?: string;
-  model?: string;
-  usageUnavailable?: boolean;
-  cacheWriteTtlUnknown?: boolean;
-}) => undefined | Promise<undefined>;
 function finishReason(
   reason: string | undefined,
 ): "stop" | "length" | "content_filter" | "tool_calls" {
@@ -785,70 +380,6 @@ function finishReason(
   return "stop";
 }
 
-async function settlementMetadata(result: ReturnType<typeof streamText>) {
-  const metadata = await Promise.resolve(result.providerMetadata).catch(() => undefined);
-  const openai = metadata?.openai;
-  const router = metadata?.openrouter;
-  const usage = router?.usage;
-  const routerUsage =
-    usage && typeof usage === "object" && !Array.isArray(usage)
-      ? (usage as Record<string, unknown>)
-      : undefined;
-  const costDetails = routerUsage?.costDetails;
-  const costs =
-    costDetails && typeof costDetails === "object" && !Array.isArray(costDetails)
-      ? (costDetails as Record<string, unknown>)
-      : undefined;
-  return {
-    ...(typeof openai?.serviceTier === "string" ? { serviceTier: openai.serviceTier } : {}),
-    ...(typeof routerUsage?.cost === "number" ? { reportedCost: routerUsage.cost } : {}),
-    ...(typeof costs?.upstreamInferenceCost === "number"
-      ? { upstreamInferenceCost: costs.upstreamInferenceCost }
-      : {}),
-  };
-}
-function cacheWriteFacts(
-  request: ChatCompletions_RequestBody_Type,
-  usage: { inputTokenDetails: { cacheWriteTokens?: number | null }; raw?: unknown },
-  rawFacts: RawFacts,
-) {
-  const creation =
-    usage.raw && typeof usage.raw === "object" && "cache_creation" in usage.raw
-      ? usage.raw.cache_creation
-      : undefined;
-  const native1h =
-    rawFacts.cacheWrite1h ??
-    (creation &&
-    typeof creation === "object" &&
-    "ephemeral_1h_input_tokens" in creation &&
-    typeof creation.ephemeral_1h_input_tokens === "number"
-      ? creation.ephemeral_1h_input_tokens
-      : undefined);
-  const ttls = new Set<string>();
-  for (const message of request.messages) {
-    if (!Array.isArray(message.content)) continue;
-    for (const part of message.content) {
-      if ("cache_control" in part && part.cache_control) ttls.add(part.cache_control.ttl ?? "5m");
-    }
-  }
-  for (const definition of request.tools ?? []) {
-    if (definition.type === "function" && definition.cache_control) {
-      ttls.add(definition.cache_control.ttl ?? "5m");
-    }
-  }
-  const oneHour =
-    native1h ??
-    (ttls.size === 1 && ttls.has("1h")
-      ? (usage.inputTokenDetails.cacheWriteTokens ?? undefined)
-      : undefined);
-  return {
-    oneHour,
-    unknown:
-      native1h === undefined &&
-      ttls.size > 1 &&
-      (usage.inputTokenDetails.cacheWriteTokens ?? 0) > 0,
-  };
-}
 /** Convert SDK continuation metadata into OpenRouter reasoning details without treating ciphertext as text. */
 function opaqueReasoningDetails(
   metadata: LanguageModelV4CallOptions["providerOptions"],
@@ -881,6 +412,109 @@ function opaqueReasoningDetails(
     : [];
 }
 
+/** Cache-control TTLs declared by a Chat Completions request (messages and function tools). */
+export function openAICacheTtls(reqData: ChatCompletions_RequestBody_Type): Set<string> {
+  const ttls = new Set<string>();
+  for (const message of reqData.messages) {
+    if (!Array.isArray(message.content)) continue;
+    for (const part of message.content) {
+      if ("cache_control" in part && part.cache_control) ttls.add(part.cache_control.ttl ?? "5m");
+    }
+  }
+  for (const definition of reqData.tools ?? []) {
+    if (definition.type === "function" && definition.cache_control) {
+      ttls.add(definition.cache_control.ttl ?? "5m");
+    }
+  }
+  return ttls;
+}
+
+/** Request keys the pipeline refuses outright, in check order (first present wins). */
+const UNSUPPORTED_KEYS = [
+  "audio",
+  "modalities",
+  "prediction",
+  "logit_bias",
+  "logprobs",
+  "top_logprobs",
+  "repetition_penalty",
+  "min_p",
+  "top_a",
+  "plugins",
+  "web_search_options",
+  "functions",
+  "function_call",
+  "metadata",
+  "safety_identifier",
+  "verbosity",
+] as const;
+
+/**
+ * Convert a Chat Completions request into the pipeline's canonical request. Tool building is
+ * deferred to stream construction (custom-tool capability errors surface there, as before);
+ * the trusted internal call keeps its already-provider-shaped prompt.
+ */
+export function openAIToCanonical(
+  reqData: ChatCompletions_RequestBody_Type,
+  provider: RoutedProvider,
+  options?: CompletionOptions,
+): CanonicalRequest {
+  const messages = options?.internalCall
+    ? (options.internalCall.prompt as unknown as ModelMessage[])
+    : openAIToModelMessages(reqData.messages);
+  const explicitCaching =
+    reqData.messages.some(
+      (message) =>
+        Array.isArray(message.content) &&
+        message.content.some((part) => "cache_control" in part && part.cache_control),
+    ) ||
+    reqData.tools?.some((definition) => definition.type === "function" && definition.cache_control);
+  return {
+    messages,
+    buildTools: () => parseTools(reqData, provider),
+    toolChoice: parseToolChoice(reqData) as CanonicalRequest["toolChoice"],
+    maxOutputTokens: reqData.max_completion_tokens ?? reqData.max_tokens ?? undefined,
+    stopSequences:
+      reqData.stop == null
+        ? undefined
+        : Array.isArray(reqData.stop)
+          ? reqData.stop
+          : [reqData.stop],
+    temperature: reqData.temperature,
+    topP: reqData.top_p,
+    topK: reqData.top_k,
+    seed: reqData.seed,
+    presencePenalty: reqData.presence_penalty ?? undefined,
+    frequencyPenalty: reqData.frequency_penalty ?? undefined,
+    reasoning:
+      reqData.reasoning_effort || reqData.reasoning
+        ? {
+            effort: reqData.reasoning?.effort ?? reqData.reasoning_effort,
+            enabled: reqData.reasoning?.enabled ?? undefined,
+            max_tokens: reqData.reasoning?.max_tokens ?? undefined,
+          }
+        : undefined,
+    reasoningEffort: reqData.reasoning?.effort ?? reqData.reasoning_effort,
+    serviceTier: reqData.service_tier,
+    user: reqData.user,
+    parallelToolCalls: reqData.parallel_tool_calls,
+    promptCacheKey: reqData.prompt_cache_key,
+    responseFormat: reqData.response_format?.type === "text" ? undefined : reqData.response_format,
+    explicitCaching,
+    present: {
+      stop: reqData.stop != null,
+      topK: reqData.top_k != null,
+      seed: reqData.seed != null,
+      presencePenalty: reqData.presence_penalty != null,
+      frequencyPenalty: reqData.frequency_penalty != null,
+    },
+    n: reqData.n,
+    unsupportedKey: UNSUPPORTED_KEYS.find((key) => reqData[key] != null),
+    storeRefused: reqData.store === true,
+    streamObfuscation: reqData.stream_options?.include_obfuscation,
+  };
+}
+
 /**
  * Adapt an OpenAI-compatible request to completion chunks using the AI SDK.
  * The returned stream ends with `[DONE]`; the caller frames its chunks for the
@@ -892,95 +526,47 @@ export async function StreamCompletion(
   genCallback: genCallbackType,
   requestSignal?: AbortSignal | null,
   options?: CompletionOptions,
-): Promise<ReadableStream<ChatCompletions_Streaming_Chunk_Type | string>> {
+): Promise<ReadableStream<string>> {
   const abort = new AbortController();
   const requestStartedAt = Date.now();
   let providerDispatched = false;
   const rawFacts: RawFacts = {};
-  const result = await getAISDKStream(
-    reqData,
+  const result = createAISDKStream(
+    openAIToCanonical(reqData, provider, options),
     provider,
     requestSignal ? AbortSignal.any([abort.signal, requestSignal]) : abort.signal,
-    () => {
-      providerDispatched = true;
+    {
+      onProviderCall: () => {
+        providerDispatched = true;
+      },
+      options,
+      rawFacts,
     },
-    options,
-    rawFacts,
   );
 
-  // Cancellation and generator finalization can both settle usage; cache the
-  // promise so persistence and the generation callback run at most once.
-  let firstTokenAt: number | undefined;
-  let lastTokenAt: number | undefined;
-  const markOutput = () => {
-    const now = Date.now();
-    firstTokenAt ??= now;
-    lastTokenAt = now;
-  };
-  let completionSettlement: Promise<void> | undefined;
-  let streamError: unknown;
-  const endOfCompletion = () => {
-    if (completionSettlement) return completionSettlement;
-
-    const settlement = (async () => {
-      // An attempt that failed before any output is retried elsewhere; record only the winner.
-      if (streamError !== undefined && firstTokenAt === undefined) return;
-      let usageUnavailable = false;
-      const usage = await Promise.resolve(result.usage).catch(() => {
-        // Some adapters reject usage after dispatch; retain the zero-usage fallback only then.
-        if (!providerDispatched) return;
-        usageUnavailable = true;
-        return emptyGenerationUsage;
-      });
-      if (!usage) return;
-      const cacheFacts = cacheWriteFacts(reqData, usage, rawFacts);
-
-      try {
-        await genCallback({
-          genId: generationId,
-          ...(!usageUnavailable ? await settlementMetadata(result) : {}),
-          ...(rawFacts.serviceTier ? { serviceTier: rawFacts.serviceTier } : {}),
-          usageUnavailable,
-          cacheWriteTtlUnknown: cacheFacts.unknown,
-          usage: {
-            completion_tokens: usage.outputTokens || 0,
-            completion_tokens_details: {
-              reasoning_tokens: usage.outputTokenDetails.reasoningTokens ?? null,
-            },
-            prompt_tokens: usage.inputTokens || 0,
-            prompt_tokens_details: {
-              cached_tokens: usage.inputTokenDetails.cacheReadTokens ?? null,
-              written_cache_tokens: usage.inputTokenDetails.cacheWriteTokens ?? null,
-              ...(cacheFacts.oneHour !== undefined
-                ? { written_cache_tokens_1h: cacheFacts.oneHour }
-                : {}),
-            },
-          },
-          genTime:
-            firstTokenAt !== undefined && lastTokenAt !== undefined
-              ? lastTokenAt - firstTokenAt
-              : 0,
-          ttft: firstTokenAt !== undefined ? firstTokenAt - requestStartedAt : 0,
-        });
-      } catch {
-        // A generation callback failure must not fail the model response.
-      }
-    })();
-    completionSettlement = settlement;
-    return settlement;
-  };
+  // Cancellation and generator finalization can both settle usage; the settlement
+  // caches its promise so persistence and the generation callback run at most once.
+  const settlement = new GenerationSettlement({
+    result,
+    rawFacts,
+    cacheTtls: openAICacheTtls(reqData),
+    providerDispatched: () => providerDispatched,
+    genId: () => generationId,
+    onSettled: genCallback,
+    startedAt: requestStartedAt,
+  });
 
   const aiSdkResponse = toUIMessageStream({
     stream: result.stream,
     onError: captureStreamError((error) => {
-      streamError = error;
+      settlement.markError(error);
     }),
   });
   const uiMessageChunks = (async function* () {
     try {
       yield* readChunks<UIMessageChunk>(aiSdkResponse);
     } finally {
-      await endOfCompletion();
+      await settlement.settle();
     }
   })();
   const createdDateUnix = Math.floor(requestStartedAt / 1000);
@@ -1017,8 +603,8 @@ export async function StreamCompletion(
         switch (chunk.type) {
           case "error":
             throw new CompletionStreamError(
-              streamError ?? new Error(chunk.errorText),
-              firstTokenAt !== undefined,
+              settlement.error ?? new Error(chunk.errorText),
+              settlement.hasOutput,
             );
           case "reasoning-start":
           case "reasoning-delta":
@@ -1031,7 +617,7 @@ export async function StreamCompletion(
             }
             const text =
               chunk.type === "reasoning-delta" && chunk.delta !== "[REDACTED]" ? chunk.delta : "";
-            if (text) markOutput();
+            if (text) settlement.markOutput();
             const metadata = chunk.providerMetadata;
             const detail: z.infer<typeof ReasoningDetail> = {
               type:
@@ -1103,14 +689,14 @@ export async function StreamCompletion(
           }
           case "tool-input-delta": {
             if (chunk.inputTextDelta) {
-              markOutput();
+              settlement.markOutput();
               timedToolCalls.add(chunk.toolCallId);
             }
             const index = toolIndexes.get(chunk.toolCallId);
             if (index === undefined)
               throw new CompletionStreamError(
                 new Error("Tool input arrived before its start."),
-                firstTokenAt !== undefined,
+                settlement.hasOutput,
               );
             const kind = toolKinds.get(chunk.toolCallId) ?? "function";
             emitDelta({
@@ -1129,7 +715,7 @@ export async function StreamCompletion(
             break;
           }
           case "tool-input-available": {
-            if (!timedToolCalls.has(chunk.toolCallId)) markOutput();
+            if (!timedToolCalls.has(chunk.toolCallId)) settlement.markOutput();
             if (!emittedToolCalls.has(chunk.toolCallId)) {
               const index = toolIndexes.size;
               toolIndexes.set(chunk.toolCallId, index);
@@ -1176,7 +762,7 @@ export async function StreamCompletion(
           }
           case "text-delta":
             if (!generationId) generationId = chunk.id;
-            if (chunk.delta) markOutput();
+            if (chunk.delta) settlement.markOutput();
             writeOpenAIChunk({
               id: generationId || "not-available",
               created: createdDateUnix,
@@ -1245,7 +831,7 @@ export async function StreamCompletion(
     },
     async cancel(reason?) {
       abort.abort(reason);
-      await endOfCompletion();
+      await settlement.settle();
     },
   });
 }
@@ -1262,90 +848,42 @@ export async function NonStreamingCompletion(
   const requestStartedAt = Date.now();
   let providerDispatched = false;
   const rawFacts: RawFacts = {};
-  const result = await getAISDKStream(
-    reqData,
+  const result = createAISDKStream(
+    openAIToCanonical(reqData, provider, options),
     provider,
     requestSignal ? AbortSignal.any([abort.signal, requestSignal]) : abort.signal,
-    () => {
-      providerDispatched = true;
+    {
+      onProviderCall: () => {
+        providerDispatched = true;
+      },
+      options,
+      rawFacts,
     },
-    options,
-    rawFacts,
   );
 
   // Keep settlement idempotent because generator cleanup can happen on both
   // normal completion and cancellation.
-  let firstTokenAt: number | undefined;
-  let lastTokenAt: number | undefined;
-  const markOutput = () => {
-    const now = Date.now();
-    firstTokenAt ??= now;
-    lastTokenAt = now;
-  };
-  let completionSettlement: Promise<void> | undefined;
-  let streamError: unknown;
-  const endOfCompletion = () => {
-    if (completionSettlement) return completionSettlement;
-
-    const settlement = (async () => {
-      // An attempt that failed before any output is retried elsewhere; record only the winner.
-      if (streamError !== undefined && firstTokenAt === undefined) return;
-      let usageUnavailable = false;
-      const usage = await Promise.resolve(result.usage).catch(() => {
-        // Some adapters reject usage after dispatch; retain the zero-usage fallback only then.
-        if (!providerDispatched) return;
-        usageUnavailable = true;
-        return emptyGenerationUsage;
-      });
-      if (!usage) return;
-      const cacheFacts = cacheWriteFacts(reqData, usage, rawFacts);
-
-      try {
-        await genCallback({
-          genId: openAIResponse.id || undefined,
-          ...(!usageUnavailable ? await settlementMetadata(result) : {}),
-          ...(rawFacts.serviceTier ? { serviceTier: rawFacts.serviceTier } : {}),
-          usageUnavailable,
-          cacheWriteTtlUnknown: cacheFacts.unknown,
-          usage: {
-            completion_tokens: usage.outputTokens || 0,
-            completion_tokens_details: {
-              reasoning_tokens: usage.outputTokenDetails.reasoningTokens ?? null,
-            },
-            prompt_tokens: usage.inputTokens || 0,
-            prompt_tokens_details: {
-              cached_tokens: usage.inputTokenDetails.cacheReadTokens ?? null,
-              written_cache_tokens: usage.inputTokenDetails.cacheWriteTokens ?? null,
-              ...(cacheFacts.oneHour !== undefined
-                ? { written_cache_tokens_1h: cacheFacts.oneHour }
-                : {}),
-            },
-          },
-          genTime:
-            firstTokenAt !== undefined && lastTokenAt !== undefined
-              ? lastTokenAt - firstTokenAt
-              : 0,
-          ttft: firstTokenAt !== undefined ? firstTokenAt - requestStartedAt : 0,
-        });
-      } catch {
-        // A generation callback failure must not fail the model response.
-      }
-    })();
-    completionSettlement = settlement;
-    return settlement;
-  };
+  const settlement = new GenerationSettlement({
+    result,
+    rawFacts,
+    cacheTtls: openAICacheTtls(reqData),
+    providerDispatched: () => providerDispatched,
+    genId: () => openAIResponse.id || undefined,
+    onSettled: genCallback,
+    startedAt: requestStartedAt,
+  });
 
   const aiSdkResponse = toUIMessageStream({
     stream: result.stream,
     onError: captureStreamError((error) => {
-      streamError = error;
+      settlement.markError(error);
     }),
   });
   const uiMessageChunks = (async function* () {
     try {
       yield* readChunks<UIMessageChunk>(aiSdkResponse);
     } finally {
-      await endOfCompletion();
+      await settlement.settle();
     }
   })();
 
@@ -1382,8 +920,8 @@ export async function NonStreamingCompletion(
     switch (chunk.type) {
       case "error":
         throw new CompletionStreamError(
-          streamError ?? new Error(chunk.errorText),
-          firstTokenAt !== undefined,
+          settlement.error ?? new Error(chunk.errorText),
+          settlement.hasOutput,
         );
       case "reasoning-start":
       case "reasoning-delta":
@@ -1411,7 +949,7 @@ export async function NonStreamingCompletion(
           detail.format = "anthropic-claude-v1";
         }
         if (chunk.type === "reasoning-delta" && chunk.delta !== "[REDACTED]") {
-          if (chunk.delta) markOutput();
+          if (chunk.delta) settlement.markOutput();
           if (!reqData.reasoning?.exclude) {
             const field = detail.type === "reasoning.summary" ? "summary" : "text";
             detail[field] = String(detail[field] ?? "") + chunk.delta;
@@ -1432,12 +970,12 @@ export async function NonStreamingCompletion(
         choice.message.content ??= "";
         break;
       case "text-delta":
-        if (chunk.delta) markOutput();
+        if (chunk.delta) settlement.markOutput();
         if (openAIResponse.id === "") openAIResponse.id = chunk.id;
         choice.message.content = (choice.message.content ?? "") + chunk.delta;
         break;
       case "tool-input-available": {
-        markOutput();
+        settlement.markOutput();
         const calls = (choice.message.tool_calls ??= []);
         if (customNames.has(chunk.toolName)) {
           if (typeof chunk.input !== "string")

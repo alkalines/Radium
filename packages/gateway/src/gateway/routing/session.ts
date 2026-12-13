@@ -75,7 +75,35 @@ export async function extractRoutingSession(
   chatId?: string,
   hashing?: { workspace: string; secret: string },
 ): Promise<RoutingSession | undefined> {
-  const explicit = explicitSessionId(request, headers, chatId);
+  return extractRoutingSessionFromTexts(
+    sessionTextsFromChatCompletions(request),
+    headers,
+    chatId,
+    hashing,
+    request,
+  );
+}
+
+/** Body session fields every protocol surface may carry (absent fields are skipped). */
+export type SessionBodyIds = {
+  session_id?: string;
+  prompt_cache_key?: string;
+  user?: string;
+};
+
+/**
+ * {@link extractRoutingSession} for a non-Chat-Completions surface: the same precedence (chat,
+ * headers, body ids) and the same first-messages hash, fed with the surface's texts and body ids
+ * instead of an OpenAI-shaped request.
+ */
+export async function extractRoutingSessionFromTexts(
+  texts: { system?: string; user?: string; assistant?: string },
+  headers?: Headers,
+  chatId?: string,
+  hashing?: { workspace: string; secret: string },
+  body?: SessionBodyIds,
+): Promise<RoutingSession | undefined> {
+  const explicit = explicitSessionIdFromParts(chatId, headers, body);
 
   if (explicit) {
     const parent = headers ? firstValidHeader(headers, PARENT_HEADERS) : undefined;
@@ -87,7 +115,56 @@ export async function extractRoutingSession(
   }
 
   if (!hashing) return undefined;
-  return await messageHashSession(request, hashing.workspace, hashing.secret);
+  return await messageHashSessionFromTexts(
+    texts.system,
+    texts.user,
+    texts.assistant,
+    hashing.workspace,
+    hashing.secret,
+  );
+}
+
+/** First system/user/assistant texts of a Chat Completions request, for the hash fallback. */
+function sessionTextsFromChatCompletions(request: ChatCompletions_RequestBody_Type) {
+  let system: string | undefined;
+  let user: string | undefined;
+  let assistant: string | undefined;
+  for (const message of request.messages) {
+    const text = messageText(message.content);
+    if (!text) continue;
+    if ((message.role === "system" || message.role === "developer") && system === undefined) {
+      system = text;
+    } else if (message.role === "user" && user === undefined) {
+      user = text;
+    } else if (message.role === "assistant" && assistant === undefined) {
+      assistant = text;
+    }
+  }
+  return { system, user, assistant };
+}
+
+/**
+ * First system/user/assistant texts of canonical model messages, for the hash fallback on the
+ * non-Chat-Completions surfaces. Content text is the string content or the joined text parts.
+ */
+export function sessionTextsFromModelMessages(
+  messages: readonly { role: string; content: unknown }[],
+) {
+  let system: string | undefined;
+  let user: string | undefined;
+  let assistant: string | undefined;
+  for (const message of messages) {
+    const text = messageText(message.content);
+    if (!text) continue;
+    if (message.role === "system" && system === undefined) {
+      system = text;
+    } else if (message.role === "user" && user === undefined) {
+      user = text;
+    } else if (message.role === "assistant" && assistant === undefined) {
+      assistant = text;
+    }
+  }
+  return { system, user, assistant };
 }
 
 /**
@@ -97,13 +174,18 @@ export async function extractRoutingSession(
  * Gateway calls to the agent session so its local usage is not counted twice.
  */
 export function clientSessionId(request: ChatCompletions_RequestBody_Type, headers?: Headers) {
-  return explicitSessionId(request, headers, undefined)?.client;
+  return explicitClientSessionId(headers, request);
 }
 
-function explicitSessionId(
-  request: ChatCompletions_RequestBody_Type,
-  headers: Headers | undefined,
+/** The client's explicit session id from headers and body fields, without a message hash. */
+export function explicitClientSessionId(headers: Headers | undefined, body?: SessionBodyIds) {
+  return explicitSessionIdFromParts(undefined, headers, body)?.client;
+}
+
+function explicitSessionIdFromParts(
   chatId: string | undefined,
+  headers: Headers | undefined,
+  body: SessionBodyIds | undefined,
 ): { key: string; client?: string } | undefined {
   if (chatId) return { key: `chat:${chatId}` };
 
@@ -116,9 +198,9 @@ function explicitSessionId(
 
   // `user` names an end user, not a session.
   const bodyIds: Array<[value: string | undefined, prefix: string, session: boolean]> = [
-    [request.session_id, "session", true],
-    [request.prompt_cache_key, "pck", true],
-    [request.user, "user", false],
+    [body?.session_id, "session", true],
+    [body?.prompt_cache_key, "pck", true],
+    [body?.user, "user", false],
   ];
   for (const [rawValue, prefix, session] of bodyIds) {
     const value = normalizeId(rawValue);
@@ -139,27 +221,13 @@ function firstValidHeader(headers: Headers, names: string[]) {
  * Hash bounded first messages with a workspace-specific secret. Later turns retain the first
  * turn's key as fallback so the initial binding can be reused.
  */
-async function messageHashSession(
-  request: ChatCompletions_RequestBody_Type,
+async function messageHashSessionFromTexts(
+  system: string | undefined,
+  user: string | undefined,
+  assistant: string | undefined,
   workspace: string,
   secret: string,
 ): Promise<RoutingSession | undefined> {
-  let system: string | undefined;
-  let user: string | undefined;
-  let assistant: string | undefined;
-
-  for (const message of request.messages) {
-    const text = messageText(message.content);
-    if (!text) continue;
-    if ((message.role === "system" || message.role === "developer") && system === undefined) {
-      system = text;
-    } else if (message.role === "user" && user === undefined) {
-      user = text;
-    } else if (message.role === "assistant" && assistant === undefined) {
-      assistant = text;
-    }
-  }
-
   if (!user) return undefined;
   const first = JSON.stringify([
     truncateBytes(system ?? "", HASH_PART_BYTES),

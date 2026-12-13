@@ -17,6 +17,7 @@ export const providerNpmSchema = z.enum([
   "@ai-sdk/openai",
   "@ai-sdk/openai-compatible",
   "@ai-sdk/anthropic",
+  "@ai-sdk/google",
   "@opencoredev/loginwithchatgpt-ai",
   "radium-local-ai",
 ]);

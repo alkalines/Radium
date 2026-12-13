@@ -1,4 +1,5 @@
 import { createAnthropic } from "@ai-sdk/anthropic";
+import { createGoogleGenerativeAI } from "@ai-sdk/google";
 import { createOpenAI } from "@ai-sdk/openai";
 import { createOpenAICompatible } from "@ai-sdk/openai-compatible";
 import { createChatGPTProxyProvider } from "@opencoredev/loginwithchatgpt-ai";
@@ -81,6 +82,15 @@ const connectors: Record<ProviderNpm, (config: ConnectorConfig) => Connector> = 
       headers: appHeaders,
       fetch: config.fetch,
     }).chat(model),
+  // Google AI Studio (API-key) providers speak the Interactions API only; Vertex
+  // (`@ai-sdk/google-vertex`, OAuth/service-account auth) stays unsupported.
+  "@ai-sdk/google": (config) => (model) =>
+    createGoogleGenerativeAI({
+      apiKey: config.apiKey,
+      baseURL: config.baseURL,
+      headers: appHeaders,
+      fetch: config.fetch,
+    }).interactions(model),
   // The one workspace Radium Local AI provider: routing picked one engine offer for this
   // attempt, and the custom provider dispatches its upstream id to that offer's endpoint.
   "radium-local-ai": (config) => {

@@ -41,6 +41,7 @@ export const SUPPORTED_NPM: readonly AIProviderNpmPackage[] = [
   "@ai-sdk/openai",
   "@ai-sdk/openai-compatible",
   "@ai-sdk/anthropic",
+  "@ai-sdk/google",
   "@opencoredev/loginwithchatgpt-ai",
 ];
 

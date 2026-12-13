@@ -1,12 +1,12 @@
 # gateway
 
-The model-routing boundary: workspace providers, credentials, API keys, the model catalogue, routing/selection state, and the OpenAI-compatible HTTP surface. It distinguishes protocol adapter, model mapping, endpoint, credential/account, and schedulable upstream, and configuration is owner-only.
+The model-routing boundary: workspace providers, credentials, API keys, the model catalogue, routing/selection state, and the multi-protocol HTTP surfaces (OpenAI Chat Completions and Responses, Anthropic Messages, Gemini Interactions) over one protocol-neutral pipeline. It distinguishes protocol adapter, model mapping, endpoint, credential/account, and schedulable upstream, and configuration is owner-only.
 
 ## Start here
 
 - **Entry routers:** `router.ts` (`gatewayRouter`) with `providers-router.ts`, `credentials-router.ts`, `keys-router.ts`, `models-router.ts`, `routing-router.ts` (limits nest under `gateway.limits`).
-- **Entry HTTP:** `http.ts` (`createGatewayRoutes(resolveDeps)`, OpenAI-compatible completions/models); `../index.ts` (`createGateway`) binds routes/completions/internal models to one deps object.
-- **Services:** `completions.ts` (`createCompletion` — the pipeline chatroom reuses; do not add a second model router), `connector.ts`, `routable.ts` (the one routable-set definition), `credentials.ts`, `keys.ts`, `providers.ts`, `internal-model.ts`, `usage.ts`, plus `routing/` and `openai/`.
+- **Entry HTTP:** `http.ts` (`createGatewayRoutes(resolveDeps)` — `POST /api/openai/v1/chat/completions`, `POST /api/openai/v1/responses`, `GET /api/openai/v1/models`, `POST /api/anthropic/v1/messages` + `GET /api/anthropic/v1/models` (`x-api-key` or Bearer), `POST /api/google/v1beta/interactions`); `../index.ts` (`createGateway`) binds routes/completions/internal models to one deps object.
+- **Services:** `pipeline.ts` (the protocol-neutral core — `createAISDKStream` canonical construction, settlement, `runCompletion` routing/failover/capture), `completions.ts` (`createCompletion` — the thin Chat Completions adapter over the pipeline that chatroom reuses; do not add a second model router), `connector.ts`, `routable.ts` (the one routable-set definition), `credentials.ts`, `keys.ts`, `providers.ts`, `internal-model.ts`, `usage.ts`, plus `routing/` and the per-format translators `openai/`, `anthropic/`, `responses/`, `interactions/`.
 
 ## Allowed upstream imports
 
@@ -18,7 +18,7 @@ The model-routing boundary: workspace providers, credentials, API keys, the mode
 
 ## Tests
 
-- **Primary:** `gateway.test.ts` (host suite, kept in `packages/server/src/gateway/`); **also:** `catalogue.test.ts` (host suite), `routing/policy.test.ts`, `routing/failures.test.ts`, `openai/translator.test.ts` (moved to this package).
+- **Primary:** `gateway.test.ts` (host suite, kept in `packages/server/src/gateway/`); **also:** `catalogue.test.ts` and `multi-protocol.test.ts` (host suites), `routing/policy.test.ts`, `routing/failures.test.ts`, `connector.test.ts`, `openai/translator.test.ts`, `anthropic/translator.test.ts`, `responses/translator.test.ts`, `interactions/translator.test.ts` (moved to this package).
 
 ## Start here, not there
 

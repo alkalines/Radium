@@ -1,17 +1,33 @@
 import { DEFAULT_TELEMETRY_SETTINGS, type TelemetrySettings } from "contracts/telemetry/settings";
 import { eq } from "drizzle-orm";
 import { Hono } from "hono";
+import type { Context } from "hono";
+import type { z } from "zod";
 
 import { workspaceSettings } from "platform/db/schema/workspaces";
 import type { GatewayDeps } from "../deps";
 import type { Database } from "platform/ports/types";
+import { anthropicErrorBody } from "./anthropic/translator";
+import { createAnthropicCompletion } from "./anthropic/translator";
 import { createCompletion } from "./completions";
+import { createInteractionsCompletion, googleErrorBody } from "./interactions/translator";
 import { authenticateGatewayKey, bearerToken, type GatewayKeyIdentity } from "./keys";
 import { boundedMessage } from "./routing/failures";
 import type { Models_Response_Type } from "./openai/models";
 import { ChatCompletions_RequestBody } from "./openai/types";
+import { Messages_RequestBody } from "./anthropic/types";
+import { Interactions_RequestBody } from "./interactions/types";
+import { createResponsesCompletion } from "./responses/translator";
+import { Responses_RequestBody } from "./responses/types";
 
 const INVALID_KEY_MESSAGE = "The Authorization is invalid!";
+
+/** Error envelope of one surface, as `(message, status) => body`. */
+type ErrorBody = (message: string, status: number) => unknown;
+
+const openAIErrorBody: ErrorBody = (message, status) => ({ error: { message, code: status } });
+const anthropicErr: ErrorBody = (message, status) => anthropicErrorBody(message, status);
+const googleErr: ErrorBody = (message, status) => googleErrorBody(message, status);
 
 /** The workspace's capture settings (one primary-key read), only for keys that capture. */
 async function captureSettings(
@@ -30,82 +46,187 @@ async function captureSettings(
 
 /**
  * Authenticate the request's Gateway key. Every refusal is the generic 401 except a deleted
- * Worker key, whose message tells the Worker's operator what happened.
+ * Worker key, whose message tells the Worker's operator what happened. The Anthropic surface
+ * also accepts `x-api-key`, as Anthropic clients send it instead of `Authorization`.
  */
 async function authenticate(
   deps: GatewayDeps,
   request: Request,
+  options?: { apiKeyHeader?: boolean; errorBody?: ErrorBody },
 ): Promise<{ ok: true; identity: GatewayKeyIdentity } | { ok: false; response: Response }> {
-  const token = bearerToken(request.headers);
+  const body = options?.errorBody ?? openAIErrorBody;
+  const token =
+    bearerToken(request.headers) ??
+    (options?.apiKeyHeader ? request.headers.get("x-api-key")?.trim() || null : null);
   if (!token) {
     return {
       ok: false,
-      response: Response.json(
-        { error: { message: "The Authorization field is empty!", code: 401 } },
-        { status: 401 },
-      ),
+      response: Response.json(body("The Authorization field is empty!", 401), { status: 401 }),
     };
   }
   const result = await authenticateGatewayKey(deps.store.db, token);
   if (result.ok) return result;
   const message = result.reason === "worker_key_deleted" ? result.message : INVALID_KEY_MESSAGE;
-  return { ok: false, response: Response.json({ error: { message, code: 401 } }, { status: 401 }) };
+  return { ok: false, response: Response.json(body(message, 401), { status: 401 }) };
+}
+
+/** Arguments of one completion route handler after authentication and body validation. */
+type CompletionRouteArgs<T> = {
+  data: T;
+  identity: GatewayKeyIdentity;
+  settings: TelemetrySettings | undefined;
+  rawBody: unknown;
+  headers: Headers;
+  signal: AbortSignal;
+  deps: GatewayDeps;
+};
+
+/**
+ * Shared completion route shape: authenticate by Gateway key re-read on every request
+ * (revocation effective on the next call), then parse and validate the body — unauthenticated
+ * callers get a generic 401 rather than schema details — then hand off to the surface's
+ * completion entry point over the key's workspace.
+ */
+async function completionRoute<T>(
+  c: Context,
+  deps: GatewayDeps,
+  route: {
+    schema: z.ZodType<T>;
+    errorBody: ErrorBody;
+    apiKeyHeader?: boolean;
+    create: (args: CompletionRouteArgs<T>) => Promise<Response>;
+  },
+): Promise<Response> {
+  const auth = await authenticate(deps, c.req.raw, {
+    apiKeyHeader: route.apiKeyHeader,
+    errorBody: route.errorBody,
+  });
+  if (!auth.ok) return auth.response;
+  const { identity } = auth;
+
+  let body: unknown;
+  try {
+    body = await c.req.json();
+  } catch {
+    return Response.json(route.errorBody("The request body must be JSON.", 400), { status: 400 });
+  }
+  const parsed = route.schema.safeParse(body);
+  if (!parsed.success) {
+    const first = parsed.error.issues[0];
+    const detail = first ? `${first.path.join(".")}: ${first.message}` : "request body is invalid";
+    return Response.json(route.errorBody(boundedMessage(`Invalid request body: ${detail}`), 400), {
+      status: 400,
+    });
+  }
+  const settings = await captureSettings(deps.store.db, identity);
+
+  try {
+    return await route.create({
+      data: parsed.data,
+      identity,
+      settings,
+      rawBody: body,
+      headers: c.req.raw.headers,
+      signal: c.req.raw.signal,
+      deps,
+    });
+  } catch (error) {
+    if (c.req.raw.signal.aborted) return new Response(null, { status: 499 });
+    console.error("[gateway] completion failed", error);
+    return Response.json(route.errorBody("Internal Gateway error.", 500), { status: 500 });
+  }
+}
+
+/** Direct-call capture context: attributed to the workspace owner, as their usage is. */
+function directCapture(args: CompletionRouteArgs<unknown>) {
+  return args.settings ? { settings: args.settings, userId: args.identity.ownerId } : undefined;
 }
 
 /**
- * The OpenAI-compatible Gateway for third-party clients (`/api/openai/v1/*`), authenticated by a
- * Gateway key re-read on every request, so revocation takes effect on the next call.
+ * The Gateway for third-party clients, authenticated by a Gateway key re-read on every request,
+ * so revocation takes effect on the next call. One routing/usage/capture pipeline serves four
+ * wire formats:
  *
- * - `POST /chat/completions`: JSON or SSE (`stream: true`), routed over the key's workspace.
- * - `GET /models`: the workspace's routable models (see `listRoutableModels`), each described by
- *   its first routable provider's offer, as Convex's first matching configured provider.
+ * - `POST /api/openai/v1/chat/completions` + `GET /api/openai/v1/models`: OpenAI-compatible.
+ * - `POST /api/anthropic/v1/messages` + `GET /api/anthropic/v1/models`: Anthropic Messages
+ *   (`x-api-key` or Bearer).
+ * - `POST /api/openai/v1/responses`: OpenAI Responses (shares the OpenAI models listing).
+ * - `POST /api/google/v1beta/interactions`: Gemini Interactions.
  */
 export function createGatewayRoutes(resolveDeps: () => Promise<GatewayDeps>) {
   const app = new Hono();
 
   app.post("/api/openai/v1/chat/completions", async (c) => {
     const deps = await resolveDeps();
-    // Authentication uses headers only, so it runs before body validation: unauthenticated
-    // callers get a generic 401 rather than schema details.
-    const auth = await authenticate(deps, c.req.raw);
-    if (!auth.ok) return auth.response;
-    const { identity } = auth;
+    return completionRoute(c, deps, {
+      schema: ChatCompletions_RequestBody,
+      errorBody: openAIErrorBody,
+      create: async (args) =>
+        createCompletion(args.data, {
+          deps,
+          workspaceId: args.identity.workspaceId,
+          apiKeyId: args.identity.apiKeyId,
+          headers: args.headers,
+          signal: args.signal,
+          rawBody: args.rawBody,
+          capture: directCapture(args),
+        }),
+    });
+  });
 
-    let body: unknown;
-    try {
-      body = await c.req.json();
-    } catch {
-      return c.json({ error: { message: "The request body must be JSON.", code: 400 } }, 400);
-    }
-    const parsed = ChatCompletions_RequestBody.safeParse(body);
-    if (!parsed.success) {
-      const first = parsed.error.issues[0];
-      const detail = first
-        ? `${first.path.join(".")}: ${first.message}`
-        : "request body is invalid";
-      return c.json(
-        { error: { message: boundedMessage(`Invalid request body: ${detail}`), code: 400 } },
-        400,
-      );
-    }
-    const settings = await captureSettings(deps.store.db, identity);
+  app.post("/api/anthropic/v1/messages", async (c) => {
+    const deps = await resolveDeps();
+    return completionRoute(c, deps, {
+      schema: Messages_RequestBody,
+      errorBody: anthropicErr,
+      apiKeyHeader: true,
+      create: async (args) =>
+        createAnthropicCompletion(args.data, {
+          deps,
+          workspaceId: args.identity.workspaceId,
+          apiKeyId: args.identity.apiKeyId,
+          headers: args.headers,
+          signal: args.signal,
+          rawBody: args.rawBody,
+          capture: directCapture(args),
+        }),
+    });
+  });
 
-    try {
-      return await createCompletion(parsed.data, {
-        deps,
-        workspaceId: identity.workspaceId,
-        apiKeyId: identity.apiKeyId,
-        headers: c.req.raw.headers,
-        signal: c.req.raw.signal,
-        rawBody: body,
-        // Direct calls are attributed to the workspace owner, as their usage is.
-        capture: settings && { settings, userId: identity.ownerId },
-      });
-    } catch (error) {
-      if (c.req.raw.signal.aborted) return new Response(null, { status: 499 });
-      console.error("[gateway] completion failed", error);
-      return c.json({ error: { message: "Internal Gateway error.", code: 500 } }, 500);
-    }
+  app.post("/api/openai/v1/responses", async (c) => {
+    const deps = await resolveDeps();
+    return completionRoute(c, deps, {
+      schema: Responses_RequestBody,
+      errorBody: openAIErrorBody,
+      create: async (args) =>
+        createResponsesCompletion(args.data, {
+          deps,
+          workspaceId: args.identity.workspaceId,
+          apiKeyId: args.identity.apiKeyId,
+          headers: args.headers,
+          signal: args.signal,
+          rawBody: args.rawBody,
+          capture: directCapture(args),
+        }),
+    });
+  });
+
+  app.post("/api/google/v1beta/interactions", async (c) => {
+    const deps = await resolveDeps();
+    return completionRoute(c, deps, {
+      schema: Interactions_RequestBody,
+      errorBody: googleErr,
+      create: async (args) =>
+        createInteractionsCompletion(args.data, {
+          deps,
+          workspaceId: args.identity.workspaceId,
+          apiKeyId: args.identity.apiKeyId,
+          headers: args.headers,
+          signal: args.signal,
+          rawBody: args.rawBody,
+          capture: directCapture(args),
+        }),
+    });
   });
 
   app.get("/api/openai/v1/models", async (c) => {
@@ -154,6 +275,34 @@ export function createGatewayRoutes(resolveDeps: () => Promise<GatewayDeps>) {
           },
         } as Models_Response_Type;
       }),
+    });
+  });
+
+  app.get("/api/anthropic/v1/models", async (c) => {
+    const deps = await resolveDeps();
+    const auth = await authenticate(deps, c.req.raw, {
+      apiKeyHeader: true,
+      errorBody: anthropicErr,
+    });
+    if (!auth.ok) return auth.response;
+
+    const routable = await deps.store.listRoutableModels(auth.identity.workspaceId);
+    const data = routable.map(({ model, providers }) => {
+      const offer = providers[0]!.offer;
+      return {
+        id: model.slug,
+        type: "model" as const,
+        display_name: model.name,
+        created_at: model.createdAt.toISOString(),
+        max_input_tokens: offer.context,
+        max_tokens: offer.max_output,
+      };
+    });
+    return c.json({
+      data,
+      has_more: false,
+      first_id: data[0]?.id ?? null,
+      last_id: data.at(-1)?.id ?? null,
     });
   });
 

@@ -22,6 +22,10 @@
     "./router": "./src/gateway/router.ts",
     "./usage": "./src/gateway/usage.ts",
     "./openai/*": "./src/gateway/openai/*.ts",
+    "./anthropic/*": "./src/gateway/anthropic/*.ts",
+    "./responses/*": "./src/gateway/responses/*.ts",
+    "./interactions/*": "./src/gateway/interactions/*.ts",
+    "./pipeline": "./src/gateway/pipeline.ts",
     "./routing/*": "./src/gateway/routing/*.ts"
   },
   "scripts": {
@@ -30,6 +34,7 @@
   },
   "dependencies": {
     "@ai-sdk/anthropic": "^4.0.99",
+    "@ai-sdk/google": "^4.0.139",
     "@ai-sdk/openai": "^4.0.111",
     "@ai-sdk/openai-compatible": "^3.0.87",
     "@ai-sdk/provider": "^4.0.37",
