@@ -6,6 +6,7 @@ import { providerNpmSchema } from "contracts/gateway/provider";
 
 import type { GatewayDeps } from "../deps";
 import { createRoutedProvider, type RoutedProvider } from "./connector";
+import { CompletionRequestError } from "./routing/failures";
 import type { RoutableTarget } from "./routing/state";
 import { applyRoutingPreferences } from "./routing/preferences";
 
@@ -51,6 +52,77 @@ test("google providers connect through the Interactions model factory", () => {
   if (typeof model === "string") throw new Error("expected a concrete model");
   assert.equal(model.modelId, "gemini-3.5-flash");
   assert.match(model.provider, /google/i);
+});
+
+function routedFor(
+  npm: RoutableTarget["npm"],
+  extra: Partial<RoutableTarget> = {},
+): RoutedProvider {
+  return createRoutedProvider(
+    {} as GatewayDeps,
+    {
+      slug: "test-provider",
+      name: "Test Provider",
+      npm,
+      env: ["API_KEY"],
+      modelId: "embed-model",
+      ...extra,
+    } as RoutableTarget,
+    { API_KEY: "test-key" },
+  );
+}
+
+function assertEmbeddingModel(routed: RoutedProvider, modelId: string) {
+  const model = routed.embeddingModel(modelId);
+  if (typeof model === "string") throw new Error("expected a concrete embedding model");
+  assert.equal(model.modelId, modelId);
+  assert.equal(typeof model.doEmbed, "function");
+}
+
+test("embeddingModel factories produce concrete models per npm", () => {
+  assertEmbeddingModel(routedFor("@ai-sdk/openai"), "text-embedding-3-small");
+  assertEmbeddingModel(
+    routedFor("@ai-sdk/openai-compatible", { baseURL: "http://127.0.0.1:9/v1" }),
+    "bge-m3",
+  );
+  assertEmbeddingModel(routedFor("@openrouter/ai-sdk-provider"), "openai/text-embedding-3-small");
+  assertEmbeddingModel(routedFor("@ai-sdk/google"), "gemini-embedding-001");
+  assertEmbeddingModel(
+    routedFor("radium-local-ai", { endpoint: "http://127.0.0.1:9/v1" }),
+    "embed-model",
+  );
+});
+
+test("anthropic embeddingModel refuses as a capability error", () => {
+  const routed = routedFor("@ai-sdk/anthropic");
+  assert.throws(
+    () => routed.embeddingModel("embed-model"),
+    (error: unknown) => error instanceof CompletionRequestError && error.capability,
+  );
+});
+
+test("chatgpt subscription embeddingModel refuses as a capability error", () => {
+  const deps = {
+    store: { db: {} },
+    kv: {},
+    secrets: {},
+    config: { subscriptionSecret: "s", siteUrl: "http://127.0.0.1" },
+  } as unknown as GatewayDeps;
+  const routed = createRoutedProvider(
+    deps,
+    {
+      slug: "chatgpt",
+      name: "ChatGPT",
+      npm: "@opencoredev/loginwithchatgpt-ai",
+      env: [],
+      modelId: "gpt-5",
+    } as unknown as RoutableTarget,
+    { sessionCookie: "cookie" },
+  );
+  assert.throws(
+    () => routed.embeddingModel("embed-model"),
+    (error: unknown) => error instanceof CompletionRequestError && error.capability,
+  );
 });
 
 test("google-vertex hosted auth stays unsupported", () => {

@@ -3,7 +3,8 @@ import type { ImportModel } from "contracts/gateway/models";
 import { and, eq } from "drizzle-orm";
 
 import { secrets } from "platform/db/schema/secrets";
-import { workspaceProviders } from "gateway/db/schema/gateway";
+import { chatCompletions, models, workspaceProviders } from "gateway/db/schema/gateway";
+import { newId } from "platform/db/id";
 import type { Database } from "platform/ports/types";
 import { workspaceProviderSecretNamespace } from "platform/secrets/namespaces";
 import { createTestContext, createTestUser, getTestServices } from "../test/auth";
@@ -31,13 +32,13 @@ async function team() {
 }
 
 /** A model entry whose global slug is unique to this test run. */
-function model(slug: string, input = "0.000001"): ImportModel {
+function model(slug: string, input = "0.000001", type: "chat" | "embedding" = "chat"): ImportModel {
   return {
     global: {
       name: slug,
       slug,
       launch_date: Date.UTC(2026, 0, 1),
-      type: "chat",
+      type,
       description: "Test model",
       reasoning: false,
       features: {},
@@ -172,6 +173,36 @@ describe("providers", () => {
         serviceTiers: [],
       }),
     ).rejects.toMatchObject({ code: "NOT_FOUND" });
+  });
+
+  test("imported embedding models land as embedding type, stay routable, and leave chat listings", async () => {
+    const { owner, workspace } = await team();
+    const embedSlug = `emb-${crypto.randomUUID()}`;
+    const chatSlug = `chat-${crypto.randomUUID()}`;
+    await owner.caller.gateway.providers.import({
+      workspace,
+      provider: provider("acme"),
+      models: [model(embedSlug, "0.000001", "embedding"), model(chatSlug)],
+    });
+
+    const [embedRow] = await db
+      .select({ type: models.type })
+      .from(models)
+      .where(eq(models.slug, embedSlug));
+    expect(embedRow?.type).toBe("embedding");
+
+    // The routable set itself is unchanged (one definition); chat listings filter by type.
+    await owner.caller.gateway.credentials.create({
+      workspace,
+      provider: "acme",
+      values: { API_KEY: "sk-test" },
+    });
+    const providers = await resolveRoutableProviders(db, workspace, embedSlug);
+    expect(providers.map((entry) => entry.slug)).toEqual(["acme"]);
+
+    const available = await owner.caller.gateway.models.available({ workspace });
+    expect(available.map((entry) => entry.slug)).toContain(chatSlug);
+    expect(available.map((entry) => entry.slug)).not.toContain(embedSlug);
   });
 
   test("OpenAI-compatible providers need a base URL", async () => {
@@ -429,5 +460,49 @@ describe("API keys", () => {
 
     await owner.caller.workspaces.archive({ workspace });
     expect(await authenticateGatewayKey(db, created.key)).toEqual({ ok: false, reason: "invalid" });
+  });
+});
+
+describe("completion kind", () => {
+  test("kind defaults to completion, accepts embedding, and rejects unknown kinds", async () => {
+    const { owner, workspace } = await team();
+    const slug = `m-${crypto.randomUUID()}`;
+    await owner.caller.gateway.providers.import({
+      workspace,
+      provider: provider("acme"),
+      models: [model(slug)],
+    });
+    const [row] = await db.select({ id: models.id }).from(models).where(eq(models.slug, slug));
+    const base = {
+      workspaceId: workspace,
+      provider: "acme",
+      modelId: row!.id,
+      streamed: false,
+      canceled: false,
+      genId: `gen-${crypto.randomUUID()}`,
+      providerGenId: "",
+      promptTokens: 3,
+      completionTokens: 0,
+      ttftMs: 0,
+      genTimeMs: 0,
+      finishReason: "stop",
+    };
+
+    await db.insert(chatCompletions).values({ id: newId(), ...base });
+    await db.insert(chatCompletions).values({ id: newId(), ...base, kind: "embedding" });
+    let rejected = false;
+    try {
+      await db.insert(chatCompletions).values({ id: newId(), ...base, kind: "bogus" as never });
+    } catch {
+      rejected = true;
+    }
+    expect(rejected).toBe(true);
+
+    const kinds = await db
+      .select({ kind: chatCompletions.kind })
+      .from(chatCompletions)
+      .where(eq(chatCompletions.workspaceId, workspace))
+      .orderBy(chatCompletions.createdAt);
+    expect(kinds.map(({ kind }) => kind)).toEqual(["completion", "embedding"]);
   });
 });

@@ -95,7 +95,8 @@ export type CaptureProtocol =
   | "chat-completions"
   | "anthropic-messages"
   | "openai-responses"
-  | "google-interactions";
+  | "google-interactions"
+  | "openai-embeddings";
 
 /** Everything a capture sink needs to start capturing one completion. */
 export type CaptureStart = {

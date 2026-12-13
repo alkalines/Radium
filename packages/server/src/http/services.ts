@@ -179,7 +179,10 @@ export async function createServices(env: ServerEnv, ports: Ports): Promise<Serv
     // Host adapter for the agent-runtime package's routable read port: the gateway catalogue
     // listing mapped to the summary shape ACP agent environments serve.
     routableModelList: async (db, workspaceId) => {
-      const routable = await listRoutableModels(db, workspaceId);
+      // Chat-adjacent listing for agent environments: embedding models cannot chat.
+      const routable = (await listRoutableModels(db, workspaceId)).filter(
+        ({ model }) => model.type === "chat",
+      );
       return routable.map(({ model, providers }) => {
         const offer = providers[0]!.offer;
         return {

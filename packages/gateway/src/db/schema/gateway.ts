@@ -285,6 +285,11 @@ export const chatCompletions = pgTable(
     quote: jsonb("quote").$type<ProviderPricing>(),
     genId: text("gen_id").notNull(),
     providerGenId: text("provider_gen_id").notNull(),
+    /** Operation kind: completions, embeddings, or decisions evaluations; distinguishes usage rows. */
+    kind: text("kind")
+      .$type<"completion" | "embedding" | "decisions">()
+      .notNull()
+      .default("completion"),
     promptTokens: integer("prompt_tokens").notNull(),
     completionTokens: integer("completion_tokens").notNull(),
     reasoningTokens: integer("reasoning_tokens"),
@@ -323,6 +328,10 @@ export const chatCompletions = pgTable(
     index("chat_completions_client_session_idx")
       .on(table.workspaceId, table.clientSession)
       .where(sql`${table.clientSession} is not null`),
+    check(
+      "chat_completions_kind_check",
+      sql`${table.kind} in ('completion', 'embedding', 'decisions')`,
+    ),
   ],
 );
 

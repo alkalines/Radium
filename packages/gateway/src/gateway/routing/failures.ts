@@ -39,6 +39,22 @@ export type FailureDecision = {
   rebindOnQuota: boolean;
 };
 
+/**
+ * Invalid or unsupported request semantics; safe to return as HTTP 400. A `capability` error
+ * depends on the chosen connector, so routing may try the next provider; without it the request
+ * is invalid for every provider and routing stops.
+ */
+export class CompletionRequestError extends Error {
+  readonly status = 400;
+  constructor(
+    message: string,
+    readonly capability = false,
+  ) {
+    super(message);
+    this.name = "CompletionRequestError";
+  }
+}
+
 const SECOND = 1000;
 const MINUTE = 60 * SECOND;
 const HOUR = 60 * MINUTE;

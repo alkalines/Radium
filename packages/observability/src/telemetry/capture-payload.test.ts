@@ -25,6 +25,7 @@ function captureWith(sink: CaptureSink) {
 }
 
 const generation: SettledGeneration = {
+  kind: "completion",
   usage: {
     prompt_tokens: 3,
     completion_tokens: 2,

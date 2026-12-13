@@ -130,6 +130,7 @@ await measure("recordCompletion (1 statement)", () =>
     genId: `gen-${crypto.randomUUID()}`,
     providerGenId: "upstream",
     finishReason: "stop",
+    kind: "completion",
     generation: {
       usage: {
         prompt_tokens: 100,

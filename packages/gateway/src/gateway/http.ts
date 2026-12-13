@@ -9,6 +9,8 @@ import type { GatewayDeps } from "../deps";
 import type { Database } from "platform/ports/types";
 import { anthropicErrorBody, createAnthropicCompletion } from "./anthropic/translator";
 import { createCompletion } from "./completions";
+import { createEmbedding } from "./embeddings";
+import { Embeddings_RequestBody } from "./embeddings/types";
 import { createInteractionsCompletion, googleErrorBody } from "./interactions/translator";
 import { authenticateGatewayKey, bearerToken, type GatewayKeyIdentity } from "./keys";
 import { boundedMessage } from "./routing/failures";
@@ -157,6 +159,7 @@ function directCapture(args: CompletionRouteArgs<unknown>) {
  * wire formats:
  *
  * - `POST /api/openai/v1/chat/completions` + `GET /api/openai/v1/models`: OpenAI-compatible.
+ * - `POST /api/openai/v1/embeddings`: OpenAI-compatible embeddings (embedding-type models only).
  * - `POST /api/anthropic/v1/messages` + `GET /api/anthropic/v1/models`: Anthropic Messages
  *   (`x-api-key` or Bearer).
  * - `POST /api/openai/v1/responses`: OpenAI Responses (shares the OpenAI models listing).
@@ -172,6 +175,24 @@ export function createGatewayRoutes(resolveDeps: () => Promise<GatewayDeps>) {
       errorBody: openAIErrorBody,
       create: async (args) =>
         createCompletion(args.data, {
+          deps,
+          workspaceId: args.identity.workspaceId,
+          apiKeyId: args.identity.apiKeyId,
+          headers: args.headers,
+          signal: args.signal,
+          rawBody: args.rawBody,
+          capture: directCapture(args),
+        }),
+    });
+  });
+
+  app.post("/api/openai/v1/embeddings", async (c) => {
+    const deps = await resolveDeps();
+    return completionRoute(c, deps, {
+      schema: Embeddings_RequestBody,
+      errorBody: openAIErrorBody,
+      create: async (args) =>
+        createEmbedding(args.data, {
           deps,
           workspaceId: args.identity.workspaceId,
           apiKeyId: args.identity.apiKeyId,
@@ -243,7 +264,10 @@ export function createGatewayRoutes(resolveDeps: () => Promise<GatewayDeps>) {
     const auth = await authenticate(deps, c.req.raw);
     if (!auth.ok) return auth.response;
 
-    const routable = await deps.store.listRoutableModels(auth.identity.workspaceId);
+    // Chat listing: embedding-type models are served only through /embeddings.
+    const routable = (await deps.store.listRoutableModels(auth.identity.workspaceId)).filter(
+      ({ model }) => model.type === "chat",
+    );
     return c.json({
       object: "list",
       data: routable.map(({ model, providers }): Models_Response_Type => {
@@ -295,7 +319,9 @@ export function createGatewayRoutes(resolveDeps: () => Promise<GatewayDeps>) {
     });
     if (!auth.ok) return auth.response;
 
-    const routable = await deps.store.listRoutableModels(auth.identity.workspaceId);
+    const routable = (await deps.store.listRoutableModels(auth.identity.workspaceId)).filter(
+      ({ model }) => model.type === "chat",
+    );
     const { limit: size, after_id: after, before_id: before } = c.req.query();
     const limit = Number(size ?? 20);
     if (
@@ -343,7 +369,9 @@ export function createGatewayRoutes(resolveDeps: () => Promise<GatewayDeps>) {
     if (!Number.isInteger(limit) || limit < 1 || limit > 1000) {
       return c.json(googleErrorBody("pageSize must be between 1 and 1000.", 400), 400);
     }
-    const routable = await deps.store.listRoutableModels(auth.identity.workspaceId);
+    const routable = (await deps.store.listRoutableModels(auth.identity.workspaceId)).filter(
+      ({ model }) => model.type === "chat",
+    );
     const start =
       pageToken === undefined ? 0 : routable.findIndex(({ model }) => model.slug === pageToken) + 1;
     if (pageToken !== undefined && !start) {

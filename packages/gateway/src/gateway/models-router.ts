@@ -8,7 +8,10 @@ import {
 import { providerModelSchema } from "contracts/gateway/provider";
 import { z } from "zod";
 
+import { eq } from "drizzle-orm";
+
 import { invalidate } from "platform/live/invalidations";
+import { models } from "../db/schema/gateway";
 import type { Kv } from "platform/ports/kv";
 import type { Database } from "platform/ports/types";
 import { router } from "platform/trpc/init";
@@ -62,17 +65,33 @@ async function writeModelSetting(
       message: `Model ${model} is not available in this workspace.`,
     });
   }
+  if (model !== null) {
+    const [row] = await ctx.db
+      .select({ type: models.type })
+      .from(models)
+      .where(eq(models.slug, model))
+      .limit(1);
+    if (row && row.type !== "chat") {
+      throw new TRPCError({
+        code: "BAD_REQUEST",
+        message: `Model ${model} is not a chat model.`,
+      });
+    }
+  }
   await writeWorkspaceSettings(ctx.db, workspace.id, { [column]: model });
   await invalidate(ctx.kv, await workspaceAudience(ctx.db, workspace), [settingsKey(workspace.id)]);
 }
 
 export const modelsRouter = router({
   /**
-   * Models the workspace can route now (an enabled provider with an enabled credential offers
-   * them), with their author and per-provider offers. Owner and members: the model picker.
+   * Chat models the workspace can route now (an enabled provider with an enabled credential
+   * offers them), with their author and per-provider offers. Owner and members: the model
+   * picker. Embedding-type models are excluded; they serve only through `/embeddings`.
    */
   available: workspaceProcedure.output(z.array(availableModelSchema)).query(async ({ ctx }) => {
-    const routable = await listRoutableModels(ctx.db, ctx.workspace.id);
+    const routable = (await listRoutableModels(ctx.db, ctx.workspace.id)).filter(
+      ({ model }) => model.type === "chat",
+    );
     return routable.map(({ model, author, providers }) => ({
       slug: model.slug,
       name: model.name,

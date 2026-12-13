@@ -23,7 +23,7 @@ import type {
 } from "../deps";
 import type { RoutedProvider } from "./connector";
 import { collectRouterContinuations, RouterContinuations } from "./reasoning";
-import { GatewayRequestError } from "./routable";
+import { assertModelKind, GatewayRequestError } from "./routable";
 import {
   type AttemptOutcome,
   RoutingError,
@@ -32,15 +32,18 @@ import {
 } from "./routing/execute";
 import {
   boundedMessage,
+  CompletionRequestError,
   gatewayErrorPayload,
   upstreamFailureFromError,
   type UpstreamFailure,
 } from "./routing/failures";
+
+export { CompletionRequestError };
 import type { RoutingPreferences } from "./routing/preferences";
 import type { RoutingSession } from "./routing/session";
 import { inferenceModeTier } from "./routing/selection";
 import { planRouting } from "./routing/state";
-import { servedQuote, type Generation } from "./usage";
+import { servedQuote, type CompletionKind, type Generation } from "./usage";
 
 /**
  * An upstream error reported inside the AI SDK stream. `outputStarted` is true once content
@@ -53,22 +56,6 @@ export class CompletionStreamError extends Error {
   ) {
     super(upstreamError instanceof Error ? upstreamError.message : String(upstreamError));
     this.name = "CompletionStreamError";
-  }
-}
-
-/**
- * Invalid or unsupported request semantics; safe to return as HTTP 400. A `capability` error
- * depends on the chosen connector, so routing may try the next provider; without it the request
- * is invalid for every provider and routing stops.
- */
-export class CompletionRequestError extends Error {
-  readonly status = 400;
-  constructor(
-    message: string,
-    readonly capability = false,
-  ) {
-    super(message);
-    this.name = "CompletionRequestError";
   }
 }
 
@@ -838,6 +825,8 @@ export type SettledGeneration = Generation & {
   costSource?: "reported" | "estimated";
   provider?: string;
   model?: string;
+  /** Operation kind of the call (`completion` unless the surface says otherwise). */
+  kind: CompletionKind;
 };
 
 /**
@@ -912,6 +901,8 @@ export type RunCompletionArgs<T> = {
   context: PipelineCompletionContext;
   spec: ProtocolSpec<T>;
   model: string;
+  /** Operation kind recorded on the usage row; gates the catalogue type (`embedding` vs `chat`). */
+  kind?: CompletionKind;
   stream: boolean;
   serviceTier?: string;
   inferenceMode?: string;
@@ -982,6 +973,8 @@ export async function runCompletion<T>(args: RunCompletionArgs<T>): Promise<Resp
     for (const model of models) {
       context.signal?.throwIfAborted();
       try {
+        // Type gate before routing: a chat model cannot serve embeddings and vice versa.
+        await assertModelKind(context.deps.store.db, model, args.kind ?? "completion");
         const [plan, session] = await Promise.all([
           planRouting(context.deps.store.db, {
             workspaceId: context.workspaceId,
@@ -1323,6 +1316,7 @@ async function settleGeneration<T>(
     provider: provider.info.slug,
     model: args.model,
     costSource,
+    kind: args.kind ?? "completion",
   };
   details.capture?.recordGeneration(settled);
   context.onGeneration?.(settled);
@@ -1341,6 +1335,7 @@ async function settleGeneration<T>(
     genId: details.genId,
     providerGenId: generation.genId || details.providerGenId || "",
     finishReason: generation.finishReason ?? details.finishReason ?? "stop",
+    kind: args.kind ?? "completion",
     generation,
   });
 }

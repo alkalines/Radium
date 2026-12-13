@@ -14,6 +14,7 @@ import { and, asc, eq, exists, inArray, isNull, sql } from "drizzle-orm";
 
 import { authors, models, workspaceCredentials, workspaceProviders } from "../db/schema/gateway";
 import type { Database } from "platform/ports/types";
+import type { CompletionKind } from "./usage";
 
 /**
  * A request the Gateway cannot route because of the request or the workspace configuration
@@ -85,6 +86,39 @@ export function routableCandidateId(
   provider: Pick<RoutableProvider, "candidateId" | "slug">,
 ): string {
   return provider.candidateId ?? provider.slug;
+}
+
+/**
+ * Refuse an operation the catalogue type cannot serve, before any routing or upstream call:
+ * embedding models serve only embeddings, chat models only completions (decisions evaluations
+ * route like completions until their own surface gates them). An unknown slug passes through so
+ * {@link resolveRoutableProviders} keeps answering the 404. The mismatch is an explicit 400.
+ */
+export async function assertModelKind(
+  db: Database,
+  modelSlug: string,
+  kind: CompletionKind,
+): Promise<void> {
+  const [row] = await db
+    .select({ type: models.type })
+    .from(models)
+    .where(eq(models.slug, modelSlug))
+    .limit(1);
+  if (!row) return;
+  const required = kind === "embedding" ? "embedding" : "chat";
+  if (row.type === required) return;
+  if (kind === "embedding") {
+    throw new GatewayRequestError(
+      row.type === "chat"
+        ? `Model ${modelSlug} is a chat model, not an embedding model.`
+        : `Model ${modelSlug} is a ${row.type} model, not an embedding model.`,
+    );
+  }
+  throw new GatewayRequestError(
+    row.type === "embedding"
+      ? `Model ${modelSlug} is an embedding model, not a chat model.`
+      : `Model ${modelSlug} is a ${row.type} model and cannot serve ${kind} requests.`,
+  );
 }
 
 /**

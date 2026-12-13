@@ -5,10 +5,11 @@ import { createOpenAICompatible } from "@ai-sdk/openai-compatible";
 import { createChatGPTProxyProvider } from "@opencoredev/loginwithchatgpt-ai";
 import { createOpenRouter, type OpenRouterChatSettings } from "@openrouter/ai-sdk-provider";
 import type { ProviderNpm } from "contracts/gateway/provider";
-import type { LanguageModel } from "ai";
+import type { EmbeddingModel, LanguageModel } from "ai";
 
 import type { GatewayDeps } from "../deps";
 import { createRadiumLocalAiProvider } from "./local-ai-provider";
+import { CompletionRequestError } from "./routing/failures";
 import { limitAdapter } from "../limits/adapters";
 import { createLimitCapture, type LimitCapture } from "../limits/capture";
 import {
@@ -39,58 +40,100 @@ type ConnectorConfig = {
 
 type Connector = (model: string, settings?: ConnectorModelSettings) => LanguageModel;
 
+/** Embedding model factory of one provider adapter; throws a capability error when unsupported. */
+type EmbeddingConnector = (modelId: string) => EmbeddingModel;
+
+type ConnectorFactory = (config: ConnectorConfig) => {
+  model: Connector;
+  embeddingModel: EmbeddingConnector;
+};
+
+/** Embedding capability refusal for adapters with no embeddings API (Anthropic, ChatGPT subscriptions). */
+function embeddingUnsupported(npm: string): EmbeddingConnector {
+  return () => {
+    throw new CompletionRequestError(`This provider (${npm}) does not support embeddings.`, true);
+  };
+}
+
 const appHeaders = {
   "HTTP-Referer": "https://github.com/alkalines/Radium",
   "X-Title": "Radium Chatroom",
 };
 
 /** AI SDK model factory per provider adapter package (port of Convex `src/providers.ts`). */
-const connectors: Record<ProviderNpm, (config: ConnectorConfig) => Connector> = {
-  "@openrouter/ai-sdk-provider": (config) => (model, settings) =>
-    createOpenRouter({
-      apiKey: config.apiKey,
-      baseURL: config.baseURL,
-      appName: "Radium Chatroom",
-      appUrl: "https://github.com/alkalines/Radium",
-      headers: appHeaders,
-      fetch: config.fetch,
-      // Request values pass through unvalidated (as in Convex); OpenRouter rejects unknown efforts.
-    }).chat(model, (settings ?? {}) as OpenRouterChatSettings),
-  "@ai-sdk/openai": (config) => (model) =>
-    createOpenAI({
-      apiKey: config.apiKey,
-      baseURL: config.baseURL,
-      headers: appHeaders,
-      fetch: config.fetch,
-    }).responses(model),
+const connectors: Record<ProviderNpm, ConnectorFactory> = {
+  "@openrouter/ai-sdk-provider": (config) => {
+    const openRouter = () =>
+      createOpenRouter({
+        apiKey: config.apiKey,
+        baseURL: config.baseURL,
+        appName: "Radium Chatroom",
+        appUrl: "https://github.com/alkalines/Radium",
+        headers: appHeaders,
+        fetch: config.fetch,
+        // Request values pass through unvalidated (as in Convex); OpenRouter rejects unknown efforts.
+      });
+    return {
+      model: (model, settings) =>
+        openRouter().chat(model, (settings ?? {}) as OpenRouterChatSettings),
+      embeddingModel: (modelId) => openRouter().textEmbeddingModel(modelId),
+    };
+  },
+  "@ai-sdk/openai": (config) => {
+    const openAI = () =>
+      createOpenAI({
+        apiKey: config.apiKey,
+        baseURL: config.baseURL,
+        headers: appHeaders,
+        fetch: config.fetch,
+      });
+    return {
+      model: (model) => openAI().responses(model),
+      embeddingModel: (modelId) => openAI().embeddingModel(modelId),
+    };
+  },
   "@ai-sdk/openai-compatible": (config) => {
     const baseURL = config.baseURL;
     if (!baseURL) throw new Error("OpenAI-compatible providers require a base URL.");
-    return (model) =>
+    const compatible = () =>
       createOpenAICompatible({
         name: config.name,
         apiKey: config.apiKey,
         baseURL,
         headers: appHeaders,
         fetch: config.fetch,
-      })(model);
+      });
+    return {
+      model: (model) => compatible()(model),
+      embeddingModel: (modelId) => compatible().embeddingModel(modelId),
+    };
   },
-  "@ai-sdk/anthropic": (config) => (model) =>
-    createAnthropic({
-      apiKey: config.apiKey,
-      baseURL: config.baseURL,
-      headers: appHeaders,
-      fetch: config.fetch,
-    }).chat(model),
-  // Google AI Studio (API-key) providers speak the Interactions API only; Vertex
+  "@ai-sdk/anthropic": (config) => ({
+    model: (model) =>
+      createAnthropic({
+        apiKey: config.apiKey,
+        baseURL: config.baseURL,
+        headers: appHeaders,
+        fetch: config.fetch,
+      }).chat(model),
+    // Anthropic has no embeddings API.
+    embeddingModel: embeddingUnsupported("@ai-sdk/anthropic"),
+  }),
+  // Google AI Studio (API-key) providers speak the Interactions API for chat; Vertex
   // (`@ai-sdk/google-vertex`, OAuth/service-account auth) stays unsupported.
-  "@ai-sdk/google": (config) => (model) =>
-    createGoogleGenerativeAI({
-      apiKey: config.apiKey,
-      baseURL: config.baseURL,
-      headers: appHeaders,
-      fetch: config.fetch,
-    }).interactions(model),
+  "@ai-sdk/google": (config) => {
+    const google = () =>
+      createGoogleGenerativeAI({
+        apiKey: config.apiKey,
+        baseURL: config.baseURL,
+        headers: appHeaders,
+        fetch: config.fetch,
+      });
+    return {
+      model: (model) => google().interactions(model),
+      embeddingModel: (modelId) => google().embedding(modelId),
+    };
+  },
   // The one workspace Radium Local AI provider: routing picked one engine offer for this
   // attempt, and the custom provider dispatches its upstream id to that offer's endpoint.
   "radium-local-ai": (config) => {
@@ -103,21 +146,28 @@ const connectors: Record<ProviderNpm, (config: ConnectorConfig) => Connector> = 
       fetch: config.fetch,
       offers: [{ upstreamModelId: config.modelId ?? "", endpoint }],
     });
-    return (model) => provider.languageModel(model);
+    return {
+      model: (model) => provider.languageModel(model),
+      embeddingModel: (modelId) => provider.embeddingModel(modelId),
+    };
   },
   "@opencoredev/loginwithchatgpt-ai": (config) => {
     const upstream = config.fetch;
     if (!upstream) throw new Error("ChatGPT Subscription requires a session proxy.");
-    return (model, settings) => {
-      const requested = settings?.reasoning?.effort;
-      const effort = requested === "minimal" ? "low" : requested;
-      const supported =
-        effort !== undefined && ["none", "low", "medium", "high", "xhigh"].includes(effort);
-      return createChatGPTProxyProvider({
-        basePath: `https://radium.internal${CHATGPT_SUBSCRIPTION_PATH}`,
-        fetch: upstream,
-        headers: supported ? { "x-login-with-chatgpt-reasoning-effort": effort } : undefined,
-      })(model);
+    return {
+      model: (model, settings) => {
+        const requested = settings?.reasoning?.effort;
+        const effort = requested === "minimal" ? "low" : requested;
+        const supported =
+          effort !== undefined && ["none", "low", "medium", "high", "xhigh"].includes(effort);
+        return createChatGPTProxyProvider({
+          basePath: `https://radium.internal${CHATGPT_SUBSCRIPTION_PATH}`,
+          fetch: upstream,
+          headers: supported ? { "x-login-with-chatgpt-reasoning-effort": effort } : undefined,
+        })(model);
+      },
+      // ChatGPT subscriptions serve chat completions only.
+      embeddingModel: embeddingUnsupported("@opencoredev/loginwithchatgpt-ai"),
     };
   },
 };
@@ -126,6 +176,8 @@ const connectors: Record<ProviderNpm, (config: ConnectorConfig) => Connector> = 
 export type RoutedProvider = {
   info: RoutableTarget;
   connector: Connector;
+  /** Embedding model factory for one attempt; throws a capability error when unsupported. */
+  embeddingModel: EmbeddingConnector;
   /** Usage-limit meters read from this attempt's upstream responses, when the provider has an adapter. */
   limits?: LimitCapture;
 };
@@ -157,28 +209,31 @@ export function createRoutedProvider(
   });
   const limits = adapter ? createLimitCapture(adapter) : undefined;
 
+  const factory = connectors[target.npm]({
+    apiKey: apiKey ?? "",
+    name: target.name,
+    baseURL: target.baseURL,
+    endpoint: target.endpoint,
+    modelId: target.modelId,
+    fetch: subscription
+      ? createChatGPTSubscriptionFetch(
+          {
+            db: deps.store.db,
+            kv: deps.kv,
+            secrets: deps.secrets,
+            subscriptionSecret: deps.config.subscriptionSecret,
+            siteUrl: deps.config.siteUrl,
+          },
+          values.sessionCookie ?? "",
+          limits?.fetch,
+        )
+      : limits?.fetch,
+  });
+
   return {
     info: target,
-    connector: connectors[target.npm]({
-      apiKey: apiKey ?? "",
-      name: target.name,
-      baseURL: target.baseURL,
-      endpoint: target.endpoint,
-      modelId: target.modelId,
-      fetch: subscription
-        ? createChatGPTSubscriptionFetch(
-            {
-              db: deps.store.db,
-              kv: deps.kv,
-              secrets: deps.secrets,
-              subscriptionSecret: deps.config.subscriptionSecret,
-              siteUrl: deps.config.siteUrl,
-            },
-            values.sessionCookie ?? "",
-            limits?.fetch,
-          )
-        : limits?.fetch,
-    }),
+    connector: factory.model,
+    embeddingModel: factory.embeddingModel,
     ...(limits ? { limits } : {}),
   };
 }

@@ -65,6 +65,8 @@ export type ModelsDevCost = {
 export type ModelsDevModel = {
   id: string;
   name: string;
+  /** models.dev model kind (`embedding`, `image`, …); absent on most chat entries. */
+  type?: string;
   family?: string;
   attachment?: boolean;
   reasoning?: boolean;
@@ -328,6 +330,21 @@ function mapFlatCost(cost: ModelsDevCost) {
 }
 
 /**
+ * Whether a models.dev entry is an embedding model. Pinned against the live
+ * payload: entries carry an explicit `type: "embedding"` (output modalities
+ * stay `text`, never `embedding`); a few untyped entries are still named for
+ * embedding (`nomic-embed-text`), so the id/name signal covers those. The
+ * import UI keeps the mapped type editable, covering derivation misses.
+ */
+function isEmbeddingModel(model: ModelsDevModel): boolean {
+  if (model.type === "embedding") return true;
+  if (model.modalities?.output?.includes("embedding")) return true;
+  const idSignal = /(?:^|[-_/])embed/i.test(model.id);
+  const nameSignal = /(?:^|\s)embed/i.test(model.name);
+  return idSignal || nameSignal;
+}
+
+/**
  * Map a raw models.dev model into the `{ global, provider }` payload expected
  * by `importProvider`. The result is editable in the UI before submission —
  * notably the author and canonical slug for unknown/aggregated authors.
@@ -379,7 +396,7 @@ export function mapModelsDevModel(providerId: string, model: ModelsDevModel): Ma
       name: model.name,
       slug,
       launch_date: Number.isNaN(launchTimestamp) ? Date.now() : launchTimestamp,
-      type: "chat",
+      type: isEmbeddingModel(model) ? "embedding" : "chat",
       description: "",
       reasoning: Boolean(model.reasoning),
       features: deriveFeatures(model),

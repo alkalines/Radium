@@ -2,6 +2,8 @@ import type { LanguageModelV4 } from "@ai-sdk/provider";
 import type { Hono } from "hono";
 
 import { createCompletion, type CompletionContext } from "./gateway/completions";
+import { createEmbedding, type EmbeddingContext } from "./gateway/embeddings";
+import type { Embeddings_RequestBody_Type } from "./gateway/embeddings/types";
 import { createGatewayRoutes } from "./gateway/http";
 import {
   createInternalModel,
@@ -31,6 +33,11 @@ export type GatewayService = {
     request: ChatCompletions_RequestBody_Type,
     context: Omit<CompletionContext, "deps">,
   ): Promise<Response>;
+  /** Route one embeddings request over these deps (see `gateway/embeddings`). */
+  createEmbedding(
+    request: Embeddings_RequestBody_Type,
+    context: Omit<EmbeddingContext, "deps">,
+  ): Promise<Response>;
   /** Trusted in-process model over these deps (see `gateway/internal-model`). */
   createInternalModel(
     context: Omit<InternalModelContext, "deps">,
@@ -52,6 +59,7 @@ export function createGateway(deps: GatewayDeps): GatewayService {
     gatewayRoutes: createGatewayRoutes(async () => deps),
     subscriptionRoutes: createSubscriptionRoutes(async () => deps),
     createCompletion: (request, context) => createCompletion(request, { ...context, deps }),
+    createEmbedding: (request, context) => createEmbedding(request, { ...context, deps }),
     createInternalModel: (context, modelId, selection) =>
       createInternalModel({ ...context, deps }, modelId, selection),
     runLimitsPoll: () =>

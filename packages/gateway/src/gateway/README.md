@@ -1,12 +1,12 @@
 # gateway
 
-The model-routing boundary: workspace providers, credentials, API keys, the model catalogue, routing/selection state, and the multi-protocol HTTP surfaces (OpenAI Chat Completions and Responses, Anthropic Messages, Gemini Interactions) over one protocol-neutral pipeline. It distinguishes protocol adapter, model mapping, endpoint, credential/account, and schedulable upstream, and configuration is owner-only.
+The model-routing boundary: workspace providers, credentials, API keys, the model catalogue, routing/selection state, and the multi-protocol HTTP surfaces (OpenAI Chat Completions, Embeddings and Responses, Anthropic Messages, Gemini Interactions) over one protocol-neutral pipeline. It distinguishes protocol adapter, model mapping, endpoint, credential/account, and schedulable upstream, and configuration is owner-only.
 
 ## Start here
 
 - **Entry routers:** `router.ts` (`gatewayRouter`) with `providers-router.ts`, `credentials-router.ts`, `keys-router.ts`, `models-router.ts`, `routing-router.ts` (limits nest under `gateway.limits`).
-- **Entry HTTP:** `http.ts` (`createGatewayRoutes(resolveDeps)` — `POST /api/openai/v1/chat/completions`, `POST /api/openai/v1/responses`, `GET /api/openai/v1/models`, `POST /api/anthropic/v1/messages` + `GET /api/anthropic/v1/models` (`x-api-key` or Bearer), `POST /api/google/v1beta/interactions` + `GET /api/google/v1beta/models`); `../index.ts` (`createGateway`) binds routes/completions/internal models to one deps object.
-- **Services:** `pipeline.ts` (the protocol-neutral core — `createAISDKStream` canonical construction, settlement, `runCompletion` routing/failover/capture), `completions.ts` (`createCompletion` — the thin Chat Completions adapter over the pipeline that chatroom reuses; do not add a second model router), `connector.ts`, `routable.ts` (the one routable-set definition), `credentials.ts`, `keys.ts`, `providers.ts`, `internal-model.ts`, `usage.ts`, plus `routing/` and the per-format translators `openai/`, `anthropic/`, `responses/`, `interactions/`.
+- **Entry HTTP:** `http.ts` (`createGatewayRoutes(resolveDeps)` — `POST /api/openai/v1/chat/completions`, `POST /api/openai/v1/embeddings`, `POST /api/openai/v1/responses`, `GET /api/openai/v1/models`, `POST /api/anthropic/v1/messages` + `GET /api/anthropic/v1/models` (`x-api-key` or Bearer), `POST /api/google/v1beta/interactions` + `GET /api/google/v1beta/models`); `../index.ts` (`createGateway`) binds routes/completions/internal models to one deps object. Model listings are chat-only; embedding-type models serve only through `/embeddings`.
+- **Services:** `pipeline.ts` (the protocol-neutral core — `createAISDKStream` canonical construction, settlement, `runCompletion` routing/failover/capture, catalogue type gate by usage `kind`), `completions.ts` (`createCompletion` — the thin Chat Completions adapter over the pipeline that chatroom reuses; do not add a second model router), `embeddings.ts` (`createEmbedding`/`runEmbeddingAttempt` — `embedMany` over the same pipeline, settling one `embedding`-kind row priced on input; zod wire types in `embeddings/types.ts`), `connector.ts` (language + embedding model factories per npm), `routable.ts` (the one routable-set definition), `credentials.ts`, `keys.ts`, `providers.ts`, `internal-model.ts`, `usage.ts` (settlement by `kind`), plus `routing/` and the per-format translators `openai/`, `anthropic/`, `responses/`, `interactions/`.
 
 ## Allowed upstream imports
 
@@ -18,7 +18,7 @@ The model-routing boundary: workspace providers, credentials, API keys, the mode
 
 ## Tests
 
-- **Primary:** `gateway.test.ts` (host suite, kept in `packages/server/src/gateway/`); **also:** `catalogue.test.ts` and `multi-protocol.test.ts` (host suites), `routing/policy.test.ts`, `routing/failures.test.ts`, `connector.test.ts`, `openai/translator.test.ts`, `anthropic/translator.test.ts`, `responses/translator.test.ts`, `interactions/translator.test.ts` (moved to this package).
+- **Primary:** `gateway.test.ts` (host suite, kept in `packages/server/src/gateway/`); **also:** `catalogue.test.ts`, `multi-protocol.test.ts` and `embeddings.test.ts` (host suites), `routing/policy.test.ts`, `routing/failures.test.ts`, `connector.test.ts`, `models-dev.test.ts`, `embeddings.test.ts`, `openai/translator.test.ts`, `anthropic/translator.test.ts`, `responses/translator.test.ts`, `interactions/translator.test.ts` (moved to this package).
 
 ## Start here, not there
 
