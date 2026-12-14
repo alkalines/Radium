@@ -288,6 +288,69 @@ describe("agent definitions", () => {
       setup.member.caller.acp.agents({ workspace: setup.workspace }),
     ).rejects.toMatchObject({ code: "FORBIDDEN" });
   });
+
+  test("a redirect Gateway profile needs the Worker's reported providers", async () => {
+    const { setup, worker } = await acpTeam();
+    const definition: AcpAgentDefinition = {
+      agentId: "test-agent",
+      name: "Test Agent",
+      command: "test-agent",
+      args: ["--acp"],
+      env: [],
+      gateway: { enabled: true, env: [] },
+      enabled: true,
+      source: "custom",
+    };
+    await setup.owner.caller.acp.saveDefinition({
+      workspace: setup.workspace,
+      definition,
+      authorization: {
+        issuedAt: 1,
+        signerKeyId: setup.owner.identity.keyId,
+        signature: toBase64Url(
+          await sign(
+            setup.owner.identity.signingSeed,
+            acpAgentDefinitionStatement({ workspaceId: setup.workspace, issuedAt: 1, definition }),
+          ),
+        ),
+      },
+    });
+    await setup.owner.caller.workers.setGatewayAccess({
+      workspace: setup.workspace,
+      workerId: worker.id,
+      enabled: true,
+    });
+    await worker.caller.worker.mintGatewayKey();
+
+    const createGateway = async () => {
+      const keys = new TestChatKeys(setup.workspace, setup.owner.identity);
+      return setup.owner.caller.acp.createSession({
+        workspace: setup.workspace,
+        scope: "workspace",
+        keys: await keys.setup({ identities: [], workspace: setup.workspaceWrap }),
+        worker: worker.id,
+        agentId: "test-agent",
+        profile: "gateway",
+      });
+    };
+    // The catalog report carries no providers yet, so no redirect profile is offered.
+    await expect(createGateway()).rejects.toMatchObject({ code: "PRECONDITION_FAILED" });
+
+    await worker.caller.worker.acp.reportAgents({
+      agents: [
+        {
+          ...report(),
+          providers: [{ providerId: "openai", supported: ["openai"], required: false }],
+        },
+      ],
+    });
+    const listed = await setup.owner.caller.acp.agents({ workspace: setup.workspace });
+    expect(listed[0]?.providers).toEqual([
+      { providerId: "openai", supported: ["openai"], required: false },
+    ]);
+    const { chatId } = await createGateway();
+    expect(chatId).toBeTruthy();
+  });
 });
 
 describe("sessions and commands", () => {

@@ -87,7 +87,8 @@ async function requireGatewayProfile(
   input: { workspaceId: string; workerId: string; agentId: string },
 ) {
   const definition = await findDefinition(db, input.workspaceId, input.agentId);
-  if (!definition || !acpGatewayProfileOffered(definition)) {
+  const report = await findWorkerAgent(db, input.workerId, input.agentId);
+  if (!definition || !acpGatewayProfileOffered(definition, report?.providers ?? undefined)) {
     throw new TRPCError({
       code: "PRECONDITION_FAILED",
       message: "This agent does not offer a Gateway profile.",

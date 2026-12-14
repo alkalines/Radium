@@ -8,7 +8,8 @@ An ACP agent can only use the Radium Gateway today through a hand-written enviro
 
 - The Worker records, per reported agent, whether it advertises `agentCapabilities.providers` and which protocol types (`apiType` values such as `openai`/`anthropic`) each provider id supports, alongside the existing report fields.
 - A definition whose Worker reports a providers-capable agent with a supported protocol offers the Gateway profile even without Gateway env rows; the picker shows `<Name> · Gateway` for it under the existing Gateway-access rules.
-- On a Gateway-profile spawn, the Worker calls `providers/list`, then `providers/set` for the matching provider with the Gateway base URL of that protocol and `Authorization: Bearer <Worker Gateway key>` headers, and `providers/disable` for other non-required providers — all after `initialize` and before the first `session/new`/`session/load`. The key travels only over the ACP stdio connection, never in the agent's environment or launch arguments.
+- On a Gateway-profile spawn, the Worker calls `providers/list`, then `providers/set` for the matching provider with the Gateway base URL of that protocol and `Authorization: Bearer <Worker Gateway key>` headers, and `providers/disable` for other non-required providers — all after `initialize` and before the first `session/new`/`session/load`. The key travels only over the ACP stdio connection, never in the agent's environment or launch arguments. This also applies to sandbox-backend sessions (env-template sandbox sessions keep today's credential-binding gate). Definitions with Gateway env rows keep the env-template profile; redirect applies only without env rows.
+- The Gateway gains unified alias routes under `/api/v1` (`chat/completions`, `responses`, `messages`, `models`) served by the existing handlers, so both apiTypes redirect onto one namespace; the existing namespaced routes are unchanged.
 - Agents without the providers capability keep today's env-template Gateway profile byte-for-byte; protocol negotiation stays at the current version and no agent is required to upgrade.
 - If `providers/list`/`set` fails or no supported protocol matches, the spawn fails with a fixed explicit reason; the Worker never silently falls back to the agent's native (subscription) provider.
 
@@ -27,7 +28,7 @@ An ACP agent can only use the Radium Gateway today through a hand-written enviro
 - `packages/contracts`: ACP report schema gains the providers capability report; the Gateway-profile-offered predicate gains the redirect form.
 - `packages/agent-runtime`: `worker_agents` gains a column for the reported providers capability (schema fragment + migration via `db:generate`); the definition/catalogue surfacing passes it to the picker.
 - `packages/worker`: the ACP host performs list/set/disable during Gateway-profile spawn (never during availability probing); sandbox probing unchanged.
-- `packages/gateway` / `packages/server`: no change beyond the surfaces from `gateway-multi-protocol-apis`, which this change depends on; the Worker's Gateway key machinery (mint/reconcile/revoke) is reused as-is.
+- `packages/gateway` / `packages/server`: unified `/api/v1` alias routes over the existing handlers only (no second router); the Worker's Gateway key machinery (mint/reconcile/revoke) is reused as-is. The Worker also upgrades `@agentclientprotocol/sdk` to the latest 2.x while keeping the protocol-v1 connection.
 - `apps/web`: the agent picker gains redirect-form Gateway entries through the existing `components/session/agents.ts` derivation.
 
 ## Out of scope

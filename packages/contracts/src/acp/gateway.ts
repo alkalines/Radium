@@ -1,6 +1,6 @@
 import { z } from "zod";
 
-import type { AcpAgentDefinition } from "./contract";
+import type { AcpAgentDefinition, AcpProviderReport } from "./contract";
 
 /*
  * Gateway launch profile of an ACP agent (docs/deprecated/ACP/Agents.md "Gateway mode"): environment
@@ -45,11 +45,48 @@ export function expandGatewayEnv(
   }));
 }
 
-/** Whether a definition offers its Gateway profile (`Agent · Gateway` in the picker). */
+/**
+ * Protocol types the Gateway serves for provider redirect. Agents append their own suffixes
+ * to the base URL (OpenAI clients append `/responses` and `/models`; Anthropic clients append
+ * `/v1/messages` and `/v1/models`), which is why the base map below differs per type.
+ */
+export const ACP_GATEWAY_API_TYPES = ["openai", "anthropic"] as const;
+export type AcpGatewayApiType = (typeof ACP_GATEWAY_API_TYPES)[number];
+
+/** Whether `apiType` names a Gateway-served redirect protocol. */
+export function acpGatewayApiType(apiType: string): apiType is AcpGatewayApiType {
+  return (ACP_GATEWAY_API_TYPES as readonly string[]).includes(apiType);
+}
+
+/** Whether a reported providers list supports provider redirect to the Gateway. */
+export function acpProvidersOfferGateway(
+  providers: readonly AcpProviderReport[] | undefined,
+): boolean {
+  return !!providers?.some((provider) => provider.supported.some(acpGatewayApiType));
+}
+
+/**
+ * The base URL the Worker sets for one redirect protocol: `openai` agents append `/responses`
+ * and `/models` to the unified `/api/v1` namespace, while `anthropic` agents append `/v1/...`
+ * to the origin, landing on the same namespace. `origin` is the Worker's Gateway origin.
+ */
+export function acpGatewayBaseUrl(origin: string, apiType: AcpGatewayApiType): string {
+  const base = origin.replace(/\/+$/, "");
+  return apiType === "openai" ? `${base}/api/v1` : `${base}/api`;
+}
+
+/**
+ * Whether a definition offers its Gateway profile (`Agent · Gateway` in the picker): the
+ * environment-template form from its own Gateway env rows, or the provider-redirect form when
+ * the reporting Worker's agent advertises a Gateway-served provider protocol. Without reported
+ * providers only the env form is offered.
+ */
 export function acpGatewayProfileOffered(
   definition: Pick<AcpAgentDefinition, "enabled" | "gateway">,
+  providers?: readonly AcpProviderReport[],
 ): boolean {
-  return definition.enabled && !!definition.gateway?.enabled && definition.gateway.env.length > 0;
+  if (!definition.enabled || !definition.gateway?.enabled) return false;
+  return definition.gateway.env.length > 0 || acpProvidersOfferGateway(providers);
 }
 
 const openCode = [

@@ -60,6 +60,7 @@ function report(
   worker: string,
   status: SessionAgentRow["status"] = "ready",
   sandbox?: ReportSandbox,
+  providers?: SessionAgentRow["providers"],
 ): SessionAgentRow {
   return {
     workerId: worker,
@@ -84,6 +85,7 @@ function report(
       mcpSse: false,
     },
     authMethods: [],
+    ...(providers ? { providers } : {}),
     ...(sandbox ? { sandbox } : {}),
   };
 }
@@ -289,6 +291,91 @@ describe("workspace ACP agent selection", () => {
     ];
     const rows = [report("off"), report("pending"), report("auth", "needs_auth")];
     expect(firstReadyWorker(gateway, workers, rows, now)?.workerId).toBe("auth");
+  });
+
+  test("a redirect Gateway entry comes from the Worker's reported providers", () => {
+    const redirectDefinition: SessionAgentDefinition = {
+      ...definition,
+      gateway: { enabled: true, env: [] },
+    };
+    const providers = [{ providerId: "openai", supported: ["openai"], required: false }];
+    const bedrockOnly = [{ providerId: "main", supported: ["bedrock"], required: true }];
+    // No report, or only unsupported protocols: no redirect entry.
+    expect(workspaceAgents([redirectDefinition], "one", []).map((agent) => agent.id)).toEqual([
+      "radium",
+      "acp:codex",
+    ]);
+    expect(
+      workspaceAgents([redirectDefinition], "one", [
+        report("one", "ready", undefined, bedrockOnly),
+      ]).map((agent) => agent.id),
+    ).toEqual(["radium", "acp:codex"]);
+
+    const agents = workspaceAgents([redirectDefinition], "one", [
+      report("one", "ready", undefined, providers),
+    ]);
+    expect(agents.map((agent) => agent.id)).toEqual(["radium", "acp:codex", "acp-gateway:codex"]);
+    const gateway = sessionAgentById("acp-gateway:codex", agents);
+    expect(gateway).toMatchObject({
+      profile: "gateway",
+      gatewayForm: "redirect",
+      name: "Codex · Gateway",
+    });
+    // Hidden where Gateway access is off, like the env-form entry.
+    expect(agentListed(gateway, worker("one"), [worker("one")])).toBe(false);
+    expect(agentListed(gateway, worker("one", now, "active"), [])).toBe(true);
+    // Available only where this Worker's agent reported a Gateway protocol.
+    expect(
+      agentAvailability(gateway, worker("one", now, "active"), now, [
+        report("one", "ready", undefined, providers),
+      ]),
+    ).toBe("ready");
+    expect(agentAvailability(gateway, worker("one", now, "active"), now, [report("one")])).toBe(
+      "unavailable",
+    );
+    const workers = [worker("bare", now, "active"), worker("capable", now, "active")];
+    const rows = [report("bare"), report("capable", "ready", undefined, providers)];
+    expect(firstReadyWorker(gateway, workers, rows, now)?.workerId).toBe("capable");
+    // Env rows keep the env form even when providers are also reported.
+    const envAgents = workspaceAgents([gatewayDefinition], "one", [
+      report("one", "ready", undefined, providers),
+    ]);
+    expect(sessionAgentById("acp-gateway:codex", envAgents)).toMatchObject({
+      gatewayForm: "env",
+    });
+  });
+
+  test("the redirect Gateway+sandbox combo follows sandbox availability", () => {
+    const redirectSandbox: SessionAgentDefinition = {
+      ...sandboxDefinition,
+      gateway: { enabled: true, env: [] },
+    };
+    const providers = [{ providerId: "main", supported: ["anthropic"], required: false }];
+    const agents = workspaceAgents([redirectSandbox], "one", [
+      report("one", "ready", { available: true }, providers),
+    ]);
+    expect(agents.map((agent) => agent.id)).toContain("acp-gateway-sandbox:codex");
+    const combo = sessionAgentById("acp-gateway-sandbox:codex", agents);
+    expect(combo).toMatchObject({
+      profile: "gateway",
+      backend: "sandbox",
+      gatewayForm: "redirect",
+    });
+    expect(
+      agentAvailability(combo, worker("one", now, "active"), now, [
+        report("one", "ready", { available: true }, providers),
+      ]),
+    ).toBe("ready");
+    expect(
+      agentAvailability(combo, worker("one", now, "active"), now, [
+        report("one", "ready", { available: false }, providers),
+      ]),
+    ).toBe("sandbox_unavailable");
+    expect(
+      agentAvailability(combo, worker("one", now, "active"), now, [
+        report("one", "ready", { available: true }),
+      ]),
+    ).toBe("unavailable");
   });
 
   test("a sandbox block adds sandbox entries beside the host and Gateway forms", () => {

@@ -1,9 +1,17 @@
 import { afterEach, describe, expect, it } from "vitest";
+import { spawn } from "node:child_process";
+import { createServer } from "node:http";
 import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { AcpAgentDefinition, AcpProfile } from "contracts/acp/contract";
+import type { AcpAgentDefinition, AcpBackend, AcpProfile } from "contracts/acp/contract";
 import { AcpHost } from "./host.js";
+import {
+  SandboxManager,
+  type EnsureSandboxInput,
+  type RunSandboxExecInput,
+  type SandboxKind,
+} from "../sandbox/manager.js";
 import type { GatewayKey, GatewayKeyStore } from "../auth/gateway.js";
 import {
   definition,
@@ -45,42 +53,105 @@ const hosts: AcpHost[] = [];
 const directories: string[] = [];
 
 /** A paired Worker's server; `warm` chats stream frames, cold ones keep output local. */
-async function newTransport(options: { warm?: boolean; profile?: AcpProfile } = {}) {
+async function newTransport(
+  options: { warm?: boolean; profile?: AcpProfile; backend?: AcpBackend } = {},
+) {
   const env = await environment();
   const profile = options.profile ?? "native";
-  const transport = new SignedTransport(env, await signedBinding(env, { profile }), profile);
+  const backend = options.backend ?? "host";
+  const transport = new SignedTransport(
+    env,
+    await signedBinding(env, { profile, backend }),
+    profile,
+    backend,
+  );
   transport.warm = options.warm ?? true;
   return transport;
 }
+
+const gatewayEnvRows = [
+  { name: "OPENAI_API_KEY", value: "{{gateway.key}}" },
+  { name: "OPENAI_BASE_URL", value: "{{gateway.url}}" },
+  { name: "OPENAI_MODEL", value: "{{gateway.model}}" },
+  { name: "GATEWAY_MODELS", value: "{{gateway.models}}" },
+];
 
 async function startGateway(
   transport: SignedTransport,
   keys: MemoryGatewayKeys,
   agent: AcpAgentDefinition = definition(),
+  options: {
+    env?: { name: string; value: string }[];
+    sandbox?: SandboxManager;
+    origin?: string;
+  } = {},
 ) {
   await transport.serve([
     {
       ...agent,
-      gateway: {
-        enabled: true,
-        env: [
-          { name: "OPENAI_API_KEY", value: "{{gateway.key}}" },
-          { name: "OPENAI_BASE_URL", value: "{{gateway.url}}" },
-          { name: "OPENAI_MODEL", value: "{{gateway.model}}" },
-          { name: "GATEWAY_MODELS", value: "{{gateway.models}}" },
-        ],
-      },
+      gateway: { enabled: true, env: options.env ?? gatewayEnvRows },
     },
   ]);
   const host = new AcpHost(
     transport,
-    { gateway: { url: "https://radium.example/api/openai/v1", keys } },
+    {
+      gateway: { url: options.origin ?? "https://radium.example", keys },
+      ...(options.sandbox ? { sandbox: options.sandbox } : {}),
+    },
     fakeTrust(transport.env),
   );
   hosts.push(host);
   host.setAvailable(true);
   await until(() => transport.reports.length > 0);
   return host;
+}
+
+/** Records sandbox spawns and runs the in-sandbox command locally instead of through `sbx`. */
+class FakeSandboxManager extends SandboxManager {
+  ensured: EnsureSandboxInput[] = [];
+  execs: RunSandboxExecInput[] = [];
+
+  override async probe() {
+    return { available: true };
+  }
+
+  override sandboxName(kind: SandboxKind, key: string): string {
+    return `fake-${kind}-${key.replace(/[^a-z0-9-]/gi, "-").slice(0, 60)}`;
+  }
+
+  override async ensureSandbox(input: EnsureSandboxInput): Promise<string> {
+    this.ensured.push(input);
+    return input.name;
+  }
+
+  override execStdio(input: RunSandboxExecInput) {
+    this.execs.push(input);
+    return spawn(input.argv[0]!, input.argv.slice(1), {
+      env: { ...process.env, ...input.env },
+      stdio: ["pipe", "pipe", "pipe"],
+    });
+  }
+
+  override async removeSandbox(): Promise<boolean> {
+    return true;
+  }
+
+  override async sweepOrphans(): Promise<string[]> {
+    return [];
+  }
+}
+
+/** Providers call records from one agent process, in call order. */
+async function providerCalls(
+  log: string,
+  pid: number,
+): Promise<{ call: string; [key: string]: unknown }[]> {
+  return (await readFile(log, "utf8"))
+    .trim()
+    .split("\n")
+    .filter(Boolean)
+    .map((line) => JSON.parse(line) as { call: string; pid: number })
+    .filter((record) => record.pid === pid);
 }
 
 async function start(transport: SignedTransport, args: string[] = []) {
@@ -209,6 +280,231 @@ describe("ACP host with real stdio agent", () => {
       error: "ACP_FAILED",
     });
     expect(transport.errors).toContain("The workspace has no Gateway models.");
+  });
+
+  it("redirects a providers-capable agent to the Gateway with the key only in ACP headers", async () => {
+    const directory = await mkdtemp(join(tmpdir(), "radium-acp-redirect-"));
+    directories.push(directory);
+    const log = join(directory, "providers.jsonl");
+    const environmentPath = join(directory, "environment");
+    const agent = definition();
+    agent.args = [
+      "-e",
+      `
+      import { runScriptedAgent } from ${JSON.stringify(scriptPath)};
+      await Bun.write(${JSON.stringify(environmentPath)}, JSON.stringify({
+        key: process.env.OPENAI_API_KEY ?? null, models: process.env.GATEWAY_MODELS ?? null }));
+      await runScriptedAgent({
+        noDelete: true,
+        providersLog: ${JSON.stringify(log)},
+        providers: [
+          { providerId: "openai", supported: ["openai"], required: false },
+          { providerId: "extra", supported: ["azure"], required: false },
+        ],
+      });
+      `,
+    ];
+    const transport = await newTransport({ profile: "gateway", warm: false });
+    transport.gateway = { access: "active", keyId: "key-1" };
+    const keys = new MemoryGatewayKeys();
+    keys.value = { keyId: "key-1", key: "gateway-secret-1" };
+    const host = await startGateway(transport, keys, agent, { env: [] });
+    const command = await transport.add(PROMPT("hello"));
+    await until(() => transport.receipts.has(command));
+    expect(transport.receipts.get(command)?.status).toBe("done");
+    const gatewayProcess = host["slots"].get("scripted:gateway")!.process!;
+    const calls = await providerCalls(log, gatewayProcess.child.pid!);
+    expect(calls.map((call) => call.call)).toEqual(["list", "set", "disable", "session/new"]);
+    expect(calls[1]).toMatchObject({
+      providerId: "openai",
+      apiType: "openai",
+      baseUrl: "https://radium.example/api/v1",
+      headers: { Authorization: "Bearer gateway-secret-1", "x-api-key": "gateway-secret-1" },
+    });
+    expect(calls[2]).toMatchObject({ providerId: "extra" });
+    // No Gateway secret in the redirected process's environment.
+    expect(JSON.parse(await readFile(environmentPath, "utf8"))).toEqual({
+      key: null,
+      models: null,
+    });
+    // Probing listed providers but never set one: exactly one set overall, from the spawn.
+    const all = (await readFile(log, "utf8"))
+      .trim()
+      .split("\n")
+      .filter(Boolean)
+      .map((line) => JSON.parse(line) as { call: string });
+    expect(all.filter((call) => call.call === "set")).toHaveLength(1);
+    expect(transport.reports[0]?.providers).toEqual([
+      { providerId: "openai", supported: ["openai"], required: false },
+      { providerId: "extra", supported: ["azure"], required: false },
+    ]);
+    expect(JSON.stringify(transport.reports)).not.toContain("gateway-secret-1");
+  });
+
+  it("fails a redirect spawn when a required provider cannot be redirected, never falling back", async () => {
+    const directory = await mkdtemp(join(tmpdir(), "radium-acp-redirect-required-"));
+    directories.push(directory);
+    const log = join(directory, "providers.jsonl");
+    const agent = definition([
+      "--no-delete",
+      "--providers",
+      JSON.stringify([
+        { providerId: "main", supported: ["bedrock"], required: true },
+        { providerId: "openai", supported: ["openai"], required: false },
+      ]),
+      "--providers-log",
+      log,
+    ]);
+    const transport = await newTransport({ profile: "gateway", warm: false });
+    transport.gateway = { access: "active", keyId: "key-1" };
+    const keys = new MemoryGatewayKeys();
+    keys.value = { keyId: "key-1", key: "gateway-secret-1" };
+    const host = await startGateway(transport, keys, agent, { env: [] });
+    const command = await transport.add(PROMPT("hello"));
+    await until(() => transport.receipts.has(command));
+    expect(transport.receipts.get(command)).toMatchObject({
+      status: "failed",
+      error: "ACP_FAILED",
+    });
+    expect(transport.errors).toContain("A required provider cannot be redirected to the Gateway.");
+    expect(host["slots"].get("scripted:gateway")?.process).toBeUndefined();
+    const calls = (await readFile(log, "utf8"))
+      .trim()
+      .split("\n")
+      .filter(Boolean)
+      .map((line) => JSON.parse(line) as { call: string });
+    expect(calls.map((call) => call.call)).not.toContain("set");
+    expect(calls.map((call) => call.call)).not.toContain("session/new");
+  });
+
+  it("fails a redirect spawn explicitly when providers/set is rejected", async () => {
+    const directory = await mkdtemp(join(tmpdir(), "radium-acp-redirect-set-error-"));
+    directories.push(directory);
+    const log = join(directory, "providers.jsonl");
+    const agent = definition([
+      "--no-delete",
+      "--providers",
+      JSON.stringify([{ providerId: "openai", supported: ["openai"], required: false }]),
+      "--providers-log",
+      log,
+      "--providers-set-error",
+    ]);
+    const transport = await newTransport({ profile: "gateway", warm: false });
+    transport.gateway = { access: "active", keyId: "key-1" };
+    const keys = new MemoryGatewayKeys();
+    keys.value = { keyId: "key-1", key: "gateway-secret-1" };
+    await startGateway(transport, keys, agent, { env: [] });
+    const command = await transport.add(PROMPT("hello"));
+    await until(() => transport.receipts.has(command));
+    expect(transport.receipts.get(command)).toMatchObject({
+      status: "failed",
+      error: "ACP_FAILED",
+    });
+    expect(transport.errors).toContain("The agent rejected the Gateway provider configuration.");
+    const calls = (await readFile(log, "utf8"))
+      .trim()
+      .split("\n")
+      .filter(Boolean)
+      .map((line) => JSON.parse(line) as { call: string });
+    expect(calls.map((call) => call.call)).not.toContain("session/new");
+  });
+
+  it("keeps the env-template Gateway profile when the definition has env rows", async () => {
+    const directory = await mkdtemp(join(tmpdir(), "radium-acp-env-wins-"));
+    directories.push(directory);
+    const log = join(directory, "providers.jsonl");
+    const environmentPath = join(directory, "environment");
+    const agent = definition();
+    agent.args = [
+      "-e",
+      `
+      import { runScriptedAgent } from ${JSON.stringify(scriptPath)};
+      await Bun.write(${JSON.stringify(environmentPath)}, JSON.stringify({
+        key: process.env.OPENAI_API_KEY ?? null, url: process.env.OPENAI_BASE_URL ?? null }));
+      await runScriptedAgent({
+        noDelete: true,
+        providersLog: ${JSON.stringify(log)},
+        providers: [{ providerId: "openai", supported: ["openai"], required: false }],
+      });
+      `,
+    ];
+    const transport = await newTransport({ profile: "gateway", warm: false });
+    transport.gateway = { access: "active", keyId: "key-1" };
+    const keys = new MemoryGatewayKeys();
+    keys.value = { keyId: "key-1", key: "gateway-secret-1" };
+    await startGateway(transport, keys, agent);
+    const command = await transport.add(PROMPT("hello"));
+    await until(() => transport.receipts.has(command));
+    expect(transport.receipts.get(command)?.status).toBe("done");
+    expect(JSON.parse(await readFile(environmentPath, "utf8"))).toEqual({
+      key: "gateway-secret-1",
+      url: "https://radium.example/api/openai/v1",
+    });
+    const calls = (await readFile(log, "utf8"))
+      .trim()
+      .split("\n")
+      .filter(Boolean)
+      .map((line) => JSON.parse(line) as { call: string });
+    expect(calls.map((call) => call.call)).not.toContain("set");
+  });
+
+  it("redirects a sandbox Gateway session over stdio without the key in its environment", async () => {
+    const directory = await mkdtemp(join(tmpdir(), "radium-acp-sandbox-redirect-"));
+    directories.push(directory);
+    const log = join(directory, "providers.jsonl");
+    const agent = definition();
+    agent.sandbox = {
+      kit: "shell",
+      command: agent.command,
+      args: [
+        scriptPath,
+        "--no-delete",
+        "--providers",
+        JSON.stringify([
+          { providerId: "main", supported: ["anthropic", "bedrock"], required: false },
+        ]),
+        "--providers-log",
+        log,
+      ],
+      network: ["gateway.example"],
+    };
+    const sandbox = new FakeSandboxManager();
+    const transport = await newTransport({ profile: "gateway", backend: "sandbox", warm: false });
+    transport.gateway = { access: "active", keyId: "key-1" };
+    const keys = new MemoryGatewayKeys();
+    keys.value = { keyId: "key-1", key: "gateway-secret-1" };
+    await startGateway(transport, keys, agent, { env: [], sandbox });
+    const command = await transport.add(PROMPT("hello"));
+    await until(() => transport.receipts.has(command));
+    expect(transport.receipts.get(command)?.status).toBe("done");
+    const calls = (await readFile(log, "utf8"))
+      .trim()
+      .split("\n")
+      .filter(Boolean)
+      .map(
+        (line) =>
+          JSON.parse(line) as {
+            call: string;
+            apiType?: string;
+            baseUrl?: string;
+            headers?: Record<string, string>;
+          },
+      );
+    const set = calls.find((call) => call.call === "set");
+    expect(set).toMatchObject({
+      providerId: "main",
+      apiType: "anthropic",
+      baseUrl: "https://radium.example/api",
+      headers: { Authorization: "Bearer gateway-secret-1", "x-api-key": "gateway-secret-1" },
+    });
+    // The Gateway host is reachable under the sandbox network policy; the key is in no exec env.
+    expect(sandbox.ensured.some((input) => input.networkHosts?.includes("radium.example"))).toBe(
+      true,
+    );
+    expect(sandbox.execs.length).toBeGreaterThan(0);
+    expect(
+      sandbox.execs.every((exec) => !JSON.stringify(exec.env ?? {}).includes("gateway-secret-1")),
+    ).toBe(true);
   });
 
   it("discovers defaults with a temporary session and deletes it before indexing", async () => {
@@ -634,5 +930,81 @@ describe("ACP host with real stdio agent", () => {
     expect(transport.receipts.get(slow)?.status).toBe("done");
     expect(transport.patches).toContainEqual(expect.objectContaining({ stopReason: "cancelled" }));
     expect(host["sessions"].has("chat")).toBe(false);
+  });
+
+  it("replays the probed Codex and Claude request sequences against the set base", async () => {
+    // A Gateway-shaped stub: records method/path/auth and answers 200 to everything.
+    const requests: {
+      method: string;
+      path: string;
+      authorization: string | null;
+      apiKey: string | null;
+    }[] = [];
+    const stub = createServer((req, res) => {
+      const chunks: Buffer[] = [];
+      req.on("data", (chunk: Buffer) => chunks.push(chunk));
+      req.on("end", () => {
+        requests.push({
+          method: req.method!,
+          path: req.url!,
+          authorization: Array.isArray(req.headers.authorization)
+            ? (req.headers.authorization[0] ?? null)
+            : (req.headers.authorization ?? null),
+          apiKey: Array.isArray(req.headers["x-api-key"])
+            ? (req.headers["x-api-key"][0] ?? null)
+            : (req.headers["x-api-key"] ?? null),
+        });
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end("{}");
+      });
+    });
+    const listening = Promise.withResolvers<void>();
+    stub.listen(0, "127.0.0.1", () => listening.resolve());
+    await listening.promise;
+    const address = stub.address();
+    if (!address || typeof address === "string") throw new Error("stub gateway has no port");
+    const origin = `http://127.0.0.1:${address.port}`;
+    try {
+      const cases = [
+        {
+          providers: [{ providerId: "openai", supported: ["openai"], required: false }],
+          paths: [
+            ["GET", "/api/v1/models"],
+            ["POST", "/api/v1/responses"],
+          ],
+        },
+        {
+          providers: [{ providerId: "main", supported: ["anthropic", "bedrock"], required: false }],
+          paths: [
+            ["GET", "/api/v1/models?limit=1000"],
+            ["POST", "/api/v1/messages"],
+          ],
+        },
+      ];
+      for (const { providers, paths } of cases) {
+        requests.length = 0;
+        const agent = definition([
+          "--no-delete",
+          "--providers",
+          JSON.stringify(providers),
+          "--providers-replay",
+        ]);
+        const transport = await newTransport({ profile: "gateway", warm: false });
+        transport.gateway = { access: "active", keyId: "key-1" };
+        const keys = new MemoryGatewayKeys();
+        keys.value = { keyId: "key-1", key: "gateway-secret-1" };
+        await startGateway(transport, keys, agent, { env: [], origin });
+        const command = await transport.add(PROMPT("hello"));
+        await until(() => transport.receipts.has(command));
+        expect(transport.receipts.get(command)?.status).toBe("done");
+        // The probed sequences: models list first, then the completion call, key in both
+        // auth headers the agents forward (live-probed 2026-12-14, see design.md).
+        expect(requests.map((r) => [r.method, r.path])).toEqual(paths);
+        expect(requests.every((r) => r.authorization === "Bearer gateway-secret-1")).toBe(true);
+        expect(requests.every((r) => r.apiKey === "gateway-secret-1")).toBe(true);
+      }
+    } finally {
+      stub.close();
+    }
   });
 });

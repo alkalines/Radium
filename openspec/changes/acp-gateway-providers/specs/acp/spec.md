@@ -18,8 +18,13 @@ When a reported agent advertises the ACP providers capability with a Gateway-ser
 
 #### Scenario: Redirect failure never falls back to the native provider
 
-- **WHEN** `providers/set` fails, the agent rejects the configuration, or no listed provider supports a Gateway protocol
+- **WHEN** `providers/set` fails, the agent rejects the configuration, no listed provider supports a Gateway protocol, or a required provider supports no Gateway protocol
 - **THEN** the spawn fails with a fixed explicit reason shown in the session state, and the agent makes no model calls under its native credentials for that session
+
+#### Scenario: Sandboxed redirect keeps the key out of the environment
+
+- **WHEN** a Gateway-profile session runs on the sandbox backend for a providers-capable agent without Gateway env rows
+- **THEN** the provider is configured over the in-sandbox ACP connection with the Worker key in its headers, the key never appears in the sandbox environment or launch arguments, and the Gateway host is reachable under the sandbox network policy; an env-template Gateway sandbox session still fails with the fixed credential-binding reason when no binding is declared
 
 ### Requirement: Agents without the providers capability keep the env-template profile
 

@@ -1053,3 +1053,65 @@ describe("cross-surface guarantees", () => {
     );
   });
 });
+
+describe("unified /api/v1 namespace", () => {
+  test("Responses and Chat Completions aliases answer in wire format and record usage", async () => {
+    const setup = await openAIWorkspace([{ kind: "ok", text: "Unified hello" }]);
+    const responses = await post("/api/v1/responses", setup.apiKey.key, {
+      model: setup.slug,
+      input: "hi",
+    });
+    expect(responses.status).toBe(200);
+    const responsesBody = (await responses.json()) as { object: string; status: string };
+    expect(responsesBody).toMatchObject({ object: "response", status: "completed" });
+
+    const chat = await post("/api/v1/chat/completions", setup.apiKey.key, {
+      model: setup.slug,
+      messages: [{ role: "user", content: "hi" }],
+    });
+    expect(chat.status).toBe(200);
+    const chatBody = (await chat.json()) as { choices: Array<{ message: { content: string } }> };
+    expect(chatBody.choices[0]?.message.content).toBe("Unified hello");
+    expect(await completionsOf(setup.apiKey.id)).toHaveLength(2);
+  });
+
+  test("Messages alias accepts x-api-key and records usage like the namespaced route", async () => {
+    const setup = await openAIWorkspace([{ kind: "ok", text: "Hi!" }]);
+    const response = await postKey("/api/v1/messages", setup.apiKey.key, {
+      model: setup.slug,
+      max_tokens: 64,
+      messages: [{ role: "user", content: "hi" }],
+    });
+    expect(response.status).toBe(200);
+    const body = (await response.json()) as {
+      type: string;
+      content: Array<{ type: string; text?: string }>;
+      stop_reason: string;
+    };
+    expect(body.type).toBe("message");
+    expect(body.content).toEqual([{ type: "text", text: "Hi!" }]);
+    expect(body.stop_reason).toBe("end_turn");
+    expect(await completionsOf(setup.apiKey.id)).toHaveLength(1);
+  });
+
+  test("unified models listing negotiates shape by anthropic-version; namespaced routes remain", async () => {
+    const setup = await openAIWorkspace([{ kind: "ok" }]);
+    const openAiShape = (await (await get("/api/v1/models", setup.apiKey.key)).json()) as {
+      object: string;
+      data: Array<{ id: string; object: string }>;
+    };
+    expect(openAiShape.object).toBe("list");
+    expect(openAiShape.data).toMatchObject([{ id: setup.slug, object: "model" }]);
+
+    const anthropicShape = (await (
+      await get("/api/v1/models", setup.apiKey.key, { "anthropic-version": "2023-06-01" })
+    ).json()) as { data: Array<{ id: string; type: string }>; has_more: boolean };
+    expect(anthropicShape.data).toMatchObject([{ id: setup.slug, type: "model" }]);
+    expect(anthropicShape.has_more).toBe(false);
+
+    const namespaced = (await (await get("/api/openai/v1/models", setup.apiKey.key)).json()) as {
+      object: string;
+    };
+    expect(namespaced.object).toBe("list");
+  });
+});

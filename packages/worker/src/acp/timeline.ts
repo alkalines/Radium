@@ -548,6 +548,9 @@ export class AcpTimeline {
             ...(update.updatedAt !== undefined ? { updatedAt: update.updatedAt } : {}),
           },
         });
+      default:
+        // Update kinds this timeline does not normalize (newer agents) are dropped, never fatal.
+        return [];
     }
   }
 

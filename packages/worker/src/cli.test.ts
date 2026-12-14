@@ -305,7 +305,7 @@ describe("Worker CLI credential lifecycle", () => {
     expect(acp.setAvailable).toHaveBeenLastCalledWith(true);
     // Gateway-profile agents reach the Gateway at the Worker's server origin.
     expect(vi.mocked(AcpHost).mock.calls.at(-1)?.[1]).toMatchObject({
-      gateway: { url: "https://radium.example/api/openai/v1" },
+      gateway: { url: "https://radium.example" },
     });
     const localUsage = vi.mocked(startLocalUsageSync).mock.results.at(-1)!.value;
     expect(localUsage.setAvailable).toHaveBeenLastCalledWith(true);

@@ -1,0 +1,1 @@
+ALTER TABLE "worker_agents" ADD COLUMN "providers" jsonb;

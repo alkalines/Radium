@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { execFileSync, spawn } from "node:child_process";
 import type * as ChildProcess from "node:child_process";
-import { chmod, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { chmod, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { fileURLToPath } from "node:url";
@@ -73,6 +73,27 @@ describe("ACP executable discovery", () => {
     });
     expect(report.version).not.toBe("fallback");
     expect(agentReport(definition).version).toBe("fallback");
+  });
+
+  it("probes a providers-capable agent and reports its providers, listing without setting", async () => {
+    const directory = await mkdtemp(join(tmpdir(), "radium-acp-providers-"));
+    directories.push(directory);
+    const log = join(directory, "providers.jsonl");
+    const providers = [
+      { providerId: "openai", supported: ["openai"], required: false },
+      { providerId: "main", supported: ["anthropic", "bedrock"], required: true },
+    ];
+    const report = await probeAgent({
+      ...definition,
+      args: [script, "--providers", JSON.stringify(providers), "--providers-log", log],
+    });
+    expect(report).toMatchObject({ status: "ready", providers });
+    const calls = (await readFile(log, "utf8"))
+      .trim()
+      .split("\n")
+      .map((line) => JSON.parse(line) as { call: string });
+    // The probe may list providers; it must never set one (no Gateway key exists at probe time).
+    expect(calls.map((call) => call.call)).toEqual(["list"]);
   });
 
   it("reports an invalid definition failed with shared validation and never spawns", async () => {

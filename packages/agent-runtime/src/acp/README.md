@@ -1,6 +1,6 @@
 # acp
 
-Agent Client Protocol sessions: owner-signed agent definitions and the Worker-reported catalogue, chat-bound sessions and their command queue, permission/elicitation interactions, sequenced frame streaming with warm/cold recovery, and retention. ACP is sealed-only; the Worker's ACP host runs external agent processes and relays frames through the server.
+Agent Client Protocol sessions: owner-signed agent definitions and the Worker-reported catalogue (including reported configurable providers, which offer the redirect form of the Gateway profile), chat-bound sessions and their command queue, permission/elicitation interactions, sequenced frame streaming with warm/cold recovery, and retention. ACP is sealed-only; the Worker's ACP host runs external agent processes and relays frames through the server.
 
 ## Start here
 

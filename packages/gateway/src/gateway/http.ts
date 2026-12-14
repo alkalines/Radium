@@ -168,11 +168,14 @@ function directCapture(args: CompletionRouteArgs<unknown>) {
  *   (`x-api-key` or Bearer).
  * - `POST /api/openai/v1/responses`: OpenAI Responses (shares the OpenAI models listing).
  * - `POST /api/google/v1beta/interactions` + `GET /api/google/v1beta/models`: Gemini Interactions.
+ * - Unified aliases `POST /api/v1/chat/completions`, `POST /api/v1/responses`,
+ *   `POST /api/v1/messages`, `GET /api/v1/models`: the same handlers on one namespace for
+ *   provider-redirect ACP agents (models shape negotiated by `anthropic-version`).
  */
 export function createGatewayRoutes(resolveDeps: () => Promise<GatewayDeps>) {
   const app = new Hono();
 
-  app.post("/api/openai/v1/chat/completions", async (c) => {
+  const chatCompletions = async (c: Context) => {
     const deps = await resolveDeps();
     return completionRoute(c, deps, {
       schema: ChatCompletions_RequestBody,
@@ -188,9 +191,9 @@ export function createGatewayRoutes(resolveDeps: () => Promise<GatewayDeps>) {
           capture: directCapture(args),
         }),
     });
-  });
+  };
 
-  app.post("/api/openai/v1/embeddings", async (c) => {
+  const embeddings = async (c: Context) => {
     const deps = await resolveDeps();
     return completionRoute(c, deps, {
       schema: Embeddings_RequestBody,
@@ -206,9 +209,9 @@ export function createGatewayRoutes(resolveDeps: () => Promise<GatewayDeps>) {
           capture: directCapture(args),
         }),
     });
-  });
+  };
 
-  app.post("/api/gateway/v1/decisions", async (c) => {
+  const decisions = async (c: Context) => {
     const deps = await resolveDeps();
     return completionRoute(c, deps, {
       schema: Decisions_RequestBody,
@@ -224,9 +227,9 @@ export function createGatewayRoutes(resolveDeps: () => Promise<GatewayDeps>) {
           capture: directCapture(args),
         }),
     });
-  });
+  };
 
-  app.post("/api/gateway/v1/extractions", async (c) => {
+  const extractions = async (c: Context) => {
     const deps = await resolveDeps();
     return completionRoute(c, deps, {
       schema: Extractions_RequestBody,
@@ -242,9 +245,9 @@ export function createGatewayRoutes(resolveDeps: () => Promise<GatewayDeps>) {
           capture: directCapture(args),
         }),
     });
-  });
+  };
 
-  app.post("/api/anthropic/v1/messages", async (c) => {
+  const anthropicMessages = async (c: Context) => {
     const deps = await resolveDeps();
     return completionRoute(c, deps, {
       schema: Messages_RequestBody,
@@ -261,9 +264,9 @@ export function createGatewayRoutes(resolveDeps: () => Promise<GatewayDeps>) {
           capture: directCapture(args),
         }),
     });
-  });
+  };
 
-  app.post("/api/openai/v1/responses", async (c) => {
+  const responses = async (c: Context) => {
     const deps = await resolveDeps();
     return completionRoute(c, deps, {
       schema: Responses_RequestBody,
@@ -279,9 +282,9 @@ export function createGatewayRoutes(resolveDeps: () => Promise<GatewayDeps>) {
           capture: directCapture(args),
         }),
     });
-  });
+  };
 
-  app.post("/api/google/v1beta/interactions", async (c) => {
+  const interactions = async (c: Context) => {
     const deps = await resolveDeps();
     return completionRoute(c, deps, {
       schema: Interactions_RequestBody,
@@ -297,9 +300,9 @@ export function createGatewayRoutes(resolveDeps: () => Promise<GatewayDeps>) {
           capture: directCapture(args),
         }),
     });
-  });
+  };
 
-  app.get("/api/openai/v1/models", async (c) => {
+  const openAiModels = async (c: Context) => {
     const deps = await resolveDeps();
     const auth = await authenticate(deps, c.req.raw);
     if (!auth.ok) return auth.response;
@@ -349,9 +352,9 @@ export function createGatewayRoutes(resolveDeps: () => Promise<GatewayDeps>) {
         } as Models_Response_Type;
       }),
     });
-  });
+  };
 
-  app.get("/api/anthropic/v1/models", async (c) => {
+  const anthropicModels = async (c: Context) => {
     const deps = await resolveDeps();
     const auth = await authenticate(deps, c.req.raw, {
       apiKeyHeader: true,
@@ -398,9 +401,9 @@ export function createGatewayRoutes(resolveDeps: () => Promise<GatewayDeps>) {
       first_id: data[0]?.id ?? null,
       last_id: data.at(-1)?.id ?? null,
     });
-  });
+  };
 
-  app.get("/api/google/v1beta/models", async (c) => {
+  const googleModels = async (c: Context) => {
     const deps = await resolveDeps();
     const auth = await authenticate(deps, c.req.raw, { errorBody: googleErr });
     if (!auth.ok) return auth.response;
@@ -431,7 +434,26 @@ export function createGatewayRoutes(resolveDeps: () => Promise<GatewayDeps>) {
       })),
       ...(start + limit < routable.length ? { nextPageToken: page.at(-1)?.model.slug } : {}),
     });
-  });
+  };
+
+  app.post("/api/openai/v1/chat/completions", chatCompletions);
+  app.post("/api/v1/chat/completions", chatCompletions);
+  app.post("/api/openai/v1/embeddings", embeddings);
+  app.post("/api/gateway/v1/decisions", decisions);
+  app.post("/api/gateway/v1/extractions", extractions);
+  app.post("/api/anthropic/v1/messages", anthropicMessages);
+  app.post("/api/v1/messages", anthropicMessages);
+  app.post("/api/openai/v1/responses", responses);
+  app.post("/api/v1/responses", responses);
+  app.post("/api/google/v1beta/interactions", interactions);
+  app.get("/api/openai/v1/models", openAiModels);
+  app.get("/api/anthropic/v1/models", anthropicModels);
+  // Unified listing for provider-redirect agents: Anthropic clients always send
+  // `anthropic-version`; OpenAI clients never do.
+  app.get("/api/v1/models", async (c) =>
+    c.req.header("anthropic-version") ? anthropicModels(c) : openAiModels(c),
+  );
+  app.get("/api/google/v1beta/models", googleModels);
 
   return app;
 }

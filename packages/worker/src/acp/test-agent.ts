@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { appendFileSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { dirname, isAbsolute, join } from "node:path";
 import { Readable, Writable } from "node:stream";
 import { setTimeout as delay } from "node:timers/promises";
@@ -13,7 +13,14 @@ import {
   type SessionConfigOption,
   type SessionModeState,
   type SessionUpdate,
-} from "@agentclientprotocol/sdk";
+} from "@agentclientprotocol/sdk/unstable";
+
+/** One configurable provider the scripted agent advertises (`providers/list` shape). */
+export interface ScriptedProvider {
+  providerId: string;
+  supported: string[];
+  required: boolean;
+}
 
 /** Launch options for the real stdio ACP fixture; the store also persists authentication. */
 export interface ScriptedAgentOptions {
@@ -22,6 +29,20 @@ export interface ScriptedAgentOptions {
   requireAuth?: boolean;
   /** Exercise discovery's safety gate: no throwaway session without advertised deletion. */
   noDelete?: boolean;
+  /** Providers advertised and served; omitted means no providers capability at all. */
+  providers?: ScriptedProvider[];
+  /** Append every providers call and `session/new` as JSON lines to this file (per-pid records). */
+  providersLog?: string;
+  /** Make `providers/set` fail with invalid_params (redirect-failure tests). */
+  providersSetError?: boolean;
+  /** After a successful set, replay the probed models + completion calls against the set base. */
+  providersReplay?: boolean;
+}
+
+interface ProviderConfig {
+  apiType: string;
+  baseUrl: string;
+  headers?: Record<string, string>;
 }
 
 interface StoredSession {
@@ -98,6 +119,56 @@ export async function runScriptedAgent(options: ScriptedAgentOptions = {}): Prom
     renameSync(temporary, options.store);
   }
 
+  /** Append one providers/session call record for host-test order assertions. */
+  const configuredProviders = new Map<string, ProviderConfig>();
+  function record(call: Record<string, unknown>): void {
+    if (!options.providersLog) return;
+    appendFileSync(options.providersLog, JSON.stringify({ pid: process.pid, ...call }) + "\n");
+  }
+
+  /** Replay the probed agent sequences (models list, then completion) against the set base. */
+  async function replayProviderCalls(): Promise<void> {
+    const config = [...configuredProviders.values()][0];
+    if (!config) return;
+    const base = config.baseUrl.replace(/\/+$/, "");
+    const calls =
+      config.apiType === "anthropic"
+        ? [
+            { method: "GET", url: `${base}/v1/models?limit=1000` },
+            {
+              method: "POST",
+              url: `${base}/v1/messages`,
+              body: {
+                model: "scripted-model",
+                max_tokens: 16,
+                messages: [{ role: "user", content: "hi" }],
+              },
+            },
+          ]
+        : [
+            { method: "GET", url: `${base}/models` },
+            {
+              method: "POST",
+              url: `${base}/responses`,
+              body: { model: "scripted-model", input: "hi", stream: false },
+            },
+          ];
+    for (const call of calls) {
+      const path = new URL(call.url).pathname;
+      try {
+        const response = await fetch(call.url, {
+          method: call.method,
+          headers: { ...config.headers, "content-type": "application/json" },
+          body: "body" in call ? JSON.stringify(call.body) : undefined,
+        });
+        record({ call: "replay", method: call.method, path, status: response.status });
+        await response.arrayBuffer();
+      } catch (error) {
+        record({ call: "replay", method: call.method, path, error: String(error).slice(0, 200) });
+      }
+    }
+  }
+
   function requireAuthentication(): void {
     if (options.requireAuth && !state.authenticated) throw RequestError.authRequired();
   }
@@ -149,6 +220,7 @@ export async function runScriptedAgent(options: ScriptedAgentOptions = {}): Prom
       },
       auth: { logout: {} },
       promptCapabilities: { image: false, audio: false, embeddedContext: false },
+      ...(options.providers ? { providers: {} } : {}),
     },
     // Stable ACP uses an absent `type` for agent-handled authentication.
     authMethods: [{ id: "scripted", name: "Scripted sign in" }],
@@ -166,7 +238,55 @@ export async function runScriptedAgent(options: ScriptedAgentOptions = {}): Prom
     return {};
   });
 
+  app.onRequest(methods.agent.providers.list, () => {
+    record({ call: "list" });
+    return {
+      providers: (options.providers ?? []).map((provider) => {
+        const current = configuredProviders.get(provider.providerId);
+        return {
+          providerId: provider.providerId,
+          supported: provider.supported,
+          required: provider.required,
+          current: current ? { apiType: current.apiType, baseUrl: current.baseUrl } : null,
+        };
+      }),
+    };
+  });
+  app.onRequest(methods.agent.providers.set, async ({ params }) => {
+    record({
+      call: "set",
+      providerId: params.providerId,
+      apiType: params.apiType,
+      baseUrl: params.baseUrl,
+      headers: params.headers ?? {},
+    });
+    if (options.providersSetError)
+      throw RequestError.invalidParams("set rejected by scripted agent");
+    const provider = (options.providers ?? []).find(
+      (candidate) => candidate.providerId === params.providerId,
+    );
+    if (!provider || !provider.supported.includes(params.apiType))
+      throw RequestError.invalidParams("Unknown provider or unsupported apiType");
+    configuredProviders.set(params.providerId, {
+      apiType: params.apiType,
+      baseUrl: params.baseUrl,
+      headers: params.headers,
+    });
+    if (options.providersReplay) await replayProviderCalls();
+    return {};
+  });
+  app.onRequest(methods.agent.providers.disable, ({ params }) => {
+    record({ call: "disable", providerId: params.providerId });
+    const provider = (options.providers ?? []).find(
+      (candidate) => candidate.providerId === params.providerId,
+    );
+    if (provider?.required) throw RequestError.invalidParams("Provider is required");
+    configuredProviders.delete(params.providerId);
+    return {};
+  });
+
   app.onRequest(methods.agent.session.new, async ({ params, client }) => {
+    record({ call: "session/new" });
     requireAuthentication();
     if (!isAbsolute(params.cwd)) throw RequestError.invalidParams("cwd must be absolute");
     const session: StoredSession = {
@@ -535,6 +655,18 @@ function parseOptions(args: string[]): ScriptedAgentOptions {
       const value = args[++index];
       if (!value || value.startsWith("--")) throw new Error("--store requires a file path");
       options.store = value;
+    } else if (argument === "--providers") {
+      const value = args[++index];
+      if (!value) throw new Error("--providers requires a JSON array");
+      options.providers = JSON.parse(value) as ScriptedProvider[];
+    } else if (argument === "--providers-log") {
+      const value = args[++index];
+      if (!value || value.startsWith("--")) throw new Error("--providers-log requires a file path");
+      options.providersLog = value;
+    } else if (argument === "--providers-set-error") {
+      options.providersSetError = true;
+    } else if (argument === "--providers-replay") {
+      options.providersReplay = true;
     } else {
       throw new Error(`Unknown argument: ${argument}`);
     }

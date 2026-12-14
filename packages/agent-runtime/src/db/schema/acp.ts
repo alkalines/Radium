@@ -2,6 +2,7 @@ import type {
   AcpAgentCapabilities,
   AcpAgentDefaults,
   AcpAuthMethod,
+  AcpProviderReport,
   AcpSandbox,
   AcpTurnUsage,
   AcpUsage,
@@ -110,6 +111,11 @@ export const workerAgents = pgTable(
     status: text("status", { enum: ACP_AGENT_STATUSES }).notNull(),
     capabilities: jsonb("capabilities").$type<AcpAgentCapabilities>().notNull(),
     authMethods: jsonb("auth_methods").$type<AcpAuthMethod[]>().notNull(),
+    /**
+     * Configurable providers listed at probe time (`providers/list`, non-secret fields).
+     * `null` when the agent advertises no providers capability (env-template form only).
+     */
+    providers: jsonb("providers").$type<AcpProviderReport[]>(),
     defaults: jsonb("defaults").$type<AcpAgentDefaults>(),
     /**
      * The report's Docker Sandboxes passthrough (`report.sandbox`): availability and its fixed
