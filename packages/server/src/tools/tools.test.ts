@@ -293,6 +293,7 @@ describe("defaults", () => {
       "question",
       "todo_write",
       "code_interpreter",
+      "radium",
     ]);
 
     const selection = {
@@ -320,7 +321,7 @@ describe("defaults", () => {
     expect(await member.caller.tools.defaults({ workspace })).toEqual(saved);
     expect(await member.caller.workspaces.settings({ workspace })).toMatchObject({
       builtinToolSets: ["web_search"],
-      disabledBuiltinToolSets: ["todo_write", "code_interpreter"],
+      disabledBuiltinToolSets: ["todo_write", "code_interpreter", "radium"],
       mcpServers: [own],
     });
     expect(
@@ -433,7 +434,7 @@ describe("resolveChatTools", () => {
     const row = async () => (await db.select().from(chats).where(eq(chats.id, chatId)))[0]!;
 
     expect(await resolveChatTools(db, store, await row(), { id: workspace })).toEqual({
-      builtinToolSets: ["question", "todo_write", "code_interpreter"],
+      builtinToolSets: ["question", "todo_write", "code_interpreter", "radium"],
       mcpServers: [],
       exaApiKey: null,
     });

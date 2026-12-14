@@ -1,5 +1,11 @@
 import { createChatroom, type ChatroomService } from "chatroom";
-import { createGateway, createGatewayDeps, gatewayConfig, type GatewayService } from "gateway";
+import {
+  createConnectorPort,
+  createGateway,
+  createGatewayDeps,
+  gatewayConfig,
+  type GatewayService,
+} from "gateway";
 import { type Auth, createAuth } from "platform/auth/auth";
 import { newId } from "platform/db/id";
 import { workspaces } from "platform/db/schema/workspaces";
@@ -17,6 +23,7 @@ import type {
   ChatReader,
   ChatWorkerNotifier,
   CompletionPort,
+  ConnectorPort,
   DecisionsExtractionPort,
   NotificationPort,
   NotifyWorkspaceWorkers,
@@ -72,6 +79,7 @@ export interface Services {
   notifyBestEffort: NotificationPort;
   /** Gateway internal-model creation for chatroom turns/titles (see `CompletionPort`). */
   completionModel: CompletionPort;
+  connectors: ConnectorPort;
   /** Gateway internal extraction-model creation for chatroom titles (see `DecisionsExtractionPort`). */
   decisionsExtraction: DecisionsExtractionPort;
   /** Workers chat-selection policy for chatroom (see `WorkerSelectionPort`). */
@@ -136,6 +144,7 @@ export async function createServices(env: ServerEnv, ports: Ports): Promise<Serv
   // model (over the service above), the workers selection policy and chat tools (the approval
   // secret stays here), the ACP chat port, and the notifications session delivery. Chatroom
   // imports none of those domains.
+  const connectors = createConnectorPort(gateway.deps);
   const completionModel: CompletionPort = (context, modelId, selection) =>
     gateway.createInternalModel(context, modelId, selection);
   const decisionsExtraction: DecisionsExtractionPort = (context, modelId) =>
@@ -163,6 +172,7 @@ export async function createServices(env: ServerEnv, ports: Ports): Promise<Serv
     completion: completionModel,
     decisionsExtraction,
     chatTools: {
+      connectors,
       buildWorkerTools: (deps, scope) =>
         buildWorkerChatTools({ ...deps, authSecret: env.BETTER_AUTH_SECRET }, scope),
       codeModeInteractions: workerCodeModeInteractions,
@@ -205,6 +215,7 @@ export async function createServices(env: ServerEnv, ports: Ports): Promise<Serv
       notifyWorkspaceWorkers(db, kv, workspaceId, "trust"),
     notifyBestEffort: (db, input) => observability.notifyBestEffort(db, input),
     completionModel,
+    connectors,
     decisionsExtraction,
     workerSelection,
     acpChat,

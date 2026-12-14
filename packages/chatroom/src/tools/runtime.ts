@@ -12,7 +12,10 @@ import {
 import type { WorkerApprovalSignature } from "contracts/worker/tasks";
 import { sql } from "drizzle-orm";
 
-import type { ChatWorkspace } from "../chats/access";
+import { authorizeChat, type ChatWorkspace } from "../chats/access";
+import { loadWorkspaceAccess } from "platform/workspaces/access";
+import { chatCaptureContext } from "../chats/titles";
+import { radiumTools, scopedConnectors } from "./radium";
 import type { ChatRow } from "platform/db/schema/chats";
 import { workspaceProviders } from "gateway/db/schema/gateway";
 import { logger } from "platform/logging/server";
@@ -74,6 +77,30 @@ export async function modelSupportsTools(
   return row !== undefined;
 }
 
+/** Re-check access on each invocation, including discovery after a long Code Mode pause. */
+function turnConnectors(
+  db: Database,
+  connectors: ChatToolsPort["connectors"],
+  enabled: readonly string[],
+  input: { chat: ChatRow; workspace: ChatWorkspace; userId: string },
+) {
+  if (!connectors || !enabled.includes("radium")) return;
+  const { chat, workspace, userId } = input;
+  return radiumTools(
+    scopedConnectors(connectors, async () => {
+      const access = await authorizeChat(db, chat.id, userId);
+      if (access?.workspace.id !== workspace.id) throw new Error("Chat unavailable.");
+      const current = await loadWorkspaceAccess(db, { workspace: workspace.id, userId });
+      if (!current) throw new Error("Workspace unavailable.");
+      return {
+        workspaceId: current.id,
+        chat: { chatId: chat.id, userId },
+        capture: chatCaptureContext(current, userId),
+      };
+    }),
+  );
+}
+
 /**
  * Resolves and connects the tools enabled for a chat turn.
  *
@@ -129,12 +156,12 @@ export async function buildChatTools(
   const clients: Awaited<ReturnType<typeof createMCPClient>>[] = [];
   // MCP tools are typed with `unknown` inputs; collect them loosely and cast to `ToolSet` once at
   // the boundary to avoid the invariance friction.
-  const tools: Record<string, ToolSet[string]> = modelSupportsToolCalls
-    ? { ...buildSessionTools(config.builtinToolSets) }
-    : {};
-  const codeModeEnabled =
-    modelSupportsToolCalls && config.builtinToolSets.includes(CODE_MODE_TOOL_SET_ID);
+  const enabled = modelSupportsToolCalls ? config.builtinToolSets : [];
+  const tools: Record<string, ToolSet[string]> = { ...buildSessionTools(enabled) };
+  const codeModeEnabled = enabled.includes(CODE_MODE_TOOL_SET_ID);
   const directMcpTools = new Set<string>();
+  const radium = turnConnectors(db, deps.chatTools.connectors, enabled, input);
+  if (radium) tools.radium_bash = radium.command;
   const codeModeServers: Array<{ prefix: string; name: string; tools: Record<string, unknown> }> =
     [];
   const addDirectMcpTools = (prefix: string, serverTools: Record<string, unknown>) => {
@@ -208,6 +235,7 @@ export async function buildChatTools(
     }
     // Namespaces share the `tools.*` root with the final direct tool names.
     const namespaces: CodeModeInventory["namespaces"] = {};
+    if (radium) namespaces.radium = radium.namespace;
     for (const server of codeModeServers) {
       namespaces[uniqueToolName({ ...directTools, ...namespaces }, server.prefix)] = {
         description: `Tools of the "${server.name}" MCP server.`,

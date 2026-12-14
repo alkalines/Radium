@@ -1,3 +1,4 @@
+import type { PlaygroundGeneration } from "contracts/gateway/playground";
 import type { CredentialBudget, AlertState, LimitEventKind, Meter } from "contracts/limits/meters";
 import type { LimitSettings } from "contracts/limits/settings";
 import type {
@@ -29,6 +30,21 @@ import { workspaces } from "platform/db/schema/workspaces";
 
 export { apiKeys } from "platform/db/schema/gateway-keys";
 export type { ApiKeyRow } from "platform/db/schema/gateway-keys";
+
+export const playgroundHistory = pgTable(
+  "playground_history",
+  {
+    id: text("id").primaryKey(),
+    workspaceId: text("workspace_id")
+      .notNull()
+      .references(() => workspaces.id, { onDelete: "cascade" }),
+    userId: text("user_id")
+      .notNull()
+      .references(() => user.id, { onDelete: "cascade" }),
+    entries: jsonb("entries").$type<PlaygroundGeneration[]>().notNull(),
+  },
+  (table) => [unique().on(table.workspaceId, table.userId)],
+);
 
 /*
  * Gateway tables (the gateway package's gateway and limits code). Routing state (cursors, session affinity,

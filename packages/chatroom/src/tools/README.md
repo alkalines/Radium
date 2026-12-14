@@ -4,6 +4,8 @@ Chat tool and MCP selection/resolution, the Code Mode runtime and its interactio
 
 ## Start here
 
+- **Harness connectors:** `radium.ts` parses literal virtual commands and builds the Code Mode namespace. `runtime.ts` applies tool selection and refreshes chat access before invoking the host-wired Gateway port.
+
 - **Entry router:** `router.ts` (`toolsRouter` — selection and MCP server management).
 - **Service:** `runtime.ts` (`ChatTools` — assembles the tool set for a turn), `resolve.ts`, `selection.ts`, `session-tools.ts`, `code-mode-runtime.ts` (`createCodeMode`), `interactions.ts`, `mcp-servers.ts`, `keys.ts`.
 

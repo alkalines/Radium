@@ -48,7 +48,13 @@ test("todo_write replaces the list and summarizes progress for the model", () =>
 test("default-on sets stay on until a saved opt-out switches them off", () => {
   // Selections saved before the default-on sets existed have no opt-outs, so they get all of them.
   const legacy = enabledBuiltinToolSets({ builtinToolSets: ["web_search"] });
-  expect(legacy).toEqual([QUESTION_TOOL_ID, TODO_TOOL_ID, "web_search", CODE_MODE_TOOL_SET_ID]);
+  expect(legacy).toEqual([
+    QUESTION_TOOL_ID,
+    TODO_TOOL_ID,
+    "web_search",
+    CODE_MODE_TOOL_SET_ID,
+    "radium",
+  ]);
   expect(Object.keys(buildSessionTools(legacy))).toEqual([QUESTION_TOOL_ID, TODO_TOOL_ID]);
 
   // Saving a list without `question` and Code Mode records them as switched off and survives the
@@ -56,7 +62,7 @@ test("default-on sets stay on until a saved opt-out switches them off", () => {
   const stored = storedBuiltinToolSets([TODO_TOOL_ID, "web_search"]);
   expect(stored).toEqual({
     builtinToolSets: ["web_search"],
-    disabledBuiltinToolSets: [QUESTION_TOOL_ID, CODE_MODE_TOOL_SET_ID],
+    disabledBuiltinToolSets: [QUESTION_TOOL_ID, CODE_MODE_TOOL_SET_ID, "radium"],
   });
   expect(enabledBuiltinToolSets(stored)).toEqual([TODO_TOOL_ID, "web_search"]);
   expect(Object.keys(buildSessionTools(enabledBuiltinToolSets(stored)))).toEqual([TODO_TOOL_ID]);

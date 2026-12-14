@@ -259,6 +259,48 @@ async function openBlob(blobId: string) {
 
 let blobSeed: Uint8Array;
 
+test("Playground batches share routing and refuse unsupported dimensions without extra usage", async () => {
+  const { owner, workspace, embedSlug } = await setupWorkspace([{ kind: "ok" }]);
+  const api = owner.caller.gateway.playground;
+  expect(await api.list({ workspace })).toContainEqual({
+    operation: "embeddings",
+    models: [embedSlug],
+  });
+  const body = { model: embedSlug, input: ["a", "bb"] };
+  expect(await api.embeddings({ workspace, body })).toMatchObject({
+    saved: true,
+    status: 200,
+    body: { data: [{ embedding: [1, 0, 0.5] }, { embedding: [2, 1, 0.5] }] },
+  });
+  expect(await api.embeddings({ workspace, body: { ...body, dimensions: 2 } })).toMatchObject({
+    status: 400,
+    body: { error: { message: expect.stringContaining("2-dimension") } },
+  });
+  expect(await api.history({ workspace })).toMatchObject([
+    { request: { operation: "embeddings", body }, result: { status: 200 } },
+  ]);
+  expect(await owner.caller.usage.generations({ workspace })).toMatchObject([
+    { kind: "embedding" },
+  ]);
+});
+
+test("Cloud sessions bound history and keep prior runs when the newest response cannot be saved", async () => {
+  const { owner, workspace, embedSlug } = await setupWorkspace([{ kind: "ok" }]);
+  const api = owner.caller.gateway.playground;
+  const run = (input: string | string[]) =>
+    api.embeddings({ workspace, body: { model: embedSlug, input } });
+  for (let i = 0; i < 31; i++) await run(`text ${i}`);
+  const history = await api.history({ workspace });
+  expect(history).toHaveLength(30);
+  expect(history[0]?.request.body).toMatchObject({ input: "text 30" });
+  expect(history.at(-1)?.request.body).toMatchObject({ input: "text 1" });
+  const other = await owner.caller.workspaces.create();
+  expect(await api.history({ workspace: other.id })).toEqual([]);
+  const oversized = await run(Array(16).fill("x".repeat(100_000)));
+  expect(oversized).toMatchObject({ status: 200, saved: false });
+  expect(await api.history({ workspace })).toEqual(history);
+});
+
 describe("POST /api/openai/v1/embeddings", () => {
   test("batch embeddings return in order with usage and settle one embedding-kind row", async () => {
     const setup = await setupWorkspace([{ kind: "ok" }]);

@@ -88,5 +88,6 @@ export function createGateway(deps: GatewayDeps): GatewayService {
 
 export { createGatewayRoutes } from "./gateway/http";
 export { gatewayRouter } from "./gateway/router";
+export { createConnectorPort } from "./gateway/playground";
 export { createSubscriptionRoutes } from "./subscriptions/routes";
 export * from "./deps";

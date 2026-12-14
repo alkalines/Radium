@@ -13,7 +13,10 @@ export const Route = createFileRoute("/chat/")({
     pageTitle: "New session",
     screen: "session",
   },
-  validateSearch: (search: Record<string, unknown>): { draft?: string; project?: string } => ({
+  validateSearch: (
+    search: Record<string, unknown>,
+  ): { draft?: string; project?: string; generation?: string } => ({
+    generation: typeof search.generation === "string" ? search.generation : undefined,
     draft: typeof search.draft === "string" ? search.draft : undefined,
     project: typeof search.project === "string" ? search.project : undefined,
   }),

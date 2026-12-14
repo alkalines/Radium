@@ -1,6 +1,7 @@
 import type { Experimental_ExtractionModelV4, LanguageModelV4 } from "@ai-sdk/provider";
 import type { AcpBackend, AcpProfile } from "contracts/acp/contract";
 import type { CompletionUsage } from "contracts/gateway/usage";
+import type { ConnectorRequest, ConnectorResult, Operation } from "contracts/gateway/playground";
 import type { NotificationKind } from "contracts/notifications/contract";
 import type { TelemetrySettings } from "contracts/telemetry/settings";
 import type {
@@ -54,6 +55,20 @@ export type RoutableModels = (
   workspaceId: string,
   slugs: string[],
 ) => Promise<Set<string>>;
+
+/** Gateway operations for a verified owner or authorized chat turn. Never accept scope from tool arguments. */
+export interface ConnectorPort {
+  list(workspaceId: string): Promise<{ operation: Operation; models: string[] }[]>;
+  run(
+    request: ConnectorRequest,
+    scope: {
+      workspaceId: string;
+      chat?: { chatId: string; userId: string };
+      capture?: { userId: string; settings: TelemetrySettings };
+      signal?: AbortSignal;
+    },
+  ): Promise<ConnectorResult>;
+}
 
 /**
  * One routable model as an agent environment serves it: slug and display name, plus the first
@@ -350,6 +365,7 @@ export type Context = {
   notifyBestEffort: NotificationPort | null;
   /** Gateway-owned internal model creation; see {@link CompletionPort}. Chatroom turns/titles. */
   completionModel: CompletionPort | null;
+  connectors?: ConnectorPort;
   /** Gateway-owned internal extraction model; see {@link DecisionsExtractionPort}. Chatroom titles. */
   decisionsExtraction: DecisionsExtractionPort | null;
   /** Workers-owned chat Worker-selection policy; see {@link WorkerSelectionPort}. */
@@ -377,6 +393,7 @@ export interface ContextDependencies {
   notifyWorkspaceWorkers?: NotifyWorkspaceWorkers | null;
   notifyBestEffort?: NotificationPort | null;
   completionModel?: CompletionPort | null;
+  connectors?: ConnectorPort;
   decisionsExtraction?: DecisionsExtractionPort | null;
   workerSelection?: WorkerSelectionPort | null;
   acpChat?: AcpChatPort | null;
@@ -413,6 +430,7 @@ export async function createContext(
     notifyWorkspaceWorkers: services.notifyWorkspaceWorkers ?? null,
     notifyBestEffort: services.notifyBestEffort ?? null,
     completionModel: services.completionModel ?? null,
+    connectors: services.connectors,
     decisionsExtraction: services.decisionsExtraction ?? null,
     workerSelection: services.workerSelection ?? null,
     acpChat: services.acpChat ?? null,

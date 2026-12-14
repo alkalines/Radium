@@ -12,6 +12,10 @@ import {
 import type { Server } from "bun";
 
 import { newId } from "platform/db/id";
+import { chats } from "platform/db/schema/chats";
+import { authorizeChat } from "chatroom/chats/access";
+import { buildChatTools } from "chatroom/tools/runtime";
+import { virtualCommand } from "contracts/gateway/playground";
 import { e2eeWorkspaceEpochs } from "platform/db/schema/e2ee";
 import { chatCompletions } from "gateway/db/schema/gateway";
 import {
@@ -243,6 +247,113 @@ async function setupWorkspace(
   }
   return { owner, workspace, decisionsSlug, chatSlug, keys, credentialIds, apiKey, seed };
 }
+
+test("a member's private connector call stays private and Radium can be disabled per chat", async () => {
+  const { workspace, owner, chatSlug, decisionsSlug } = await setupWorkspace([{ kind: "ok" }], {
+    capture: { recordInputs: true, recordOutputs: true },
+  });
+  const member = await signedIn();
+  await owner.caller.workspaces.addMember({ workspace, email: member.email });
+  const chatId = newId();
+  await db.insert(chats).values({
+    id: chatId,
+    workspaceId: workspace,
+    userId: member.id,
+    scope: "personal",
+    e2eeId: newId(),
+    keyEpoch: 1,
+  });
+  const { chatroom } = await getTestServices();
+  async function turn() {
+    const access = await authorizeChat(db, chatId, member.id);
+    if (!access) throw new Error("Chat missing");
+    return buildChatTools(chatroom.deps, {
+      ...access,
+      userId: member.id,
+      model: { slug: chatSlug },
+      systemPrompt: true,
+      approvals: new Map(),
+    });
+  }
+  const enabled = await turn();
+  const command = virtualCommand({
+    operation: "decisions",
+    body: { model: decisionsSlug, state: "private", questions: { ok: { type: "noul" } } },
+  });
+  const run = enabled.tools.radium_bash?.execute;
+  if (!run) throw new Error("Missing Radium tool");
+  expect(
+    await run({ command }, { toolCallId: "1", messages: [], context: undefined }),
+  ).toMatchObject({ answers: { ok: { type: "noul" } } });
+  expect(enabled.codeModeInstructions).toContain("radium");
+  await enabled.close();
+  const captured = await db
+    .select()
+    .from(telemetryRequests)
+    .where(eq(telemetryRequests.workspaceId, workspace));
+  expect(captured).toMatchObject([{ chatId, userId: member.id }]);
+  expect((await owner.caller.telemetry.listRequests({ workspace })).page).toEqual([]);
+  await member.caller.tools.setChatTools({
+    chatId,
+    selection: { builtinToolSets: ["question", "code_interpreter"], mcpServers: [] },
+  });
+  const disabled = await turn();
+  expect(disabled.tools.radium_bash).toBeUndefined();
+  expect(disabled.codeModeInstructions).not.toContain("radium");
+  await disabled.close();
+});
+
+test("Playground enforces ownership and routability, captures by workspace and settles once", async () => {
+  for (const enabled of [true, false]) {
+    const { owner, workspace, decisionsSlug, keys } = await setupWorkspace(
+      [{ kind: "ok" }],
+      enabled ? { capture: { recordInputs: true, recordOutputs: true } } : {},
+    );
+    const member = await signedIn();
+    await owner.caller.workspaces.addMember({ workspace, email: member.email });
+    const input = {
+      workspace,
+      body: { model: decisionsSlug, state: "test", questions: { ok: { type: "noul" as const } } },
+    };
+    await expect(member.caller.gateway.playground.decisions(input)).rejects.toMatchObject({
+      code: "FORBIDDEN",
+    });
+    expect(hits.get(keys[0]!)).toBeUndefined();
+    const api = owner.caller.gateway.playground;
+    expect(await api.decisions({ ...input, temporary: enabled })).toMatchObject({
+      saved: !enabled,
+      status: 200,
+      body: { answers: { ok: { type: "noul" } } },
+    });
+    const history = await api.history({ workspace });
+    expect(history).toHaveLength(enabled ? 0 : 1);
+    await expect(member.caller.gateway.playground.history({ workspace })).rejects.toMatchObject({
+      code: "FORBIDDEN",
+    });
+    if (!enabled) {
+      const entry = history[0]!;
+      expect(entry.request.body).toEqual(input.body);
+      await expect(
+        member.caller.gateway.playground.remove({ workspace, id: entry.id }),
+      ).rejects.toMatchObject({ code: "FORBIDDEN" });
+      expect(await api.history({ workspace })).toEqual(history);
+      await api.remove({ workspace, id: entry.id });
+      expect(await api.history({ workspace })).toEqual([]);
+    }
+    const requests = await db
+      .select()
+      .from(telemetryRequests)
+      .where(eq(telemetryRequests.workspaceId, workspace));
+    expect(requests).toHaveLength(enabled ? 1 : 0);
+    if (enabled) expect(requests[0]).toMatchObject({ userId: owner.id });
+    await owner.caller.gateway.providers.remove({ workspace, slug: "p" });
+    expect(await api.list({ workspace })).toContainEqual({ operation: "decisions", models: [] });
+    expect((await api.decisions(input)).status).toBeGreaterThanOrEqual(400);
+    expect(await owner.caller.usage.generations({ workspace })).toMatchObject([
+      { kind: "decisions" },
+    ]);
+  }
+});
 
 async function fillFirst(setup: Setup, firstCredential: string) {
   await setup.owner.caller.gateway.routing.setSettings({
