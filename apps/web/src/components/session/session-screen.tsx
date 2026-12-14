@@ -68,7 +68,7 @@ import {
   type SessionProject,
 } from "./agents";
 import { acpFallbackTitle, publishAcpBinding, signAcpCommand } from "./acp/acp-crypto";
-import { AcpConfigControls, applyAcpDraft } from "./acp/config-controls";
+import { AcpConfigControls, acpGatewayDraftConfig, applyAcpDraft } from "./acp/config-controls";
 import { ApprovalPrompt } from "./approval-gate";
 import { QUESTION_DISMISSED_MESSAGE, QuestionPrompt } from "./question-prompt";
 import { RunInterruptionCard, type RunInterruption } from "./run-interruption";
@@ -521,11 +521,18 @@ export const SessionScreen = memo(function SessionScreen({
   const agents = workspaceAgents(agentDefinitions, draftWorker?.workerId, agentRows);
   const agent = chatId ? builtInAgent : sessionAgentById(agentId, agents);
   const isAcpDraft = chatId === undefined && agent.protocol === "acp";
-  // The Worker reports only the native profile; a Gateway session lists the Gateway models instead.
+  const nativeAcpDefaults =
+    agent.protocol === "acp" ? agent.installation?.defaults?.config : undefined;
+  const acpProfile = agent.protocol === "acp" ? agent.profile : undefined;
+  // The Worker reports only the native profile; a Gateway draft keeps that option structure
+  // but lists the Gateway models instead of the agent's native ones.
+  const gatewayAcpDefaults = useMemo(
+    () =>
+      acpProfile === "gateway" ? acpGatewayDraftConfig(nativeAcpDefaults, models ?? []) : undefined,
+    [acpProfile, models, nativeAcpDefaults],
+  );
   const acpDefaults =
-    agent.protocol === "acp" && agent.profile === "native"
-      ? agent.installation?.defaults?.config
-      : undefined;
+    agent.protocol === "acp" && agent.profile === "native" ? nativeAcpDefaults : gatewayAcpDefaults;
   // Stable while nothing changes, so the agent's (possibly hundreds of) models are not re-mapped.
   const acpDraftConfig = useMemo(
     () => applyAcpDraft(acpDefaults, acpDraft),

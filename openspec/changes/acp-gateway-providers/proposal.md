@@ -6,6 +6,7 @@ An ACP agent can only use the Radium Gateway today through a hand-written enviro
 
 ## What Changes
 
+- Extend redirect discovery to Gemini Interactions only after verifying an advertised ACP protocol against the Gateway's existing model listing and stateless Interactions surface. Endpoint availability alone does not establish agent compatibility.
 - The Worker records, per reported agent, whether it advertises `agentCapabilities.providers` and which protocol types (`apiType` values such as `openai`/`anthropic`) each provider id supports, alongside the existing report fields.
 - A definition whose Worker reports a providers-capable agent with a supported protocol offers the Gateway profile even without Gateway env rows; the picker shows `<Name> · Gateway` for it under the existing Gateway-access rules.
 - On a Gateway-profile spawn, the Worker calls `providers/list`, then `providers/set` for the matching provider with the Gateway base URL of that protocol and `Authorization: Bearer <Worker Gateway key>` headers, and `providers/disable` for other non-required providers — all after `initialize` and before the first `session/new`/`session/load`. The key travels only over the ACP stdio connection, never in the agent's environment or launch arguments. This also applies to sandbox-backend sessions (env-template sandbox sessions keep today's credential-binding gate). Definitions with Gateway env rows keep the env-template profile; redirect applies only without env rows.
@@ -22,6 +23,7 @@ An ACP agent can only use the Radium Gateway today through a hand-written enviro
 ### Modified Capabilities
 
 - `acp`: new requirement for offering and establishing a Gateway profile by provider redirect, including the key-handling and no-silent-fallback guarantees.
+- `gateway`: unified aliases and compatibility checks for redirected model discovery and generation.
 
 ## Impact
 
@@ -33,6 +35,7 @@ An ACP agent can only use the Radium Gateway today through a hand-written enviro
 
 ## Out of scope
 
+- Guessing protocol support from agent names, adding stateful Gemini sessions or rewriting agent-specific configuration. Per-turn metrics and reasoning controls belong to `acp-model-selection`.
 - Migrating the ACP connection to protocol version 2 wholesale; the redirect is used opportunistically on the current connection only when an agent advertises the capability.
 - Routing OAuth/subscription credentials through the Gateway for any agent (unchanged invariant), and revisiting provider-terms exclusions for specific subscription plans.
 - Persisting provider configuration across agent processes: configuration is process-scoped, matching one Gateway-profile process per (Worker, agent) as today.

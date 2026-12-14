@@ -37,7 +37,7 @@ import {
   type AcpProfile,
   type AcpSessionStatus,
 } from "contracts/acp/contract";
-import { selectedAcpModel } from "contracts/acp/models";
+import { acpConfigValueFor, selectedAcpModel } from "contracts/acp/models";
 import { expandGatewayEnv } from "contracts/acp/gateway";
 import type { GatewayKey, GatewayKeyStore } from "../auth/gateway.js";
 import { agentEnvironment, resolveAgentCommand, sandboxEnvironment } from "./config.js";
@@ -1515,12 +1515,17 @@ export class AcpHost {
       } else if (payload.kind === "set_config") {
         if (!local) throw new Error("Session deleted");
         await this.ensureSession(local);
+        // Drafted Gateway choices arrive as bare Gateway slugs; the live Gateway session's
+        // choice values may be provider-prefixed, so map the slug onto the agent's value.
+        // Native sessions keep exact-value application.
+        const value =
+          local.binding.profile === "gateway"
+            ? acpConfigValueFor(local.binding.config, payload.configId, payload.value)
+            : payload.value;
         const request: SetSessionConfigOptionRequest = {
           sessionId: local.binding.sessionId!,
           configId: payload.configId,
-          ...(typeof payload.value === "boolean"
-            ? { type: "boolean", value: payload.value }
-            : { value: payload.value }),
+          ...(typeof value === "boolean" ? { type: "boolean", value } : { value }),
         };
         const response = await local.process!.connection.agent.request<
           SetSessionConfigOptionResponse,
@@ -1730,6 +1735,8 @@ export class AcpHost {
     // starts with, and the cumulative cost baseline (zero for a session created in this process).
     const startedAt = Date.now();
     const model = selectedAcpModel(local.binding.config);
+    // Freeze the starting model onto this turn's items; later config changes must not relabel it.
+    local.timeline.setTurnModel(model);
     const costBefore = local.timeline.sessionPatch.usage?.cost;
     const costFromZero = local.costFromZero === true && !costBefore;
     try {

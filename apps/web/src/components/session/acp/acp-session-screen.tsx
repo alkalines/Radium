@@ -18,7 +18,6 @@ import {
   EmptyTitle,
 } from "@/components/ui/empty";
 import { Spinner } from "@/components/ui/spinner";
-import { modelDisplayName } from "@/components/models/model-options";
 import type { TabProjectHint } from "@/components/window/window-tabs";
 import { useWorkspace } from "@/components/workspaces/workspace-provider";
 import {
@@ -36,7 +35,7 @@ import { TodoPanel, useTodoTrayItems } from "../todo-list";
 import { ContextUsage } from "../context-usage";
 import { SessionWorkerControl } from "../session-context";
 import { ToolsDialog } from "../tools-dialog";
-import { AcpConfigControls, acpModelConfig, applyAcpDraft } from "./config-controls";
+import { AcpConfigControls } from "./config-controls";
 import { AcpElicitationPrompt } from "./elicitation-prompt";
 import { AcpPermissionPrompt } from "./permission-prompt";
 import { useAcpSession } from "./use-acp-session";
@@ -235,11 +234,13 @@ export const AcpSessionScreen = memo(function AcpSessionScreen({
     }
   }
 
-  const config = timeline.session.config ?? session?.defaults?.config;
-  // Same `Lab: Model` label as built-in turns, without the agent's routing-provider prefix.
-  const { models: modelOptions, selectedModel } = useMemo(() => acpModelConfig(config), [config]);
-  const currentModel = modelOptions.find((option) => option.slug === selectedModel);
-  const modelName = currentModel ? modelDisplayName(currentModel) : undefined;
+  // Before the first config arrives, a Gateway session has no usable defaults (the reported
+  // ones describe the native profile); only native sessions fall back to them.
+  const config =
+    timeline.session.config ??
+    (session?.profile === "gateway" ? undefined : session?.defaults?.config);
+  // Each turn labels itself with the model it started on (stamped on its items); turns without
+  // a recorded model (replayed history) show no label.
   const agentName = session?.agentName ?? session?.agentId ?? "Agent";
   const workerName = acp.workerName ?? "Worker";
   const running =
@@ -452,7 +453,7 @@ export const AcpSessionScreen = memo(function AcpSessionScreen({
             pendingPrompt={visiblePendingPrompt}
             showChainOfThought={chainOfThoughtEnabled}
             agentName={agentName}
-            modelLabel={modelName}
+            modelLabelFor={(message) => acp.messageModels.get(message.id)}
             onCopy={copyMessage}
             forkLatestOnly
             onFork={canFork ? handleFork : undefined}

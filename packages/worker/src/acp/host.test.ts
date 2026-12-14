@@ -670,6 +670,24 @@ describe("ACP host with real stdio agent", () => {
     expect(transport.frames.some(({ frame }) => frame.kind === "snapshot")).toBe(true);
   });
 
+  it("translates a drafted Gateway slug to the agent's prefixed choice on a Gateway session", async () => {
+    const agent = definition(["--model-choices", JSON.stringify(["radium/small", "radium/large"])]);
+    const transport = await newTransport({ profile: "gateway" });
+    transport.gateway = { access: "active", keyId: "key-1" };
+    const keys = new MemoryGatewayKeys();
+    keys.value = { keyId: "key-1", key: "gateway-secret-1" };
+    await startGateway(transport, keys, agent);
+    const model = await transport.add({ kind: "set_config", configId: "model", value: "large" });
+    await until(() => transport.receipts.has(model));
+    expect(transport.receipts.get(model)?.status).toBe("done");
+    const command = await transport.add(PROMPT("hello"));
+    await until(() => transport.receipts.has(command));
+    await until(() => transport.ops().some((op) => op.op === "turn.end"));
+    expect(transport.config()?.options.find((option) => option.id === "model")?.currentValue).toBe(
+      "radium/large",
+    );
+  });
+
   it("reports each turn's model and its share of the cumulative agent cost", async () => {
     const transport = await newTransport();
     await start(transport);

@@ -1,8 +1,10 @@
 import type { ChatStatus, UIMessage } from "ai";
 import type { AcpItem, AcpSessionStatus, AcpStopReason } from "contracts/acp/contract";
 import { acpItemsInOrder, type AcpTimeline } from "contracts/acp/fold";
+import { acpModelName, inferModelAuthor, modelKey } from "contracts/acp/models";
 import type { TodoItem } from "contracts/chatroom/tools";
 import type { RunState } from "@/components/agentic/agent-status";
+import { modelDisplayName } from "@/components/models/model-options";
 import { acpToolPart, type AcpNoticePart, type AcpToolItem, type AcpToolPart } from "./parts";
 
 type CachedMessage = {
@@ -10,6 +12,8 @@ type CachedMessage = {
   live: boolean;
   turnEnded: string;
   message: UIMessage;
+  /** The turn's stamped model label; absent when the turn recorded none (replayed history). */
+  model?: string;
 };
 
 /** Per-Session cache: only the turn whose item identities changed gets a new message object. */
@@ -33,6 +37,7 @@ export function createAcpViewModel() {
       else previous.push(item);
     }
     const nextCache = new Map<string, CachedMessage>();
+    const messageModels = new Map<string, string>();
     const messages = groups.map((items): UIMessage => {
       const first = items[0]!;
       const user = first.kind === "user";
@@ -52,8 +57,19 @@ export function createAcpViewModel() {
         items.every((item, index) => cached.items[index] === item)
       ) {
         nextCache.set(id, cached);
+        if (cached.model) messageModels.set(id, cached.model);
         return cached.message;
       }
+      const stamped = items.find((item) => item.model)?.model;
+      const stampedName = stamped ? acpModelName(stamped.id, stamped.name) : undefined;
+      const model = stamped
+        ? modelDisplayName({
+            slug: modelKey(stamped.id),
+            name: stampedName!,
+            author: inferModelAuthor(stamped.id, stampedName!),
+          })
+        : undefined;
+      if (model) messageModels.set(id, model);
       const parts: UIMessage["parts"] = items.flatMap((item, index): UIMessage["parts"] => {
         switch (item.kind) {
           case "user":
@@ -84,7 +100,7 @@ export function createAcpViewModel() {
         }
       });
       const message: UIMessage = { id, role: user ? "user" : "assistant", parts };
-      nextCache.set(id, { items, live, turnEnded: turnEndedKey, message });
+      nextCache.set(id, { items, live, turnEnded: turnEndedKey, message, model });
       return message;
     });
     cache = nextCache;
@@ -95,7 +111,7 @@ export function createAcpViewModel() {
           ? plan.entries.map(({ content, status }) => ({ content, status }))
           : undefined;
     }
-    return { messages, todos };
+    return { messages, todos, messageModels };
   };
 }
 

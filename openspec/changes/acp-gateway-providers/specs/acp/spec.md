@@ -4,7 +4,26 @@
 
 ### Requirement: A Gateway profile can be established by provider redirect over ACP
 
-When a reported agent advertises the ACP providers capability with a Gateway-served protocol (`openai`, `anthropic`), a Gateway-enabled definition SHALL offer its Gateway profile without env rows, as `<Name> · Gateway` under the existing access rules. On spawn the Worker SHALL configure that provider to the protocol's Gateway base URL with the Worker key in its `Authorization` header, before the first session; headers MUST NOT be logged, stored, or placed in the agent's environment.
+A Gateway-enabled definition without env rows SHALL offer `<Name> · Gateway` under existing access rules when the agent advertises compatible ACP providers. Compatibility SHALL depend on protocol and request flow, never agent name or ACP version alone.
+
+#### Scenario: An agent advertises a verified Interactions protocol
+
+- **WHEN** an eligible definition without env rows reports a verified stateless Gemini Interactions protocol and the live provider still supports it
+- **THEN** the Gateway profile is available and the agent discovers models and sends successive prompts through the Gateway under the Worker key
+
+#### Scenario: Model family alone does not qualify a provider
+
+- **WHEN** a definition without env rows reports only an unverified protocol that lists Gemini models
+- **THEN** the picker offers no redirect profile even if the Gateway serves those models
+
+#### Scenario: Live capabilities differ from the report
+
+- **WHEN** the reported protocol qualified for redirect but the live provider list no longer offers a compatible protocol
+- **THEN** launch fails explicitly before session creation without a native retry
+
+### Requirement: Redirect credentials stay in authentication headers
+
+Before the first session the Worker SHALL set the provider's Gateway base URL and send its key only in authentication headers, including `Authorization` for `openai` and `anthropic`. Redirect headers MUST NOT be logged, persisted or copied into URLs, launch arguments or the agent environment.
 
 #### Scenario: Codex session runs through the Gateway by redirect
 

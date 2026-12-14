@@ -20,6 +20,7 @@ import {
   type AcpPromptBlock,
   type AcpStopReason,
   type AcpToolContent,
+  type AcpTurnModel,
   type AcpTurnUsage,
 } from "contracts/acp/contract";
 
@@ -272,6 +273,8 @@ export class AcpTimeline {
   private order = 0;
   private serial = 0;
   private turnId: string | undefined;
+  /** The running turn's starting model, stamped onto items created until the turn ends. */
+  private turnModel: AcpTurnModel | undefined;
   private message: { id: string; kind: MessageItem["kind"] } | undefined;
   /** The live turn's open thought; it ends when the agent says or does anything else. */
   private thought: { id: string; startedAt: number } | undefined;
@@ -279,8 +282,14 @@ export class AcpTimeline {
   /** Begin a locally admitted turn and reset implicit message grouping. */
   public startTurn(turnId: string): AcpOp[] {
     this.turnId = turnId;
+    this.turnModel = undefined;
     this.message = undefined;
     return [{ op: "turn.start", turnId }];
+  }
+
+  /** Stamp the model this turn started with onto the items it creates from now on. */
+  public setTurnModel(model: AcpTurnModel | undefined): void {
+    this.turnModel = model;
   }
 
   /** Finish the current turn; errors also remain visible as timeline notices. */
@@ -303,6 +312,7 @@ export class AcpTimeline {
       ...(error ? { error } : {}),
     });
     this.turnId = undefined;
+    this.turnModel = undefined;
     this.message = undefined;
     return ops;
   }
@@ -618,12 +628,13 @@ export class AcpTimeline {
     return [{ op: "session.patch", ...patch }];
   }
 
-  private base(id: string): { id: string; order: number; turnId?: string } {
+  private base(id: string): { id: string; order: number; turnId?: string; model?: AcpTurnModel } {
     const old = this.items.get(id);
     return {
       id,
       order: old?.order ?? this.order++,
       ...((old?.turnId ?? this.turnId) ? { turnId: old?.turnId ?? this.turnId } : {}),
+      ...((old?.model ?? this.turnModel) ? { model: old?.model ?? this.turnModel } : {}),
     };
   }
 

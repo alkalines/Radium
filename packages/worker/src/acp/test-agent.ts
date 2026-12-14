@@ -29,6 +29,8 @@ export interface ScriptedAgentOptions {
   requireAuth?: boolean;
   /** Exercise discovery's safety gate: no throwaway session without advertised deletion. */
   noDelete?: boolean;
+  /** Model choice values offered by `session/new`; defaults to the scripted pair. */
+  modelChoices?: string[];
   /** Providers advertised and served; omitted means no providers capability at all. */
   providers?: ScriptedProvider[];
   /** Append every providers call and `session/new` as JSON lines to this file (per-pid records). */
@@ -301,11 +303,13 @@ export async function runScriptedAgent(options: ScriptedAgentOptions = {}): Prom
           name: "Model",
           category: "model",
           type: "select",
-          currentValue: "scripted-small",
-          options: [
-            { value: "scripted-small", name: "Scripted Small" },
-            { value: "scripted-large", name: "Scripted Large" },
-          ],
+          currentValue: (options.modelChoices ?? ["scripted-small", "scripted-large"])[0]!,
+          options: (options.modelChoices ?? ["scripted-small", "scripted-large"]).map((value) => ({
+            value,
+            name:
+              { "scripted-small": "Scripted Small", "scripted-large": "Scripted Large" }[value] ??
+              value,
+          })),
         },
         {
           id: "thought_level",
@@ -663,6 +667,10 @@ function parseOptions(args: string[]): ScriptedAgentOptions {
       const value = args[++index];
       if (!value || value.startsWith("--")) throw new Error("--providers-log requires a file path");
       options.providersLog = value;
+    } else if (argument === "--model-choices") {
+      const value = args[++index];
+      if (!value) throw new Error("--model-choices requires a JSON array");
+      options.modelChoices = JSON.parse(value) as string[];
     } else if (argument === "--providers-set-error") {
       options.providersSetError = true;
     } else if (argument === "--providers-replay") {

@@ -77,6 +77,40 @@ export function nameKey(name: string) {
     .replace(/^-|-$/g, "");
 }
 
+/**
+ * The agent choice value to send for one config change. Exact values pass through; otherwise a
+ * Gateway slug maps to the agent's provider-prefixed choice (`radium/<slug>`) by suffix, then
+ * by `modelKey` — the draft-before-session case, where only Gateway slugs are known.
+ */
+export function acpConfigValueFor(
+  config: AcpConfig | null | undefined,
+  configId: string,
+  value: string | boolean,
+): string | boolean {
+  if (typeof value !== "string") return value;
+  const option = config?.options.find(
+    (candidate) => candidate.id === configId && candidate.type === "select",
+  );
+  if (!option || option.type !== "select") return value;
+  if (option.choices.some((choice) => choice.value === value)) return value;
+  const matched = option.choices.find((choice) => choice.value.endsWith(`/${value}`));
+  if (matched) return matched.value;
+  const key = modelKey(value);
+  return option.choices.find((choice) => modelKey(choice.value) === key)?.value ?? value;
+}
+
+/**
+ * A choice's display name without its routing-provider segment. Agents with provider-prefixed
+ * values (`radium/model-a`) display them as `<Provider> / <Model>` (`Radium Gateway / Model
+ * A`); the provider segment is routing detail the Radium UI already shows separately (or, for
+ * Gateway models, invented), so labels and picker rows read as the bare model name.
+ */
+export function acpModelName(value: string, name: string): string {
+  if (!value.includes("/")) return name;
+  const separator = name.indexOf(" / ");
+  return separator >= 0 ? name.slice(separator + 3).trim() : name;
+}
+
 /** The selected choice of the agent's `model` config option, when it advertises one. */
 export function selectedAcpModel(config: AcpConfig | null | undefined) {
   const option = config?.options.find(

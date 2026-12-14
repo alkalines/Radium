@@ -54,6 +54,29 @@ describe("AcpTimeline", () => {
     expect(items(timeline.snapshot()).map((item) => item.order)).toEqual([0, 1, 2, 3, 4, 5, 6]);
   });
 
+  it("stamps the turn-start model on that turn's items only", () => {
+    const timeline = new AcpTimeline();
+    timeline.startTurn("turn-a");
+    timeline.user([{ type: "text", text: "hi" }]);
+    timeline.setTurnModel({ id: "radium/model-a", name: "Model A" });
+    const first = items(timeline.update(chunk("Hello")))[0]!;
+    expect(first).toMatchObject({ model: { id: "radium/model-a", name: "Model A" } });
+    timeline.endTurn("end_turn");
+    timeline.startTurn("turn-b");
+    timeline.setTurnModel({ id: "radium/model-b", name: "Model B" });
+    const second = items(timeline.update(chunk("Again")))[0]!;
+    expect(second).toMatchObject({ model: { id: "radium/model-b", name: "Model B" } });
+    // The first turn's stored item keeps its own model after the second turn stamps its.
+    expect(items(timeline.snapshot()).find((item) => item.id === first.id)).toMatchObject({
+      model: { id: "radium/model-a" },
+    });
+    // Replayed updates without a stamped model create unstamped items.
+    const replay = new AcpTimeline();
+    replay.startTurn("replayed");
+    const unstamped = items(replay.update(chunk("Old")))[0]!;
+    expect(unstamped).not.toHaveProperty("model");
+  });
+
   it("normalizes all message part kinds without retaining binary data", () => {
     const timeline = new AcpTimeline();
     const updates: SessionUpdate[] = [

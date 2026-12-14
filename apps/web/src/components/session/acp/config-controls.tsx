@@ -1,6 +1,6 @@
 import { useMemo, useState } from "react";
 import type { AcpConfig, AcpConfigOption, AcpDraftConfig } from "contracts/acp/contract";
-import { inferModelAuthor, modelKey, nameKey } from "contracts/acp/models";
+import { acpModelName, inferModelAuthor, modelKey, nameKey } from "contracts/acp/models";
 import { ChevronDownIcon, SlidersHorizontalIcon } from "lucide-react";
 
 import { footerTriggerClassName, ModelPicker } from "../model-picker";
@@ -48,6 +48,39 @@ export function applyAcpDraft(
       config.modes.available.some((mode) => mode.id === draft.modeId)
         ? { ...config.modes, currentModeId: draft.modeId }
         : config.modes,
+  };
+}
+
+/**
+ * The draft config for a Gateway-profile session: the agent's reported option structure (ids,
+ * modes, effort) with the model choices replaced by the workspace's Gateway models. The
+ * drafted slug travels as a `set_config` command; the Worker maps it onto the agent's live
+ * choice value. Without reported defaults (no option id to target) or Gateway models, there
+ * is no draft config and the picker keeps its empty fallback.
+ */
+export function acpGatewayDraftConfig(
+  defaults: AcpConfig | undefined,
+  models: readonly ModelOption[],
+): AcpConfig | undefined {
+  if (!defaults || models.length === 0) return undefined;
+  const model = defaults.options.find(
+    (option) => option.category === "model" && option.type === "select",
+  );
+  if (!model || model.type !== "select") return undefined;
+  return {
+    ...defaults,
+    options: defaults.options.map((option) =>
+      option.id === model.id && option.type === "select"
+        ? {
+            ...option,
+            currentValue: models[0]!.slug,
+            choices: models.map((gatewayModel) => ({
+              value: gatewayModel.slug,
+              name: gatewayModel.name,
+            })),
+          }
+        : option,
+    ),
   };
 }
 
@@ -140,8 +173,9 @@ export function acpModelConfig(config: AcpConfig | undefined) {
     const slash = choice.value.indexOf("/");
     const providerId = slash > 0 ? choice.value.slice(0, slash) : choice.group;
     const prefix = slash > 0 ? `${choice.value.slice(0, slash)}/` : "";
-    const name =
+    const stripped =
       prefix && choice.name.startsWith(prefix) ? choice.name.slice(prefix.length) : choice.name;
+    const name = acpModelName(choice.value, stripped);
     let key = modelKey(choice.value);
     // Two choices of one provider never merge: each keeps its own row under its raw value.
     if (groups.get(key)?.variants.some((variant) => variant.providerId === providerId))

@@ -25,3 +25,17 @@
 
 - **WHEN** a client calls `/api/openai/v1/responses` or `/api/anthropic/v1/messages` as before
 - **THEN** the answers are unchanged by the alias routes
+
+### Requirement: Redirected Interactions requests use the existing Gateway access boundary
+
+The Gateway SHALL apply the same key authorization, model visibility and usage accounting to redirected Gemini Interactions as to direct requests. Redirect MUST NOT enable server-side conversation state.
+
+#### Scenario: Discovery and streamed follow-up use the same Worker identity
+
+- **WHEN** a redirected client lists models at `/api/google/v1beta/models` and sends two successful streamed prompts with explicit history to `/api/google/v1beta/interactions` under the same Worker key
+- **THEN** it sees only routable chat models, receives streamed Interaction steps and each generation is accounted for once under that key
+
+#### Scenario: Redirect does not bypass key revocation
+
+- **WHEN** the Worker key is revoked after model discovery and the client sends its next Interactions request
+- **THEN** the Gateway denies the request before contacting an upstream

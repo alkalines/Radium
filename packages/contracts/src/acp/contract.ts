@@ -1069,7 +1069,13 @@ export type AcpMessagePart =
   | { type: "audio"; mimeType: string };
 
 /** Fields shared by every timeline item; `order` sorts items and addresses history pages. */
-type AcpItemBase = { id: string; order: number; turnId?: string };
+type AcpItemBase = {
+  id: string;
+  order: number;
+  turnId?: string;
+  /** The model the item's turn started with; absent on turns replayed without a recorded model. */
+  model?: AcpTurnModel;
+};
 
 /**
  * One timeline item. Item kinds follow `docs/deprecated/ACP/Transport.md#normalized-timeline`:
