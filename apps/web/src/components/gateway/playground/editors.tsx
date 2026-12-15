@@ -133,6 +133,127 @@ export function DecisionsEditor({
   );
 }
 
+type FieldRow = { id: number; key: string; type: string; instructions: string; items: string };
+export const firstField: FieldRow = {
+  id: 1,
+  key: "field1",
+  type: "text",
+  instructions: "",
+  items: "text",
+};
+
+/** Estimate/forecast fields need bounds, so the form offers the scalar types; JSON covers the rest. */
+export function extractionFields(state: string, rows: FieldRow[]) {
+  if (new Set(rows.map((row) => row.key)).size !== rows.length)
+    throw new Error("Field keys must be unique.");
+  const fields = Object.fromEntries(
+    rows.map((row) => [
+      row.key,
+      {
+        type: row.type,
+        ...(row.instructions ? { instructions: row.instructions } : {}),
+        ...(row.type === "list" ? { items: row.items } : {}),
+      },
+    ]),
+  );
+  return { state, fields };
+}
+
+export function ExtractionsEditor({
+  state,
+  setState,
+  rows,
+  setRows,
+}: {
+  state: string;
+  setState: (value: string) => void;
+  rows: FieldRow[];
+  setRows: (value: FieldRow[]) => void;
+}) {
+  const [next, setNext] = useState(() => Math.max(...rows.map((row) => row.id)) + 1);
+  return (
+    <>
+      <label className="grid gap-2">
+        <span className="font-medium">State</span>
+        <Textarea
+          className="min-h-28 resize-y rounded-md border-border bg-background/60 text-sm leading-5"
+          value={state}
+          onChange={(e) => setState(e.target.value)}
+          placeholder="Text to extract from"
+        />
+      </label>
+      {rows.map((row) => {
+        function update(patch: Partial<FieldRow>) {
+          setRows(rows.map((item) => (item.id === row.id ? { ...item, ...patch } : item)));
+        }
+        return (
+          <fieldset key={row.id} className="grid min-w-0 gap-2">
+            <legend className="mb-2 font-medium">Field</legend>
+            <div className="flex gap-2">
+              <Input
+                aria-label="Field key"
+                className="rounded-md border-border bg-background/60 font-mono text-xs md:text-xs"
+                value={row.key}
+                onChange={(e) => update({ key: e.target.value })}
+              />
+              <select
+                className="rounded-md border bg-background/60 px-2 font-mono text-sm"
+                aria-label="Field type"
+                value={row.type}
+                onChange={(e) => update({ type: e.target.value })}
+              >
+                {["text", "number", "date", "time", "datetime", "duration", "list"].map((type) => (
+                  <option key={type}>{type}</option>
+                ))}
+              </select>
+              {row.type === "list" && (
+                <select
+                  className="rounded-md border bg-background/60 px-2 font-mono text-sm"
+                  aria-label="List items"
+                  value={row.items}
+                  onChange={(e) => update({ items: e.target.value })}
+                >
+                  {["text", "number", "date"].map((type) => (
+                    <option key={type}>{type}</option>
+                  ))}
+                </select>
+              )}
+              {rows.length > 1 && (
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  onClick={() => setRows(rows.filter((item) => item.id !== row.id))}
+                >
+                  Remove
+                </Button>
+              )}
+            </div>
+            <Textarea
+              className="resize-y rounded-md border-border bg-background/60 text-sm leading-5"
+              aria-label="Instructions"
+              placeholder="Instructions"
+              value={row.instructions}
+              onChange={(e) => update({ instructions: e.target.value })}
+            />
+          </fieldset>
+        );
+      })}
+      <Button
+        variant="ghost"
+        size="xs"
+        className="w-fit rounded-md text-muted-foreground"
+        disabled={rows.length >= 100}
+        onClick={() => {
+          setRows([...rows, { ...firstField, id: next, key: `field${next}` }]);
+          setNext(next + 1);
+        }}
+      >
+        <PlusIcon /> Add field
+      </Button>
+    </>
+  );
+}
+
 export const initialBatch = { input: "", dimensions: "", encoding: "float" };
 export function embeddingFields(batch: typeof initialBatch) {
   return {

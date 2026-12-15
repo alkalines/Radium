@@ -355,6 +355,35 @@ test("Playground enforces ownership and routability, captures by workspace and s
   }
 });
 
+test("Playground extractions share the decisions models and settle once", async () => {
+  const { owner, workspace, decisionsSlug } = await setupWorkspace([{ kind: "ok" }]);
+  const member = await signedIn();
+  await owner.caller.workspaces.addMember({ workspace, email: member.email });
+  const api = owner.caller.gateway.playground;
+  const body = {
+    model: decisionsSlug,
+    state: "Please pay invoice INV-2291",
+    fields: { invoice: { type: "text" as const } },
+  };
+  await expect(
+    member.caller.gateway.playground.extractions({ workspace, body }),
+  ).rejects.toMatchObject({
+    code: "FORBIDDEN",
+  });
+  expect(await api.list({ workspace })).toContainEqual({
+    operation: "extractions",
+    models: [decisionsSlug],
+  });
+  expect(await api.extractions({ workspace, body })).toMatchObject({
+    saved: true,
+    status: 200,
+    body: { answers: { invoice: { type: "text", value: "INV-2291" } } },
+  });
+  expect(await owner.caller.usage.generations({ workspace })).toMatchObject([
+    { kind: "decisions" },
+  ]);
+});
+
 async function fillFirst(setup: Setup, firstCredential: string) {
   await setup.owner.caller.gateway.routing.setSettings({
     workspace: setup.workspace,

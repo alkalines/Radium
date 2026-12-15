@@ -72,7 +72,7 @@ function ScreenPanel({
   backHref,
   children,
 }: {
-  screen: "home" | "session" | "settings" | "admin" | undefined;
+  screen: "home" | "session" | "settings" | "admin" | "playground" | undefined;
   wide: boolean;
   backHref: string;
   children: ReactNode;
@@ -126,7 +126,6 @@ export function HarnessWindow({ children }: { children: ReactNode }) {
   const search: {
     draft?: string;
     project?: string;
-    generation?: string;
     model?: string;
     provider?: string;
   } = useSearch({ strict: false });
@@ -268,14 +267,6 @@ export function HarnessWindow({ children }: { children: ReactNode }) {
   // never feeds back into another report.
   const handleTabHint = useCallback((tabId: string, hint: SessionTabHint) => {
     setContentTitles((current) => {
-      if (hint.playground) {
-        return current[tabId] === "Playground" ? current : { ...current, [tabId]: "Playground" };
-      }
-      if (hint.playground === false && current[tabId] !== undefined) {
-        const next = { ...current };
-        delete next[tabId];
-        return next;
-      }
       if (!hint.encrypted || hint.title === undefined || current[tabId] === hint.title) {
         return current;
       }
@@ -484,7 +475,6 @@ export function HarnessWindow({ children }: { children: ReactNode }) {
                 requestedModel={isActive ? requestedSearch.model : undefined}
                 requestedProvider={isActive ? requestedSearch.provider : undefined}
                 requestedProject={isActive ? requestedSearch.project : undefined}
-                requestedGeneration={isActive ? requestedSearch.generation : undefined}
                 onTabHint={handleTabHint}
                 onCreated={handleCreated}
                 onUnavailable={handleUnavailable}
@@ -512,7 +502,6 @@ const SessionTabScreen = memo(function SessionTabScreen(props: {
   requestedModel?: string;
   requestedProvider?: string;
   requestedProject?: string;
-  requestedGeneration?: string;
   onTabHint: (tabId: string, hint: SessionTabHint) => void;
   onCreated: (tabId: string, chatId: string) => void;
   onUnavailable: (tabId: string) => void;

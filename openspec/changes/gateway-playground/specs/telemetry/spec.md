@@ -13,7 +13,7 @@ Harness calls SHALL follow workspace capture settings with the acting user and o
 
 ### Requirement: Capture records Playground calls through the normal workflow
 
-Playground decisions and embeddings calls SHALL be captured through the normal Gateway workflow — session-derived workspace, owner attribution, workspace record flags, full inputs/outputs (vectors and assets included) when opted in — whenever telemetry is enabled, and SHALL NOT be captured when disabled. No playground-specific path SHALL write telemetry or usage records outside the normal service hooks.
+Playground decisions, extractions and embeddings calls SHALL be captured through the normal Gateway workflow — session-derived workspace, owner attribution, workspace record flags, full inputs/outputs (vectors and assets included) when opted in — whenever telemetry is enabled, and SHALL NOT be captured when disabled. No playground-specific path SHALL write telemetry or usage records outside the normal service hooks.
 
 #### Scenario: Enabled capture records the playground call
 

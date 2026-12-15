@@ -26,6 +26,10 @@ export function generationTitle(request: ConnectorRequest) {
       (typeof state === "string" && state.trim().slice(0, 80)) || Object.keys(questions).join(", ")
     );
   }
+  if (request.operation === "extractions") {
+    const { state, fields } = request.body;
+    return state?.trim().slice(0, 80) || Object.keys(fields).join(", ");
+  }
   const input = request.body.input;
   return (typeof input === "string" ? input : input[0]).slice(0, 80);
 }

@@ -13,7 +13,7 @@ Harness calls SHALL enforce current workspace access, operation-specific model r
 
 ### Requirement: Playground calls run owner-only through the shared services
 
-The `gateway.playground` procedures SHALL require workspace ownership server-side, derive the workspace from the verified session (never client-supplied ids), and execute through the same decisions/embeddings services and bounds as the HTTP surfaces, via the normal Gateway capture and settlement workflow. Each committed call SHALL record exactly one usage row of its kind, and responses SHALL NOT contain credential values.
+The `gateway.playground` procedures SHALL require workspace ownership server-side, derive the workspace from the verified session (never client-supplied ids), and execute through the same decisions/extractions/embeddings services and bounds as the HTTP surfaces, via the normal Gateway capture and settlement workflow. Each committed call SHALL record exactly one usage row of its kind, and responses SHALL NOT contain credential values.
 
 #### Scenario: Member cannot run a playground call
 
@@ -29,6 +29,11 @@ The `gateway.playground` procedures SHALL require workspace ownership server-sid
 
 - **WHEN** the owner runs a Playground call while workspace telemetry is disabled
 - **THEN** no telemetry request is stored for it, while its usage row still records normally
+
+#### Scenario: Playground extraction call settles like the HTTP surface
+
+- **WHEN** the owner runs an extractions request from the Playground against a fake upstream
+- **THEN** the typed answers return to the panel, exactly one `decisions`-kind usage row is recorded through normal settlement, and the extractions model list holds the same decisions-type models as decisions
 
 #### Scenario: Rerun a saved generation
 

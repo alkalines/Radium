@@ -29,7 +29,7 @@ import { workerToolsFor } from "@/components/chatroom/tool-catalog";
 import type { RunState } from "@/components/agentic/agent-status";
 import { RadiumWordmark } from "@/components/agentic/radium-wordmark";
 import { SessionAmbient } from "@/components/agentic/session-ambient";
-import { PlaygroundLauncher, PlaygroundPanel } from "@/components/gateway/playground/panel";
+import { PlaygroundLauncher } from "@/components/gateway/playground/panel";
 import {
   inferenceModeTier,
   validInferenceMode,
@@ -138,8 +138,6 @@ type OpenedHistory = { messages: UIMessage[]; revisions: Record<string, number> 
  * Project and `undefined` while it is not known yet (the Tab keeps its persisted hint).
  */
 export type SessionTabHint = {
-  /** Display-only mode of a draft; never a persisted chat title. */
-  playground?: boolean;
   title?: string;
   /** Encrypted titles are display-only and must never enter persisted Tab hints. */
   encrypted?: boolean;
@@ -207,7 +205,6 @@ type SessionScreenProps = {
   requestedProvider?: string;
   /** Project id a new draft starts in; ignored when the Tab restores choices. */
   requestedProject?: string;
-  requestedGeneration?: string;
   onTabHint: (tabId: string, hint: SessionTabHint) => void;
   onCreated: (tabId: string, chatId: string) => void;
   /** An agent draft created its chat: the Tab hands over to `AcpSessionScreen`. */
@@ -245,7 +242,6 @@ export const SessionScreen = memo(function SessionScreen({
   requestedModel,
   requestedProvider,
   requestedProject,
-  requestedGeneration,
   onTabHint,
   onCreated,
   onAcpCreated,
@@ -477,9 +473,6 @@ export const SessionScreen = memo(function SessionScreen({
   const [acpDraft, setAcpDraft] = useState<AcpDraftConfig>({ config: [] });
   const [isTabStateRestored, setIsTabStateRestored] = useState(false);
   const [pendingPrompt, setPendingPrompt] = useState<string>();
-  const [playgroundOpen, setPlaygroundOpen] = useState<boolean | string>(
-    requestedGeneration || false,
-  );
   const [isCreating, setIsCreating] = useState(false);
   const [createdChatId, setCreatedChatId] = useState<string>();
   const [createError, setCreateError] = useState<string | null>(null);
@@ -1246,7 +1239,6 @@ export const SessionScreen = memo(function SessionScreen({
   const isStarting = isCreating || visiblePendingPrompt !== undefined;
   const isEmpty = chatId === undefined && pendingPrompt === undefined;
   const canExplore = isEmpty && isOwner && !isStarting && !!authSession && !!settingsWorkspaceId;
-  const playground = canExplore && !!playgroundOpen;
 
   // The turn that stopped short: this browser's request error first (it may never have reached
   // the server), else how the server recorded the last request ending, which survives a reload.
@@ -1277,13 +1269,12 @@ export const SessionScreen = memo(function SessionScreen({
   }, [isProjectKnown, selectedProject]);
   useEffect(() => {
     onTabHint(tabId, {
-      playground: isEmpty ? playground : undefined,
       title,
       encrypted: chatId !== undefined || hasAccountKeys,
       runState,
       project: projectHint,
     });
-  }, [chatId, hasAccountKeys, isEmpty, onTabHint, playground, projectHint, runState, tabId, title]);
+  }, [chatId, hasAccountKeys, onTabHint, projectHint, runState, tabId, title]);
 
   /** Send body for one model, omitting reasoning options it does not support. */
   const buildSendBody = useCallback(
@@ -1774,18 +1765,12 @@ export const SessionScreen = memo(function SessionScreen({
   return (
     <div className="relative flex h-full flex-col">
       {isEmpty ? <SessionAmbient /> : null}
-      {canExplore &&
-        (playground ? (
-          <PlaygroundPanel
-            key={JSON.stringify([authSession.user.id, settingsWorkspaceId])}
-            generation={typeof playgroundOpen === "string" ? playgroundOpen : undefined}
-            userId={authSession.user.id}
-            workspace={settingsWorkspaceId}
-            onBack={() => setPlaygroundOpen(false)}
-          />
-        ) : (
-          <PlaygroundLauncher onOpen={() => setPlaygroundOpen(true)} />
-        ))}
+      {canExplore && (
+        <PlaygroundLauncher
+          className="absolute top-3 left-3 z-10"
+          onOpen={() => void navigate({ to: "/playground" })}
+        />
+      )}
 
       {/* Inside a chat, its Worker and context usage sit in the Panel's top-right corner, under
           the User menu; a New session keeps the Worker in the line under its Composer. Deviation
@@ -1842,7 +1827,6 @@ export const SessionScreen = memo(function SessionScreen({
       <div
         className={cn(
           "relative mx-auto flex w-full flex-col px-4",
-          playground && "hidden",
           isEmpty ? "max-w-168 flex-1 justify-center gap-3" : "max-w-190 gap-2 pb-4",
         )}
       >
@@ -2025,7 +2009,7 @@ export const SessionScreen = memo(function SessionScreen({
                 layoutId={`composer-${tabId}`}
                 workspace={chatId ? chat?.workspace : settingsWorkspaceId}
                 encryptionKey={attachmentKey}
-                autoFocus={isEmpty && isActive && !playground}
+                autoFocus={isEmpty && isActive}
                 canSend={canSend}
                 isRunning={isRunning || isRemoteRun}
                 onSubmit={chatId === undefined ? submitDraft : submitTurn}

@@ -15,6 +15,27 @@ test("connector inputs enforce operation bounds and reject authority fields", ()
   }
   const decision = { model: "m", state: "s", questions: { ok: { type: "noul" } } };
   expect(connectorRequest.safeParse({ operation: "decisions", body: decision }).success).toBe(true);
+  const extraction = {
+    model: "m",
+    state: "Invoice INV-2291",
+    fields: { invoice: { type: "text" }, total: { type: "number", integer: true } },
+  };
+  expect(connectorRequest.safeParse({ operation: "extractions", body: extraction }).success).toBe(
+    true,
+  );
+  for (const invalid of [
+    { fields: {} },
+    { fields: { when: { type: "estimate" } } },
+    { fields: { items: { type: "list" } } },
+    { state: { json: true } },
+  ]) {
+    expect(
+      connectorRequest.safeParse({
+        operation: "extractions",
+        body: { ...extraction, ...invalid },
+      }).success,
+    ).toBe(false);
+  }
   for (const invalid of [
     { questions: {} },
     { state: Array(101).fill("x") },

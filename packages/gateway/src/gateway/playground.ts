@@ -14,7 +14,7 @@ import { router } from "platform/trpc/init";
 import type { ConnectorPort } from "platform/trpc/context";
 import { ownedWorkspaceProcedure } from "platform/workspaces/procedures";
 import type { GatewayDeps } from "../deps";
-import { createDecisions } from "./decisions/service";
+import { createDecisions, createExtraction } from "./decisions/service";
 import { createEmbedding } from "./embeddings";
 import type { PipelineCompletionContext } from "./pipeline";
 
@@ -40,10 +40,14 @@ export function createConnectorPort(deps: GatewayDeps): ConnectorPort {
           cost = generation.reportedCost ?? generation.estimatedCost;
         },
       };
-      const response =
-        request.operation === "decisions"
-          ? await createDecisions(request.body, context)
-          : await createEmbedding(request.body, context);
+      let response: Response;
+      if (request.operation === "decisions") {
+        response = await createDecisions(request.body, context);
+      } else if (request.operation === "extractions") {
+        response = await createExtraction(request.body, context);
+      } else {
+        response = await createEmbedding(request.body, context);
+      }
       const body: unknown = await response.json();
       return {
         status: response.status,
@@ -137,6 +141,13 @@ export const playgroundRouter = router({
     .input(z.object({ body: connectors.decisions.request, temporary: z.boolean().default(false) }))
     .mutation(({ ctx, input }) =>
       ctx.generate({ operation: "decisions", body: input.body }, input.temporary),
+    ),
+  extractions: playground
+    .input(
+      z.object({ body: connectors.extractions.request, temporary: z.boolean().default(false) }),
+    )
+    .mutation(({ ctx, input }) =>
+      ctx.generate({ operation: "extractions", body: input.body }, input.temporary),
     ),
   embeddings: playground
     .input(z.object({ body: connectors.embeddings.request, temporary: z.boolean().default(false) }))

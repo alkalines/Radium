@@ -62,7 +62,7 @@ type Execute = (request: ConnectorRequest | "list", signal?: AbortSignal) => Pro
 /** One executor for virtual Bash and Code Mode. The latter receives typed objects directly. */
 export function radiumTools(execute: Execute) {
   const command = tool({
-    description: `Virtual Bash for Gateway only. Run radium list for models, radium embeddings --model ID --input "text", or radium <${operations.join("|")}> --json '<request including model>'. Decisions need state and questions keyed by name with type noul, choice, score or box and instructions. No shell or Worker.`,
+    description: `Virtual Bash for Gateway only. Run radium list for models, radium embeddings --model ID --input "text", or radium <${operations.join("|")}> --json '<request including model>'. Decisions need state and questions keyed by name with type noul, choice, score or box and instructions. Extractions need state text and fields keyed by name with a type such as text, number, date or list. No shell or Worker.`,
     inputSchema: z.strictObject({ command: z.string().min(1) }),
     execute: ({ command }, { abortSignal }) => execute(parseCommand(command), abortSignal),
   });

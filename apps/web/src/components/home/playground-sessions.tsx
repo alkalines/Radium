@@ -1,10 +1,9 @@
 import { useNavigate } from "@tanstack/react-router";
 import { connectors } from "contracts/gateway/playground";
-import { BinaryIcon, Trash2Icon, WorkflowIcon } from "lucide-react";
+import { BinaryIcon, PlusIcon, Trash2Icon, WorkflowIcon } from "lucide-react";
 import { toast } from "sonner";
 import { generationTitle, usePlaygroundHistory } from "@/components/gateway/playground/history";
 import { Button } from "@/components/ui/button";
-import { newTabId } from "@/components/window/window-tabs";
 import { authClient } from "@/lib/auth-client";
 import { useTRPCClient } from "@/lib/use-trpc";
 import { formatRelativeTime, groupByRecency } from "./recency";
@@ -55,7 +54,18 @@ export function PlaygroundSessions({
 
   return (
     <>
-      <h1 className="px-3 text-base font-medium">Playground</h1>
+      <div className="flex items-center gap-2 px-3">
+        <h1 className="flex-1 text-base font-medium">Playground</h1>
+        <Button
+          size="sm"
+          variant="ghost"
+          onClick={() => void navigate({ to: "/playground" })}
+          aria-label="New generation"
+        >
+          <PlusIcon />
+          New generation
+        </Button>
+      </div>
       {!rows.length && (
         <p className="px-3 text-sm text-muted-foreground">
           {search ? "No matching generations" : "No saved generations"}
@@ -71,9 +81,7 @@ export function PlaygroundSessions({
             >
               <button
                 type="button"
-                onClick={() =>
-                  navigate({ to: "/chat", search: { draft: newTabId(), generation: id } })
-                }
+                onClick={() => void navigate({ to: "/playground", search: { generation: id } })}
                 className="flex min-w-0 flex-1 items-center gap-3 px-3 py-2 text-left"
               >
                 {operation === "decisions" ? (

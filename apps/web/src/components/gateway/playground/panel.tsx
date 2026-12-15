@@ -1,6 +1,7 @@
 import { useRef, useState } from "react";
 import * as m from "motion/react-m";
 import { useQuery } from "@tanstack/react-query";
+import { useNavigate } from "@tanstack/react-router";
 import {
   connectors,
   operations,
@@ -12,44 +13,64 @@ import {
 } from "contracts/gateway/playground";
 import { Tag } from "@/components/harness/group-list";
 import {
-  MessageSquareIcon,
   GhostIcon,
+  AudioLinesIcon,
   BinaryIcon,
   BracesIcon,
+  CheckIcon,
+  ChevronDownIcon,
+  ImageIcon,
+  MessageSquareIcon,
+  MicIcon,
   PlayIcon,
+  ScanTextIcon,
   TerminalIcon,
   SlidersHorizontalIcon,
+  VideoIcon,
   WorkflowIcon,
   PlusIcon,
+  type LucideIcon,
 } from "lucide-react";
 import { toast } from "sonner";
 import type { PlaygroundGeneration as Generation } from "contracts/gateway/playground";
 import { transitions } from "@/lib/motion";
 import { RadiumWordmark } from "@/components/agentic/radium-wordmark";
 import { Button } from "@/components/ui/button";
+import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { Kbd } from "@/components/ui/kbd";
 import { Textarea } from "@/components/ui/textarea";
 import { useTRPC, useTRPCClient } from "@/lib/use-trpc";
+import { cn } from "@/lib/utils";
 import {
   DecisionsEditor,
   EmbeddingsEditor,
+  ExtractionsEditor,
+  firstField,
   firstQuestion,
   initialBatch,
   decisionFields,
   embeddingFields,
+  extractionFields,
 } from "./editors";
 import { usePlaygroundHistory } from "./history";
-import { Copy, ResponsePane } from "./response";
+import { Copy, ResponsePane, playgroundEndpoints } from "./response";
 
-/** Keep the glyph anchored as the label expands towards the draft. */
+/**
+ * The expanding pill controls: the New Session entry to the Playground, the way back from it,
+ * and the Temporary toggle. Keep the glyph anchored as the label expands on hover or focus;
+ * the temporary pill expands toward the screen center. Callers place it: floating over the
+ * empty draft, or in the Playground toolbar.
+ */
 export function PlaygroundLauncher({
   onOpen,
   mode = "playground",
   pressed,
+  className,
 }: {
   onOpen: () => void;
   mode?: "playground" | "session" | "temporary";
   pressed?: boolean;
+  className?: string;
 }) {
   const { label, Icon } = {
     playground: { label: "Playground", Icon: TerminalIcon },
@@ -64,8 +85,12 @@ export function PlaygroundLauncher({
   return (
     <Button
       asChild
-      variant={pressed ? "default" : "outline"}
-      className="absolute top-3 left-3 z-10 h-9 gap-0 overflow-hidden rounded-full px-0 transition-colors data-[mode=temporary]:right-3 data-[mode=temporary]:left-auto data-[mode=temporary]:flex-row-reverse"
+      variant={mode === "temporary" && pressed ? "default" : "outline"}
+      className={cn(
+        "h-9 gap-0 overflow-hidden rounded-full px-0 transition-colors",
+        mode === "temporary" && "flex-row-reverse",
+        className,
+      )}
     >
       <m.button
         type="button"
@@ -114,22 +139,19 @@ export function PlaygroundPanel({
   workspace,
   userId,
   generation,
-  onBack,
 }: {
   workspace: string;
   userId: string;
   generation?: string;
-  onBack: () => void;
 }) {
   const [entry, setEntry] = useState<Generation>();
   const history = usePlaygroundHistory(userId, workspace, !!generation && !entry);
-  // A later deletion or retention rollover must not discard edits in an open Tab.
+  // A later deletion or retention rollover must not discard edits in an open screen.
   const saved = history.data?.find((item) => item.id === generation);
   if (!entry && saved) setEntry(saved);
   if (generation && !entry) {
     return (
-      <div className="relative grid h-full place-items-center">
-        <PlaygroundLauncher mode="session" onOpen={onBack} />
+      <div className="grid h-full place-items-center">
         {history.isError ? (
           <Button variant="outline" onClick={() => history.refetch()}>
             Retry loading generation
@@ -142,18 +164,11 @@ export function PlaygroundPanel({
       </div>
     );
   }
-  return <PlaygroundCard workspace={workspace} initial={entry} onBack={onBack} />;
+  return <PlaygroundCard workspace={workspace} initial={entry} />;
 }
 
-function PlaygroundCard({
-  workspace,
-  initial,
-  onBack,
-}: {
-  workspace: string;
-  initial?: Generation;
-  onBack: () => void;
-}) {
+function PlaygroundCard({ workspace, initial }: { workspace: string; initial?: Generation }) {
+  const navigate = useNavigate();
   const api = useTRPC().gateway.playground;
   const client = useTRPCClient().gateway.playground;
   const models = useQuery(
@@ -168,73 +183,194 @@ function PlaygroundCard({
     setOpened(undefined);
     setDraft((id) => id + 1);
   }
+  function goBack() {
+    // The draft Tab (or Home's list) this screen was opened from stays mounted behind it;
+    // history returns there. A direct deep link has nothing to return to but Home.
+    if (typeof window !== "undefined" && window.history.length > 1) window.history.back();
+    else void navigate({ to: "/" });
+  }
   return (
-    <div className="relative h-full">
-      <PlaygroundLauncher mode="session" onOpen={onBack} />
-      <PlaygroundLauncher
-        mode="temporary"
-        pressed={temporary}
-        onOpen={() => setTemporary(!temporary)}
-      />
-      <div className="flex h-full flex-col overflow-y-auto">
-        <div className="relative mx-auto my-auto w-full max-w-5xl shrink-0 px-3 py-16 sm:px-6">
-          <h1
-            aria-label="Radium Playground"
-            className="mb-6 flex items-center justify-center gap-3 pt-2 text-base font-medium md:gap-5"
+    <div className="flex h-full min-h-0 flex-col">
+      <div className="relative flex shrink-0 flex-wrap items-center gap-x-3 gap-y-2 border-b px-3 py-2 md:px-14">
+        <h1
+          aria-label="Playground"
+          className="flex items-center gap-2.5 md:absolute md:top-1/2 md:left-1/2 md:-translate-x-1/2 md:-translate-y-1/2"
+        >
+          <RadiumWordmark className="h-6 w-auto" />
+          <span className="sr-only">Playground</span>
+          <span aria-hidden="true" className="h-4 w-px bg-border" />
+          <Tag>Experimental</Tag>
+        </h1>
+        <PlaygroundLauncher
+          mode="session"
+          className="z-10 md:absolute md:top-1/2 md:left-2 md:-translate-y-1/2"
+          onOpen={goBack}
+        />
+        <CapabilityPicker
+          operation={operation}
+          pick={(next) => {
+            if (next !== operation) start(next);
+          }}
+        />
+        <div className="ml-auto flex items-center gap-1">
+          <Button
+            size="sm"
+            variant="ghost"
+            onClick={() => start(operation)}
+            title="New generation"
+            aria-label="New generation"
           >
-            <RadiumWordmark className="h-6 w-auto md:h-9" />
-            <span className="border-l border-foreground/25 pl-3 tracking-tight md:pl-5">
-              Playground
-            </span>
-          </h1>
-          <div className="overflow-hidden rounded-2xl border border-border bg-card">
-            <div className="flex flex-wrap items-center justify-between gap-2 border-b p-2">
-              <CapabilityPicker
-                operation={operation}
-                pick={(next) => {
-                  if (next !== operation) start(next);
-                }}
-              />
-              <Button
-                size="sm"
-                variant="ghost"
-                onClick={() => start(operation)}
-                title="New generation"
-                aria-label="New generation"
-              >
-                <PlusIcon />
-                <span className="hidden sm:inline">New generation</span>
-              </Button>
-            </div>
-            {models.error && (
-              <p role="alert" className="px-4 py-2 text-sm wrap-anywhere text-destructive">
-                {models.error.message}
-              </p>
-            )}
-            <Workbench
-              key={draft}
-              opened={opened}
-              operation={operation}
-              models={models.data?.find((item) => item.operation === operation)?.models ?? []}
-              run={async (request) => {
-                const response =
-                  request.operation === "decisions"
-                    ? await client.decisions.mutate({ workspace, body: request.body, temporary })
-                    : await client.embeddings.mutate({
-                        workspace,
-                        body: request.body,
-                        temporary,
-                      });
-                const result = { ...response, body: response.body };
-                if (!response.saved && !temporary && result.status >= 200 && result.status < 300)
-                  toast.error("Generation completed but could not be saved.");
-                return result;
-              }}
-            />
-          </div>
+            <PlusIcon />
+            <span className="hidden sm:inline">New generation</span>
+          </Button>
+          <PlaygroundLauncher
+            mode="temporary"
+            className="z-10 md:absolute md:top-1/2 md:right-2 md:-translate-y-1/2"
+            pressed={temporary}
+            onOpen={() => setTemporary(!temporary)}
+          />
         </div>
       </div>
+      {models.error && (
+        <p role="alert" className="shrink-0 px-4 py-2 text-sm wrap-anywhere text-destructive">
+          {models.error.message}
+        </p>
+      )}
+      <div className="min-h-0 flex-1 overflow-y-auto md:overflow-hidden">
+        <Workbench
+          key={draft}
+          opened={opened}
+          operation={operation}
+          models={models.data?.find((item) => item.operation === operation)?.models ?? []}
+          run={async (request) => {
+            let response;
+            if (request.operation === "decisions") {
+              response = await client.decisions.mutate({
+                workspace,
+                body: request.body,
+                temporary,
+              });
+            } else if (request.operation === "extractions") {
+              response = await client.extractions.mutate({
+                workspace,
+                body: request.body,
+                temporary,
+              });
+            } else {
+              response = await client.embeddings.mutate({
+                workspace,
+                body: request.body,
+                temporary,
+              });
+            }
+            const result = { ...response, body: response.body };
+            if (!response.saved && !temporary && result.status >= 200 && result.status < 300)
+              toast.error("Generation completed but could not be saved.");
+            return result;
+          }}
+        />
+      </div>
     </div>
+  );
+}
+
+const operationIcons = {
+  decisions: WorkflowIcon,
+  extractions: ScanTextIcon,
+  embeddings: BinaryIcon,
+};
+
+/** Operations with no connector yet: shown in the selector, disabled, with their Planned tag. */
+export const plannedOperations = [
+  { label: "Image", Icon: ImageIcon },
+  { label: "Video", Icon: VideoIcon },
+  { label: "STT", Icon: MicIcon },
+  { label: "TTS", Icon: AudioLinesIcon },
+] as const;
+
+type SelectorOption = {
+  value: string;
+  label: string;
+  Icon: LucideIcon;
+  disabled?: boolean;
+  tag?: string;
+};
+type SelectorGroup = { label?: string; options: SelectorOption[] };
+
+/**
+ * A picker in the Model control's shape: a ghost trigger showing the current choice, opening a
+ * popover whose rows carry the check on the active one. Rows are plain buttons, so keyboard
+ * use is Tab + Enter and Escape/outside-click close through the Popover.
+ */
+function Selector({
+  label,
+  value,
+  onPick,
+  groups,
+  disabled = false,
+}: {
+  label: string;
+  value: string;
+  onPick: (value: string) => void;
+  groups: SelectorGroup[];
+  disabled?: boolean;
+}) {
+  const [open, setOpen] = useState(false);
+  const current =
+    groups.flatMap((group) => group.options).find((option) => option.value === value) ??
+    groups[0]?.options[0];
+  if (!current) return null;
+  const CurrentIcon = current.Icon;
+  return (
+    <Popover open={open && !disabled} onOpenChange={setOpen}>
+      <PopoverTrigger asChild>
+        <Button
+          variant="ghost"
+          size="sm"
+          disabled={disabled}
+          aria-label={label}
+          className="gap-1.5 px-2 text-muted-foreground hover:text-foreground"
+        >
+          <CurrentIcon />
+          <span>{current.label}</span>
+          <ChevronDownIcon data-icon="inline-end" className="size-3.5" />
+        </Button>
+      </PopoverTrigger>
+      <PopoverContent align="start" className="w-56 gap-0 rounded-2xl p-1">
+        <div role="group" aria-label={label} className="grid gap-0.5">
+          {groups.map((group, groupIndex) => (
+            <div key={group.label ?? groupIndex} className="grid gap-0.5">
+              {groupIndex > 0 ? (
+                <div aria-hidden="true" className="my-1 h-px bg-border/50" />
+              ) : null}
+              {group.label ? (
+                <p className="px-2 pt-1.5 pb-1 text-xs text-muted-foreground">{group.label}</p>
+              ) : null}
+              {group.options.map((option) => {
+                const Icon = option.Icon;
+                return (
+                  <button
+                    key={option.value}
+                    type="button"
+                    disabled={option.disabled}
+                    onClick={() => {
+                      onPick(option.value);
+                      setOpen(false);
+                    }}
+                    className="flex min-h-7 w-full items-center gap-2 rounded-xl px-2 py-1.5 text-left text-sm outline-hidden hover:bg-accent focus-visible:bg-accent focus-visible:ring-3 focus-visible:ring-ring/30 disabled:pointer-events-none disabled:opacity-50 [&_svg]:shrink-0"
+                  >
+                    <Icon className="size-4" />
+                    <span className="min-w-0 flex-1 truncate">{option.label}</span>
+                    {option.tag ? <Tag>{option.tag}</Tag> : null}
+                    {option.value === value ? <CheckIcon className="size-4" /> : null}
+                  </button>
+                );
+              })}
+            </div>
+          ))}
+        </div>
+      </PopoverContent>
+    </Popover>
   );
 }
 
@@ -246,50 +382,42 @@ export function CapabilityPicker({
   pick: (operation: Operation) => void;
 }) {
   return (
-    <div className="relative flex items-center gap-1">
-      {operations.map((id) => (
-        <Button
-          key={id}
-          size="sm"
-          variant="ghost"
-          className="px-2 text-muted-foreground aria-pressed:bg-accent aria-pressed:text-foreground"
-          aria-pressed={operation === id}
-          onClick={() => pick(id)}
-        >
-          {id === "decisions" ? (
-            <WorkflowIcon className="hidden sm:block" />
-          ) : (
-            <BinaryIcon className="hidden sm:block" />
-          )}
-          {connectors[id].label}
-        </Button>
-      ))}
-      <details>
-        <summary
-          className="cursor-pointer list-none px-1 py-1 text-xs text-muted-foreground hover:text-foreground"
-          title="Planned operations"
-        >
-          <span className="hidden sm:inline">Planned</span>
-          <span className="sm:hidden" aria-label="Planned operations">
-            •••
-          </span>
-        </summary>
-        <div className="absolute right-0 z-10 mt-1 grid rounded-xl border bg-popover p-1">
-          {["Image", "Video", "STT", "TTS"].map((label) => (
-            <Button
-              key={label}
-              className="justify-between text-xs"
-              size="sm"
-              variant="ghost"
-              disabled
-            >
-              {label} <Tag>Planned</Tag>
-            </Button>
-          ))}
-        </div>
-      </details>
-    </div>
+    <Selector
+      label="Operation"
+      value={operation}
+      onPick={(value) => pick(value as Operation)}
+      groups={[
+        {
+          options: operations.map((id) => ({
+            value: id,
+            label: connectors[id].label,
+            Icon: operationIcons[id],
+          })),
+        },
+        {
+          label: "Planned",
+          options: plannedOperations.map(({ label, Icon }) => ({
+            value: label,
+            label,
+            Icon,
+            disabled: true,
+            tag: "Planned",
+          })),
+        },
+      ]}
+    />
   );
+}
+
+/** Recreate the current request against the public HTTP surface with curl. */
+export function curlCommand(request: ConnectorRequest) {
+  const json = JSON.stringify(request.body).replaceAll("'", "'\\''");
+  return [
+    `curl ${playgroundEndpoints[request.operation]} \\`,
+    `  -H "Authorization: Bearer $RADIUM_API_KEY" \\`,
+    `  -H "Content-Type: application/json" \\`,
+    `  -d '${json}'`,
+  ].join("\n");
 }
 
 export function parseDraft(
@@ -314,46 +442,6 @@ export function parseDraft(
   }
 }
 
-function RequestBar({
-  operation,
-  request,
-  pending,
-  rerun,
-  send,
-}: {
-  operation: Operation;
-  request?: ConnectorRequest;
-  pending: boolean;
-  rerun: boolean;
-  send: () => void;
-}) {
-  const isMac = typeof navigator !== "undefined" && /Mac|iPhone|iPad/.test(navigator.userAgent);
-  return (
-    <div className="flex min-w-0 flex-wrap items-center gap-2 border-b bg-muted px-4 py-2.5 md:col-span-2">
-      <code className="flex min-w-0 items-center gap-3 text-xs">
-        <span className="font-semibold text-signal-success">POST</span>
-        <span className="truncate">
-          {operation === "decisions" ? "/api/gateway/v1/decisions" : "/api/openai/v1/embeddings"}
-        </span>
-      </code>
-      <div className="ml-auto flex items-center gap-2">
-        <Copy label="Copy command" text={request && virtualCommand(request)} />
-        <Button
-          className="rounded-md"
-          size="sm"
-          disabled={!request || pending}
-          onClick={send}
-          aria-keyshortcuts="Control+Enter Meta+Enter"
-        >
-          <PlayIcon />
-          {rerun ? "Run again" : "Send"}{" "}
-          <Kbd className="ml-1 hidden font-mono sm:inline-flex">{isMac ? "⌘↵" : "Ctrl ↵"}</Kbd>
-        </Button>
-      </div>
-    </div>
-  );
-}
-
 export function Workbench({
   opened,
   operation,
@@ -368,6 +456,7 @@ export function Workbench({
   const [model, setModel] = useState("");
   const [state, setState] = useState("");
   const [rows, setRows] = useState([firstQuestion]);
+  const [fieldRows, setFieldRows] = useState([firstField]);
   const [batch, update] = useState(initialBatch);
   const [raw, setRaw] = useState<string | undefined>(
     () => opened && JSON.stringify(opened.request.body, null, 2),
@@ -379,10 +468,11 @@ export function Workbench({
   const draft = parseDraft(
     operation,
     raw,
-    () => ({
-      model,
-      ...(operation === "decisions" ? decisionFields(state, rows) : embeddingFields(batch)),
-    }),
+    () => {
+      if (operation === "decisions") return { model, ...decisionFields(state, rows) };
+      if (operation === "extractions") return { model, ...extractionFields(state, fieldRows) };
+      return { model, ...embeddingFields(batch) };
+    },
     models,
   );
   async function send() {
@@ -398,17 +488,18 @@ export function Workbench({
       setPending(false);
     }
   }
+  let editor;
+  if (operation === "decisions") {
+    editor = <DecisionsEditor {...{ state, setState, rows, setRows }} />;
+  } else if (operation === "extractions") {
+    editor = <ExtractionsEditor {...{ state, setState, rows: fieldRows, setRows: setFieldRows }} />;
+  } else {
+    editor = <EmbeddingsEditor batch={batch} update={update} />;
+  }
   return (
-    <div className="grid min-w-0 md:grid-cols-2">
-      <RequestBar
-        operation={operation}
-        request={draft.request}
-        pending={pending}
-        rerun={!!opened}
-        send={send}
-      />
+    <div className="grid min-w-0 md:h-full md:grid-cols-2">
       <section
-        className="min-w-0"
+        className="min-w-0 md:min-h-0 md:overflow-y-auto"
         onKeyDown={(event) => {
           if (
             event.key !== "Enter" ||
@@ -420,25 +511,15 @@ export function Workbench({
           if (!event.repeat) void send();
         }}
       >
-        <div className="flex h-11 items-center justify-between px-4">
-          <h2 className="flex items-center gap-2 text-xs font-medium">
-            {raw === undefined ? (
-              <SlidersHorizontalIcon className="size-3.5" />
-            ) : (
-              <BracesIcon className="size-3.5" />
-            )}
-            {raw === undefined ? "Parameters" : "Request body"}
-          </h2>
-          <Button
-            variant="ghost"
-            size="xs"
-            disabled={raw === undefined && !draft.json}
-            onClick={() => setRaw(raw === undefined ? draft.json : undefined)}
-          >
-            {raw === undefined ? <BracesIcon /> : <SlidersHorizontalIcon />}
-            {raw === undefined ? "Edit JSON" : "Use form"}
-          </Button>
-        </div>
+        <WorkbenchHeader
+          raw={raw !== undefined}
+          canEditJson={raw !== undefined || !!draft.json}
+          onToggleRaw={() => setRaw(raw === undefined ? draft.json : undefined)}
+          command={draft.request && virtualCommand(draft.request)}
+          canRun={!!draft.request && !pending}
+          rerun={!!opened}
+          onRun={() => void send()}
+        />
         <div className="grid min-w-0 gap-4 px-4 pt-1 pb-4 text-sm">
           {raw === undefined ? (
             <>
@@ -458,11 +539,7 @@ export function Workbench({
                   ))}
                 </select>
               </label>
-              {operation === "decisions" ? (
-                <DecisionsEditor {...{ state, setState, rows, setRows }} />
-              ) : (
-                <EmbeddingsEditor batch={batch} update={update} />
-              )}
+              {editor}
             </>
           ) : (
             <div className="relative -mx-4 -mt-1 -mb-4 flex overflow-hidden bg-background/40 pl-12">
@@ -495,12 +572,70 @@ export function Workbench({
             </span>
           )}
         </div>
+        <div className="sticky bottom-0 flex justify-end border-t bg-background px-4 py-2">
+          <Copy label="Copy curl command" text={draft.request && curlCommand(draft.request)} />
+        </div>
       </section>
       <ResponsePane
         key={pending ? "pending" : "ready"}
         {...{ operation, result, error, pending }}
-        request={draft.json}
+        request={draft.request}
       />
+    </div>
+  );
+}
+
+/** The editor pane's title row: Parameters/JSON selector, copyable command, and Run. */
+function WorkbenchHeader({
+  raw,
+  canEditJson,
+  onToggleRaw,
+  command,
+  canRun,
+  rerun,
+  onRun,
+}: {
+  raw: boolean;
+  canEditJson: boolean;
+  onToggleRaw: () => void;
+  command?: string;
+  canRun: boolean;
+  rerun: boolean;
+  onRun: () => void;
+}) {
+  const isMac = typeof navigator !== "undefined" && /Mac|iPhone|iPad/.test(navigator.userAgent);
+  return (
+    <div className="flex h-11 items-center justify-between px-4">
+      <Selector
+        label="Editor"
+        value={raw ? "json" : "parameters"}
+        disabled={!canEditJson}
+        onPick={(value) => {
+          if ((value === "json") !== raw) onToggleRaw();
+        }}
+        groups={[
+          {
+            options: [
+              { value: "parameters", label: "Parameters", Icon: SlidersHorizontalIcon },
+              { value: "json", label: "JSON", Icon: BracesIcon },
+            ],
+          },
+        ]}
+      />
+      <div className="flex items-center gap-1">
+        <Copy label="Copy command" text={command} iconOnly />
+        <Button
+          className="rounded-md"
+          size="sm"
+          disabled={!canRun}
+          onClick={onRun}
+          aria-keyshortcuts="Control+Enter Meta+Enter"
+        >
+          <PlayIcon />
+          {rerun ? "Run again" : "Run"}
+          <Kbd className="ml-1 hidden font-mono sm:inline-flex">{isMac ? "⌘↵" : "Ctrl ↵"}</Kbd>
+        </Button>
+      </div>
     </div>
   );
 }

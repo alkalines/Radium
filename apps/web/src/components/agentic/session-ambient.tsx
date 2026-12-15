@@ -4,9 +4,8 @@ import { cn } from "@/lib/utils";
 
 /**
  * The empty-Session ambient layer: a brand-tinted glow behind a masked dot field, drifting slowly.
- * The empty draft keeps it across the entire Playground tab. Unmount it as
- * soon as the Session has a message. The drift is CSS so it stays off the main thread, and it stops
- * under reduced motion.
+ * Unmount it as soon as the Session has a message. The drift is CSS so it stays off the main
+ * thread, and it stops under reduced motion.
  */
 function SessionAmbient({ className, ...props }: React.ComponentProps<"div">) {
   return (
