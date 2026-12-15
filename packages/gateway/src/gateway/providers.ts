@@ -1,4 +1,6 @@
 import {
+  MAX_PROVIDER_MODELS,
+  RADIUM_LOCAL_AI_NPM,
   type ProviderModel,
   type ProviderSnapshot,
   normalizeProviderSnapshot,
@@ -108,4 +110,36 @@ export async function invalidateGatewayConfiguration(
     { path: ["gateway"], input: { workspace: workspace.id } },
     settingsKey(workspace.id),
   ]);
+}
+
+/** Update access by catalogue slug, independent of upstream availability and owner removal. Caller holds the provider lock. */
+export async function writeModelAccess(
+  db: Database,
+  row: WorkspaceProviderRow,
+  model: string,
+  enabled: boolean,
+  offer?: ProviderModel,
+) {
+  const disabled = new Set(row.snapshot.disabled_models);
+  if (enabled) disabled.delete(model);
+  else disabled.add(model);
+  const models = row.snapshot.models;
+  if (offer) {
+    if (
+      !enabled ||
+      offer.model !== model ||
+      offer.endpoint !== undefined ||
+      row.snapshot.npm === RADIUM_LOCAL_AI_NPM
+    )
+      throw new TRPCError({ code: "BAD_REQUEST", message: "Invalid provider offer." });
+    if (models.some((current) => current.model === model))
+      throw new TRPCError({
+        code: "CONFLICT",
+        message: "This provider already offers the model. Reopen the wizard to review it.",
+      });
+    if (models.length >= MAX_PROVIDER_MODELS)
+      throw new TRPCError({ code: "PRECONDITION_FAILED", message: "Model limit reached." });
+  }
+  const snapshot = { ...row.snapshot, disabled_models: [...disabled] };
+  await writeProviderSnapshot(db, { ...row, snapshot }, offer ? [...models, offer] : models);
 }

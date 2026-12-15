@@ -1,17 +1,28 @@
 import { TRPCError } from "@trpc/server";
 import {
+  authorSchema,
+  globalModelSchema,
   modelArchitectureSchema,
   modelDefaultParametersSchema,
   modelFeaturesSchema,
   modelTypeSchema,
 } from "contracts/gateway/models";
-import { providerModelSchema } from "contracts/gateway/provider";
+import { discoveredModelSchema } from "contracts/gateway/discovery";
+import { providerInfoSchema, providerModelSchema } from "contracts/gateway/provider";
 import { z } from "zod";
 
 import { eq } from "drizzle-orm";
 
 import { invalidate } from "platform/live/invalidations";
-import { models } from "../db/schema/gateway";
+import { ensureGlobalModels, registeredModels } from "./catalogue";
+import { setSuppression } from "./model-sync";
+import {
+  invalidateGatewayConfiguration,
+  MAX_WORKSPACE_PROVIDERS,
+  requireWorkspaceProvider,
+  writeModelAccess,
+} from "./providers";
+import { authors, models, providerModelSync } from "../db/schema/gateway";
 import type { Kv } from "platform/ports/kv";
 import type { Database } from "platform/ports/types";
 import { router } from "platform/trpc/init";
@@ -121,6 +132,67 @@ async function availableModelsOfType(
 }
 
 export const modelsRouter = router({
+  /** Last successful server-side discovery, loaded only while an owner browses the wizard. */
+  listings: ownedWorkspaceProcedure
+    .output(z.array(z.object({ slug: z.string(), models: z.array(discoveredModelSchema) })))
+    .query(async ({ ctx }) => {
+      const rows = await ctx.db
+        .select({ slug: providerModelSync.slug, models: providerModelSync.lastListing })
+        .from(providerModelSync)
+        .where(eq(providerModelSync.workspaceId, ctx.workspace.id));
+      return rows.map((row) => ({
+        ...row,
+        models: row.models.filter((item) => item.lifecycle !== "retired"),
+      }));
+    }),
+  register: ownedWorkspaceProcedure
+    .input(
+      z.object({
+        model: globalModelSchema,
+        providers: z
+          .array(
+            z.object({
+              slug: providerInfoSchema.shape.slug,
+              enabled: z.boolean(),
+              offer: providerModelSchema.omit({ endpoint: true, availability: true }).optional(),
+            }),
+          )
+          .max(MAX_WORKSPACE_PROVIDERS)
+          .optional(),
+      }),
+    )
+    .mutation(async ({ ctx, input }) => {
+      await ctx.db.transaction(async (tx) => {
+        const workspaceId = ctx.workspace.id;
+        const choices = input.providers ?? [];
+        if (new Set(choices.map((choice) => choice.slug)).size !== choices.length)
+          throw new TRPCError({ code: "BAD_REQUEST", message: "Choose each provider once." });
+        // Lock connections consistently before inserting shared catalogue records, as addModels does.
+        for (const choice of choices.sort((a, b) => a.slug.localeCompare(b.slug))) {
+          const row = await requireWorkspaceProvider(tx, workspaceId, choice.slug, { lock: true });
+          await writeModelAccess(tx, row, input.model.slug, choice.enabled, choice.offer);
+          if (choice.offer)
+            await setSuppression(
+              tx,
+              workspaceId,
+              choice.slug,
+              [choice.offer.upstream_model_id ?? input.model.slug],
+              false,
+            );
+        }
+        await ensureGlobalModels(tx, workspaceId, [{ global: input.model }]);
+      });
+      await invalidateGatewayConfiguration(ctx, ctx.workspace);
+      return { slug: input.model.slug };
+    }),
+  authors: ownedWorkspaceProcedure
+    .output(z.array(authorSchema))
+    .query(({ ctx }) =>
+      ctx.db.select({ name: authors.name, slug: authors.slug }).from(authors).orderBy(authors.name),
+    ),
+  registered: ownedWorkspaceProcedure
+    .output(z.array(globalModelSchema.extend({ registered: z.boolean() })))
+    .query(({ ctx }) => registeredModels(ctx.db, ctx.workspace.id)),
   /**
    * Chat models the workspace can route now (an enabled provider with an enabled credential
    * offers them), with their author and per-provider offers. Owner and members: the model

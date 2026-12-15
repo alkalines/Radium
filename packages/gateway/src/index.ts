@@ -15,6 +15,7 @@ import {
   type InternalModelSelection,
 } from "./gateway/internal-model";
 import type { ChatCompletions_RequestBody_Type } from "./gateway/openai/types";
+import { runModelSync } from "./gateway/model-sync";
 import { runLimitsPoll } from "./limits/poll";
 import { createSubscriptionRoutes } from "./subscriptions/routes";
 import type { GatewayDeps } from "./deps";
@@ -54,6 +55,7 @@ export type GatewayService = {
     modelId: string,
   ): Experimental_ExtractionModelV4;
   /** Recompute due budgets and poll due credentials (the `limits:poll` task). */
+  runModelSync(): Promise<{ claimed: number }>;
   runLimitsPoll(): Promise<{ budgets: number; polled: number }>;
   /** Which of `slugs` the workspace can route right now, through the store seam. */
   routableModelSlugs(workspaceId: string, slugs: string[]): Promise<Set<string>>;
@@ -73,6 +75,7 @@ export function createGateway(deps: GatewayDeps): GatewayService {
       createInternalModel({ ...context, deps }, modelId, selection),
     createInternalExtractionModel: (context, modelId) =>
       createInternalExtractionModel({ ...context, deps }, modelId),
+    runModelSync: () => runModelSync(deps),
     runLimitsPoll: () =>
       runLimitsPoll({
         db: deps.store.db,

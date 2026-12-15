@@ -355,6 +355,13 @@ function isEmbeddingModel(model: ModelsDevModel): boolean {
   return idSignal || nameSignal;
 }
 
+/** Shared type hints from native discovery and models.dev catalogue entries. */
+export function classifyModel(model: ModelsDevModel): GlobalModelInput["type"] {
+  if (isDecisionsModel(model)) return "decisions";
+  if (isEmbeddingModel(model)) return "embedding";
+  return "chat";
+}
+
 /**
  * Map a raw models.dev model into the `{ global, provider }` payload expected
  * by `importProvider`. The result is editable in the UI before submission —
@@ -401,9 +408,7 @@ export function mapModelsDevModel(providerId: string, model: ModelsDevModel): Ma
     }
   }
 
-  let type: GlobalModelInput["type"] = "chat";
-  if (isDecisionsModel(model)) type = "decisions";
-  else if (isEmbeddingModel(model)) type = "embedding";
+  const type = classifyModel(model);
 
   return {
     upstreamId: model.id,

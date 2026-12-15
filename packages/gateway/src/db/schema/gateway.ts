@@ -1,3 +1,4 @@
+import type { DiscoveredModel } from "contracts/gateway/discovery";
 import type { PlaygroundGeneration } from "contracts/gateway/playground";
 import type { CredentialBudget, AlertState, LimitEventKind, Meter } from "contracts/limits/meters";
 import type { LimitSettings } from "contracts/limits/settings";
@@ -18,6 +19,7 @@ import {
   integer,
   jsonb,
   pgTable,
+  primaryKey,
   text,
   timestamp,
   unique,
@@ -356,3 +358,42 @@ export const chatCompletions = pgTable(
 
 export type WorkspaceProviderRow = typeof workspaceProviders.$inferSelect;
 export type WorkspaceCredentialRow = typeof workspaceCredentials.$inferSelect;
+
+/** Explicit workspace registrations persist independently of provider offers. */
+export const workspaceModels = pgTable(
+  "workspace_models",
+  {
+    workspaceId: text("workspace_id")
+      .notNull()
+      .references(() => workspaces.id, { onDelete: "cascade" }),
+    modelSlug: text("model_slug")
+      .notNull()
+      .references(() => models.slug),
+  },
+  (t) => [primaryKey({ columns: [t.workspaceId, t.modelSlug] })],
+);
+
+/** Last complete native listing and independent retry/owner state. */
+export const providerModelSync = pgTable(
+  "provider_model_sync",
+  {
+    workspaceId: text("workspace_id").notNull(),
+    slug: text("slug").notNull(),
+    lastSyncedAt: timestamp("last_synced_at", { withTimezone: true }),
+    lastAttemptAt: timestamp("last_attempt_at", { withTimezone: true }),
+    nextSyncAt: timestamp("next_sync_at", { withTimezone: true }).notNull().defaultNow(),
+    lastError: jsonb("last_error").$type<{ message: string; status?: number; at: number }>(),
+    failures: integer("failures").notNull().default(0),
+    assigned: integer("assigned").notNull().default(0),
+    suppressedIds: jsonb("suppressed_ids").$type<string[]>().notNull().default([]),
+    lastListing: jsonb("last_listing").$type<DiscoveredModel[]>().notNull().default([]),
+  },
+  (t) => [
+    primaryKey({ columns: [t.workspaceId, t.slug] }),
+    foreignKey({
+      columns: [t.workspaceId, t.slug],
+      foreignColumns: [workspaceProviders.workspaceId, workspaceProviders.slug],
+    }).onDelete("cascade"),
+    index("provider_model_sync_due").on(t.nextSyncAt),
+  ],
+);

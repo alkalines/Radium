@@ -1,3 +1,4 @@
+import type { RoutableModel } from "./routable";
 import { DEFAULT_TELEMETRY_SETTINGS, type TelemetrySettings } from "contracts/telemetry/settings";
 import { eq } from "drizzle-orm";
 import { Hono } from "hono";
@@ -311,46 +312,25 @@ export function createGatewayRoutes(resolveDeps: () => Promise<GatewayDeps>) {
     const routable = (await deps.store.listRoutableModels(auth.identity.workspaceId)).filter(
       ({ model }) => model.type === "chat",
     );
+    const id = c.req.param("id");
+    if (id !== undefined) {
+      return singleModel(routable, id, openAiModel, openAIErrorBody);
+    }
+    const { limit, offset = "0" } = c.req.query();
+    if (
+      !/^\d+$/.test(offset) ||
+      !Number.isSafeInteger(Number(offset)) ||
+      (limit !== undefined && (!/^\d+$/.test(limit) || Number(limit) < 1 || Number(limit) > 1000))
+    )
+      return Response.json(
+        openAIErrorBody("Use a limit of 1–1000 and a non-negative offset.", 400),
+        { status: 400 },
+      );
     return c.json({
       object: "list",
-      data: routable.map(({ model, providers }): Models_Response_Type => {
-        const offer = providers[0]!.offer;
-        return {
-          id: model.slug,
-          canonical_slug: model.slug,
-          created: Math.floor(model.createdAt.getTime() / 1000),
-          object: "model",
-          description: model.description,
-          name: model.name,
-          hugging_face_id: model.modelWeights?.split("https://huggingface.co/")[1],
-          architecture: {
-            modality: `${model.architecture.input_modalities.join("+")}->${model.architecture.output_modalities.join("+")}`,
-            input_modalities: model.architecture.input_modalities,
-            output_modalities: model.architecture.output_modalities,
-            tokenizer: model.architecture.tokenizer,
-            instruct_type: null,
-          },
-          default_parameters: {
-            frequency_penalty: model.defaultParameters?.frequency_penalty,
-            temperature: model.defaultParameters?.temperature,
-            top_p: model.defaultParameters?.top_p,
-          },
-          per_request_limits: { completion_tokens: null, prompt_tokens: null },
-          supported_parameters: offer.supported_parameters,
-          pricing: {
-            prompt: offer.pricing.input,
-            completion: offer.pricing.output,
-            input_cache_read: offer.pricing.cache_read,
-            input_cache_write: offer.pricing.cache_write,
-          },
-          context_length: offer.context,
-          top_provider: {
-            context_length: offer.context,
-            max_completion_tokens: offer.max_output,
-            is_moderated: offer.moderated,
-          },
-        } as Models_Response_Type;
-      }),
+      data: routable
+        .slice(Number(offset), limit === undefined ? undefined : Number(offset) + Number(limit))
+        .map(openAiModel),
     });
   };
 
@@ -365,6 +345,10 @@ export function createGatewayRoutes(resolveDeps: () => Promise<GatewayDeps>) {
     const routable = (await deps.store.listRoutableModels(auth.identity.workspaceId)).filter(
       ({ model }) => model.type === "chat",
     );
+    const id = c.req.param("id");
+    if (id !== undefined) {
+      return singleModel(routable, id, anthropicModel, anthropicErr);
+    }
     const { limit: size, after_id: after, before_id: before } = c.req.query();
     const limit = Number(size ?? 20);
     if (
@@ -384,17 +368,7 @@ export function createGatewayRoutes(resolveDeps: () => Promise<GatewayDeps>) {
     }
     const start = before === undefined ? index + 1 : Math.max(0, index - limit);
     const end = before === undefined ? start + limit : index;
-    const data = routable.slice(start, end).map(({ model, providers }) => {
-      const offer = providers[0]!.offer;
-      return {
-        id: model.slug,
-        type: "model" as const,
-        display_name: model.name,
-        created_at: model.createdAt.toISOString(),
-        max_input_tokens: offer.context,
-        max_tokens: offer.max_output,
-      };
-    });
+    const data = routable.slice(start, end).map(anthropicModel);
     return c.json({
       data,
       has_more: before === undefined ? end < routable.length : start > 0,
@@ -415,6 +389,10 @@ export function createGatewayRoutes(resolveDeps: () => Promise<GatewayDeps>) {
     const routable = (await deps.store.listRoutableModels(auth.identity.workspaceId)).filter(
       ({ model }) => model.type === "chat",
     );
+    const id = c.req.param("id");
+    if (id !== undefined) {
+      return singleModel(routable, id, googleModel, googleErr);
+    }
     const start =
       pageToken === undefined ? 0 : routable.findIndex(({ model }) => model.slug === pageToken) + 1;
     if (pageToken !== undefined && !start) {
@@ -422,16 +400,7 @@ export function createGatewayRoutes(resolveDeps: () => Promise<GatewayDeps>) {
     }
     const page = routable.slice(start, start + limit);
     return c.json({
-      models: page.map(({ model, providers }) => ({
-        name: `models/${model.slug}`,
-        baseModelId: model.slug,
-        displayName: model.name,
-        description: model.description,
-        version: model.launchDate.toISOString().slice(0, 10),
-        inputTokenLimit: providers[0]!.offer.context,
-        outputTokenLimit: providers[0]!.offer.max_output,
-        supportedGenerationMethods: ["interactions"],
-      })),
+      models: page.map(googleModel),
       ...(start + limit < routable.length ? { nextPageToken: page.at(-1)?.model.slug } : {}),
     });
   };
@@ -446,14 +415,104 @@ export function createGatewayRoutes(resolveDeps: () => Promise<GatewayDeps>) {
   app.post("/api/openai/v1/responses", responses);
   app.post("/api/v1/responses", responses);
   app.post("/api/google/v1beta/interactions", interactions);
+  app.get("/api/openai/v1/models/:id{.+}", openAiModels);
   app.get("/api/openai/v1/models", openAiModels);
+  app.get("/api/anthropic/v1/models/:id{.+}", anthropicModels);
   app.get("/api/anthropic/v1/models", anthropicModels);
   // Unified listing for provider-redirect agents: Anthropic clients always send
   // `anthropic-version`; OpenAI clients never do.
-  app.get("/api/v1/models", async (c) =>
-    c.req.header("anthropic-version") ? anthropicModels(c) : openAiModels(c),
-  );
+  const unifiedModels = (c: Context) =>
+    c.req.header("anthropic-version") ? anthropicModels(c) : openAiModels(c);
+  app.get("/api/v1/models", unifiedModels);
+  app.get("/api/v1/models/:id{.+}", unifiedModels);
+  app.get("/api/google/v1beta/models/:id{.+}", googleModels);
   app.get("/api/google/v1beta/models", googleModels);
 
   return app;
+}
+
+const openAiModel = ({ model, providers }: RoutableModel): Models_Response_Type => {
+  const offer = providers[0]!.offer;
+  return {
+    id: model.slug,
+    canonical_slug: model.slug,
+    created: Math.floor(model.createdAt.getTime() / 1000),
+    object: "model",
+    description: model.description,
+    name: model.name,
+    hugging_face_id: model.modelWeights?.split("https://huggingface.co/")[1],
+    architecture: {
+      modality: `${model.architecture.input_modalities.join("+")}->${model.architecture.output_modalities.join("+")}`,
+      input_modalities: model.architecture.input_modalities,
+      output_modalities: model.architecture.output_modalities,
+      tokenizer: model.architecture.tokenizer,
+      instruct_type: null,
+    },
+    default_parameters: {
+      frequency_penalty: model.defaultParameters?.frequency_penalty,
+      temperature: model.defaultParameters?.temperature,
+      top_p: model.defaultParameters?.top_p,
+    },
+    per_request_limits: { completion_tokens: null, prompt_tokens: null },
+    supported_parameters: offer.supported_parameters,
+    pricing: {
+      prompt: offer.pricing.input,
+      completion: offer.pricing.output,
+      input_cache_read: offer.pricing.cache_read,
+      input_cache_write: offer.pricing.cache_write,
+    },
+    context_length: offer.context,
+    top_provider: {
+      context_length: offer.context,
+      max_completion_tokens: offer.max_output,
+      is_moderated: offer.moderated,
+    },
+  } as Models_Response_Type;
+};
+const anthropicModel = ({ model, providers }: RoutableModel) => {
+  const offer = providers[0]!.offer;
+  return {
+    id: model.slug,
+    type: "model" as const,
+    display_name: model.name,
+    created_at: model.createdAt.toISOString(),
+    max_input_tokens: offer.context,
+    max_tokens: offer.max_output,
+    lifecycle: "active",
+    capabilities: {
+      thinking: { supported: model.reasoning },
+      image_input: { supported: model.architecture.input_modalities.includes("image") },
+      pdf_input: { supported: model.architecture.input_modalities.includes("pdf") },
+      structured_outputs: {
+        supported: offer.supported_parameters.some(
+          (p) => p === "structured_outputs" || p === "response_format",
+        ),
+      },
+    },
+  };
+};
+const googleModel = ({ model, providers }: RoutableModel) => ({
+  name: `models/${model.slug}`,
+  baseModelId: model.slug,
+  temperature: model.defaultParameters?.temperature,
+  topP: model.defaultParameters?.top_p,
+  displayName: model.name,
+  description: model.description,
+  version: model.launchDate.toISOString().slice(0, 10),
+  inputTokenLimit: providers[0]!.offer.context,
+  outputTokenLimit: providers[0]!.offer.max_output,
+  supportedGenerationMethods: ["interactions"],
+});
+
+/** Lookup only inside the authenticated chat listing, including for unknown ids. */
+function singleModel(
+  routable: RoutableModel[],
+  id: string,
+  build: (row: RoutableModel) => unknown,
+  error: ErrorBody,
+) {
+  const entry = routable.find((row) => row.model.slug === id);
+  return entry
+    ? Response.json(build(entry))
+    : Response.json(error("Model not found.", 404), { status: 404 });
 }

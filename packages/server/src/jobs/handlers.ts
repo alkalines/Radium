@@ -1,3 +1,4 @@
+import { createSyncHandler, syncJob, syncPayload } from "gateway/gateway/model-sync";
 /**
  * Registers every job handler for the worker. Handler factories owned by other packages are
  * bound here to this process's ports/services; a package that registers at module scope is
@@ -89,3 +90,9 @@ defineJob(
 );
 
 import "agent-runtime/usage/pricing";
+
+defineJob(
+  syncJob,
+  syncPayload,
+  createSyncHandler(async () => (await getServices()).gateway.deps),
+);

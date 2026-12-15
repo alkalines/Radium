@@ -1115,3 +1115,39 @@ describe("unified /api/v1 namespace", () => {
     expect(namespaced.object).toBe("list");
   });
 });
+
+test("native retrieval shares list shapes, paging and nondisclosure across namespaces", async () => {
+  const { apiKey, slug, workspace, owner } = await openAIWorkspace([{ kind: "ok" }]);
+  const other = model(`lab/${crypto.randomUUID()}`);
+  other.global.default_parameters = { temperature: 0, top_p: 0.9 };
+  await owner.caller.gateway.providers.addModels({ workspace, slug: "p", models: [other] });
+  for (const base of ["openai/v1", "anthropic/v1", "google/v1beta", "v1"]) {
+    const path = `/api/${base}/models/`;
+    const response = await get(path + other.global.slug, apiKey.key);
+    expect(response.status).toBe(200);
+    const body = await response.json();
+    if (base === "google/v1beta")
+      expect(body).toMatchObject({ baseModelId: other.global.slug, temperature: 0, topP: 0.9 });
+    else if (base === "anthropic/v1")
+      expect(body).toMatchObject({
+        lifecycle: "active",
+        capabilities: { thinking: { supported: false } },
+      });
+    else expect(body).toMatchObject({ id: other.global.slug, object: "model" });
+    expect((await get(path + "unknown", apiKey.key)).status).toBe(404);
+  }
+  expect(
+    await (
+      await get(`/api/v1/models/${slug}`, apiKey.key, { "anthropic-version": "2023-06-01" })
+    ).json(),
+  ).toMatchObject({ display_name: slug });
+  for (const [offset, id] of [other.global.slug, slug].sort().entries())
+    expect(
+      await (await get(`/api/openai/v1/models?limit=1&offset=${offset}`, apiKey.key)).json(),
+    ).toMatchObject({ data: [{ id }] });
+  for (const query of ["limit=0", "limit=1001", "offset=-1"])
+    expect((await get(`/api/v1/models?${query}`, apiKey.key)).status).toBe(400);
+  await owner.caller.gateway.providers.setEnabled({ workspace, slug: "p", enabled: false });
+  for (const base of ["openai/v1", "anthropic/v1", "google/v1beta", "v1"])
+    expect((await get(`/api/${base}/models/${slug}`, apiKey.key)).status).toBe(404);
+});

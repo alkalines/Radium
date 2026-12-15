@@ -1,3 +1,4 @@
+import { ModelsPanel } from "@/components/gateway/models-panel";
 import { createFileRoute, notFound } from "@tanstack/react-router";
 import type { ComponentType } from "react";
 
@@ -11,6 +12,9 @@ import { WorkspaceSettingsGate } from "@/components/settings/workspace-settings-
 import { requireSession } from "@/lib/require-session";
 
 export const Route = createFileRoute("/gateway/$section")({
+  validateSearch: (search: Record<string, unknown>): { provider?: string } => ({
+    provider: typeof search.provider === "string" ? search.provider : undefined,
+  }),
   staticData: {
     pageTitle: "Gateway",
     screen: "settings",
@@ -28,6 +32,7 @@ export const Route = createFileRoute("/gateway/$section")({
 
 // Each panel renders its own `WorkspacePageHeader`, so the route adds no heading.
 const gatewayPanels: Record<GatewaySection, ComponentType> = {
+  models: ModelsPanel,
   providers: ProvidersPanel,
   credentials: CredentialsPanel,
   routing: RoutingPanel,
