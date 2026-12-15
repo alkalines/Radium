@@ -1,8 +1,7 @@
 import { ModelsPanel } from "@/components/gateway/models-panel";
-import { createFileRoute, notFound } from "@tanstack/react-router";
+import { createFileRoute, notFound, redirect } from "@tanstack/react-router";
 import type { ComponentType } from "react";
 
-import { CredentialsPanel } from "@/components/gateway/credentials-panel";
 import { gatewaySections, type GatewaySection } from "@/components/gateway/gateway-settings";
 import { KeysPanel } from "@/components/gateway/keys-panel";
 import { LimitsPanel } from "@/components/gateway/limits-panel";
@@ -12,14 +11,14 @@ import { WorkspaceSettingsGate } from "@/components/settings/workspace-settings-
 import { requireSession } from "@/lib/require-session";
 
 export const Route = createFileRoute("/gateway/$section")({
-  validateSearch: (search: Record<string, unknown>): { provider?: string } => ({
-    provider: typeof search.provider === "string" ? search.provider : undefined,
-  }),
   staticData: {
     pageTitle: "Gateway",
     screen: "settings",
   },
   async beforeLoad({ params: { section }, context: { queryClient }, location }) {
+    if (section === "credentials") {
+      throw redirect({ to: "/gateway/$section", params: { section: "providers" } });
+    }
     if (!gatewaySections.some((entry) => entry.value === section)) {
       throw notFound();
     }
@@ -34,7 +33,6 @@ export const Route = createFileRoute("/gateway/$section")({
 const gatewayPanels: Record<GatewaySection, ComponentType> = {
   models: ModelsPanel,
   providers: ProvidersPanel,
-  credentials: CredentialsPanel,
   routing: RoutingPanel,
   limits: LimitsPanel,
   keys: KeysPanel,

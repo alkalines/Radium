@@ -141,8 +141,8 @@ export function LimitsPanel() {
                 </EmptyDescription>
               </EmptyHeader>
               <Button asChild>
-                <Link to="/gateway/$section" params={{ section: "credentials" }}>
-                  Open Credentials
+                <Link to="/gateway/$section" params={{ section: "providers" }}>
+                  Open Providers
                 </Link>
               </Button>
             </Empty>
@@ -210,7 +210,7 @@ function CredentialLimitsBlock({
         <p className="text-sm text-muted-foreground">
           {limits.pollable
             ? "No limit data yet. Refresh, or send a request through this credential."
-            : "This provider reports no limits. Set a budget in Credentials to track spend from Radium usage."}
+            : "This provider reports no limits. Set a budget in Providers to track spend from Radium usage."}
         </p>
       )}
     </RowBlock>

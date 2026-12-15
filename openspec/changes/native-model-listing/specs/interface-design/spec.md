@@ -9,7 +9,16 @@ Settings SHALL have a 240px sidebar with `Back to app`, a small search field, th
 #### Scenario: Searching Settings for a page
 
 - **WHEN** the user types in the Settings search field
-- **THEN** only subgroups with matches remain visible — Account (Account, Security, Better Auth UI plugin pages, then Models holding the user's pinned and hidden models and Notifications holding categories, sounds, this device's permission and Web Push, and push devices) and the workspace groups Workspace (General, Workers), Gateway (Models, Providers, Credentials, Routing, API keys), Chat (Chat defaults, Tools), Observability (Activity, Logs, Telemetry) under the `<tile> Workspace: <name> ⌄` switcher heading with the tile aligned with the page icons — and wide data pages (Activity, Logs, Telemetry) MAY exceed the 760px column
+- **THEN** only subgroups with matches remain visible — Account (Account, Security, Better Auth UI plugin pages, then Models holding the user's pinned and hidden models and Notifications holding categories, sounds, this device's permission and Web Push, and push devices) and the workspace groups Workspace (General, Workers), Gateway (Models, Providers, Routing, Limits, API keys), Chat (Chat defaults, Tools), Observability (Activity, Logs, Telemetry) under the `<tile> Workspace: <name> ⌄` switcher heading with the tile aligned with the page icons — and wide data pages (Activity, Logs, Telemetry) MAY exceed the 760px column
+
+### Requirement: Credentials MUST stay masked in Settings Rows
+
+Credential Rows MUST stay masked and SHALL never show secret values.
+
+#### Scenario: Opening the Credentials list
+
+- **WHEN** an owner manages credentials from a provider Row
+- **THEN** only that connection’s credentials appear, with masked previews and no stored secret values
 
 ## ADDED Requirements
 
@@ -62,12 +71,23 @@ Adding a model SHALL offer manual registration, models.dev browsing deduplicated
 
 ### Requirement: Provider screens show assignment, sync, and manual paths
 
-The Providers page SHALL keep connection management and, after a provider is added or synced, show how many offers were assigned, how many candidates await registration, and the last sync result. Model and provider views SHALL expose sync-now, each offer's availability, manual add or edit of an offer, removal, and the automatic-management toggle, with sync failures shown inline and never presented as model removals.
+Providers SHALL combine connection and credential management in one Row per connection. Only the Row’s overflow menu offers Sync now for supported enabled providers. Rows SHALL omit routine sync captions, timestamps and manual-only notices. Model Details SHALL retain availability, manual offer editing, removal and automatic management.
+
+#### Scenario: Manage credentials alongside models
+
+- **WHEN** an owner opens Providers or follows the former Credentials URL
+- **THEN** each connection shows a green Available, red Unavailable or neutral Disabled indicator and the saved credential count where applicable
+- **AND** selecting the status line or `Manage credentials` in the overflow menu opens the same connection’s credential dialog, including when no credentials are saved
+
+#### Scenario: A provider loses its connection
+
+- **WHEN** a provider has no enabled credentials or is disconnected
+- **THEN** its status reads Unavailable, unless the workspace has switched it off, in which case Disabled takes precedence
 
 #### Scenario: Assignment result after adding a provider
 
 - **WHEN** an owner adds a provider with a native listing and registered models match it
-- **THEN** the confirmation names the assigned models' count and any candidates, and those models are routable through the provider without further picking
+- **THEN** the provider’s models dialog shows the assigned count and any candidate count, and those models are routable through the provider without further picking
 
 #### Scenario: Listing-less provider leads to manual addition
 
@@ -77,12 +97,12 @@ The Providers page SHALL keep connection management and, after a provider is add
 #### Scenario: Sync failure is shown as a sync failure
 
 - **WHEN** a manual or scheduled sync fails
-- **THEN** the owner view shows the failure and the last successful sync time, and no model row changes state because of the failure
+- **THEN** the owner view shows the failure in the provider’s models dialog, and no model row changes state because of the failure
 
 #### Scenario: Managing a provider's models
 
 - **WHEN** an owner opens the models of a provider
-- **THEN** the same Models page is filtered to that connection, with a way to clear the filter and add offers from registered models
+- **THEN** a searchable dialog opens over Providers with only that connection’s offers, Details and a way to add offers from registered models; closing it returns to the same list without navigation
 - **AND** the offer editor explains how syncing availability follows upstream listings and how to keep availability under manual control; model rows have no automatic-management switch
 
 ### Requirement: Add model uses a unified wizard

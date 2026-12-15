@@ -342,7 +342,7 @@ function ConfigureProvider({
             <Field>
               <FieldLabel>Subscription authentication</FieldLabel>
               <p className="text-sm text-muted-foreground">
-                Import the provider first, then connect your ChatGPT plan from Credentials using
+                Import the provider first, then connect your ChatGPT plan from Providers using
                 OpenAI's device-code flow.
               </p>
             </Field>

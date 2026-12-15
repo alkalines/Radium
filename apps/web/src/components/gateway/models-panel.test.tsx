@@ -9,7 +9,8 @@ import {
   reviewedProvider,
   validDraft,
 } from "./registration-draft";
-import { SyncCaption } from "./model-sync";
+import { ProviderStatus } from "./provider-credentials";
+import { ListingResult } from "./model-sync";
 
 const models = { a: { id: "unknown/a", name: "Example" } };
 const catalogue = {
@@ -26,7 +27,26 @@ test("one model row names both providers and uses the confirmed author without c
   expect(choice.model.author.slug).toBe("unknown");
   expect(registrationDraft(undefined, author)).toBeUndefined();
 });
-test("failure caption keeps last success and assignment counts visible", () => {
+test("provider status keeps credential management available when disconnected or disabled", () => {
+  const render = (enabled: boolean, connected: boolean, pool: boolean[]) =>
+    renderToStaticMarkup(
+      <ProviderStatus
+        enabled={enabled}
+        connected={connected}
+        credentials={pool.map((enabled) => ({ enabled }))}
+        manage={() => {}}
+      />,
+    );
+  expect(render(true, true, [true])).toContain("Available · 1 credential");
+  expect(render(true, false, [])).toContain("Unavailable · 0 credentials");
+  expect(render(true, true, [false])).toContain("Unavailable · 1 credential");
+  const disabled = render(false, false, [true, false]);
+  expect(disabled).toContain("Disabled · 2 credentials");
+  expect(disabled).toContain('title="Manage credentials"');
+  expect(disabled).toContain('aria-haspopup="dialog"');
+});
+
+test("provider model results keep failures and counts without routine sync captions", () => {
   const sync = {
     supported: true,
     connected: true,
@@ -34,15 +54,15 @@ test("failure caption keeps last success and assignment counts visible", () => {
     suppressedIds: [],
     candidates: [{ upstreamId: "test" }],
     lastSyncedAt: 1234,
+    nextSyncAt: 7890,
     lastError: { message: "Model listing failed.", at: 4567 },
   };
-  const html = renderToStaticMarkup(<SyncCaption sync={sync} />);
+  const html = renderToStaticMarkup(<ListingResult sync={sync} />);
   expect(html).toContain("3 assigned · 1 candidate");
-  expect(html).toContain("Last sync");
+  expect(html).not.toContain("Last sync");
+  expect(html).not.toContain("Next sync");
   expect(html).toContain("Model listing failed.");
-  expect(renderToStaticMarkup(<SyncCaption sync={{ ...sync, supported: false }} />)).toBe(
-    "Manual offers only",
-  );
+  expect(renderToStaticMarkup(<ListingResult sync={{ ...sync, supported: false }} />)).toBe("");
 });
 
 test("assigned and registered models share one list with active prices and context", () => {

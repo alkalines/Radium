@@ -147,17 +147,17 @@ The Anthropic listing SHALL include the model's capabilities and lifecycle where
 
 ### Requirement: Sync state is owner-visible
 
-The owner's provider and model views SHALL show, per provider, the last successful sync time and the last sync result or error, and per offer whether it is available, unavailable, or never synced. Members MUST NOT see credential-derived sync errors beyond the model availability the routable set already shows them.
+The owner's provider and model views SHALL show, per provider, assignment results or sync errors, and per offer whether it is available, unavailable, or never synced. Members MUST NOT see credential-derived sync errors beyond the model availability the routable set already shows them.
 
 #### Scenario: Owner sees why a model vanished
 
 - **WHEN** a model stops being routable because a sync marked its only offer unavailable
-- **THEN** the owner's model view names the provider and its last successful sync, while members see only that the model is unavailable to pick
+- **THEN** the owner's model view names the provider and shows the unavailable offer, while members see only that the model is unavailable to pick
 
 #### Scenario: Repeated sync failures stay visible without routing impact
 
 - **WHEN** scheduled syncs for a provider fail repeatedly
-- **THEN** the owner view shows the failure and its recency, and generation through existing offers is unaffected
+- **THEN** the owner view shows the failure, and generation through existing offers is unaffected
 
 ### Requirement: Provider and model routing controls are independent
 

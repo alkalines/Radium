@@ -1,12 +1,14 @@
-import { SyncButton, SyncCaption } from "./model-sync";
-import { Link } from "@tanstack/react-router";
+import { ProviderModelsDialog } from "./models-panel";
+import { CredentialsDialog } from "./credentials-dialog";
+import { ProviderStatus } from "./provider-credentials";
 import { useEffect, useRef, useState } from "react";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import {
+  KeyRoundIcon,
+  RefreshCwIcon,
   MoreHorizontalIcon,
   PlusIcon,
   RouteIcon,
-  ChevronRightIcon,
   Trash2Icon,
 } from "lucide-react";
 import { toast } from "sonner";
@@ -91,12 +93,19 @@ export function ProvidersPanel() {
   const input = { workspace: workspaceId ?? "" };
   const options = { enabled: workspaceId !== undefined };
   const { data: providers } = useQuery(trpc.gateway.providers.list.queryOptions(input, options));
+  const credentials = useQuery(trpc.gateway.credentials.list.queryOptions(input, options));
+  const pools = Object.groupBy(credentials.data ?? [], (credential) => credential.provider);
+  const sync = useMutation(trpc.gateway.providers.syncModels.mutationOptions(useGatewayRefresh()));
   const setEnabled = useMutation(
     trpc.gateway.providers.setEnabled.mutationOptions(useGatewayRefresh()),
   );
 
   const [importOpen, setImportOpen] = useState(false);
 
+  const [credentialsId, setCredentialsId] = useState<string>();
+  const credentialsProvider = providers?.find((provider) => provider.id === credentialsId);
+  const [modelsId, setModelsId] = useState<string>();
+  const modelsProvider = providers?.find((provider) => provider.id === modelsId);
   const [deletingSlug, setDeletingSlug] = useState<string | null>(null);
 
   const showSkeleton = useMinimumLoading(providers === undefined);
@@ -120,7 +129,7 @@ export function ProvidersPanel() {
     <>
       <WorkspacePageHeader
         title="Providers"
-        description="Connect providers and sync their model listings."
+        description="Manage provider connections, credentials and models."
         action={
           <Button onClick={() => setImportOpen(true)}>
             <PlusIcon data-icon="inline-start" />
@@ -129,6 +138,7 @@ export function ProvidersPanel() {
         }
       />
 
+      {credentials.error && <p role="alert">Could not load provider credentials.</p>}
       {showSkeleton || providers === undefined ? (
         <GroupList
           title="Providers"
@@ -162,35 +172,42 @@ export function ProvidersPanel() {
           description="Turning off a provider stops routing and model sync for the whole workspace."
         >
           {providers.map((provider) => {
+            const pool = pools[provider.slug] ?? [];
+            const needsCredentials = provider.env.length > 0;
+            const manage =
+              needsCredentials && credentials.data
+                ? () => setCredentialsId(provider.id)
+                : undefined;
             const count =
               provider.slug === RADIUM_LOCAL_AI_SLUG
                 ? new Set(provider.models.map((m) => m.model)).size
                 : provider.models.length;
             return (
               <Row
-                key={provider.id}
+                key={`${workspaceId}:${provider.id}`}
                 data-disabled={!provider.enabled}
                 className="flex-wrap data-[disabled=true]:opacity-60 [&>div:first-of-type]:min-w-36"
                 leading={<ProviderLogo slug={provider.slug} className="size-8" />}
-                title={provider.name}
+                title={<span title={provider.name}>{provider.name}</span>}
                 description={
-                  provider.enabled ? <SyncCaption sync={provider.sync} /> : "Disabled for workspace"
+                  <ProviderStatus
+                    enabled={provider.enabled}
+                    connected={provider.sync.connected}
+                    credentials={manage ? pool : undefined}
+                    manage={manage}
+                  />
                 }
               >
-                <Button variant="ghost" size="sm" asChild>
-                  <Link
-                    to="/gateway/$section"
-                    params={{ section: "models" }}
-                    search={{ provider: provider.slug }}
-                    aria-label={`View models for ${provider.name}`}
-                  >
-                    <span className="tabular-nums">
-                      {count} {count === 1 ? "model" : "models"}
-                    </span>
-                    <ChevronRightIcon data-icon="inline-end" />
-                  </Link>
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  aria-label={`View models for ${provider.name}`}
+                  onClick={() => setModelsId(provider.id)}
+                >
+                  <span className="tabular-nums">
+                    {count} {count === 1 ? "model" : "models"}
+                  </span>
                 </Button>
-                <SyncButton provider={provider} />
                 <Switch
                   disabled={setEnabled.isPending}
                   checked={provider.enabled}
@@ -204,6 +221,27 @@ export function ProvidersPanel() {
                     </Button>
                   </DropdownMenuTrigger>
                   <DropdownMenuContent align="end">
+                    {manage && (
+                      <DropdownMenuItem onSelect={manage}>
+                        <KeyRoundIcon /> Manage credentials
+                      </DropdownMenuItem>
+                    )}
+                    {provider.enabled && provider.sync.supported && workspaceId && (
+                      <DropdownMenuItem
+                        disabled={!provider.sync.connected || sync.isPending}
+                        onSelect={() =>
+                          sync.mutate(
+                            { workspace: workspaceId, slug: provider.slug },
+                            {
+                              onSuccess: (result) => toast.info(`Model sync: ${result}`),
+                              onError: (error) => toast.error(error.message),
+                            },
+                          )
+                        }
+                      >
+                        <RefreshCwIcon /> Sync now
+                      </DropdownMenuItem>
+                    )}
                     <DropdownMenuItem
                       variant="destructive"
                       onSelect={() => setDeletingSlug(provider.slug)}
@@ -217,6 +255,20 @@ export function ProvidersPanel() {
             );
           })}
         </GroupList>
+      )}
+      {credentialsProvider && (
+        <CredentialsDialog
+          key={`${workspaceId}:${credentialsProvider.id}`}
+          target={credentialsProvider}
+          credentials={pools[credentialsProvider.slug] ?? []}
+          workspaceId={workspaceId}
+          onOpenChange={(open) => {
+            if (!open) setCredentialsId(undefined);
+          }}
+        />
+      )}
+      {modelsProvider && (
+        <ProviderModelsDialog provider={modelsProvider} close={() => setModelsId(undefined)} />
       )}
       <ImportProviderDialog
         open={importOpen}

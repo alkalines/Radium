@@ -1,11 +1,4 @@
-import {
-  CpuIcon,
-  GaugeIcon,
-  KeyRoundIcon,
-  KeySquareIcon,
-  RouteIcon,
-  WaypointsIcon,
-} from "lucide-react";
+import { CpuIcon, GaugeIcon, KeySquareIcon, RouteIcon, WaypointsIcon } from "lucide-react";
 
 /**
  * Gateway settings pages served by `/gateway/$section`, which render in the 760px settings
@@ -15,7 +8,6 @@ import {
 export const gatewaySections = [
   { value: "models", label: "Models", icon: CpuIcon },
   { value: "providers", label: "Providers", icon: RouteIcon },
-  { value: "credentials", label: "Credentials", icon: KeyRoundIcon },
   { value: "routing", label: "Routing", icon: WaypointsIcon },
   { value: "limits", label: "Limits", icon: GaugeIcon },
   { value: "keys", label: "API keys", icon: KeySquareIcon },

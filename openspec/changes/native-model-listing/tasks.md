@@ -56,6 +56,13 @@
 
 - [x] 9.4 Show a single standard price pair even when providers quote different rates.
 
+## 10. Unified provider management (apps/web)
+
+- [x] 10.1 Merge credential pools into Providers and route old links there.
+- [x] 10.2 Replace the filtered page from 7.2 with a scoped models dialog, move Sync now into the overflow menu and remove routine sync captions.
+- [x] 10.3 Check credential and model rendering, web tests, build and strict OpenSpec validation.
+- [x] 10.4 Open credential management from the status line and overflow menu, and verify connection states and saved counts.
+
 ## Workflow follow-up
 
 - Archive the change after implementation review so the deltas merge into `openspec/specs/gateway/spec.md` and `openspec/specs/interface-design/spec.md`, then verify the archived specs.

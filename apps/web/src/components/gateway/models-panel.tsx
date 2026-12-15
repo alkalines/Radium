@@ -1,12 +1,11 @@
-import { useMemo, useState } from "react";
+import { useState } from "react";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { PlusIcon } from "lucide-react";
 import { toast } from "sonner";
 import type { GlobalModel } from "contracts/gateway/models";
-import { GroupList, Row, RowBlock } from "@/components/harness/group-list";
+import { GroupList, RowBlock } from "@/components/harness/group-list";
 import { formatTokens, formatPerMillion } from "./models-dev-catalogue";
 import { ModelGroups } from "./model-groups";
-import { Link, useSearch } from "@tanstack/react-router";
 import { WorkspacePageHeader } from "@/components/settings/workspace-page-header";
 import { Button } from "@/components/ui/button";
 import {
@@ -22,70 +21,79 @@ import { Spinner } from "@/components/ui/spinner";
 import { useWorkspace } from "@/components/workspaces/workspace-provider";
 import { useTRPC } from "@/lib/use-trpc";
 import { OfferEditor, EditModelTiers, type WorkspaceProviderView } from "./model-manager-dialog";
-import { OfferState, SyncButton, SyncCaption } from "./model-sync";
+import { OfferState, ListingResult } from "./model-sync";
 import { RegistrationDialog } from "./registration-dialog";
 import { useGatewayRefresh } from "./use-gateway-refresh";
 
-export function ModelsPanel() {
+export function ProviderModelsDialog({
+  provider,
+  close,
+}: {
+  provider: WorkspaceProviderView;
+  close: () => void;
+}) {
+  return (
+    <Dialog
+      open
+      onOpenChange={(open) => {
+        if (!open) close();
+      }}
+    >
+      <DialogContent className="max-h-[85svh] overflow-y-auto sm:max-w-2xl">
+        <DialogHeader>
+          <DialogTitle>{provider.name} models</DialogTitle>
+          <DialogDescription>
+            <ListingResult sync={provider.sync} />
+          </DialogDescription>
+        </DialogHeader>
+        <ModelsPanel provider={provider} />
+      </DialogContent>
+    </Dialog>
+  );
+}
+
+export function ModelsPanel({ provider }: { provider?: WorkspaceProviderView }) {
   const { workspaceId } = useWorkspace();
   const trpc = useTRPC();
   const input = { workspace: workspaceId ?? "" };
   const options = { enabled: Boolean(workspaceId) };
-  const { provider: filter } = useSearch({ from: "/gateway/$section" });
   const models = useQuery(trpc.gateway.models.registered.queryOptions(input, options));
   const providers = useQuery(trpc.gateway.providers.list.queryOptions(input, options));
   const [detail, setDetail] = useState<GlobalModel>();
   const [register, setRegister] = useState(false);
   const [search, setSearch] = useState("");
-  const selected = providers.data?.find((p) => p.slug === filter);
-  const connections = useMemo(
-    () => (selected ? [selected] : (providers.data ?? [])),
-    [selected, providers.data],
-  );
-
   if (models.error || providers.error) return <p role="alert">Could not load workspace models.</p>;
   if (!models.data || !providers.data || !workspaceId) return <Spinner />;
+  const connections = provider ? [provider] : providers.data;
+  const addModel = (
+    <Button onClick={() => setRegister(true)}>
+      <PlusIcon data-icon="inline-start" />
+      Add model
+    </Button>
+  );
   return (
     <>
-      <WorkspacePageHeader
-        title="Models"
-        description="Register models and manage the providers that serve them."
-        action={
-          <Button onClick={() => setRegister(true)}>
-            <PlusIcon data-icon="inline-start" />
-            Add model
-          </Button>
-        }
-      />
-      {selected && (
-        <GroupList>
-          <Row
-            title={selected.name}
-            description={
-              selected.enabled ? <SyncCaption sync={selected.sync} /> : "Disabled for workspace"
-            }
-            className="flex-wrap"
-          >
-            <SyncButton provider={selected} />
-            <Button variant="ghost" size="sm" asChild>
-              <Link to="/gateway/$section" params={{ section: "models" }} search={{}}>
-                All providers
-              </Link>
-            </Button>
-          </Row>
-        </GroupList>
+      {!provider && (
+        <WorkspacePageHeader
+          title="Models"
+          description="Register models and manage the providers that serve them."
+          action={addModel}
+        />
       )}
-      <Input
-        placeholder="Search models and authors…"
-        aria-label="Search models and authors"
-        value={search}
-        onChange={(e) => setSearch(e.target.value)}
-      />
+      <div className="flex items-center gap-2">
+        <Input
+          placeholder="Search models and authors…"
+          aria-label="Search models and authors"
+          value={search}
+          onChange={(e) => setSearch(e.target.value)}
+        />
+        {provider && addModel}
+      </div>
       <ModelGroups
-        key={`${workspaceId}:${filter ?? ""}`}
+        key={workspaceId}
         models={models.data}
         providers={connections}
-        filtered={Boolean(selected)}
+        filtered={Boolean(provider)}
         search={search}
         details={setDetail}
       />
