@@ -2,25 +2,33 @@
 export type TabProjectHint = { name: string; color?: string; icon?: string };
 
 /**
- * One open session Tab. Tabs are client UI state (`docs/Interface_Design.md` §4): they hold only
- * IDs and display hints, and session content always loads from the backend.
+ * One open Tab. Tabs are client UI state (`docs/Interface_Design.md` §4): they hold only IDs and
+ * display hints, and session content always loads from the backend.
  */
 export type SessionTab = {
   /** Stable for the Tab's lifetime, including when a draft becomes a saved chat. */
   id: string;
+  /**
+   * What the Tab shows. A session Tab (default) holds a chat or a draft; the single Playground
+   * Tab holds the workbench, so leaving it for another Tab keeps the experiment mounted.
+   */
+  kind?: "playground";
   /** Saved chat; absent while the Tab is an unsent `New session` draft. */
   chatId?: string;
   /** Last known title, shown before the chat loads. */
   title?: string;
   /** Last known Project, shown as the Tab icon before the chat loads; absent without a Project. */
   project?: TabProjectHint;
+  /** Playground Tab only: the saved generation it was opened with, kept across Tabs. */
+  generation?: string;
 };
 
 type PersistedWindow = { tabs: SessionTab[] };
 
 // Open Tabs live in localStorage, never Convex (spec §4). Bump the version suffix whenever the
 // persisted shape changes incompatibly so an old shape is ignored instead of misread; additive
-// optional fields (the `project` hint) keep the key because older entries still validate.
+// optional fields (the `project` hint, the Playground `kind`) keep the key because older entries
+// still validate.
 const storageKey = "radium.tabs.v1";
 
 /**
@@ -57,9 +65,17 @@ export function newTabId() {
   return `tab-${crypto.randomUUID().slice(0, 8)}`;
 }
 
+/**
+ * The one Playground Tab's id. Fixed rather than random: the screen is a singleton, so opening
+ * the Playground from a draft, from Home, or from a generation link focuses the same Tab instead
+ * of stacking workbenches, and its persisted entry is recognizable.
+ */
+export const playgroundTabId = "playground";
+
 function isSessionTab(value: unknown): value is SessionTab {
   if (typeof value !== "object" || value === null) return false;
   if (!("id" in value) || typeof value.id !== "string") return false;
+  if ("kind" in value && value.kind !== undefined && value.kind !== "playground") return false;
   if ("chatId" in value && value.chatId !== undefined && typeof value.chatId !== "string") {
     return false;
   }
@@ -67,6 +83,13 @@ function isSessionTab(value: unknown): value is SessionTab {
     return false;
   }
   if ("project" in value && value.project !== undefined && !isTabProjectHint(value.project)) {
+    return false;
+  }
+  if (
+    "generation" in value &&
+    value.generation !== undefined &&
+    typeof value.generation !== "string"
+  ) {
     return false;
   }
   return true;

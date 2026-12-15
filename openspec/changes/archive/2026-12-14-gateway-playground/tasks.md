@@ -27,3 +27,5 @@
 
 - [x] 4.2 Fill the Panel with the workbench (toolbar, editor and inspector; the HTTP path demoted to the response footer) and use the expanding New Session launcher plus the toolbar Temporary toggle.
 - [x] 4.3 Move generation search, reopen and delete to Home, consolidate the responsive workbench and verify web checks.
+
+- [x] 4.4 Arrange the toolbar as one row: ghost pills for the way back and Temporary at the selectors' height, the wordmark centered by a three-column grid at `lg`, and the wordmark on its own line below it.

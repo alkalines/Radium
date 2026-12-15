@@ -6,9 +6,10 @@ import { authClient } from "@/lib/auth-client";
 import { PlaygroundPanel } from "./panel";
 
 /**
- * The `/playground` screen: the owner-only Gateway workbench as its own Window screen (not a
- * Session Tab). Members never see the entry points, and the procedures refuse them server-side;
- * a direct visit shows the same boundary instead of a broken editor.
+ * The `/playground` screen: the owner-only Gateway workbench, rendered inside the Window's single
+ * Playground Tab (the route renders nothing, so switching Tabs keeps this mounted). Members never
+ * see the entry points, and the procedures refuse them server-side; a direct visit shows the same
+ * boundary instead of a broken editor.
  */
 export function PlaygroundScreen({ generation }: { generation?: string }) {
   const navigate = useNavigate();

@@ -60,6 +60,10 @@ import { Copy, ResponsePane, playgroundEndpoints } from "./response";
  * and the Temporary toggle. Keep the glyph anchored as the label expands on hover or focus;
  * the temporary pill expands toward the screen center. Callers place it: floating over the
  * empty draft, or in the Playground toolbar.
+ *
+ * Floating over the Session's ambient artwork the pill needs its own outline. In the Playground
+ * toolbar it is a quiet ghost chip at the same 28px height as the selectors beside it, so the
+ * toolbar reads as one row instead of two bordered discs among flat controls.
  */
 export function PlaygroundLauncher({
   onOpen,
@@ -80,14 +84,17 @@ export function PlaygroundLauncher({
       Icon: GhostIcon,
     },
   }[mode];
+  const floating = mode === "playground";
   const [hovered, setHovered] = useState(false);
   const [focused, setFocused] = useState(false);
   return (
     <Button
       asChild
-      variant={mode === "temporary" && pressed ? "default" : "outline"}
+      variant={floating ? "outline" : "ghost"}
       className={cn(
-        "h-9 gap-0 overflow-hidden rounded-full px-0 transition-colors",
+        "gap-0 overflow-hidden rounded-full px-0 transition-colors",
+        floating ? "h-9" : "h-7 text-muted-foreground hover:text-foreground",
+        !floating && "aria-pressed:bg-accent aria-pressed:text-foreground",
         mode === "temporary" && "flex-row-reverse",
         className,
       )}
@@ -115,7 +122,10 @@ export function PlaygroundLauncher({
         <m.span
           layout="position"
           transition={transitions.indicator}
-          className="grid size-[calc(2.25rem-2px)] shrink-0 place-items-center"
+          className={cn(
+            "grid shrink-0 place-items-center",
+            floating ? "size-[calc(2.25rem-2px)]" : "size-7",
+          )}
         >
           <Icon aria-hidden="true" className="size-4" />
         </m.span>
@@ -125,7 +135,7 @@ export function PlaygroundLauncher({
             initial={{ opacity: 0 }}
             animate={{ opacity: 1 }}
             transition={transitions.enter}
-            className={mode === "temporary" ? "pl-3.5 text-sm" : "pr-3.5 text-sm"}
+            className={mode === "temporary" ? "pl-3 text-sm" : "pr-3 text-sm"}
           >
             {label}
           </m.span>
@@ -144,14 +154,22 @@ export function PlaygroundPanel({
   userId: string;
   generation?: string;
 }) {
+  const navigate = useNavigate();
   const [entry, setEntry] = useState<Generation>();
   const history = usePlaygroundHistory(userId, workspace, !!generation && !entry);
   // A later deletion or retention rollover must not discard edits in an open screen.
   const saved = history.data?.find((item) => item.id === generation);
   if (!entry && saved) setEntry(saved);
   if (generation && !entry) {
+    // A deleted or rolled-over generation still needs a way out: this state keeps the way back
+    // that the workbench's toolbar normally provides.
     return (
-      <div className="grid h-full place-items-center">
+      <div className="relative grid h-full place-items-center">
+        <PlaygroundLauncher
+          mode="session"
+          className="absolute top-2 left-3"
+          onOpen={() => void navigate({ to: "/playground", search: {}, replace: true })}
+        />
         {history.isError ? (
           <Button variant="outline" onClick={() => history.refetch()}>
             Retry loading generation
@@ -182,37 +200,44 @@ function PlaygroundCard({ workspace, initial }: { workspace: string; initial?: G
     pick(next);
     setOpened(undefined);
     setDraft((id) => id + 1);
+    // Drop the URL's generation so the Tab does not re-open the saved run it just left; the URL
+    // and the Tab's held generation must agree or returning would resurrect the old payload.
+    if (initial) void navigate({ to: "/playground", search: {}, replace: true });
   }
   function goBack() {
-    // The draft Tab (or Home's list) this screen was opened from stays mounted behind it;
-    // history returns there. A direct deep link has nothing to return to but Home.
+    // The Playground lives in its own Tab, so the way back returns to the Tab or Home the owner
+    // came from. Popping history would be wrong: the Playground Tab is not a stack entry, and a
+    // deep link has no previous entry to pop.
     if (typeof window !== "undefined" && window.history.length > 1) window.history.back();
     else void navigate({ to: "/" });
   }
   return (
     <div className="flex h-full min-h-0 flex-col">
-      <div className="relative flex shrink-0 flex-wrap items-center gap-x-3 gap-y-2 border-b px-3 py-2 md:px-14">
+      {/* One row: the way back and the operation selector lead, the wordmark centers, New
+          generation and Temporary trail. The grid keeps the wordmark centered without absolute
+          offsets, so neither expanding pill can grow under it; it starts at `lg` because two
+          1fr columns must still fit a pill with its label open. Narrower, the wordmark takes
+          its own first line and the controls share the second. */}
+      <div className="flex shrink-0 flex-wrap items-center gap-x-3 gap-y-2 border-b px-3 py-2 lg:grid lg:grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)]">
+        <div className="flex min-w-0 items-center gap-1">
+          <PlaygroundLauncher mode="session" onOpen={goBack} />
+          <CapabilityPicker
+            operation={operation}
+            pick={(next) => {
+              if (next !== operation) start(next);
+            }}
+          />
+        </div>
         <h1
           aria-label="Playground"
-          className="flex items-center gap-2.5 md:absolute md:top-1/2 md:left-1/2 md:-translate-x-1/2 md:-translate-y-1/2"
+          className="order-first flex w-full items-center justify-center gap-2.5 lg:order-none lg:w-auto"
         >
           <RadiumWordmark className="h-6 w-auto" />
           <span className="sr-only">Playground</span>
           <span aria-hidden="true" className="h-4 w-px bg-border" />
           <Tag>Experimental</Tag>
         </h1>
-        <PlaygroundLauncher
-          mode="session"
-          className="z-10 md:absolute md:top-1/2 md:left-2 md:-translate-y-1/2"
-          onOpen={goBack}
-        />
-        <CapabilityPicker
-          operation={operation}
-          pick={(next) => {
-            if (next !== operation) start(next);
-          }}
-        />
-        <div className="ml-auto flex items-center gap-1">
+        <div className="ml-auto flex min-w-0 items-center gap-1">
           <Button
             size="sm"
             variant="ghost"
@@ -225,7 +250,6 @@ function PlaygroundCard({ workspace, initial }: { workspace: string; initial?: G
           </Button>
           <PlaygroundLauncher
             mode="temporary"
-            className="z-10 md:absolute md:top-1/2 md:right-2 md:-translate-y-1/2"
             pressed={temporary}
             onOpen={() => setTemporary(!temporary)}
           />

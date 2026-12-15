@@ -16,9 +16,19 @@ The Playground SHALL support structured and raw JSON editing, copying the reques
 - **WHEN** an owner activates Copy curl command at the bottom of the editor
 - **THEN** the clipboard holds a curl call against the operation's equivalent HTTP endpoint carrying the current body and a bearer API-key placeholder, and an invalid draft offers no curl
 
-### Requirement: Playground is an owner-only screen at /playground
+### Requirement: Playground is an owner-only Tab at /playground
 
-The Playground SHALL be its own Window screen at `/playground`, entered from a New Session draft or from Home's Playground list, and SHALL NOT be a mode of a Session Tab or appear in Settings.
+The Playground SHALL be its own Window screen at `/playground`, entered from a New Session draft or from Home's Playground list, held by a single Playground Tab in the Tab strip, and SHALL NOT be a mode of a Session Tab or appear in Settings.
+
+#### Scenario: Leaving and returning keeps the experiment
+
+- **WHEN** an owner edits the workbench, switches to another Tab, and returns to the Playground Tab
+- **THEN** the same editor, operation, Temporary state and response are still there, and no request was reissued
+
+#### Scenario: One Playground Tab
+
+- **WHEN** the owner opens `/playground` again from a draft, from Home, or from a saved generation
+- **THEN** the existing Playground Tab is focused instead of a second one appended, and its close control behaves like any other Tab's
 
 #### Scenario: Discover Playground
 
@@ -48,6 +58,16 @@ The workbench SHALL fill the Panel — a title and operation toolbar above the r
 
 - **WHEN** an owner opens the operation selector
 - **THEN** the live operations are selectable and the planned operations below them are listed disabled with icons and Planned tags, and the editor selector switches the left pane between Parameters and JSON
+
+#### Scenario: Toolbar reads as one row
+
+- **WHEN** an owner views the Playground toolbar at a wide window
+- **THEN** the way back and the operation selector lead, the wordmark with its Experimental tag centers, and New generation and Temporary trail on one row, with the returning controls drawn as ghost pills at the selectors' height rather than bordered buttons, and their labels expanding on hover or focus without covering the wordmark
+
+#### Scenario: Toolbar wraps on narrow windows
+
+- **WHEN** the window is too narrow for the row
+- **THEN** the wordmark takes the first line and the controls share the next, and neither expanding label pushes past the toolbar's edges
 
 ### Requirement: Playground results are presented visually, not as raw JSON
 

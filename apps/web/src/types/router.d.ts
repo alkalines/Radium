@@ -14,9 +14,9 @@ declare module "@tanstack/react-router" {
      * Home tab; `session` hands the Panel to the open session Tabs, which the Window keeps mounted
      * itself (the route component renders nothing); `settings` wraps the route in the Settings
      * sidebar and connects no Tab; `admin` wraps the route in the Admin sidebar (the Settings
-     * layout anatomy over instance sections) and connects no Tab; `playground` renders the
-     * Gateway Playground workbench plainly in the Panel and connects no Tab. Unset routes render
-     * plainly in the Panel.
+     * layout anatomy over instance sections) and connects no Tab; `playground` hands the Panel to
+     * the Window's single Playground Tab (the route renders nothing, like the chat routes), so
+     * leaving and returning keeps the workbench mounted. Unset routes render plainly in the Panel.
      */
     screen?: "home" | "session" | "settings" | "admin" | "playground";
     /**

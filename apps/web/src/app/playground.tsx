@@ -1,12 +1,12 @@
 import { createFileRoute } from "@tanstack/react-router";
 
-import { PlaygroundScreen } from "@/components/gateway/playground/playground-screen";
 import { requireSession } from "@/lib/require-session";
 
 /**
- * The owner-only Gateway Playground workbench. It owns the Panel itself (no Session Tab), so the
- * URL is `/playground` rather than a mode inside a draft chat; `generation` reopens a saved run
- * from Home.
+ * The owner-only Gateway Playground. `/playground` focuses the Window's single Playground Tab, and
+ * the Window renders the workbench itself (like the chat routes), so a visit from another Tab
+ * keeps that Tab's editor, response and Temporary state mounted. `generation` reopens a saved run
+ * from Home in the same Tab.
  */
 export const Route = createFileRoute("/playground")({
   staticData: {
@@ -20,8 +20,5 @@ export const Route = createFileRoute("/playground")({
     const session = await requireSession({ queryClient, location });
     return { session };
   },
-  component: function PlaygroundRoute() {
-    const { generation } = Route.useSearch();
-    return <PlaygroundScreen generation={generation} />;
-  },
+  component: () => null,
 });
