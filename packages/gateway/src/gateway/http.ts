@@ -98,6 +98,8 @@ async function completionRoute<T>(
     schema: z.ZodType<T>;
     errorBody: ErrorBody;
     apiKeyHeader?: boolean;
+    /** Accept an OpenRouter-style ordered `models` list without a primary `model`. */
+    modelsList?: boolean;
     create: (args: CompletionRouteArgs<T>) => Promise<Response>;
   },
 ): Promise<Response> {
@@ -117,6 +119,7 @@ async function completionRoute<T>(
   // OpenRouter also accepts an ordered list without a separate primary model.
   // Preserve the original request for capture and validate the entire list below.
   const input =
+    route.modelsList &&
     body &&
     typeof body === "object" &&
     !("model" in body) &&
@@ -181,6 +184,7 @@ export function createGatewayRoutes(resolveDeps: () => Promise<GatewayDeps>) {
     return completionRoute(c, deps, {
       schema: ChatCompletions_RequestBody,
       errorBody: openAIErrorBody,
+      modelsList: true,
       create: async (args) =>
         createCompletion(args.data, {
           deps,
@@ -254,6 +258,7 @@ export function createGatewayRoutes(resolveDeps: () => Promise<GatewayDeps>) {
       schema: Messages_RequestBody,
       errorBody: anthropicErr,
       apiKeyHeader: true,
+      modelsList: true,
       create: async (args) =>
         createAnthropicCompletion(args.data, {
           deps,
@@ -272,6 +277,7 @@ export function createGatewayRoutes(resolveDeps: () => Promise<GatewayDeps>) {
     return completionRoute(c, deps, {
       schema: Responses_RequestBody,
       errorBody: openAIErrorBody,
+      modelsList: true,
       create: async (args) =>
         createResponsesCompletion(args.data, {
           deps,
@@ -290,6 +296,7 @@ export function createGatewayRoutes(resolveDeps: () => Promise<GatewayDeps>) {
     return completionRoute(c, deps, {
       schema: Interactions_RequestBody,
       errorBody: googleErr,
+      modelsList: true,
       create: async (args) =>
         createInteractionsCompletion(args.data, {
           deps,

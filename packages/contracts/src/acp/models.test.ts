@@ -31,6 +31,67 @@ describe("acpConfigValueFor", () => {
     expect(acpConfigValueFor(config, "model", "model-b")).toBe("radium/model-b");
   });
 
+  test("an exact radium choice wins over an earlier native-provider choice for the same slug", () => {
+    const both: AcpConfig = {
+      options: [
+        {
+          type: "select",
+          id: "model",
+          name: "Model",
+          category: "model",
+          currentValue: "openai/model-a",
+          choices: [
+            { value: "openai/model-a", name: "OpenAI Model A" },
+            { value: "radium/model-a", name: "Radium Gateway / Model A" },
+          ],
+        },
+      ],
+    };
+    expect(acpConfigValueFor(both, "model", "model-a")).toBe("radium/model-a");
+    expect(acpConfigValueFor(both, "model", "openai/model-a")).toBe("openai/model-a");
+  });
+
+  test("a radium choice wins a model-key match over an earlier native choice", () => {
+    const dottedBoth: AcpConfig = {
+      options: [
+        {
+          type: "select",
+          id: "model",
+          name: "Model",
+          category: "model",
+          currentValue: "openai/gpt-5.6-luna",
+          choices: [
+            { value: "openai/gpt-5.6-luna", name: "GPT-5.6 Luna" },
+            { value: "radium/gpt-5.6-luna", name: "GPT-5.6 Luna" },
+          ],
+        },
+      ],
+    };
+    expect(acpConfigValueFor(dottedBoth, "model", "gpt-5-6-luna")).toBe("radium/gpt-5.6-luna");
+  });
+
+  test("slug mapping does not rewrite non-model selects", () => {
+    const withThought: AcpConfig = {
+      options: [
+        {
+          type: "select",
+          id: "thought_level",
+          name: "Thought level",
+          category: "thought_level",
+          currentValue: "other/low",
+          choices: [
+            { value: "other/low", name: "Low" },
+            { value: "radium/low", name: "Radium Low" },
+            { value: "other/gpt-5.6-luna", name: "Dotted" },
+          ],
+        },
+      ],
+    };
+    expect(acpConfigValueFor(withThought, "thought_level", "low")).toBe("low");
+    expect(acpConfigValueFor(withThought, "thought_level", "gpt-5-6-luna")).toBe("gpt-5-6-luna");
+    expect(acpConfigValueFor(withThought, "thought_level", "other/low")).toBe("other/low");
+  });
+
   test("a slug matches by model key when suffixes differ in punctuation", () => {
     const dotted: AcpConfig = {
       options: [

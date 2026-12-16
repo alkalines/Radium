@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "bun:test";
+import { InvalidArgumentError } from "ai";
 import type {
   Experimental_DecisionModelV4,
   Experimental_ExtractionModelV4,
@@ -12,7 +13,7 @@ import {
   openRouterDecisionsBaseURL,
 } from "./decisions/openrouter-models";
 import { runDecisionsAttempt, runExtractionsAttempt } from "./decisions/service";
-import { translateState } from "./decisions/translate";
+import { translateFields, translateState } from "./decisions/translate";
 import { Decisions_RequestBody, Extractions_RequestBody } from "./decisions/types";
 import { CompletionRequestError } from "./pipeline";
 import type { Generation } from "./usage";
@@ -386,4 +387,62 @@ test("OpenRouter extraction model serves estimate distributions", async () => {
   assert.equal(response.answers.days_to_pay?.mean, 29.5);
   assert.equal(response.usage.cost, 0.0000655);
   assert.equal(settled[0]!.reportedCost, 0.0000655);
+});
+
+test("extraction fields forward unit and null_threshold for every field type", () => {
+  const fields = translateFields({
+    name: { type: "text", unit: "chars", null_threshold: 0.5 },
+    when: { type: "date", unit: "day", null_threshold: 0.25 },
+    amount: { type: "number", integer: true, null_threshold: 0.1 },
+    tags: { type: "list", items: "text", unit: "items", null_threshold: 0.75 },
+  });
+  assert.equal(fields.name?.unit, "chars");
+  assert.equal(fields.name?.null_threshold, 0.5);
+  assert.equal(fields.when?.unit, "day");
+  assert.equal(fields.when?.null_threshold, 0.25);
+  assert.equal(fields.amount?.null_threshold, 0.1);
+  assert.equal(fields.tags?.unit, "items");
+  assert.equal(fields.tags?.null_threshold, 0.75);
+});
+
+test("InvalidArgumentError from a decision model maps to a capability error", async () => {
+  const model: Experimental_DecisionModelV4 = {
+    specificationVersion: "v4",
+    provider: "fake",
+    modelId: "dec-model",
+    supportedQuestionTypes: ["boolean"],
+    doDecide: async () => {
+      throw new InvalidArgumentError({ parameter: "state", value: "x", message: "bad state" });
+    },
+  };
+  const { settled, settle } = recorder();
+  await assert.rejects(
+    runDecisionsAttempt(
+      { model: "m", state: "x", questions: { q: { type: "noul" } } },
+      fakeDecisionProvider(model),
+      settle,
+    ),
+    (error: unknown) => error instanceof CompletionRequestError && error.capability,
+  );
+  assert.equal(settled.length, 0);
+});
+
+test("box questions may omit instructions and state media URLs are SSRF-guarded", () => {
+  assert.equal(
+    Decisions_RequestBody.safeParse({
+      model: "m",
+      state: "x",
+      questions: { q: { type: "box" } },
+    }).success,
+    true,
+  );
+  assert.throws(
+    () =>
+      translateState(
+        [{ type: "image_url", image_url: { url: "http://127.0.0.1/x.png" } }],
+        undefined,
+        true,
+      ),
+    CompletionRequestError,
+  );
 });

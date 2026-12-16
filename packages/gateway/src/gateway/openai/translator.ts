@@ -21,7 +21,7 @@ import {
   type RawFacts,
   type genCallbackType,
 } from "../pipeline";
-import { mediaTypeForUrl, mediaUrl } from "../media";
+import { mediaTypeForName, mediaTypeForUrl, mediaUrl } from "../media";
 import { routerReasoning } from "../reasoning";
 import { ReasoningDetail } from "./messages";
 
@@ -220,7 +220,8 @@ export function openAIToModelMessages(
                       return {
                         type: "file" as const,
                         data: url,
-                        mediaType: mediaTypeForUrl(url),
+                        mediaType:
+                          mediaTypeForUrl(url, "") || mediaTypeForName(file.filename ?? ""),
                         ...(file.filename ? { filename: file.filename } : {}),
                       };
                     }

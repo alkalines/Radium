@@ -183,8 +183,9 @@ export class TelemetryCapture implements GatewayCaptureHandle {
         const value = fields?.[key];
         return typeof value === "string" ? value : undefined;
       };
+      // Snapshot before the caller rewrites ids in place; the stored blob keeps the served ids.
       this.opaqueOutput = {
-        payload,
+        payload: structuredClone(payload),
         finishReason: text("finish_reason") ?? text("stop_reason") ?? text("status"),
       };
     } catch {

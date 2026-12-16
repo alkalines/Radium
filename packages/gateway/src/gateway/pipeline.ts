@@ -23,7 +23,7 @@ import type {
 } from "../deps";
 import type { RoutedProvider } from "./connector";
 import { collectRouterContinuations, RouterContinuations } from "./reasoning";
-import { assertModelKind, GatewayRequestError } from "./routable";
+import { GatewayRequestError } from "./routable";
 import {
   type AttemptOutcome,
   RoutingError,
@@ -37,6 +37,7 @@ import {
   upstreamFailureFromError,
   type UpstreamFailure,
 } from "./routing/failures";
+import { mediaUrl } from "./media";
 
 export { CompletionRequestError };
 import type { RoutingPreferences } from "./routing/preferences";
@@ -73,6 +74,10 @@ export type RawFacts = {
   providerId?: string;
   finishReason?: string;
   stopSequence?: string;
+  /** Anthropic `message_start` usage, for the Messages stream's opening usage block. */
+  inputTokens?: number;
+  cacheReadTokens?: number;
+  cacheWriteTokens?: number;
 };
 
 /** Called after a generation settles; timing values are milliseconds and callback failures are non-fatal. */
@@ -560,6 +565,12 @@ export function createAISDKStream(
                       typeof creation.ephemeral_1h_input_tokens === "number"
                     )
                       rawFacts.cacheWrite1h = creation.ephemeral_1h_input_tokens;
+                    if (typeof usage.input_tokens === "number")
+                      rawFacts.inputTokens = usage.input_tokens;
+                    if (typeof usage.cache_read_input_tokens === "number")
+                      rawFacts.cacheReadTokens = usage.cache_read_input_tokens;
+                    if (typeof usage.cache_creation_input_tokens === "number")
+                      rawFacts.cacheWriteTokens = usage.cache_creation_input_tokens;
                     if (speed === "fast") rawFacts.serviceTier = "priority";
                     else if (speed === "standard") rawFacts.serviceTier = "default";
                   } else if (typeof tierValue === "string") rawFacts.serviceTier = tierValue;
@@ -611,11 +622,7 @@ export function createAISDKStream(
       ? undefined
       : async (files) =>
           files.map(({ url, isUrlSupportedByModel }) => {
-            if (!["http:", "https:"].includes(url.protocol) || url.username || url.password) {
-              throw new CompletionRequestError(
-                "Expected an HTTP(S) media URL without credentials.",
-              );
-            }
+            mediaUrl(url.href);
             if (!isUrlSupportedByModel && npm !== "@ai-sdk/google" && !responsesProvider) {
               throw new CompletionRequestError(
                 "This provider cannot accept the supplied media URL.",
@@ -973,12 +980,12 @@ export async function runCompletion<T>(args: RunCompletionArgs<T>): Promise<Resp
     for (const model of models) {
       context.signal?.throwIfAborted();
       try {
-        // Type gate before routing: a chat model cannot serve embeddings and vice versa.
-        await assertModelKind(context.deps.store.db, model, args.kind ?? "completion");
+        // Type gate runs inside the routing plan: a chat model cannot serve embeddings and vice versa.
         const [plan, session] = await Promise.all([
           planRouting(context.deps.store.db, {
             workspaceId: context.workspaceId,
             model,
+            kind: args.kind ?? "completion",
             serviceTier: args.serviceTier,
             inferenceMode: args.inferenceMode,
             preferences: args.preferences ?? { allowFallbacks: true },
@@ -1147,7 +1154,14 @@ async function streamingCompletion<T>(
           return { ok: false as const, failure };
         }
         committed = true;
-        if (pending) await record(pending);
+        // Usage persistence is best-effort: a record failure must never fail over a committed stream.
+        if (pending) {
+          try {
+            await record(pending);
+          } catch {
+            pending = undefined;
+          }
+        }
         return { ok: true as const, value: { ...outcome.value, reader, first: first.value } };
       } catch (error) {
         return { ok: false as const, failure: completionFailure(error, false) };
@@ -1160,72 +1174,85 @@ async function streamingCompletion<T>(
   const providerSlug = routed.provider.info.slug;
   frameState.providerSlug = providerSlug;
   const encoder = new TextEncoder();
+  // Framing runs under pull() so a slow client backpressures the upstream reader instead of
+  // buffering the whole stream in start(). Opt-in Chat metadata belongs on the final chunk.
+  let pendingChat: string | undefined;
+  let firstPending = true;
+  let result: CaptureResult = { status: "ok" };
+  const attachMetadata = (json: string) =>
+    JSON.stringify({
+      ...JSON.parse(json),
+      openrouter_metadata: metadata?.forProvider(providerSlug),
+    });
+  const forward = (
+    controller: ReadableStreamDefaultController<Uint8Array>,
+    providerPayload: string,
+  ) => {
+    const send = (text: string) => controller.enqueue(encoder.encode(text));
+    spec.captureChunk?.(capture, providerPayload, frameState);
+    const transformed = spec.transformChunk
+      ? spec.transformChunk(providerPayload, frameState)
+      : providerPayload;
+    if (transformed === undefined) return;
+    if (metadata && spec.protocol === "chat-completions") {
+      if (pendingChat) send(`data: ${pendingChat}\n\n`);
+      pendingChat = transformed;
+    } else if (
+      metadata &&
+      /^(?:event: (?:response\.(?:completed|incomplete)|message_stop|interaction\.completed))\n/.test(
+        transformed,
+      )
+    ) {
+      send(
+        transformed.replace(/^data: (.+)$/m, (_, json: string) => `data: ${attachMetadata(json)}`),
+      );
+    } else send(spec.frame ? spec.frame(transformed) : `data: ${transformed}\n\n`);
+  };
+  const finalize = async (
+    controller: ReadableStreamDefaultController<Uint8Array>,
+    captureResult: CaptureResult,
+  ) => {
+    spec.captureFinal?.(capture, translatorStream);
+    const terminal =
+      capture && captureResult.status === "ok"
+        ? terminalCapture(translatorStream.finalPayload?.())
+        : captureResult;
+    await capture?.finish(terminal);
+    controller.close();
+  };
   const body = new ReadableStream<Uint8Array>({
-    // Opt-in Chat metadata belongs on the final JSON chunk before [DONE].
-    async start(controller) {
+    async pull(controller) {
       const send = (text: string) => controller.enqueue(encoder.encode(text));
-      let pendingChat: string | undefined;
-      const attachMetadata = (json: string) =>
-        JSON.stringify({
-          ...JSON.parse(json),
-          openrouter_metadata: metadata?.forProvider(providerSlug),
-        });
-      const forward = (providerPayload: string) => {
-        spec.captureChunk?.(capture, providerPayload, frameState);
-        const transformed = spec.transformChunk
-          ? spec.transformChunk(providerPayload, frameState)
-          : providerPayload;
-        if (transformed === undefined) return;
-        if (metadata && spec.protocol === "chat-completions") {
-          if (pendingChat) send(`data: ${pendingChat}\n\n`);
-          pendingChat = transformed;
-        } else if (
-          metadata &&
-          /^(?:event: (?:response\.(?:completed|incomplete)|message_stop|interaction\.completed))\n/.test(
-            transformed,
-          )
-        ) {
-          send(
-            transformed.replace(
-              /^data: (.+)$/m,
-              (_, json: string) => `data: ${attachMetadata(json)}`,
-            ),
-          );
-        } else send(spec.frame ? spec.frame(transformed) : `data: ${transformed}\n\n`);
-      };
-
-      let result: CaptureResult = { status: "ok" };
       try {
-        forward(first);
-        while (true) {
-          const next = await reader.read();
-          if (next.done) break;
-          forward(next.value);
+        if (firstPending) {
+          firstPending = false;
+          forward(controller, first);
+          return;
         }
-        if (pendingChat) send(`data: ${attachMetadata(pendingChat)}\n\n`);
-        if (spec.endFrame) send(spec.endFrame);
+        const next = await reader.read();
+        if (next.done) {
+          if (pendingChat) send(`data: ${attachMetadata(pendingChat)}\n\n`);
+          if (spec.endFrame) send(spec.endFrame);
+          // A canceled stream is finished by `cancel`, after the translator settled usage.
+          if (!streamCanceled) await finalize(controller, result);
+          return;
+        }
+        forward(controller, next.value);
       } catch (error) {
-        if (!streamCanceled) {
-          // Output already reached the client, so the failure is reported, never retried.
-          const failure = completionFailure(error, true);
-          await routed.reportLateFailure(failure);
-          if (pendingChat) send(`data: ${pendingChat}\n\n`);
-          send(
-            translatorStream.errorFrame?.(failure) ?? spec.streamErrorFrame(failure, providerSlug),
-          );
-          result =
-            failure.kind === "aborted" || context.signal?.aborted
-              ? { status: "aborted", canceled: true }
-              : { status: "error", error: { message: failure.message, status: failure.status } };
-        }
+        if (streamCanceled) return;
+        // Output already reached the client, so the failure is reported, never retried.
+        const failure = completionFailure(error, true);
+        await routed.reportLateFailure(failure);
+        if (pendingChat) send(`data: ${pendingChat}\n\n`);
+        send(
+          translatorStream.errorFrame?.(failure) ?? spec.streamErrorFrame(failure, providerSlug),
+        );
+        result =
+          failure.kind === "aborted" || context.signal?.aborted
+            ? { status: "aborted", canceled: true }
+            : { status: "error", error: { message: failure.message, status: failure.status } };
+        await finalize(controller, result);
       }
-      // A canceled stream is finished by `cancel`, after the translator settled usage.
-      if (streamCanceled) return;
-      spec.captureFinal?.(capture, translatorStream);
-      if (capture && result.status === "ok")
-        result = terminalCapture(translatorStream.finalPayload?.());
-      await capture?.finish(result);
-      controller.close();
     },
     async cancel(reason) {
       streamCanceled = true;

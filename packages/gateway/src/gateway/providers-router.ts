@@ -3,6 +3,7 @@ import { enqueue, wakeJobRunners } from "platform/jobs/enqueue";
 import { ensureGlobalModels, ownerProviders } from "./catalogue";
 import { syncJob, setSuppression } from "./model-sync";
 import { listingAdapters } from "./discovery";
+import { providerApiUrl } from "./media";
 import { TRPCError } from "@trpc/server";
 import { importModelSchema } from "contracts/gateway/models";
 import {
@@ -43,6 +44,18 @@ const importModelsSchema = z.array(importModelSchema).max(MAX_PROVIDER_MODELS);
  * one endpoint. An endpoint stored anywhere else could never be reached, so refuse it (and
  * refuse a local offer that lacks one) instead of storing an unreachable offer.
  */
+/** Validate a stored endpoint URL before it can be fetched with workspace credentials. */
+function assertApiUrl(npm: string, api: string): void {
+  try {
+    providerApiUrl(api, npm);
+  } catch (error) {
+    throw new TRPCError({
+      code: "BAD_REQUEST",
+      message: error instanceof Error ? error.message : "Provider api URL is invalid.",
+    });
+  }
+}
+
 function assertOfferEndpoints(npm: string, models: ProviderModel[]): void {
   for (const model of models) {
     if (npm === RADIUM_LOCAL_AI_NPM) {
@@ -52,6 +65,7 @@ function assertOfferEndpoints(npm: string, models: ProviderModel[]): void {
           message: `Radium Local AI offer ${model.model} requires the endpoint of the engine serving it.`,
         });
       }
+      assertApiUrl(npm, model.endpoint);
     } else if (model.endpoint) {
       throw new TRPCError({
         code: "BAD_REQUEST",
@@ -181,6 +195,7 @@ export const providersRouter = router({
           message: "OpenAI-compatible providers require an api base URL.",
         });
       }
+      if (info.api) assertApiUrl(info.npm, info.api);
       if (info.npm === RADIUM_LOCAL_AI_NPM && info.slug !== RADIUM_LOCAL_AI_SLUG) {
         throw new TRPCError({
           code: "BAD_REQUEST",

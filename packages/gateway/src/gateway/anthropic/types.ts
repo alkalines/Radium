@@ -88,7 +88,7 @@ export type MessagesRequestContentBlock_Type = z.infer<typeof MessagesRequestCon
 
 const message = z.object({
   role: z.union([z.literal("user"), z.literal("assistant")]),
-  content: z.union([z.string(), z.array(MessagesRequestContentBlock)]),
+  content: z.union([z.string(), z.array(MessagesRequestContentBlock).min(1)]),
 });
 
 /** `POST /v1/messages` request body. `max_tokens` is required by Anthropic; the translator fills it. */
@@ -99,7 +99,7 @@ export const Messages_RequestBody = z.strictObject({
   max_tokens: z.optional(z.int().positive()),
   temperature: z.optional(z.number()),
   top_p: z.optional(z.number()),
-  top_k: z.optional(z.int()),
+  top_k: z.optional(z.int().nonnegative()),
   stop_sequences: z.optional(z.array(z.string())),
   stream: z.optional(z.boolean()),
   tools: z.optional(
@@ -109,7 +109,7 @@ export const Messages_RequestBody = z.strictObject({
           type: z.optional(z.string()),
           name: z.optional(z.string()),
           description: z.optional(z.string()),
-          input_schema: z.optional(z.any()),
+          input_schema: z.optional(z.record(z.string(), z.unknown())),
           strict: z.optional(z.boolean()),
           cache_control: z.optional(cacheControl),
         })
@@ -129,7 +129,7 @@ export const Messages_RequestBody = z.strictObject({
     z
       .object({
         type: z.union([z.literal("enabled"), z.literal("adaptive"), z.literal("disabled")]),
-        budget_tokens: z.optional(z.number()),
+        budget_tokens: z.optional(z.int().nonnegative()),
       })
       .loose(),
   ),
@@ -154,7 +154,7 @@ export const Messages_RequestBody = z.strictObject({
     z
       .object({
         exclude: z.optional(z.boolean()),
-        max_tokens: z.optional(z.number()),
+        max_tokens: z.optional(z.int().nonnegative()),
         effort: z.optional(z.string()),
       })
       .loose(),
@@ -300,6 +300,8 @@ export function anthropicErrorStatusType(status: number): string {
   if (status === 401) return "authentication_error";
   if (status === 403) return "permission_error";
   if (status === 404) return "not_found_error";
+  if (status === 413) return "request_too_large";
   if (status === 429) return "rate_limit_error";
+  if (status === 529) return "overloaded_error";
   return "api_error";
 }

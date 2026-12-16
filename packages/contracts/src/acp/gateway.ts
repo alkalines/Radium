@@ -58,11 +58,19 @@ export function acpGatewayApiType(apiType: string): apiType is AcpGatewayApiType
   return (ACP_GATEWAY_API_TYPES as readonly string[]).includes(apiType);
 }
 
-/** Whether a reported providers list supports provider redirect to the Gateway. */
+/**
+ * Whether a reported providers list supports provider redirect to the Gateway. A required
+ * provider that supports neither Gateway protocol cannot be redirected (it would stay enabled
+ * on its native config), so it vetoes the offer even when another provider qualifies — the
+ * same rule the Worker enforces in `redirectProviderToGateway`.
+ */
 export function acpProvidersOfferGateway(
   providers: readonly AcpProviderReport[] | undefined,
 ): boolean {
-  return !!providers?.some((provider) => provider.supported.some(acpGatewayApiType));
+  if (!providers?.some((provider) => provider.supported.some(acpGatewayApiType))) return false;
+  return !providers.some(
+    (provider) => provider.required && !provider.supported.some(acpGatewayApiType),
+  );
 }
 
 /**

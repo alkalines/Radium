@@ -1,5 +1,10 @@
 import { useMemo, useState } from "react";
-import type { AcpConfig, AcpConfigOption, AcpDraftConfig } from "contracts/acp/contract";
+import type {
+  AcpConfig,
+  AcpConfigOption,
+  AcpDraftConfig,
+  AcpProfile,
+} from "contracts/acp/contract";
 import { acpModelName, inferModelAuthor, modelKey, nameKey } from "contracts/acp/models";
 import { ChevronDownIcon, SlidersHorizontalIcon } from "lucide-react";
 
@@ -82,6 +87,28 @@ export function acpGatewayDraftConfig(
         : option,
     ),
   };
+}
+
+/**
+ * The `set_config` commands to send after `session/new`. A native session already starts at the
+ * agent's reported defaults, so an untouched native draft sends nothing. A Gateway session's
+ * picker default is synthetic (the first Gateway model substituted for the agent's native
+ * choice), so without an explicit model choice the default still has to be sent for the Worker
+ * to map it onto the agent's live choice.
+ */
+export function acpDraftSubmitConfig(
+  defaults: AcpConfig | undefined,
+  draft: AcpDraftConfig | undefined,
+  profile: AcpProfile,
+): AcpDraftConfig["config"] {
+  const commands = draft?.config ?? [];
+  if (profile !== "gateway") return commands;
+  const model = defaults?.options.find(
+    (option) => option.category === "model" && option.type === "select",
+  );
+  if (!model || model.type !== "select") return commands;
+  if (commands.some((entry) => entry.configId === model.id)) return commands;
+  return [{ configId: model.id, value: model.currentValue }, ...commands];
 }
 
 /** One agent choice of a unified model: the provider it routes through and the value to send. */

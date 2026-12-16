@@ -120,7 +120,7 @@ const functionTool = z.object({
   type: z.literal("function"),
   name: z.string(),
   description: z.optional(z.string()),
-  parameters: z.optional(z.any()),
+  parameters: z.optional(z.record(z.string(), z.unknown())),
   strict: z.optional(z.boolean()),
   cache_control: z.optional(ResponsesCacheControl),
 });
@@ -129,7 +129,7 @@ const customTool = z.object({
   type: z.literal("custom"),
   name: z.string(),
   description: z.optional(z.string()),
-  format: z.optional(z.any()),
+  format: z.optional(z.record(z.string(), z.unknown())),
   cache_control: z.optional(ResponsesCacheControl),
 });
 
@@ -163,8 +163,8 @@ export const Responses_RequestBody = z.strictObject({
   max_output_tokens: z.optional(z.int().positive()),
   reasoning: z.optional(
     z.strictObject({
-      effort: z.optional(z.string()),
-      summary: z.optional(z.string()),
+      effort: z.optional(z.enum(["none", "minimal", "low", "medium", "high", "xhigh", "max"])),
+      summary: z.optional(z.enum(["auto", "concise", "detailed"])),
       max_tokens: z.optional(z.int().positive()),
       enabled: z.optional(z.boolean()),
       exclude: z.optional(z.boolean()),
@@ -210,7 +210,7 @@ export const Responses_RequestBody = z.strictObject({
           z.object({
             type: z.literal("json_schema"),
             name: z.string(),
-            schema: z.optional(z.any()),
+            schema: z.optional(z.record(z.string(), z.unknown())),
             strict: z.optional(z.boolean()),
             description: z.optional(z.string()),
           }),

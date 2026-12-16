@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import type { AcpConfig } from "contracts/acp/contract";
 import type { ModelOption } from "@/components/models/model-options";
-import { acpGatewayDraftConfig, acpModelConfig } from "./config-controls";
+import { acpDraftSubmitConfig, acpGatewayDraftConfig, acpModelConfig } from "./config-controls";
 
 const defaults: AcpConfig = {
   options: [
@@ -53,6 +53,38 @@ describe("acpGatewayDraftConfig", () => {
     expect(acpGatewayDraftConfig(undefined, gatewayModels)).toBeUndefined();
     expect(acpGatewayDraftConfig(defaults, [])).toBeUndefined();
     expect(acpGatewayDraftConfig({ options: [] }, gatewayModels)).toBeUndefined();
+  });
+});
+
+describe("acpDraftSubmitConfig", () => {
+  const gatewayDefaults = acpGatewayDraftConfig(defaults, gatewayModels);
+
+  test("an untouched Gateway draft still sends the picker default model", () => {
+    expect(acpDraftSubmitConfig(gatewayDefaults, { config: [] }, "gateway")).toEqual([
+      { configId: "model", value: "openai/gpt-a" },
+    ]);
+    expect(acpDraftSubmitConfig(gatewayDefaults, undefined, "gateway")).toEqual([
+      { configId: "model", value: "openai/gpt-a" },
+    ]);
+  });
+
+  test("an explicit Gateway model choice is sent unchanged, without the default", () => {
+    const draft = { config: [{ configId: "model", value: "anthropic/claude-b" }] };
+    expect(acpDraftSubmitConfig(gatewayDefaults, draft, "gateway")).toEqual(draft.config);
+  });
+
+  test("an untouched model alongside another Gateway change still sends the default", () => {
+    const draft = { config: [{ configId: "effort", value: "medium" }] };
+    expect(acpDraftSubmitConfig(gatewayDefaults, draft, "gateway")).toEqual([
+      { configId: "model", value: "openai/gpt-a" },
+      { configId: "effort", value: "medium" },
+    ]);
+  });
+
+  test("an untouched native draft sends nothing, as the agent already starts there", () => {
+    expect(acpDraftSubmitConfig(defaults, { config: [] }, "native")).toEqual([]);
+    const draft = { config: [{ configId: "model", value: "native/two" }] };
+    expect(acpDraftSubmitConfig(defaults, draft, "native")).toEqual(draft.config);
   });
 });
 

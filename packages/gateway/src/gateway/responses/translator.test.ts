@@ -946,3 +946,34 @@ test("top_k, top-level cache_control and strict top-level validation", () => {
   const tools = canonical.buildTools();
   assert.ok(JSON.stringify(tools).includes('"cacheControl":{"type":"ephemeral"}'));
 });
+
+test("input_image detail is refused instead of dropped, and reasoning replay prefers content", () => {
+  const withDetail = Responses_RequestBody.parse({
+    model: "m",
+    input: [
+      {
+        type: "message",
+        role: "user",
+        content: [{ type: "input_image", image_url: "https://example.com/a.png", detail: "high" }],
+      },
+    ],
+  });
+  assert.throws(() => responsesToModelMessages(withDetail), /input_image detail/);
+  const replay = Responses_RequestBody.parse({
+    model: "m",
+    input: [
+      {
+        type: "reasoning",
+        content: [{ type: "reasoning_text", text: "full reasoning" }],
+        summary: [{ type: "summary_text", text: "short summary" }],
+      },
+      { type: "message", role: "user", content: "hi" },
+    ],
+  });
+  const messages = responsesToModelMessages(replay);
+  const assistant = messages[0];
+  assert.ok(assistant && Array.isArray(assistant.content));
+  assert.equal(assistant.content[0]?.type, "reasoning");
+  if (assistant.content[0]?.type === "reasoning")
+    assert.equal(assistant.content[0].text, "full reasoning");
+});

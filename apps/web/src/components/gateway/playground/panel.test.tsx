@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { renderToStaticMarkup } from "react-dom/server";
-import { virtualCommand } from "contracts/gateway/playground";
+import { connectors, operations, virtualCommand } from "contracts/gateway/playground";
 import {
   CapabilityPicker,
   PlaygroundLauncher,
@@ -8,18 +8,26 @@ import {
   curlCommand,
   parseDraft,
   plannedOperations,
+  playgroundInitialState,
 } from "./panel";
 import { ResponsePane } from "./response";
 import { decisionFields, embeddingFields, firstQuestion } from "./editors";
 import { gatewaySections } from "../gateway-settings";
 
-test("Gateway selector offers the active operations and planned future connectors", () => {
+test("closed Gateway selector SSR shows the current operation; planned connectors are menu data, not SSR output", () => {
   expect(gatewaySections.map((section) => section.value)).not.toContain("playground");
   const html = renderToStaticMarkup(<CapabilityPicker operation="decisions" pick={() => {}} />);
   // The closed selector shows the current operation; its menu (portaled on open) lists the rest.
   expect(html).toContain('aria-label="Operation"');
   expect(html).toContain("Decisions");
   expect(plannedOperations.map((entry) => entry.label)).toEqual(["Image", "Video", "STT", "TTS"]);
+  expect(operations.map((id) => connectors[id].label)).toEqual([
+    "Decisions",
+    "Extractions",
+    "Embeddings",
+  ]);
+  // SSR renders only the closed trigger: the portaled menu (planned rows included) is not in it.
+  expect(html).not.toContain("Planned");
   for (const entry of plannedOperations) expect(entry.Icon).toBeTruthy();
   expect(
     curlCommand({ operation: "decisions", body: { model: "m", state: "it's", questions: {} } }),
@@ -63,6 +71,34 @@ test("Gateway selector offers the active operations and planned future connector
   expect(extraction).toContain("Field key");
   expect(extraction).not.toContain("POST");
   expect(extraction).toContain("/api/gateway/v1/extractions");
+});
+
+test("fresh workbench seeds from the start intent; a reopened generation wins over it", () => {
+  const saved = {
+    id: "saved",
+    createdAt: 1,
+    request: {
+      operation: "extractions" as const,
+      body: { model: "d", state: "s", fields: {} },
+    },
+    result: { status: 200, latency: 1, body: {} },
+  };
+  expect(playgroundInitialState(saved, { operation: "embeddings", temporary: true })).toEqual({
+    operation: "extractions",
+    temporary: false,
+  });
+  expect(playgroundInitialState(undefined, { operation: "embeddings", temporary: true })).toEqual({
+    operation: "embeddings",
+    temporary: true,
+  });
+  expect(playgroundInitialState(undefined, undefined)).toEqual({
+    operation: "decisions",
+    temporary: false,
+  });
+  expect(playgroundInitialState(undefined, { operation: "bogus", temporary: true })).toEqual({
+    operation: "decisions",
+    temporary: false,
+  });
 });
 
 test("the back and temporary pills carry their original labels and pressed state", () => {
@@ -131,7 +167,11 @@ test("embeddings preserve batches, vector previews and error envelopes", () => {
   const body = {
     object: "list",
     model: "e",
-    data: [{ object: "embedding", index: 0, embedding: [1, 2, 3] }],
+    data: Array.from({ length: 30 }, (_, index) => ({
+      object: "embedding",
+      index,
+      embedding: [1, -2, 3],
+    })),
     usage: { prompt_tokens: 5, total_tokens: 5 },
   };
   const response = renderToStaticMarkup(
@@ -141,11 +181,14 @@ test("embeddings preserve batches, vector previews and error envelopes", () => {
       result={{ status: 200, latency: 12, body }}
     />,
   );
-  expect(response).toContain("1 vector × 3 dimensions");
-  // The vector renders as a map, not a number list: cells carry their values in the title.
-  expect(response).toContain("Vector map: 1 vector by 3 dimensions");
+  expect(response).toContain("30 vectors × 3 dimensions");
+  // The vectors render as a map capped at 24 rows, not a number list: cells carry values in
+  // their title, the total count stays visible, and row 25 is never rendered.
+  expect(response).toContain("Vector map: 30 vectors by 3 dimensions");
+  expect(response).toContain("first 24 of 30 vectors");
   expect(response).toContain("vector 1 · dim 0 · 1");
-  expect(response).toContain("vector 1 · dim 2 · 3");
+  expect(response).toContain("vector 24 · dim 2 · 3");
+  expect(response).not.toContain("vector 25 · dim");
   expect(response).not.toContain("code-block-content");
   const error = renderToStaticMarkup(
     <ResponsePane

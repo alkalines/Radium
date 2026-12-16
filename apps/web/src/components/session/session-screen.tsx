@@ -69,7 +69,12 @@ import {
   type SessionProject,
 } from "./agents";
 import { acpFallbackTitle, publishAcpBinding, signAcpCommand } from "./acp/acp-crypto";
-import { AcpConfigControls, acpGatewayDraftConfig, applyAcpDraft } from "./acp/config-controls";
+import {
+  AcpConfigControls,
+  acpDraftSubmitConfig,
+  acpGatewayDraftConfig,
+  applyAcpDraft,
+} from "./acp/config-controls";
 import { ApprovalPrompt } from "./approval-gate";
 import { QUESTION_DISMISSED_MESSAGE, QuestionPrompt } from "./question-prompt";
 import { RunInterruptionCard, type RunInterruption } from "./run-interruption";
@@ -1350,7 +1355,7 @@ export const SessionScreen = memo(function SessionScreen({
       });
       const boundKey = await writableChatKey(createdChat);
       // The choices made before the Session existed travel as commands, in order, before the prompt.
-      for (const option of acpDraft.config) {
+      for (const option of acpDraftSubmitConfig(acpDefaults, acpDraft, agent.profile)) {
         const signed = await signCommand({
           kind: "set_config",
           configId: option.configId,

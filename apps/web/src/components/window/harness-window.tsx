@@ -39,6 +39,7 @@ import {
   readPersistedTabs,
   type SessionTab,
   writePersistedTabs,
+  type PlaygroundStartIntent,
 } from "./window-tabs";
 
 const isWorkingRunState: Record<RunState, boolean> = {
@@ -209,17 +210,30 @@ export function HarnessWindow({ children }: { children: ReactNode }) {
 
   // The Playground Tab keeps the run the URL names: opening a saved generation from Home
   // re-points it, and a plain `/playground` (New generation) clears it, so returning to the Tab
-  // later reopens what the owner last chose instead of a blank workbench.
+  // later reopens what the owner last chose instead of a blank workbench. A start intent (the
+  // operation/Temporary picked while leaving a saved generation) survives the clear so the
+  // remounted fresh workbench seeds from it; opening a saved generation drops any stale intent.
   useEffect(() => {
     if (!isRestored || screen !== "playground") return;
     setTabs((current) =>
-      current.map((tab) =>
-        tab.kind === "playground" && tab.generation !== search.generation
-          ? { ...tab, generation: search.generation }
-          : tab,
-      ),
+      current.map((tab) => {
+        if (tab.kind !== "playground") return tab;
+        if (tab.generation === search.generation && !(search.generation && tab.playgroundStart))
+          return tab;
+        return {
+          ...tab,
+          generation: search.generation,
+          playgroundStart: search.generation ? undefined : tab.playgroundStart,
+        };
+      }),
     );
   }, [isRestored, screen, search.generation]);
+
+  const handlePlaygroundStart = useCallback((intent: PlaygroundStartIntent) => {
+    setTabs((current) =>
+      current.map((tab) => (tab.kind === "playground" ? { ...tab, playgroundStart: intent } : tab)),
+    );
+  }, []);
 
   // `/chat` without a draft id is a request for a new draft; give it an id so it is addressable.
   useEffect(() => {
@@ -484,7 +498,12 @@ export function HarnessWindow({ children }: { children: ReactNode }) {
               {tab.kind === "playground" ? (
                 // Keyed by generation so opening a saved run from Home reloads that run, while
                 // ordinary navigation leaves the workbench's edits alone.
-                <PlaygroundScreen key={tab.generation ?? "new"} generation={tab.generation} />
+                <PlaygroundScreen
+                  key={tab.generation ?? "new"}
+                  generation={tab.generation}
+                  startIntent={tab.playgroundStart}
+                  onStartIntent={handlePlaygroundStart}
+                />
               ) : (
                 <SessionTabScreen
                   tabId={tab.id}

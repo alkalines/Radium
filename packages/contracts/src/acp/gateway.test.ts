@@ -24,6 +24,14 @@ function definition(gateway?: AcpAgentDefinition["gateway"]): AcpAgentDefinition
 
 const openaiProviders = [{ providerId: "openai", supported: ["openai"], required: false }];
 const bedrockOnly = [{ providerId: "main", supported: ["bedrock", "vertex"], required: true }];
+const requiredBedrockPlusOpenai = [
+  { providerId: "main", supported: ["bedrock"], required: true },
+  { providerId: "openai", supported: ["openai"], required: false },
+];
+const requiredOpenaiPlusBedrock = [
+  { providerId: "main", supported: ["bedrock"], required: false },
+  { providerId: "openai", supported: ["openai"], required: true },
+];
 
 describe("acpGatewayProfileOffered", () => {
   test("env-template form needs enabled Gateway with env rows", () => {
@@ -40,6 +48,8 @@ describe("acpGatewayProfileOffered", () => {
     expect(acpGatewayProfileOffered(redirect)).toBe(false);
     expect(acpGatewayProfileOffered(redirect, [])).toBe(false);
     expect(acpGatewayProfileOffered(redirect, bedrockOnly)).toBe(false);
+    expect(acpGatewayProfileOffered(redirect, requiredBedrockPlusOpenai)).toBe(false);
+    expect(acpGatewayProfileOffered(redirect, requiredOpenaiPlusBedrock)).toBe(true);
     expect(acpGatewayProfileOffered(redirect, openaiProviders)).toBe(true);
     expect(acpGatewayProfileOffered(definition({ enabled: false, env: [] }), openaiProviders)).toBe(
       false,
@@ -60,6 +70,8 @@ describe("acpProvidersOfferGateway and acpGatewayBaseUrl", () => {
     expect(
       acpProvidersOfferGateway([{ providerId: "main", supported: ["anthropic"], required: true }]),
     ).toBe(true);
+    expect(acpProvidersOfferGateway(requiredBedrockPlusOpenai)).toBe(false);
+    expect(acpProvidersOfferGateway(requiredOpenaiPlusBedrock)).toBe(true);
   });
 
   test("base URLs land both protocol suffix conventions on the unified namespace", () => {

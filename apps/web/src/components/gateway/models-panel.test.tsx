@@ -44,6 +44,7 @@ test("provider status keeps credential management available when disconnected or
   expect(disabled).toContain("Disabled · 2 credentials");
   expect(disabled).toContain('title="Manage credentials"');
   expect(disabled).toContain('aria-haspopup="dialog"');
+  expect(disabled).toContain('type="button"');
 });
 
 test("provider model results keep failures and counts without routine sync captions", () => {
@@ -133,6 +134,8 @@ test("availability setting explains delisting and the manual alternative", () =>
     );
   expect(field(true)).toContain("Sync model availability");
   expect(field(true)).toContain("Sync restores");
+  expect(field(true)).toContain('aria-checked="true"');
+  expect(field(false)).toContain('aria-checked="false"');
   expect(field(false)).toContain("even when North doesn’t list");
 });
 

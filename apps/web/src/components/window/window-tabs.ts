@@ -1,3 +1,13 @@
+import type { Operation } from "contracts/gateway/playground";
+
+/**
+ * Playground Tab only: the operation and Temporary choice a fresh workbench starts with after
+ * leaving a saved generation. Carried on the Tab because clearing the URL generation remounts
+ * the workbench (keyed by generation); session-only and stripped when Tabs persist, so a reload
+ * never resurrects Temporary mode.
+ */
+export type PlaygroundStartIntent = { operation: Operation; temporary: boolean };
+
 /** A Project's display hint for a Tab icon: its name, tile color name, and icon name. */
 export type TabProjectHint = { name: string; color?: string; icon?: string };
 
@@ -21,6 +31,8 @@ export type SessionTab = {
   project?: TabProjectHint;
   /** Playground Tab only: the saved generation it was opened with, kept across Tabs. */
   generation?: string;
+  /** Playground Tab only: seed for the next fresh workbench; see {@link PlaygroundStartIntent}. */
+  playgroundStart?: PlaygroundStartIntent;
 };
 
 type PersistedWindow = { tabs: SessionTab[] };
@@ -50,9 +62,12 @@ export function readPersistedTabs(): SessionTab[] {
   }
 }
 
-/** Persists the Tabs; failures leave Tabs alive for the visit only. */
+/** Persists the Tabs; failures leave Tabs alive for the visit only. The Playground start seed is
+ *  session-only (it can enable Temporary mode), so it is stripped rather than persisted. */
 export function writePersistedTabs(tabs: SessionTab[]) {
-  const value: PersistedWindow = { tabs };
+  const value: PersistedWindow = {
+    tabs: tabs.map(({ playgroundStart: _seed, ...tab }) => tab),
+  };
 
   try {
     window.localStorage.setItem(storageKey, JSON.stringify(value));
@@ -76,23 +91,26 @@ function isSessionTab(value: unknown): value is SessionTab {
   if (typeof value !== "object" || value === null) return false;
   if (!("id" in value) || typeof value.id !== "string") return false;
   if ("kind" in value && value.kind !== undefined && value.kind !== "playground") return false;
-  if ("chatId" in value && value.chatId !== undefined && typeof value.chatId !== "string") {
-    return false;
-  }
-  if ("title" in value && value.title !== undefined && typeof value.title !== "string") {
-    return false;
-  }
+  if (!hasValidOptionalString(value, "chatId")) return false;
+  if (!hasValidOptionalString(value, "title")) return false;
   if ("project" in value && value.project !== undefined && !isTabProjectHint(value.project)) {
     return false;
   }
+  if (!hasValidOptionalString(value, "generation")) return false;
   if (
-    "generation" in value &&
-    value.generation !== undefined &&
-    typeof value.generation !== "string"
+    "playgroundStart" in value &&
+    value.playgroundStart !== undefined &&
+    !isPlaygroundStartIntent(value.playgroundStart)
   ) {
     return false;
   }
   return true;
+}
+
+function hasValidOptionalString(value: object, field: string): boolean {
+  if (!(field in value)) return true;
+  const fieldValue: unknown = Reflect.get(value, field);
+  return fieldValue === undefined || typeof fieldValue === "string";
 }
 
 function isTabProjectHint(value: unknown): value is TabProjectHint {
@@ -104,5 +122,12 @@ function isTabProjectHint(value: unknown): value is TabProjectHint {
   if ("icon" in value && value.icon !== undefined && typeof value.icon !== "string") {
     return false;
   }
+  return true;
+}
+
+function isPlaygroundStartIntent(value: unknown): value is PlaygroundStartIntent {
+  if (typeof value !== "object" || value === null) return false;
+  if (!("operation" in value) || typeof value.operation !== "string") return false;
+  if (!("temporary" in value) || typeof value.temporary !== "boolean") return false;
   return true;
 }

@@ -11,6 +11,10 @@ import * as z from "zod";
 export const EMBEDDINGS_MAX_INPUTS = 2048;
 /** Maximum characters per input string. */
 export const EMBEDDINGS_MAX_INPUT_CHARS = 100_000;
+/** Maximum aggregate input characters per embeddings request. */
+export const EMBEDDINGS_MAX_TOTAL_INPUT_CHARS = 1_000_000;
+/** Maximum requested embedding dimensions. */
+export const EMBEDDINGS_MAX_DIMENSIONS = 8192;
 
 const embeddingInput = z.string().min(1).max(EMBEDDINGS_MAX_INPUT_CHARS);
 
@@ -18,11 +22,19 @@ export const Embeddings_RequestBody = z
   .object({
     model: z.string().min(1),
     input: z.union([embeddingInput, z.array(embeddingInput).min(1).max(EMBEDDINGS_MAX_INPUTS)]),
-    dimensions: z.int().positive().optional(),
+    dimensions: z.int().positive().max(EMBEDDINGS_MAX_DIMENSIONS).optional(),
     encoding_format: z.enum(["float", "base64"]).optional(),
     user: z.string().optional(),
   })
-  .strict();
+  .strict()
+  .refine(
+    (body) => {
+      const values = Array.isArray(body.input) ? body.input : [body.input];
+      const total = values.reduce((sum, value) => sum + value.length, 0);
+      return EMBEDDINGS_MAX_TOTAL_INPUT_CHARS >= total;
+    },
+    { message: "Embedding inputs exceed the maximum total characters." },
+  );
 
 export const Embeddings_ResponseBody = z.object({
   object: z.literal("list"),

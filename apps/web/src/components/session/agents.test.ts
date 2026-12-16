@@ -345,6 +345,32 @@ describe("workspace ACP agent selection", () => {
     });
   });
 
+  test("a redirect Gateway entry is offered when any Worker reports Gateway providers", () => {
+    const redirectDefinition: SessionAgentDefinition = {
+      ...definition,
+      gateway: { enabled: true, env: [] },
+    };
+    const providers = [{ providerId: "openai", supported: ["openai"], required: false }];
+    const bedrockOnly = [{ providerId: "main", supported: ["bedrock"], required: true }];
+    const rows = [
+      report("bare", "ready", undefined, bedrockOnly),
+      report("capable", "ready", undefined, providers),
+    ];
+    for (const workerId of [undefined, "bare"]) {
+      expect(
+        workspaceAgents([redirectDefinition], workerId, rows).map((agent) => agent.id),
+      ).toEqual(["radium", "acp:codex", "acp-gateway:codex"]);
+    }
+    const gateway = sessionAgentById(
+      "acp-gateway:codex",
+      workspaceAgents([redirectDefinition], "bare", rows),
+    );
+    expect(agentAvailability(gateway, worker("bare", now, "active"), now, rows)).toBe(
+      "unavailable",
+    );
+    expect(agentAvailability(gateway, worker("capable", now, "active"), now, rows)).toBe("ready");
+  });
+
   test("the redirect Gateway+sandbox combo follows sandbox availability", () => {
     const redirectSandbox: SessionAgentDefinition = {
       ...sandboxDefinition,

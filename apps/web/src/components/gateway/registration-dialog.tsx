@@ -185,6 +185,7 @@ export function RegistrationForm({
             <div className="flex flex-wrap gap-x-5 gap-y-2 text-sm">
               <label className="flex items-center gap-2">
                 <Switch
+                  aria-label="Show unavailable models"
                   checked={unavailable}
                   onCheckedChange={(value) => {
                     setUnavailable(value);
@@ -194,7 +195,11 @@ export function RegistrationForm({
                 Show unavailable models
               </label>
               <label className="flex items-center gap-2">
-                <Switch checked={unconfigured} onCheckedChange={setUnconfigured} />
+                <Switch
+                  aria-label="Show unconfigured providers"
+                  checked={unconfigured}
+                  onCheckedChange={setUnconfigured}
+                />
                 Show unconfigured providers
               </label>
             </div>

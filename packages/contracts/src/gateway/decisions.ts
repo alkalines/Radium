@@ -31,7 +31,8 @@ const decisionsJson: z.ZodType<DecisionsJson> = z.lazy(() =>
 /** Depth/size bound for structured JSON content (instructions, criteria, state objects). */
 function jsonWithinBounds(value: unknown, depth = 0): boolean {
   if (depth > 8) return false;
-  if (value === null || typeof value === "string" || typeof value === "boolean") return true;
+  if (typeof value === "string") return value.length <= 200_000;
+  if (value === null || typeof value === "boolean") return true;
   if (typeof value === "number") return Number.isFinite(value);
   if (Array.isArray(value)) {
     return value.length <= 1000 && value.every((entry) => jsonWithinBounds(entry, depth + 1));
@@ -64,7 +65,7 @@ function assetMap<T extends z.ZodType>(value: T) {
 }
 
 const BASE64 = /^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/;
-const dataBase64 = z.string().min(1).regex(BASE64);
+const dataBase64 = z.string().min(1).max(8_000_000).regex(BASE64);
 
 const imageAsset = z
   .object({
@@ -84,25 +85,25 @@ const extractionAsset = z
 
 /** One item of an array `state`: a media/text part, or arbitrary structured JSON. */
 const statePart = z.union([
-  z.object({ type: z.literal("text"), text: z.string() }).strict(),
+  z.object({ type: z.literal("text"), text: z.string().max(200_000) }).strict(),
   z
     .object({
       type: z.literal("image_url"),
-      image_url: z.object({ url: z.string().min(1) }).strict(),
+      image_url: z.object({ url: z.string().min(1).max(8192) }).strict(),
     })
     .strict(),
   z
     .object({
       type: z.literal("input_audio"),
       input_audio: z
-        .object({ data: z.string().min(1), format: z.string().min(1).max(16) })
+        .object({ data: z.string().min(1).max(8_000_000), format: z.string().min(1).max(16) })
         .strict(),
     })
     .strict(),
   z
     .object({
       type: z.literal("video_url"),
-      video_url: z.object({ url: z.string().min(1) }).strict(),
+      video_url: z.object({ url: z.string().min(1).max(8192) }).strict(),
     })
     .strict(),
   boundedJson,
@@ -110,7 +111,7 @@ const statePart = z.union([
 
 /** Decisions `state`: plain string, JSON object, or array of parts/JSON items. */
 export const DecisionsState = z.union([
-  z.string(),
+  z.string().max(1_000_000),
   z.record(z.string(), boundedJson),
   z.array(statePart).min(1).max(100),
 ]);
@@ -163,7 +164,7 @@ const scoreQuestion = z
 const boxQuestion = z
   .object({
     type: z.literal("box"),
-    instructions: boundedJson,
+    instructions: questionInput,
   })
   .strict();
 

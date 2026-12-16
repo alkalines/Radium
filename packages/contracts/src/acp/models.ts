@@ -78,9 +78,11 @@ export function nameKey(name: string) {
 }
 
 /**
- * The agent choice value to send for one config change. Exact values pass through; otherwise a
- * Gateway slug maps to the agent's provider-prefixed choice (`radium/<slug>`) by suffix, then
- * by `modelKey` — the draft-before-session case, where only Gateway slugs are known.
+ * The agent choice value to send for one config change. Exact values pass through. For a
+ * model-category select only, a Gateway slug maps to the agent provider-prefixed choice:
+ * the exact radium-prefixed value wins first, then a suffix match, then a modelKey match
+ * (also preferring a radium-prefixed choice). This is the draft-before-session case, where
+ * only Gateway slugs are known; non-model selects are never rewritten.
  */
 export function acpConfigValueFor(
   config: AcpConfig | null | undefined,
@@ -93,10 +95,19 @@ export function acpConfigValueFor(
   );
   if (!option || option.type !== "select") return value;
   if (option.choices.some((choice) => choice.value === value)) return value;
+  if (option.category !== "model") return value;
+  const radiumValue = `radium/${value}`;
+  if (option.choices.some((choice) => choice.value === radiumValue)) return radiumValue;
   const matched = option.choices.find((choice) => choice.value.endsWith(`/${value}`));
   if (matched) return matched.value;
   const key = modelKey(value);
-  return option.choices.find((choice) => modelKey(choice.value) === key)?.value ?? value;
+  const byKey = option.choices.filter((choice) => modelKey(choice.value) === key);
+  return (
+    byKey.find((choice) => choice.value === radiumValue || choice.value.startsWith("radium/"))
+      ?.value ??
+    byKey[0]?.value ??
+    value
+  );
 }
 
 /**

@@ -91,13 +91,24 @@ export class RouterContinuations {
   private active = false;
   private sequence = 0;
 
+  private flushPending(controller: TransformStreamDefaultController<LanguageModelV4StreamPart>) {
+    for (const detail of this.pending) {
+      const id = `opaque-${this.sequence++}`;
+      const providerMetadata = { openrouter: { reasoning_details: [detail] } };
+      controller.enqueue({ type: "reasoning-start", id, providerMetadata });
+      controller.enqueue({ type: "reasoning-end", id, providerMetadata });
+    }
+    this.pending = [];
+  }
+
   observe(
     part: LanguageModelV4StreamPart,
     controller: TransformStreamDefaultController<LanguageModelV4StreamPart>,
   ) {
     if (part.type === "reasoning-start") {
+      // Held encrypted continuations precede this block; emit them instead of discarding.
+      this.flushPending(controller);
       this.active = true;
-      this.pending = [];
     } else if (part.type === "reasoning-end") {
       this.active = false;
     } else if (part.type === "raw" && !this.active) {
@@ -117,13 +128,7 @@ export class RouterContinuations {
         part.type === "tool-call" ||
         part.type === "finish")
     ) {
-      for (const detail of this.pending) {
-        const id = `opaque-${this.sequence++}`;
-        const providerMetadata = { openrouter: { reasoning_details: [detail] } };
-        controller.enqueue({ type: "reasoning-start", id, providerMetadata });
-        controller.enqueue({ type: "reasoning-end", id, providerMetadata });
-      }
-      this.pending = [];
+      this.flushPending(controller);
     }
   }
 }

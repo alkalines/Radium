@@ -26,6 +26,7 @@ import type {
   ExtractionFieldType,
   Extractions_RequestBody_Type,
 } from "./types";
+import { mediaUrl } from "../media";
 
 /*
  * Wire <-> provider-spec translation for the decisions/extractions service. The wire shape is
@@ -36,7 +37,7 @@ import type {
 
 /** Extraction fields in spec terms plus the two wire-only distribution field types. */
 export type ExtendedExtractionField =
-  | Experimental_ExtractionModelV4Field
+  | (Experimental_ExtractionModelV4Field & { unit?: string; null_threshold?: number })
   | Extract<ExtractionFieldType, { type: "estimate" | "forecast" }>;
 
 type WireAsset = { format: string; data_base64: string };
@@ -54,7 +55,9 @@ function asDecisionInput(value: DecisionsJson): DecisionModelV4Input {
 }
 
 function assetFilePart(asset: WireAsset): LanguageModelV4FilePart {
-  const mediaType = assetMediaType[asset.format] ?? "application/octet-stream";
+  const mediaType = Object.hasOwn(assetMediaType, asset.format)
+    ? assetMediaType[asset.format]!
+    : "application/octet-stream";
   return { type: "file", mediaType, data: { type: "data", data: asset.data_base64 } };
 }
 
@@ -68,7 +71,7 @@ function filePart(mediaType: string, data: string): LanguageModelV4FilePart {
     };
   }
   if (/^https?:\/\//.test(data)) {
-    return { type: "file", mediaType, data: { type: "url", url: new URL(data) } };
+    return { type: "file", mediaType, data: { type: "url", url: mediaUrl(data) } };
   }
   return { type: "file", mediaType, data: { type: "data", data } };
 }
@@ -89,7 +92,7 @@ export function translateState(
   expandAssets: boolean,
 ): DecisionModelV4StatePart[] {
   const expanded = (key: string): LanguageModelV4FilePart | undefined =>
-    expandAssets && assets?.[key] ? assetFilePart(assets[key]) : undefined;
+    expandAssets && assets && Object.hasOwn(assets, key) ? assetFilePart(assets[key]!) : undefined;
 
   if (typeof state === "string") {
     return [expanded(state) ?? { type: "text", text: state }];
@@ -98,7 +101,10 @@ export function translateState(
     const entries = Object.entries(state);
     const hasReference =
       expandAssets &&
-      entries.some(([, value]) => typeof value === "string" && assets?.[value] !== undefined);
+      entries.some(
+        ([, value]) =>
+          typeof value === "string" && assets !== undefined && Object.hasOwn(assets, value),
+      );
     if (!hasReference) return [{ type: "json", value: state as JSONValue }];
     return entries.map(([key, value]) => {
       const part = typeof value === "string" ? expanded(value) : undefined;
@@ -184,7 +190,12 @@ export function translateQuestions(
         };
         break;
       case "box":
-        translated[id] = { type: "box", instructions: asDecisionInput(question.instructions) };
+        translated[id] = {
+          type: "box",
+          ...(question.instructions !== undefined
+            ? { instructions: asDecisionInput(question.instructions) }
+            : {}),
+        };
         break;
     }
   }
@@ -242,42 +253,41 @@ export function decisionQuestionsToWire(
 type WireField = Extractions_RequestBody_Type["fields"][string];
 
 function translateField(field: WireField): ExtendedExtractionField {
+  if (field.type === "estimate" || field.type === "forecast") return field;
+  const shared = {
+    ...(field.instructions !== undefined ? { instructions: field.instructions } : {}),
+    ...(field.unit !== undefined ? { unit: field.unit } : {}),
+    ...(field.null_threshold !== undefined ? { null_threshold: field.null_threshold } : {}),
+  };
   switch (field.type) {
     case "text":
     case "date":
     case "time":
     case "datetime":
-      return {
-        type: field.type,
-        ...(field.instructions !== undefined ? { instructions: field.instructions } : {}),
-      };
+      return { type: field.type, ...shared };
     case "number":
       return {
         type: "number",
-        ...(field.instructions !== undefined ? { instructions: field.instructions } : {}),
-        ...(field.unit !== undefined ? { unit: field.unit } : {}),
+        ...shared,
         ...(field.integer !== undefined ? { integer: field.integer } : {}),
         ...(field.decimals !== undefined ? { decimals: field.decimals } : {}),
       };
     case "duration":
       return {
         type: "duration",
-        ...(field.instructions !== undefined ? { instructions: field.instructions } : {}),
-        ...(field.unit !== undefined ? { unit: field.unit } : {}),
+        ...shared,
+        unit: field.unit,
         ...(field.integer !== undefined ? { integer: field.integer } : {}),
         ...(field.decimals !== undefined ? { decimals: field.decimals } : {}),
       };
     case "list":
       return {
         type: "list",
-        instructions: field.instructions,
+        ...shared,
         items: field.items,
         ...(field.integer !== undefined ? { integer: field.integer } : {}),
         ...(field.decimals !== undefined ? { decimals: field.decimals } : {}),
       };
-    case "estimate":
-    case "forecast":
-      return field;
   }
 }
 

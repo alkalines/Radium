@@ -4,6 +4,7 @@ import { Button } from "@/components/ui/button";
 import { Spinner } from "@/components/ui/spinner";
 import { authClient } from "@/lib/auth-client";
 import { PlaygroundPanel } from "./panel";
+import type { PlaygroundStartIntent } from "@/components/window/window-tabs";
 
 /**
  * The `/playground` screen: the owner-only Gateway workbench, rendered inside the Window's single
@@ -11,7 +12,15 @@ import { PlaygroundPanel } from "./panel";
  * see the entry points, and the procedures refuse them server-side; a direct visit shows the same
  * boundary instead of a broken editor.
  */
-export function PlaygroundScreen({ generation }: { generation?: string }) {
+export function PlaygroundScreen({
+  generation,
+  startIntent,
+  onStartIntent,
+}: {
+  generation?: string;
+  startIntent?: PlaygroundStartIntent;
+  onStartIntent?: (intent: PlaygroundStartIntent) => void;
+}) {
   const navigate = useNavigate();
   const { workspace, workspaceId, isLoading } = useWorkspace();
   const { data: session } = authClient.useSession();
@@ -43,6 +52,8 @@ export function PlaygroundScreen({ generation }: { generation?: string }) {
     <PlaygroundPanel
       key={JSON.stringify([session.user.id, workspaceId])}
       generation={generation}
+      startIntent={startIntent}
+      onStartIntent={onStartIntent}
       userId={session.user.id}
       workspace={workspaceId}
     />

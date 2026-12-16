@@ -22,12 +22,7 @@ export const ProviderPreferences = z
     allow_fallbacks: z.optional(z.boolean()),
     only: z.optional(z.array(z.string())),
     ignore: z.optional(z.array(z.string())),
-    sort: z.optional(
-      z.union([
-        providerSort,
-        z.object({ by: providerSort, partition: z.optional(z.enum(["model", "none"])) }),
-      ]),
-    ),
+    sort: z.optional(z.union([providerSort, z.strictObject({ by: providerSort })])),
     require_parameters: z.optional(z.boolean()),
     max_price: z.optional(
       z

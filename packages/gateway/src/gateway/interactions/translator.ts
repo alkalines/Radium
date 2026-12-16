@@ -193,8 +193,14 @@ function userParts(blocks: InteractionsContentBlock_Type[] | undefined): UserPar
 function systemText(request: Interactions_RequestBody_Type): string | undefined {
   const system = request.system_instruction;
   if (typeof system === "string") return system || undefined;
-  if (Array.isArray(system)) return contentBlocksText(system);
-  return system ? contentBlocksText(system.content) : undefined;
+  const blocks = Array.isArray(system) ? system : system?.content;
+  if (!blocks) return undefined;
+  if (blocks.some((block) => block.type !== "text")) {
+    throw new CompletionRequestError(
+      "Media in system_instruction is not supported on this surface.",
+    );
+  }
+  return contentBlocksText(blocks);
 }
 
 /** First system/user/assistant texts of an Interactions request, for the session hash fallback. */
@@ -329,6 +335,7 @@ function thoughtAssistantPart(item: ThoughtItem): AssistantPart {
     redacted: item.redacted,
     id: item.id,
     text,
+    format: item.signature && !item.encrypted && !item.redacted ? "google-gemini-v1" : undefined,
   });
   return {
     type: "reasoning",
@@ -1142,9 +1149,9 @@ function buildInteraction(
   const tier = rawTier === "default" ? "standard" : rawTier;
   const hasFunction = assembler.blocks.some((block) => block.kind === "function");
   let status = "completed";
-  if (assembler.finishReason === "tool-calls" || hasFunction) status = "requires_action";
-  else if (assembler.finishReason === "length") status = "incomplete";
+  if (assembler.finishReason === "length") status = "incomplete";
   else if (assembler.finishReason === "error") status = "failed";
+  else if (assembler.finishReason === "tool-calls" || hasFunction) status = "requires_action";
   return {
     id: args.generationId,
     object: "interaction",
@@ -1186,8 +1193,13 @@ function runAttempts(
   const settlement = new GenerationSettlement({
     result,
     rawFacts,
-    cacheTtls: new Set(),
+    cacheTtls: new Set(
+      (request.tools ?? []).flatMap((tool) =>
+        tool.cache_control ? [tool.cache_control.ttl ?? "5m"] : [],
+      ),
+    ),
     providerDispatched: () => providerDispatched,
+    genId: () => generationId,
     onSettled: settle,
     startedAt,
   });

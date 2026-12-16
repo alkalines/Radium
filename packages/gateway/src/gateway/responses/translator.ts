@@ -220,6 +220,11 @@ function userMessageParts(content: ResponsesMessageContent_Type): UserPart[] {
     if (part.type === "input_text" || part.type === "output_text") {
       parts.push({ type: "text", text: part.text, ...cachePartOptions(part.cache_control) });
     } else if (part.type === "input_image") {
+      if (part.detail && part.detail !== "auto") {
+        throw new CompletionRequestError(
+          `input_image detail "${part.detail}" is not supported; omit detail or send "auto".`,
+        );
+      }
       if (part.file_id) {
         throw new CompletionRequestError("input_image file_id is not supported.");
       }
@@ -330,8 +335,8 @@ export function responsesToModelMessages(request: Responses_RequestBody_Type): M
     }
     if (item.type === "reasoning") {
       const text =
-        (item.summary ?? []).map((part) => part.text).join("") ||
-        (item.content ?? []).map((part) => part.text).join("");
+        (item.content ?? []).map((part) => part.text).join("") ||
+        (item.summary ?? []).map((part) => part.text).join("");
       const encrypted = item.encrypted_content ?? undefined;
       const signature = item.signature;
       const redacted = item.redacted_data;
@@ -676,9 +681,10 @@ class ResponsesAssembler {
         id: block.id,
         type: "reasoning",
         status,
-        summary: block.summaries
-          .filter((text) => text.length > 0)
-          .map((text) => ({ type: "summary_text" as const, text })),
+        summary: Array.from({ length: block.summaries.length }, (_, summaryIndex) => ({
+          type: "summary_text" as const,
+          text: block.summaries[summaryIndex] ?? "",
+        })),
         ...(block.encrypted && this.includeEncrypted ? { encrypted_content: block.encrypted } : {}),
         ...(block.signature ? { signature: block.signature } : {}),
         ...(block.redacted ? { redacted_data: block.redacted } : {}),

@@ -156,7 +156,7 @@ function userImagePart(block: MessagesRequestContentBlock_Type): UserPart {
     );
   }
   const url = mediaUrl(block.source.url);
-  if (!mediaTypeForUrl(url, "image/png").startsWith("image/")) {
+  if (!mediaTypeForUrl(url).startsWith("image/")) {
     throw new CompletionRequestError("Image blocks require an image media type.");
   }
   return {
@@ -214,7 +214,11 @@ function documentProviderOptions(block: MessagesRequestContentBlock_Type) {
         ...(block.context ? { context: block.context } : {}),
         ...(block.citations ? { citations: block.citations } : {}),
       },
-      ...(block.cache_control ? { openrouter: { cacheControl: block.cache_control } } : {}),
+      openrouter: {
+        ...(block.cache_control ? { cacheControl: block.cache_control } : {}),
+        ...(block.context ? { context: block.context } : {}),
+        ...(block.citations ? { citations: block.citations } : {}),
+      },
     },
   };
 }
@@ -252,7 +256,7 @@ function toolContentPart(block: MessagesRequestContentBlock_Type) {
       );
     }
     const url = mediaUrl(block.source.url);
-    const inferred = mediaTypeForUrl(url, "image/png");
+    const inferred = mediaTypeForUrl(url);
     if (!inferred.startsWith("image/")) {
       throw new CompletionRequestError("Image blocks require an image media type.");
     }
@@ -283,7 +287,12 @@ function toolResultMessage(
   if (block.type !== "tool_result")
     throw new CompletionRequestError("Expected a tool_result block.");
   const content = block.content;
-  const toolName = toolNamesByCallId.get(block.tool_use_id) ?? block.tool_use_id;
+  const toolName = toolNamesByCallId.get(block.tool_use_id);
+  if (!toolName) {
+    throw new CompletionRequestError(
+      `tool_result ${block.tool_use_id} has no matching tool_use in this conversation.`,
+    );
+  }
   const cacheOptions = cacheProviderOptions(block.cache_control);
   if (typeof content === "string" || content === undefined) {
     return {
@@ -530,6 +539,9 @@ export function anthropicToCanonical(
             true,
           );
         }
+        if (Object.hasOwn(tools, definition.name)) {
+          throw new CompletionRequestError(`Duplicate tool name ${definition.name}.`, true);
+        }
         tools[definition.name] = tool({
           description: definition.description,
           inputSchema: jsonSchema(definition.input_schema),
@@ -586,8 +598,14 @@ export function anthropicToCanonical(
 
 type BlockState =
   | { kind: "text"; text: string }
-  | { kind: "thinking"; text: string; signature?: string; signatureEmitted?: boolean }
-  | { kind: "redacted"; data: string }
+  | {
+      kind: "thinking";
+      text: string;
+      signature?: string;
+      signatureEmitted?: boolean;
+      started?: boolean;
+    }
+  | { kind: "redacted"; data: string; started?: boolean }
   | { kind: "tool"; id: string; name: string; inputText: string; input?: unknown };
 
 function providerField(
@@ -648,9 +666,12 @@ class AnthropicAssembler {
     this.emit?.({ type: "content_block_stop", index });
   }
 
-  /** Close every block still open (streaming only emits their stop events). */
+  /** Close every block still open, flushing any deferred reasoning block start first. */
   closeOpen() {
-    for (const index of [...this.open.values()].sort((a, b) => a - b)) this.stopBlock(index);
+    for (const index of [...this.open.values()].sort((a, b) => a - b)) {
+      this.startReasoningBlock(index);
+      this.stopBlock(index);
+    }
     this.open.clear();
   }
 
@@ -755,12 +776,49 @@ class AnthropicAssembler {
     if (!signature || block?.kind !== "thinking") return false;
     if (signature === block.signature && block.signatureEmitted) return false;
     block.signature = signature;
+    if (!block.started) return false;
     block.signatureEmitted = true;
     this.emit?.({
       type: "content_block_delta",
       index,
       delta: { type: "signature_delta", signature },
     });
+    return true;
+  }
+
+  /** Emit the deferred reasoning block start once its kind (thinking vs redacted) is decided. */
+  private startReasoningBlock(index: number) {
+    const block = this.blockAt(index);
+    if (!block || block.kind === "text" || block.kind === "tool" || block.started) return;
+    block.started = true;
+    if (block.kind === "redacted") {
+      this.emit?.({
+        type: "content_block_start",
+        index,
+        content_block: { type: "redacted_thinking", data: block.data },
+      });
+      return;
+    }
+    this.emit?.({
+      type: "content_block_start",
+      index,
+      content_block: { type: "thinking", thinking: "", signature: "" },
+    });
+    if (block.signature && !block.signatureEmitted) {
+      block.signatureEmitted = true;
+      this.emit?.({
+        type: "content_block_delta",
+        index,
+        delta: { type: "signature_delta", signature: block.signature },
+      });
+    }
+  }
+
+  /** Convert a still-empty thinking block to redacted when an opaque continuation arrives. */
+  private convertToRedacted(index: number, data: string | undefined): boolean {
+    const block = this.blockAt(index);
+    if (!data || block?.kind !== "thinking" || block.text) return false;
+    this.blocks[index] = { kind: "redacted", data, started: block.started };
     return true;
   }
 
@@ -771,62 +829,42 @@ class AnthropicAssembler {
     >,
     settlement: GenerationSettlement,
   ) {
+    const facts = reasoningFacts(part.providerMetadata);
+    const data = facts.redacted ?? facts.encrypted;
     switch (part.type) {
       case "reasoning-start": {
-        const facts = reasoningFacts(part.providerMetadata);
-        if (facts.redacted) {
-          this.openBlock(
-            part.id,
-            { kind: "redacted", data: facts.redacted },
-            {
-              type: "content_block_start",
-              index: this.blocks.length,
-              content_block: { type: "redacted_thinking", data: facts.redacted },
-            },
-          );
-        } else {
-          const index = this.openBlock(
-            part.id,
-            { kind: "thinking", text: "", signature: facts.signature },
-            {
-              type: "content_block_start",
-              index: this.blocks.length,
-              content_block: { type: "thinking", thinking: "", signature: "" },
-            },
-          );
-          this.noteSignature(index, facts.signature);
-        }
+        // Defer the block start until the kind is decided, so a late redacted/encrypted
+        // continuation never leaves an empty thinking block on the wire.
+        this.open.set(part.id, this.blocks.length);
+        this.blocks.push(
+          data
+            ? { kind: "redacted", data }
+            : { kind: "thinking", text: "", signature: facts.signature },
+        );
         break;
       }
       case "reasoning-delta": {
         const index = this.open.get(part.id);
         const block = index === undefined ? undefined : this.blockAt(index);
-        if (block?.kind !== "thinking") break;
-        const facts = reasoningFacts(part.providerMetadata);
-        if (this.noteSignature(index!, facts.signature)) settlement.markOutput();
-        if (facts.redacted && !block.text) {
-          this.blocks[index!] = { kind: "redacted", data: facts.redacted };
-          break;
-        }
+        if (index === undefined || block?.kind !== "thinking") break;
+        if (this.convertToRedacted(index, data)) break;
+        if (this.noteSignature(index, facts.signature)) settlement.markOutput();
         if (!part.text || part.text === "[REDACTED]") break;
         settlement.markOutput();
+        this.startReasoningBlock(index);
         block.text += part.text;
         this.emit?.({
           type: "content_block_delta",
-          index: index!,
+          index,
           delta: { type: "thinking_delta", thinking: part.text },
         });
         break;
       }
       case "reasoning-end": {
         const index = this.open.get(part.id);
-        const block = index === undefined ? undefined : this.blockAt(index);
         if (index === undefined) break;
-        const facts = reasoningFacts(part.providerMetadata);
-        this.noteSignature(index, facts.signature);
-        if (facts.redacted && block?.kind === "thinking" && !block.text) {
-          this.blocks[index] = { kind: "redacted", data: facts.redacted };
-        }
+        if (!this.convertToRedacted(index, data)) this.noteSignature(index, facts.signature);
+        this.startReasoningBlock(index);
         this.stopBlock(index);
         this.open.delete(part.id);
         break;
@@ -1136,9 +1174,9 @@ export async function AnthropicStreamCompletion(
             stop_reason: null,
             stop_sequence: null,
             usage: {
-              input_tokens: 0,
-              cache_creation_input_tokens: 0,
-              cache_read_input_tokens: 0,
+              input_tokens: rawFacts.inputTokens ?? 0,
+              cache_creation_input_tokens: rawFacts.cacheWriteTokens ?? 0,
+              cache_read_input_tokens: rawFacts.cacheReadTokens ?? 0,
               output_tokens: 0,
             },
           },

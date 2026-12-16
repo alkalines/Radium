@@ -27,6 +27,7 @@ import {
   createChatGPTSubscriptionFetch,
 } from "../subscriptions/chatgpt";
 import type { RoutableTarget } from "./routing/state";
+import { providerApiUrl } from "./media";
 
 /** Per-request model settings the translator forwards to SDKs that take them at model creation. */
 export type ConnectorModelSettings = {
@@ -268,6 +269,9 @@ export function createRoutedProvider(
     );
   }
 
+  // Stored snapshots are re-validated here, at fetch time, never trusted as written.
+  if (target.baseURL) providerApiUrl(target.baseURL, target.npm);
+  if (target.endpoint) providerApiUrl(target.endpoint, target.npm);
   const adapter = limitAdapter({
     npm: target.npm,
     api: target.baseURL,

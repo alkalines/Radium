@@ -167,3 +167,31 @@ test("OpenRouter follows offsets and rejects an incomplete final page", async ()
     discoverModels(router, key, async () => Response.json({ data: [], total_count: 1 })),
   ).rejects.toThrow("Incomplete");
 });
+
+test("stored metadata and private official bases are refused before any fetch", async () => {
+  let calls = 0;
+  const request = async () => {
+    calls++;
+    return Response.json({ data: [] });
+  };
+  await expect(
+    discoverModels(
+      { ...provider, npm: "@ai-sdk/openai-compatible", api: "http://169.254.169.254/v1" },
+      key,
+      request,
+    ),
+  ).rejects.toThrow("Incomplete or invalid model listing.");
+  await expect(
+    discoverModels({ ...provider, api: "http://192.168.1.5/v1" }, key, request),
+  ).rejects.toThrow("Incomplete or invalid model listing.");
+  expect(calls).toBe(0);
+});
+
+test("oversized listing pages are rejected", async () => {
+  const data = Array.from({ length: 1001 }, (_, i) => ({ id: `m${i}` }));
+  await expect(
+    discoverModels({ ...provider, api: "https://test.invalid/v1" }, key, async () =>
+      Response.json({ data }),
+    ),
+  ).rejects.toThrow("Incomplete or invalid model listing.");
+});

@@ -4,6 +4,11 @@ import type { JSONValue } from "@ai-sdk/provider";
 import type { RoutedProvider } from "./connector";
 import type { Embeddings_RequestBody_Type, Embeddings_Response_Type } from "./embeddings/types";
 import {
+  EMBEDDINGS_MAX_DIMENSIONS,
+  EMBEDDINGS_MAX_INPUTS,
+  EMBEDDINGS_MAX_TOTAL_INPUT_CHARS,
+} from "./embeddings/types";
+import {
   CompletionRequestError,
   openAIProtocolErrorResponse,
   openAIStreamErrorFrame,
@@ -63,6 +68,15 @@ export async function runEmbeddingAttempt(
   signal?: AbortSignal | null,
 ): Promise<Embeddings_Response_Type> {
   const values = Array.isArray(request.input) ? request.input : [request.input];
+  const totalChars = values.reduce((sum, value) => sum + value.length, 0);
+  if (totalChars > EMBEDDINGS_MAX_TOTAL_INPUT_CHARS || values.length > EMBEDDINGS_MAX_INPUTS) {
+    throw new CompletionRequestError("Embedding inputs exceed the maximum total characters.");
+  }
+  if (request.dimensions !== undefined && request.dimensions > EMBEDDINGS_MAX_DIMENSIONS) {
+    throw new CompletionRequestError(
+      `Embedding dimensions exceed the maximum of ${EMBEDDINGS_MAX_DIMENSIONS}.`,
+    );
+  }
   const startedAt = Date.now();
   // Capability refusals (Anthropic, ChatGPT subscriptions) throw here and fail over.
   const embeddingModel = provider.embeddingModel(provider.info.modelId);

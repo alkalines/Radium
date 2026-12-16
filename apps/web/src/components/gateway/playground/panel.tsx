@@ -12,6 +12,7 @@ import {
   type Operation,
 } from "contracts/gateway/playground";
 import { Tag } from "@/components/harness/group-list";
+import type { PlaygroundStartIntent } from "@/components/window/window-tabs";
 import {
   GhostIcon,
   AudioLinesIcon,
@@ -149,10 +150,14 @@ export function PlaygroundPanel({
   workspace,
   userId,
   generation,
+  startIntent,
+  onStartIntent,
 }: {
   workspace: string;
   userId: string;
   generation?: string;
+  startIntent?: PlaygroundStartIntent;
+  onStartIntent?: (intent: PlaygroundStartIntent) => void;
 }) {
   const navigate = useNavigate();
   const [entry, setEntry] = useState<Generation>();
@@ -182,18 +187,51 @@ export function PlaygroundPanel({
       </div>
     );
   }
-  return <PlaygroundCard workspace={workspace} initial={entry} />;
+  return (
+    <PlaygroundCard
+      workspace={workspace}
+      initial={entry}
+      startIntent={startIntent}
+      onStartIntent={onStartIntent}
+    />
+  );
 }
 
-function PlaygroundCard({ workspace, initial }: { workspace: string; initial?: Generation }) {
+/**
+ * The operation and Temporary mode a workbench mounts with. A saved generation being reopened
+ * always wins; a fresh workbench instead seeds from the start intent the Tab carried across
+ * the generation-clearing remount, falling back to Decisions with Temporary off.
+ */
+export function playgroundInitialState(
+  initial: Generation | undefined,
+  intent: { operation: string; temporary: boolean } | undefined,
+) {
+  if (initial) return { operation: initial.request.operation, temporary: false };
+  if (intent && operations.some((operation) => operation === intent.operation))
+    return { operation: intent.operation as Operation, temporary: intent.temporary };
+  return { operation: "decisions" as Operation, temporary: false };
+}
+
+function PlaygroundCard({
+  workspace,
+  initial,
+  startIntent,
+  onStartIntent,
+}: {
+  workspace: string;
+  initial?: Generation;
+  startIntent?: PlaygroundStartIntent;
+  onStartIntent?: (intent: PlaygroundStartIntent) => void;
+}) {
   const navigate = useNavigate();
   const api = useTRPC().gateway.playground;
   const client = useTRPCClient().gateway.playground;
   const models = useQuery(
     api.list.queryOptions({ workspace }, { enabled: !!workspace, refetchInterval: 15000 }),
   );
-  const [operation, pick] = useState<Operation>(initial?.request.operation ?? "decisions");
-  const [temporary, setTemporary] = useState(false);
+  const seed = playgroundInitialState(initial, startIntent);
+  const [operation, pick] = useState<Operation>(seed.operation);
+  const [temporary, setTemporary] = useState(seed.temporary);
   const [opened, setOpened] = useState<Generation | undefined>(initial);
   const [draft, setDraft] = useState(0);
   function start(next: Operation) {
@@ -202,14 +240,17 @@ function PlaygroundCard({ workspace, initial }: { workspace: string; initial?: G
     setDraft((id) => id + 1);
     // Drop the URL's generation so the Tab does not re-open the saved run it just left; the URL
     // and the Tab's held generation must agree or returning would resurrect the old payload.
-    if (initial) void navigate({ to: "/playground", search: {}, replace: true });
+    // Clearing the generation remounts this card (the Window keys it by generation), so carry
+    // the pick and Temporary on the Tab first; the remounted card seeds its initializers from it.
+    if (initial) {
+      onStartIntent?.({ operation: next, temporary });
+      void navigate({ to: "/playground", search: {}, replace: true });
+    }
   }
   function goBack() {
-    // The Playground lives in its own Tab, so the way back returns to the Tab or Home the owner
-    // came from. Popping history would be wrong: the Playground Tab is not a stack entry, and a
-    // deep link has no previous entry to pop.
-    if (typeof window !== "undefined" && window.history.length > 1) window.history.back();
-    else void navigate({ to: "/" });
+    // The Playground lives in its own Tab, which stays open in the strip: the way back goes to
+    // app Home, never to a popped history entry (a deep link has none, and the Tab is not one).
+    void navigate({ to: "/" });
   }
   return (
     <div className="flex h-full min-h-0 flex-col">
@@ -486,6 +527,7 @@ export function Workbench({
     () => opened && JSON.stringify(opened.request.body, null, 2),
   );
   const [result, setResult] = useState<ConnectorResult | undefined>(opened?.result);
+  const [ranRequest, setRanRequest] = useState<ConnectorRequest | undefined>(opened?.request);
   const [pending, setPending] = useState(false);
   const [error, setError] = useState<string>();
   const gutter = useRef<HTMLPreElement>(null);
@@ -501,11 +543,15 @@ export function Workbench({
   );
   async function send() {
     if (!draft.request || pending) return;
+    // Snapshot the request that produced the result: extraction highlights and summaries must
+    // keep describing this payload, not whatever the draft is edited into afterwards.
+    const snapshot = draft.request;
+    setRanRequest(snapshot);
     setPending(true);
     setResult(undefined);
     setError(undefined);
     try {
-      setResult(await run(draft.request));
+      setResult(await run(snapshot));
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : "Request failed.");
     } finally {
@@ -603,7 +649,7 @@ export function Workbench({
       <ResponsePane
         key={pending ? "pending" : "ready"}
         {...{ operation, result, error, pending }}
-        request={draft.request}
+        request={ranRequest}
       />
     </div>
   );

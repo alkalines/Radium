@@ -108,7 +108,9 @@ function partToWire(
   switch (part.type) {
     case "text":
       // A text part naming an asset key is the reference itself, as written upstream.
-      return assets?.[part.text] !== undefined ? part.text : { type: "text", text: part.text };
+      return assets && Object.hasOwn(assets, part.text)
+        ? part.text
+        : { type: "text", text: part.text };
     case "json":
       return part.value;
     case "file": {

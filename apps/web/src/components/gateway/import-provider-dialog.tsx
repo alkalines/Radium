@@ -273,26 +273,32 @@ function ConfigureProvider({
   const [credentials, setCredentials] = useState<Record<string, string>>({});
   const [addKeyNow, setAddKeyNow] = useState(false);
   const [submitting, setSubmitting] = useState(false);
+  const [importCompleted, setImportCompleted] = useState(false);
   async function submit() {
-    if (!workspaceId || alreadyImported) return;
+    if (!workspaceId) return;
     setSubmitting(true);
     try {
-      await importProvider.mutateAsync({
-        workspace: workspaceId,
-        provider: {
-          slug: provider.id,
-          name: provider.name,
-          npm: provider.npm,
-          env: provider.env ?? [],
-          catalogue_provider: provider.catalogue_provider ?? provider.id,
-          credential_type: provider.credential_type,
-          oauth_flow: provider.oauth_flow,
-          doc: provider.doc,
-          api: provider.api,
-          enabled: true,
-        },
-        models: [],
-      });
+      // A retry after a partial import skips only the completed import step; the credential
+      // creation and model sync below still run.
+      if (!alreadyImported && !importCompleted) {
+        await importProvider.mutateAsync({
+          workspace: workspaceId,
+          provider: {
+            slug: provider.id,
+            name: provider.name,
+            npm: provider.npm,
+            env: provider.env ?? [],
+            catalogue_provider: provider.catalogue_provider ?? provider.id,
+            credential_type: provider.credential_type,
+            oauth_flow: provider.oauth_flow,
+            doc: provider.doc,
+            api: provider.api,
+            enabled: true,
+          },
+          models: [],
+        });
+        setImportCompleted(true);
+      }
 
       if (provider.credential_type !== "oauth" && addKeyNow && (provider.env?.length ?? 0) > 0) {
         await createCredential.mutateAsync({

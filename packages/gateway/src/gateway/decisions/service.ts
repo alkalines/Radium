@@ -1,3 +1,4 @@
+import { InvalidArgumentError } from "ai";
 import type {
   Experimental_DecisionModelV4Result,
   Experimental_DecisionModelV4StatePart,
@@ -144,15 +145,22 @@ export async function runDecisionsAttempt(
     );
   }
   const expandAssets = provider.info.npm !== OPENROUTER_NPM;
-  const result = await model.doDecide({
-    state: translateState(request.state, request.assets, expandAssets),
-    questions: translateQuestions(request.questions),
-    abortSignal: signal ?? undefined,
-    providerOptions: envelopeProviderOptions({
-      ...request,
-      ...(expandAssets ? { assets: undefined } : {}),
-    }) as SharedV4ProviderOptions | undefined,
-  });
+  let result: Experimental_DecisionModelV4Result;
+  try {
+    result = await model.doDecide({
+      state: translateState(request.state, request.assets, expandAssets),
+      questions: translateQuestions(request.questions),
+      abortSignal: signal ?? undefined,
+      providerOptions: envelopeProviderOptions({
+        ...request,
+        ...(expandAssets ? { assets: undefined } : {}),
+      }) as SharedV4ProviderOptions | undefined,
+    });
+  } catch (error) {
+    if (error instanceof InvalidArgumentError)
+      throw new CompletionRequestError(error.message, true);
+    throw error;
+  }
   assertAnswersEnvelope(result);
   const metadata = providerMetadataOf(result);
   const reportedCost = reportedCostOf(metadata);
@@ -211,11 +219,18 @@ export async function runExtractionsAttempt(
       ...(expandAssets ? { assets: undefined } : {}),
     }) as SharedV4ProviderOptions | undefined,
   };
-  const result = await (
-    model.doExtract as (
-      options: ExtendedExtractionCall,
-    ) => Promise<Experimental_ExtractionModelV4Result>
-  )(call);
+  let result: Experimental_ExtractionModelV4Result;
+  try {
+    result = await (
+      model.doExtract as (
+        options: ExtendedExtractionCall,
+      ) => Promise<Experimental_ExtractionModelV4Result>
+    )(call);
+  } catch (error) {
+    if (error instanceof InvalidArgumentError)
+      throw new CompletionRequestError(error.message, true);
+    throw error;
+  }
   assertAnswersEnvelope(result);
   const metadata = providerMetadataOf(result);
   const reportedCost = reportedCostOf(metadata);

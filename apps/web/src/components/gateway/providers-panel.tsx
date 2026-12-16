@@ -174,10 +174,7 @@ export function ProvidersPanel() {
           {providers.map((provider) => {
             const pool = pools[provider.slug] ?? [];
             const needsCredentials = provider.env.length > 0;
-            const manage =
-              needsCredentials && credentials.data
-                ? () => setCredentialsId(provider.id)
-                : undefined;
+            const manage = needsCredentials ? () => setCredentialsId(provider.id) : undefined;
             const count =
               provider.slug === RADIUM_LOCAL_AI_SLUG
                 ? new Set(provider.models.map((m) => m.model)).size
@@ -193,7 +190,7 @@ export function ProvidersPanel() {
                   <ProviderStatus
                     enabled={provider.enabled}
                     connected={provider.sync.connected}
-                    credentials={manage ? pool : undefined}
+                    credentials={manage && credentials.data ? pool : undefined}
                     manage={manage}
                   />
                 }

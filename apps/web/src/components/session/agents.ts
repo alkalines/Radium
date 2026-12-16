@@ -83,11 +83,12 @@ export function workspaceAgents(
             name: `${definition.name} · Sandbox`,
           });
         }
-        // Redirect offering is report-based: the selected Worker's row when one is chosen,
-        // otherwise any Worker's row for this agent (availability re-checks per Worker).
+        // Redirect offering is report-based: any Worker's row offering Gateway (availability
+        // re-checks per Worker), so a bare first row does not hide a capable later one.
         const reportedProviders =
-          native.installation?.providers ??
-          agentRows?.find((row) => row.agentId === definition.agentId)?.providers;
+          agentRows?.find(
+            (row) => row.agentId === definition.agentId && acpProvidersOfferGateway(row.providers),
+          )?.providers ?? native.installation?.providers;
         if (acpGatewayProfileOffered(definition, reportedProviders)) {
           const gateway: AcpSessionAgent = {
             ...native,

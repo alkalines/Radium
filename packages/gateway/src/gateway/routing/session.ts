@@ -156,7 +156,7 @@ export function sessionTextsFromModelMessages(
   for (const message of messages) {
     const text = messageText(message.content);
     if (!text) continue;
-    if (message.role === "system" && system === undefined) {
+    if ((message.role === "system" || message.role === "developer") && system === undefined) {
       system = text;
     } else if (message.role === "user" && user === undefined) {
       user = text;

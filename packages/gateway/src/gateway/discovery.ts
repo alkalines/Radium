@@ -8,6 +8,7 @@ import {
 import { classifyModel } from "contracts/gateway/models-dev";
 import type { GatewayDeps } from "../deps";
 import { providerCredentialRows, readStoredValues } from "./credentials";
+import { providerApiUrl } from "./media";
 
 const bases: Partial<Record<ProviderNpm, string>> = {
   "@ai-sdk/openai": "https://api.openai.com/v1",
@@ -70,9 +71,10 @@ const native = z.object({
     .catch(undefined),
   top_provider: z.object({ max_completion_tokens: limit }).optional().catch(undefined),
 });
+/** Listing page bound, matching the requested page sizes; larger pages fail the listing. */
 const pageSchema = z.object({
-  data: z.array(native).optional(),
-  models: z.array(native).optional(),
+  data: z.array(native).max(1000).optional(),
+  models: z.array(native).max(1000).optional(),
   has_more: z.boolean().optional(),
   last_id: z.string().nullable().optional(),
   nextPageToken: z.string().optional(),
@@ -146,7 +148,9 @@ export async function discoverModels(
   try {
     const base = provider.api || bases[npm];
     if (!base) throw new ListingError();
-    const url = new URL(`${base.replace(/\/+$/, "")}/models`);
+    // Stored snapshots are re-validated at fetch time, never trusted as written.
+    const validated = providerApiUrl(base, npm);
+    const url = new URL(`${validated.href.replace(/\/+$/, "")}/models`);
     const google = npm === "@ai-sdk/google",
       anthropic = npm === "@ai-sdk/anthropic",
       router = npm === "@openrouter/ai-sdk-provider";
@@ -196,7 +200,8 @@ async function readPages(
     if (adapter.router) url.searchParams.set("offset", String(result.size));
     const response = await request(new URL(url), init);
     if (response.status !== 200) throw new ListingError(response.status);
-    const page = pageSchema.parse(await response.json());
+    const body = await readListingBody(response);
+    const page = pageSchema.parse(JSON.parse(body));
     const rows = adapter.google ? page.models : page.data;
     if (!rows || result.size + rows.length > 25000 || (i > 0 && !rows.length && !adapter.router))
       throw new ListingError();
@@ -212,6 +217,23 @@ async function readPages(
     url.searchParams.set(cursor.name, cursor.value);
   }
   throw new ListingError();
+}
+
+/** Read a listing page with a running byte cap, so an oversized page is refused while
+ *  streaming instead of after the whole body has been buffered in memory. */
+async function readListingBody(response: Response) {
+  const reader = response.body?.getReader();
+  if (!reader) throw new ListingError();
+  const chunks: Uint8Array[] = [];
+  let totalBytes = 0;
+  while (true) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    totalBytes += value.length;
+    if (totalBytes > 4_000_000) throw new ListingError();
+    chunks.push(value);
+  }
+  return new TextDecoder().decode(Buffer.concat(chunks));
 }
 function nextCursor(
   adapter: { google: boolean; anthropic: boolean; router: boolean },

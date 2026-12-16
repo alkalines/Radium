@@ -750,6 +750,7 @@ test("document context forwards, citations refuse, and non-image inline media is
   if (part?.type === "file") {
     assert.deepEqual(part.providerOptions, {
       anthropic: { context: "quarterly filing", citations: { enabled: false } },
+      openrouter: { context: "quarterly filing", citations: { enabled: false } },
     });
   }
 
@@ -815,4 +816,59 @@ test("signature arriving on reasoning-start is emitted once in the stream", asyn
   const text = await new Response(stream).text();
   assert.equal(text.split("sig-start-1").length - 1, 1);
   assert.ok(text.includes('"type":"signature_delta"'), text);
+});
+
+test("encrypted-only reasoning streams as redacted thinking, never empty thinking", async () => {
+  const metadata = {
+    openrouter: {
+      reasoning_details: [
+        { type: "reasoning.encrypted", data: "enc-1", format: "openai-responses-v1" },
+      ],
+    },
+  };
+  const provider = fakeProvider([
+    { type: "stream-start", warnings: [] },
+    { type: "reasoning-start", id: "r1", providerMetadata: metadata },
+    { type: "reasoning-end", id: "r1", providerMetadata: metadata },
+    { type: "text-start", id: "t1" },
+    { type: "text-delta", id: "t1", delta: "answer" },
+    { type: "text-end", id: "t1" },
+    finish("stop", "end_turn"),
+  ]);
+  const request = Messages_RequestBody.parse({
+    model: "m",
+    messages: [{ role: "user", content: "hi" }],
+  });
+  const { stream } = await AnthropicStreamCompletion(request, provider, settle([]), "gen-enc");
+  const text = await new Response(stream).text();
+  assert.ok(text.includes('"type":"redacted_thinking"'), text);
+  assert.ok(text.includes("enc-1"), text);
+  assert.equal(text.includes('"type":"thinking"'), false, text);
+});
+
+test("duplicate tool names and orphan tool results are explicit errors", () => {
+  const dup = Messages_RequestBody.parse({
+    model: "m",
+    messages: [{ role: "user", content: "hi" }],
+    tools: [
+      { name: "lookup", input_schema: { type: "object" } },
+      { name: "lookup", input_schema: { type: "object" } },
+    ],
+  });
+  assert.throws(
+    () => anthropicToCanonical(dup, fakeProvider([finish("stop")])).buildTools(),
+    /Duplicate tool name/,
+  );
+  const orphan = Messages_RequestBody.parse({
+    model: "m",
+    messages: [
+      { role: "user", content: [{ type: "tool_result", tool_use_id: "x1", content: "done" }] },
+    ],
+  });
+  assert.throws(() => anthropicToModelMessages(orphan), /no matching tool_use/);
+  assert.equal(
+    Messages_RequestBody.safeParse({ model: "m", messages: [{ role: "user", content: [] }] })
+      .success,
+    false,
+  );
 });

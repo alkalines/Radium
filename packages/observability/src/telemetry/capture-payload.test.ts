@@ -142,3 +142,38 @@ test("record flags gate the opaque payload content on non-Chat-Completions surfa
   expect(capturedRequests[1]?.params.canonical).toBeDefined();
   expect(capturedRequests[1]?.output?.blob.canonical).toBeUndefined();
 });
+
+test("outputPayload snapshots the payload before the gateway rewrites its id", async () => {
+  let captured: CapturedRequest | undefined;
+  const sink: CaptureSink = async ({ captured: request }) => {
+    captured = request;
+  };
+  const payload = {
+    id: "upstream-1",
+    status: "completed",
+    output: [{ id: "rs_1", type: "reasoning" }],
+  };
+  const handle = captureWith(sink)({
+    workspaceId: "ws",
+    capture: { settings: settings(), userId: "user-1" },
+    requestId: "gen-1",
+    protocol: "openai-responses",
+    rawBody: { model: "m", input: "hi" },
+    session: Promise.resolve(undefined),
+    model: "m",
+    stream: false,
+    startedAt: 1000,
+  });
+  handle.outputPayload(payload);
+  // The gateway rewrites ids in place after capture; the stored blob must not change.
+  payload.id = "gen-1";
+  payload.output[0]!.id = "rs_rewritten";
+  await handle.finish({ status: "ok" });
+  expect(captured?.output?.blob.canonical).toBe(
+    canonicalJson({
+      id: "upstream-1",
+      status: "completed",
+      output: [{ id: "rs_1", type: "reasoning" }],
+    }),
+  );
+});

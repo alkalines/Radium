@@ -1,4 +1,5 @@
 import { toast } from "sonner";
+import { useMemo } from "react";
 import {
   connectors,
   type ConnectorRequest,
@@ -99,7 +100,7 @@ const MAX_MAP_ROWS = 24;
  * (brand orange positive, signal blue negative), so a batch reads as a texture at a glance.
  * Columns and rows are sampled past the caps and say so; cell values stay in the title.
  */
-function VectorMap({ vectors }: { vectors: number[][] }) {
+function VectorMap({ vectors, total = vectors.length }: { vectors: number[][]; total?: number }) {
   const dimensions = vectors[0]?.length ?? 0;
   if (!dimensions || !vectors.length) return null;
   const stride = Math.ceil(dimensions / MAX_MAP_COLUMNS);
@@ -115,7 +116,7 @@ function VectorMap({ vectors }: { vectors: number[][] }) {
     <div className="grid gap-1.5">
       <div
         role="img"
-        aria-label={`Vector map: ${vectors.length} ${vectors.length === 1 ? "vector" : "vectors"} by ${dimensions} dimensions`}
+        aria-label={`Vector map: ${total} ${total === 1 ? "vector" : "vectors"} by ${dimensions} dimensions`}
         className="grid gap-px"
         style={{ gridTemplateColumns: `repeat(${columns.length}, minmax(0, 1fr))` }}
       >
@@ -144,9 +145,7 @@ function VectorMap({ vectors }: { vectors: number[][] }) {
         <span>
           {dimensions} dims
           {stride > 1 ? ` · every ${stride}${dimensions % stride ? "th" : ""}` : ""}
-          {vectors.length > MAX_MAP_ROWS
-            ? ` · first ${MAX_MAP_ROWS} of ${vectors.length} vectors`
-            : ""}
+          {total > MAX_MAP_ROWS ? ` · first ${MAX_MAP_ROWS} of ${total} vectors` : ""}
         </span>
         <span className="ml-auto flex items-center gap-1.5">
           <span aria-hidden="true" className="size-2 bg-signal-running" /> negative
@@ -159,10 +158,20 @@ function VectorMap({ vectors }: { vectors: number[][] }) {
 }
 
 function EmbeddingsSummary({ body }: { body: unknown }) {
-  const result = connectors.embeddings.response.safeParse(body);
-  if (!result.success) return <ErrorText body={body} />;
-  const { data, usage } = result.data;
-  const vectors = data.map((entry) => decodeVector(entry.embedding)).filter((v) => v !== undefined);
+  // Parse and decode once per result body: the draft re-renders on every keystroke, but the
+  // body identity only changes when a run completes. Only rows the map can show are decoded.
+  const decoded = useMemo(() => {
+    const result = connectors.embeddings.response.safeParse(body);
+    if (!result.success) return undefined;
+    const vectors = result.data.data
+      .slice(0, MAX_MAP_ROWS)
+      .map((entry) => decodeVector(entry.embedding))
+      .filter((vector) => vector !== undefined);
+    return { data: result.data, vectors };
+  }, [body]);
+  if (!decoded) return <ErrorText body={body} />;
+  const { data, usage } = decoded.data;
+  const { vectors } = decoded;
   const first = data[0]?.embedding;
   const dimensions =
     vectors[0]?.length ??
@@ -171,7 +180,7 @@ function EmbeddingsSummary({ body }: { body: unknown }) {
       : first?.length);
   let visual;
   if (vectors.length) {
-    visual = <VectorMap vectors={vectors} />;
+    visual = <VectorMap vectors={vectors} total={data.length} />;
   } else if (first) {
     visual = (
       <code className="break-all">
@@ -373,7 +382,12 @@ export function ResponsePane({
   error?: string;
   pending: boolean;
 }) {
-  const responseJson = result ? JSON.stringify(result.body, null, 2) : undefined;
+  const response = useMemo(() => {
+    if (!result) return undefined;
+    const json = JSON.stringify(result.body, null, 2);
+    return { json, bytes: new TextEncoder().encode(json).byteLength };
+  }, [result]);
+  const responseJson = response?.json;
   let emptyHint = "the answers here";
   if (operation === "embeddings") emptyHint = "its vectors mapped here";
   if (operation === "extractions") emptyHint = "the extracted text lit up in your state";
@@ -418,9 +432,7 @@ export function ResponsePane({
           {playgroundEndpoints[operation]}
         </code>
         {responseJson && (
-          <span className="ml-auto tabular-nums">
-            {new TextEncoder().encode(responseJson).byteLength.toLocaleString()} bytes
-          </span>
+          <span className="ml-auto tabular-nums">{response?.bytes.toLocaleString()} bytes</span>
         )}
       </div>
     </section>

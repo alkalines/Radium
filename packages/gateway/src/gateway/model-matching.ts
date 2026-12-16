@@ -1,5 +1,5 @@
 import type { DiscoveredModel } from "contracts/gateway/discovery";
-import { fetchModelsDev, mapModelsDevModel } from "contracts/gateway/models-dev";
+import { fetchModelsDev, mapModelsDevModel, type ModelsDevApi } from "contracts/gateway/models-dev";
 import {
   providerModelSchema,
   type ProviderSnapshot,
@@ -25,6 +25,22 @@ export function catalogueMatcher(rows: { slug: string; author: string }[]): Cata
   };
 }
 
+/** Catalogue fetch shared across syncs in this process; refreshed hourly, failures uncached. */
+let catalogueCache: { at: number; promise: Promise<ModelsDevApi> } | undefined;
+const CATALOGUE_TTL_MS = 3_600_000;
+
+function loadCatalogue(load: typeof fetchModelsDev) {
+  if (load !== fetchModelsDev) return load(AbortSignal.timeout(10000));
+  if (catalogueCache && Date.now() - catalogueCache.at < CATALOGUE_TTL_MS)
+    return catalogueCache.promise;
+  const promise = fetchModelsDev(AbortSignal.timeout(10000)).catch((error: unknown) => {
+    catalogueCache = undefined;
+    throw error;
+  });
+  catalogueCache = { at: Date.now(), promise };
+  return promise;
+}
+
 /** Native values take precedence; enrichment never contributes ids to the listing. */
 export async function enrichListing(
   snapshot: ProviderSnapshot,
@@ -40,7 +56,7 @@ export async function enrichListing(
   )
     return listing;
   try {
-    const catalogue = (await load(AbortSignal.timeout(10000)))[id]?.models;
+    const catalogue = (await loadCatalogue(load))[id]?.models;
     if (!catalogue) return listing;
     return listing.map((item) => {
       const raw = catalogue[item.upstreamId];

@@ -74,6 +74,8 @@ test("embeddings schema bounds inputs, dimensions, and encoding", () => {
   assert.equal(ok({ model: "m", input: "a", dimensions: -2 }), false);
   assert.equal(ok({ model: "m", input: "a", dimensions: 1.5 }), false);
   assert.equal(ok({ model: "m", input: "a", dimensions: 256 }), true);
+  assert.equal(ok({ model: "m", input: Array(11).fill("x".repeat(100_000)) }), false);
+  assert.equal(ok({ model: "m", input: "a", dimensions: 8193 }), false);
   assert.equal(ok({ model: "m", input: "a", encoding_format: "base64" }), true);
   assert.equal(ok({ model: "m", input: "a", encoding_format: "float" }), true);
   assert.equal(ok({ model: "m", input: "a", encoding_format: "hex" }), false);

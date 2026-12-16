@@ -98,7 +98,7 @@ test("steps convert to canonical messages (thought signature, function call/resu
       openrouter: {
         reasoning_details: [
           {
-            format: "anthropic-claude-v1",
+            format: "google-gemini-v1",
             type: "reasoning.text",
             text: "pondering",
             signature: "sig-1",
@@ -860,4 +860,13 @@ test("function result validation rejects bad blocks, mixed media errors and imag
     ],
   });
   assert.throws(() => interactionsToModelMessages(dataUrl), /data URL/);
+});
+
+test("media in system_instruction is refused instead of dropped", () => {
+  const request = Interactions_RequestBody.parse({
+    model: "m",
+    system_instruction: [{ type: "image", uri: "https://example.com/a.png" }],
+    input: "hi",
+  });
+  assert.throws(() => interactionsToModelMessages(request), /system_instruction/);
 });
