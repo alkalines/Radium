@@ -5,7 +5,7 @@ Owner-only Gateway request capture: canonicalization/fingerprinting, deduplicate
 ## Start here
 
 - **Entry routers:** `router.ts` (reads) and `destinations-router.ts` (export destinations).
-- **Services:** `capture.ts` (`createCapture` — the sink-port core called from Gateway completions; `capsule-sealer.ts` and `server-sink.ts` are the server adapters behind its ports), `ingest.ts`, `reads.ts`, `export.ts`, `gc.ts` (retention GC job), `retention.ts`, and the pure core `canonical.ts`, `decompose.ts`, `hash.ts`, `otlp.ts`.
+- **Services:** `capture.ts` (`createCapture` — the sink-port core called from Gateway completions; the generalized capture hook is protocol-tagged — Chat Completions bodies decompose into message nodes via `outputChunk`/`outputResponse` as before, while Messages/Responses/Interactions arrive via `outputPayload` and store the whole request/response as opaque params/output blobs with no message decomposition; `capsule-sealer.ts` and `server-sink.ts` are the server adapters behind its ports), `ingest.ts`, `reads.ts`, `export.ts`, `gc.ts` (retention GC job), `retention.ts`, and the pure core `canonical.ts`, `decompose.ts`, `hash.ts`, `otlp.ts`.
 
 ## Allowed upstream imports
 
@@ -17,7 +17,7 @@ Owner-only Gateway request capture: canonicalization/fingerprinting, deduplicate
 
 ## Tests
 
-- **Primary:** `capture.test.ts` (stays with the server suites in `packages/server/src/telemetry/` as a host-composition test); **also:** `reads.test.ts`, `retention.test.ts` (server suites), `decompose.test.ts`, `otlp.test.ts` (pure unit suites, moved with the code).
+- **Primary:** `capture.test.ts` (stays with the server suites in `packages/server/src/telemetry/` as a host-composition test); **also:** `reads.test.ts`, `retention.test.ts` (server suites), `capture-payload.test.ts`, `decompose.test.ts`, `otlp.test.ts` (pure unit suites, moved with the code).
 
 ## Start here, not there
 

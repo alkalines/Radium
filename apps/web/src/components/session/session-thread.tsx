@@ -50,6 +50,7 @@ export function SessionThread({
   onFork,
   forkLatestOnly = false,
   modelLabel,
+  modelLabelFor,
   historyControl,
 }: {
   messages: UIMessage[];
@@ -66,6 +67,8 @@ export function SessionThread({
   /** ACP supports only a latest-point fork, without a model picker. */
   forkLatestOnly?: boolean;
   modelLabel?: string;
+  /** Per-message model label; wins over the single `modelLabel` when it returns one. */
+  modelLabelFor?: (message: UIMessage) => string | undefined;
   /** Lives above the oldest loaded turn, inside the scroll viewport. */
   historyControl?: ReactNode;
 }) {
@@ -150,7 +153,7 @@ export function SessionThread({
                       showChainOfThought={showChainOfThought}
                       forkModels={forkModels}
                       agentName={agentName}
-                      modelLabel={modelLabel}
+                      modelLabel={modelLabelFor?.(message) ?? modelLabel}
                       forkWithoutModel={forkLatestOnly}
                       canRevert={canRevert}
                       onCopy={onCopy}

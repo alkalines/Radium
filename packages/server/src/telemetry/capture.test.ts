@@ -12,6 +12,7 @@ import {
 
 import { newId } from "platform/db/id";
 import { e2eeWorkspaceEpochs } from "platform/db/schema/e2ee";
+import { chats } from "platform/db/schema/chats";
 import { jobs } from "platform/db/schema/jobs";
 import {
   telemetryBlobs,
@@ -523,6 +524,18 @@ describe("capture", () => {
 });
 
 describe("chatroom capture", () => {
+  /** Title generation trails the turn; its sealed title is the completion signal. */
+  async function awaitTitle(chatId: string) {
+    for (let attempt = 0; attempt < 200; attempt++) {
+      const [row] = await db.select().from(chats).where(eq(chats.id, chatId));
+      if (row?.sealedTitle) return;
+      // Polling for the sealed title itself (the completion signal), not a fixed delay.
+      // oxlint-disable-next-line code-quality/no-real-timers-in-tests
+      await Bun.sleep(10);
+    }
+    throw new Error("Title generation did not complete.");
+  }
+
   function send(
     member: ChatTestUser,
     chat: Awaited<ReturnType<typeof createKeyedChat>>,
@@ -547,6 +560,10 @@ describe("chatroom capture", () => {
   test("a chat turn is captured without content even when the workspace records content", async () => {
     const setup = await keyedTeam();
     const slug = await routeTo(setup.owner.caller, setup.workspace, { kind: "ok" });
+    await setup.owner.caller.gateway.models.setTitleModel({
+      workspace: setup.workspace,
+      model: slug,
+    });
     await setup.owner.caller.telemetry.setSettings({
       workspace: setup.workspace,
       enabled: true,
@@ -558,21 +575,25 @@ describe("chatroom capture", () => {
     const response = await send(setup.member, chat, slug);
     expect(response.status).toBe(200);
     await response.text();
+    await awaitTitle(chat.id);
 
+    // The turn and its title generation are both captured, fingerprints only.
     const rows = await requestsOf(setup.workspace);
-    expect(rows).toHaveLength(1);
-    expect(rows[0]).toMatchObject({
-      source: "chatroom",
-      chatId: chat.id,
-      userId: setup.member.id,
-      apiKeyId: null,
-      status: "ok",
-      recordsInputs: false,
-      recordsOutputs: false,
-      sealedErrorEnvelope: null,
-    });
-    expect(rows[0]!.inputNodeId).not.toBeNull();
-    expect(rows[0]!.outputNodeId).not.toBeNull();
+    expect(rows).toHaveLength(2);
+    for (const row of rows) {
+      expect(row).toMatchObject({
+        source: "chatroom",
+        chatId: chat.id,
+        userId: setup.member.id,
+        apiKeyId: null,
+        status: "ok",
+        recordsInputs: false,
+        recordsOutputs: false,
+        sealedErrorEnvelope: null,
+      });
+      expect(row.inputNodeId).not.toBeNull();
+      expect(row.outputNodeId).not.toBeNull();
+    }
     const [sealed] = await db
       .select({ value: count() })
       .from(telemetryBlobs)
@@ -588,6 +609,10 @@ describe("chatroom capture", () => {
   test("with the Chatroom recording switch on, a chat turn stores owner-openable sealed content", async () => {
     const setup = await keyedTeam();
     const slug = await routeTo(setup.owner.caller, setup.workspace, { kind: "ok" });
+    await setup.owner.caller.gateway.models.setTitleModel({
+      workspace: setup.workspace,
+      model: slug,
+    });
     await setup.owner.caller.telemetry.setSettings({
       workspace: setup.workspace,
       enabled: true,
@@ -600,27 +625,47 @@ describe("chatroom capture", () => {
     const response = await send(setup.member, chat, slug);
     expect(response.status).toBe(200);
     await response.text();
+    await awaitTitle(chat.id);
 
+    // The turn and its title generation are both captured with sealed content.
     const rows = await requestsOf(setup.workspace);
-    expect(rows).toHaveLength(1);
-    expect(rows[0]).toMatchObject({
-      source: "chatroom",
-      chatId: chat.id,
-      userId: setup.member.id,
-      status: "ok",
-      recordsInputs: true,
-      recordsOutputs: true,
-    });
+    expect(rows).toHaveLength(2);
+    for (const row of rows) {
+      expect(row).toMatchObject({
+        source: "chatroom",
+        chatId: chat.id,
+        userId: setup.member.id,
+        status: "ok",
+        recordsInputs: true,
+        recordsOutputs: true,
+      });
+    }
 
     const seed = setup.workspaceKeys.ownerSeeds.get(1)!;
-    const input = await nodeOf(rows[0]!.inputNodeId);
-    const output = await nodeOf(rows[0]!.outputNodeId);
+    const outputs = await Promise.all(
+      rows.map(async (row) => ({
+        row,
+        output: JSON.stringify(
+          (await openBlob(setup.workspace, seed, (await nodeOf(row.outputNodeId))!.blobId)).content,
+        ),
+      })),
+    );
+    const turn = outputs.find((entry) => entry.output.includes("Hi!"))!;
+    const title = outputs.find((entry) => entry.row.id !== turn.row.id)!;
     expect(
-      JSON.stringify((await openBlob(setup.workspace, seed, input!.blobId)).content),
+      JSON.stringify(
+        (await openBlob(setup.workspace, seed, (await nodeOf(turn.row.inputNodeId))!.blobId))
+          .content,
+      ),
     ).toContain("Say hello");
+    expect(turn.output).toContain("Hi!");
+    // The title request captured the first prompt under the same flags.
     expect(
-      JSON.stringify((await openBlob(setup.workspace, seed, output!.blobId)).content),
-    ).toContain("Hi!");
+      JSON.stringify(
+        (await openBlob(setup.workspace, seed, (await nodeOf(title.row.inputNodeId))!.blobId))
+          .content,
+      ),
+    ).toContain("Say hello");
   });
 });
 

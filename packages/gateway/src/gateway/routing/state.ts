@@ -14,6 +14,7 @@ import { defineScript, type Kv } from "platform/ports/kv";
 import type { Database } from "platform/ports/types";
 import {
   GatewayRequestError,
+  assertModelKind,
   resolveRoutableProviders,
   routableCandidateId,
   type RoutableCredential,
@@ -38,6 +39,7 @@ import {
   type WeightedState,
 } from "./selection";
 import type { RoutingSession } from "./session";
+import type { CompletionKind } from "../usage";
 
 /*
  * Routing state lives in Valkey, never in Postgres (port of Convex `routing_cursors`,
@@ -338,11 +340,16 @@ export async function planRouting(
   request: {
     workspaceId: string;
     model: string;
+    /** Catalogue operation kind the model must serve; gates before providers resolve. */
+    kind?: CompletionKind;
     serviceTier?: string;
     inferenceMode?: string;
     preferences: RoutingPreferences;
   },
 ): Promise<RoutingPlan> {
+  // The kind gate runs first so a type mismatch is reported as itself, never masked by (or
+  // racing) whatever provider resolution would have failed with.
+  if (request.kind) await assertModelKind(db, request.model, request.kind);
   const [{ ownerId, settings }, routable] = await Promise.all([
     readRoutingContext(db, request.workspaceId),
     resolveRoutableProviders(db, request.workspaceId, request.model),
@@ -372,6 +379,8 @@ export async function planRouting(
       ...(provider.offerKey ? { offerKey: provider.offerKey } : {}),
       priority: provider.routing.priority,
       weight: provider.routing.weight,
+      supportedParameters: provider.model.supported_parameters,
+      ...(provider.quote ? { pricing: provider.quote } : {}),
     })),
     request.preferences,
     metrics,

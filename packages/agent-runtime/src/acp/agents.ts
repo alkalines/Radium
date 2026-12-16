@@ -9,6 +9,7 @@ import {
   type AcpAgentDefinition,
   acpAgentDefinitionWireSchema,
   acpAgentReportSchema,
+  acpProviderReportSchema,
   acpAgentSourceSchema,
   acpAgentStatusSchema,
   acpAuthMethodSchema,
@@ -82,6 +83,7 @@ const agentReportView = z.object({
   status: acpAgentStatusSchema,
   capabilities: acpAgentCapabilitiesSchema,
   authMethods: z.array(acpAuthMethodSchema),
+  providers: z.array(acpProviderReportSchema).max(32).optional(),
   defaults: acpAgentDefaultsSchema.optional(),
   sandbox: z.object({ available: z.boolean(), reason: sandboxReasonSchema.optional() }).optional(),
   sessionsSync: z
@@ -435,6 +437,7 @@ export const acpAgentProcedures = {
         status: row.status,
         capabilities: row.capabilities,
         authMethods: row.authMethods,
+        ...(row.providers ? { providers: row.providers } : {}),
         ...(row.defaults ? { defaults: row.defaults } : {}),
         ...(row.sandboxAvailable !== null
           ? {
@@ -523,6 +526,7 @@ export const acpAgentMachineProcedures = {
               status: agent.status,
               capabilities: agent.capabilities,
               authMethods: agent.authMethods,
+              providers: agent.providers ?? null,
               defaults: agent.defaults ?? null,
               sandboxAvailable: agent.sandbox?.available ?? null,
               sandboxReason: agent.sandbox?.reason ?? null,
@@ -539,6 +543,7 @@ export const acpAgentMachineProcedures = {
               status: sql`excluded.status`,
               capabilities: sql`excluded.capabilities`,
               authMethods: sql`excluded.auth_methods`,
+              providers: sql`excluded.providers`,
               defaults: sql`coalesce(excluded.defaults, ${workerAgents.defaults})`,
               sandboxAvailable: sql`excluded.sandbox_available`,
               sandboxReason: sql`excluded.sandbox_reason`,

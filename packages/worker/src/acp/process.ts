@@ -21,8 +21,10 @@ import {
   acpAgentDefinitionError,
   type AcpAgentDefinition,
   type AcpAgentReport,
+  type AcpProviderReport,
 } from "contracts/acp/contract";
 import { agentEnvironment, resolveAgentCommand, sandboxEnvironment } from "./config.js";
+import { probeProviders, providersAdvertised } from "./providers.js";
 import { SandboxError, sandboxErrorForExit, type SandboxManager } from "../sandbox/manager.js";
 import type { AcpProfile } from "contracts/acp/contract";
 
@@ -41,6 +43,8 @@ export class AcpAgentProcess {
   readonly child: ChildProcessWithoutNullStreams;
   readonly connection: ClientConnection;
   readonly ready: Promise<InitializeResponse>;
+  /** Whether `initialize` advertised `agentCapabilities.providers`; readable once `ready` resolves. */
+  providersAdvertised = false;
   private stderr = Buffer.alloc(0);
   private stopping = false;
   private childEnded = false;
@@ -135,6 +139,7 @@ export class AcpAgentProcess {
       .then((response) => {
         if (response.protocolVersion !== PROTOCOL_VERSION)
           throw new Error("Unsupported ACP protocol version");
+        this.providersAdvertised = providersAdvertised(response);
         return response;
       })
       .finally(() => clearTimeout(timer));
@@ -175,6 +180,7 @@ export function agentReport(
   definition: AcpAgentDefinition,
   response?: InitializeResponse,
   sandbox?: AcpAgentReport["sandbox"],
+  providers?: AcpProviderReport[],
 ): AcpAgentReport {
   const capabilities = response?.agentCapabilities;
   const session = capabilities?.sessionCapabilities;
@@ -205,6 +211,7 @@ export function agentReport(
       type: "type" in method && method.type === "terminal" ? "terminal" : "agent",
       ...(method.description ? { description: method.description } : {}),
     })),
+    ...(providers?.length ? { providers } : {}),
     ...(sandbox ? { sandbox } : {}),
   };
 }
@@ -333,7 +340,10 @@ export async function probeAgent(
   signal?.addEventListener("abort", abort, { once: true });
   if (signal?.aborted) abort();
   try {
-    return withSandbox(agentReport(definition, await process.ready));
+    const response = await process.ready;
+    // Probing may list providers but never sets one: no Gateway key is sent here.
+    const providers = process.providersAdvertised ? await probeProviders(process.connection) : [];
+    return withSandbox(agentReport(definition, response, undefined, providers));
   } catch {
     return withSandbox({ ...report, status: "failed" });
   } finally {

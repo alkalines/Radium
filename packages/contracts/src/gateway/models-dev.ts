@@ -14,6 +14,7 @@ import type {
   ProviderNpm as AIProviderNpmPackage,
   ProviderPricing,
   ProviderSnapshot,
+  supportedParameterSchema,
 } from "./provider";
 
 const experimentalBodySchema = z
@@ -41,6 +42,7 @@ export const SUPPORTED_NPM: readonly AIProviderNpmPackage[] = [
   "@ai-sdk/openai",
   "@ai-sdk/openai-compatible",
   "@ai-sdk/anthropic",
+  "@ai-sdk/google",
   "@opencoredev/loginwithchatgpt-ai",
 ];
 
@@ -63,6 +65,8 @@ export type ModelsDevCost = {
 export type ModelsDevModel = {
   id: string;
   name: string;
+  /** models.dev model kind (`embedding`, `image`, …); absent on most chat entries. */
+  type?: string;
   family?: string;
   attachment?: boolean;
   reasoning?: boolean;
@@ -102,33 +106,13 @@ export type ModelsDevApi = Record<string, ModelsDevProvider>;
 
 /* --------------------------- import payload types -------------------------- */
 
-export type SupportedParameter =
-  | "temperature"
-  | "top_p"
-  | "top_k"
-  | "frequency_penalty"
-  | "presence_penalty"
-  | "repetition_penalty"
-  | "min_p"
-  | "top_a"
-  | "seed"
-  | "max_tokens"
-  | "logit_bias"
-  | "logprobs"
-  | "top_logprobs"
-  | "response_format"
-  | "structured_outputs"
-  | "stop"
-  | "tools"
-  | "tool_choice"
-  | "parallel_tool_calls"
-  | "verbosity";
+export type SupportedParameter = z.infer<typeof supportedParameterSchema>;
 
 export type GlobalModelInput = {
   name: string;
   slug: string;
   launch_date: number;
-  type: "chat" | "embedding" | "image-generation";
+  type: "chat" | "embedding" | "decisions" | "image-generation";
   description: string;
   warning?: string;
   model_weights?: string;
@@ -249,6 +233,7 @@ function mapModalities(list: string[] | undefined, fallback: string[]): string[]
 
 function deriveSupportedParameters(model: ModelsDevModel): SupportedParameter[] {
   const params = new Set<SupportedParameter>(["max_tokens", "stop", "seed"]);
+  if (model.reasoning) params.add("reasoning");
   if (model.temperature !== false) {
     params.add("temperature");
     params.add("top_p");
@@ -345,6 +330,39 @@ function mapFlatCost(cost: ModelsDevCost) {
 }
 
 /**
+ * Whether a models.dev entry is an embedding model. Pinned against the live
+ * payload: entries carry an explicit `type: "embedding"` (output modalities
+ * stay `text`, never `embedding`); a few untyped entries are still named for
+ * embedding (`nomic-embed-text`), so the id/name signal covers those. The
+ * import UI keeps the mapped type editable, covering derivation misses.
+ */
+/**
+ * Whether a models.dev entry is a decisions model. The signal is the output modality: System One
+ * decision models (OpenRouter lists them by `output_modalities=decisions`) declare `decisions`
+ * among their output modalities, and the entry may also carry an explicit `type: "decisions"`.
+ * The import UI keeps the mapped type editable, covering derivation misses.
+ */
+function isDecisionsModel(model: ModelsDevModel): boolean {
+  if (model.type === "decisions") return true;
+  return model.modalities?.output?.includes("decisions") ?? false;
+}
+
+function isEmbeddingModel(model: ModelsDevModel): boolean {
+  if (model.type === "embedding") return true;
+  if (model.modalities?.output?.includes("embedding")) return true;
+  const idSignal = /(?:^|[-_/])embed/i.test(model.id);
+  const nameSignal = /(?:^|\s)embed/i.test(model.name);
+  return idSignal || nameSignal;
+}
+
+/** Shared type hints from native discovery and models.dev catalogue entries. */
+export function classifyModel(model: ModelsDevModel): GlobalModelInput["type"] {
+  if (isDecisionsModel(model)) return "decisions";
+  if (isEmbeddingModel(model)) return "embedding";
+  return "chat";
+}
+
+/**
  * Map a raw models.dev model into the `{ global, provider }` payload expected
  * by `importProvider`. The result is editable in the UI before submission —
  * notably the author and canonical slug for unknown/aggregated authors.
@@ -390,13 +408,15 @@ export function mapModelsDevModel(providerId: string, model: ModelsDevModel): Ma
     }
   }
 
+  const type = classifyModel(model);
+
   return {
     upstreamId: model.id,
     global: {
       name: model.name,
       slug,
       launch_date: Number.isNaN(launchTimestamp) ? Date.now() : launchTimestamp,
-      type: "chat",
+      type,
       description: "",
       reasoning: Boolean(model.reasoning),
       features: deriveFeatures(model),

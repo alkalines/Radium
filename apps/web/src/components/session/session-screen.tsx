@@ -29,6 +29,7 @@ import { workerToolsFor } from "@/components/chatroom/tool-catalog";
 import type { RunState } from "@/components/agentic/agent-status";
 import { RadiumWordmark } from "@/components/agentic/radium-wordmark";
 import { SessionAmbient } from "@/components/agentic/session-ambient";
+import { PlaygroundLauncher } from "@/components/gateway/playground/panel";
 import {
   inferenceModeTier,
   validInferenceMode,
@@ -68,7 +69,12 @@ import {
   type SessionProject,
 } from "./agents";
 import { acpFallbackTitle, publishAcpBinding, signAcpCommand } from "./acp/acp-crypto";
-import { AcpConfigControls, applyAcpDraft } from "./acp/config-controls";
+import {
+  AcpConfigControls,
+  acpDraftSubmitConfig,
+  acpGatewayDraftConfig,
+  applyAcpDraft,
+} from "./acp/config-controls";
 import { ApprovalPrompt } from "./approval-gate";
 import { QUESTION_DISMISSED_MESSAGE, QuestionPrompt } from "./question-prompt";
 import { RunInterruptionCard, type RunInterruption } from "./run-interruption";
@@ -521,11 +527,18 @@ export const SessionScreen = memo(function SessionScreen({
   const agents = workspaceAgents(agentDefinitions, draftWorker?.workerId, agentRows);
   const agent = chatId ? builtInAgent : sessionAgentById(agentId, agents);
   const isAcpDraft = chatId === undefined && agent.protocol === "acp";
-  // The Worker reports only the native profile; a Gateway session lists the Gateway models instead.
+  const nativeAcpDefaults =
+    agent.protocol === "acp" ? agent.installation?.defaults?.config : undefined;
+  const acpProfile = agent.protocol === "acp" ? agent.profile : undefined;
+  // The Worker reports only the native profile; a Gateway draft keeps that option structure
+  // but lists the Gateway models instead of the agent's native ones.
+  const gatewayAcpDefaults = useMemo(
+    () =>
+      acpProfile === "gateway" ? acpGatewayDraftConfig(nativeAcpDefaults, models ?? []) : undefined,
+    [acpProfile, models, nativeAcpDefaults],
+  );
   const acpDefaults =
-    agent.protocol === "acp" && agent.profile === "native"
-      ? agent.installation?.defaults?.config
-      : undefined;
+    agent.protocol === "acp" && agent.profile === "native" ? nativeAcpDefaults : gatewayAcpDefaults;
   // Stable while nothing changes, so the agent's (possibly hundreds of) models are not re-mapped.
   const acpDraftConfig = useMemo(
     () => applyAcpDraft(acpDefaults, acpDraft),
@@ -1230,6 +1243,7 @@ export const SessionScreen = memo(function SessionScreen({
   }
   const isStarting = isCreating || visiblePendingPrompt !== undefined;
   const isEmpty = chatId === undefined && pendingPrompt === undefined;
+  const canExplore = isEmpty && isOwner && !isStarting && !!authSession && !!settingsWorkspaceId;
 
   // The turn that stopped short: this browser's request error first (it may never have reached
   // the server), else how the server recorded the last request ending, which survives a reload.
@@ -1341,7 +1355,7 @@ export const SessionScreen = memo(function SessionScreen({
       });
       const boundKey = await writableChatKey(createdChat);
       // The choices made before the Session existed travel as commands, in order, before the prompt.
-      for (const option of acpDraft.config) {
+      for (const option of acpDraftSubmitConfig(acpDefaults, acpDraft, agent.profile)) {
         const signed = await signCommand({
           kind: "set_config",
           configId: option.configId,
@@ -1756,6 +1770,12 @@ export const SessionScreen = memo(function SessionScreen({
   return (
     <div className="relative flex h-full flex-col">
       {isEmpty ? <SessionAmbient /> : null}
+      {canExplore && (
+        <PlaygroundLauncher
+          className="absolute top-3 left-3 z-10"
+          onOpen={() => void navigate({ to: "/playground" })}
+        />
+      )}
 
       {/* Inside a chat, its Worker and context usage sit in the Panel's top-right corner, under
           the User menu; a New session keeps the Worker in the line under its Composer. Deviation

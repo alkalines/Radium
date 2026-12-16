@@ -1,5 +1,11 @@
 import { createChatroom, type ChatroomService } from "chatroom";
-import { createGateway, createGatewayDeps, gatewayConfig, type GatewayService } from "gateway";
+import {
+  createConnectorPort,
+  createGateway,
+  createGatewayDeps,
+  gatewayConfig,
+  type GatewayService,
+} from "gateway";
 import { type Auth, createAuth } from "platform/auth/auth";
 import { newId } from "platform/db/id";
 import { workspaces } from "platform/db/schema/workspaces";
@@ -17,6 +23,8 @@ import type {
   ChatReader,
   ChatWorkerNotifier,
   CompletionPort,
+  ConnectorPort,
+  DecisionsExtractionPort,
   NotificationPort,
   NotifyWorkspaceWorkers,
   RoutableModelList,
@@ -71,6 +79,9 @@ export interface Services {
   notifyBestEffort: NotificationPort;
   /** Gateway internal-model creation for chatroom turns/titles (see `CompletionPort`). */
   completionModel: CompletionPort;
+  connectors: ConnectorPort;
+  /** Gateway internal extraction-model creation for chatroom titles (see `DecisionsExtractionPort`). */
+  decisionsExtraction: DecisionsExtractionPort;
   /** Workers chat-selection policy for chatroom (see `WorkerSelectionPort`). */
   workerSelection: WorkerSelectionPort;
   /** ACP chat reads/bindings for chatroom (see `AcpChatPort`). */
@@ -133,8 +144,11 @@ export async function createServices(env: ServerEnv, ports: Ports): Promise<Serv
   // model (over the service above), the workers selection policy and chat tools (the approval
   // secret stays here), the ACP chat port, and the notifications session delivery. Chatroom
   // imports none of those domains.
+  const connectors = createConnectorPort(gateway.deps);
   const completionModel: CompletionPort = (context, modelId, selection) =>
     gateway.createInternalModel(context, modelId, selection);
+  const decisionsExtraction: DecisionsExtractionPort = (context, modelId) =>
+    gateway.createInternalExtractionModel(context, modelId);
   const workerSelection: WorkerSelectionPort = {
     none: NO_WORKER_SELECTION,
     selectionOf: chatWorkerSelection,
@@ -156,7 +170,9 @@ export async function createServices(env: ServerEnv, ports: Ports): Promise<Serv
     secrets,
     chatStreams,
     completion: completionModel,
+    decisionsExtraction,
     chatTools: {
+      connectors,
       buildWorkerTools: (deps, scope) =>
         buildWorkerChatTools({ ...deps, authSecret: env.BETTER_AUTH_SECRET }, scope),
       codeModeInteractions: workerCodeModeInteractions,
@@ -179,7 +195,10 @@ export async function createServices(env: ServerEnv, ports: Ports): Promise<Serv
     // Host adapter for the agent-runtime package's routable read port: the gateway catalogue
     // listing mapped to the summary shape ACP agent environments serve.
     routableModelList: async (db, workspaceId) => {
-      const routable = await listRoutableModels(db, workspaceId);
+      // Chat-adjacent listing for agent environments: embedding models cannot chat.
+      const routable = (await listRoutableModels(db, workspaceId)).filter(
+        ({ model }) => model.type === "chat",
+      );
       return routable.map(({ model, providers }) => {
         const offer = providers[0]!.offer;
         return {
@@ -196,6 +215,8 @@ export async function createServices(env: ServerEnv, ports: Ports): Promise<Serv
       notifyWorkspaceWorkers(db, kv, workspaceId, "trust"),
     notifyBestEffort: (db, input) => observability.notifyBestEffort(db, input),
     completionModel,
+    connectors,
+    decisionsExtraction,
     workerSelection,
     acpChat,
     notifyChatWorkers,

@@ -17,6 +17,7 @@ export const providerNpmSchema = z.enum([
   "@ai-sdk/openai",
   "@ai-sdk/openai-compatible",
   "@ai-sdk/anthropic",
+  "@ai-sdk/google",
   "@opencoredev/loginwithchatgpt-ai",
   "radium-local-ai",
 ]);
@@ -93,10 +94,12 @@ export const supportedParameterSchema = z.enum([
   "tool_choice",
   "parallel_tool_calls",
   "verbosity",
+  "reasoning",
 ]);
 
 /** One model a provider offers, keyed by the global model slug (`model`). */
 export const providerModelSchema = z.object({
+  availability: z.literal("unavailable").optional(),
   /** Global `models.slug`. */
   model: z.string().min(1).max(256),
   /** Model id sent upstream; absent means `model`. */
@@ -156,6 +159,8 @@ export const providerInfoSchema = z.object({
 
 /** Immutable provider metadata captured for one workspace's local routing. */
 export const providerSnapshotSchema = providerInfoSchema.extend({
+  /** Workspace owner routing exclusions, including models this provider has not listed yet. */
+  disabled_models: z.array(providerModelSchema.shape.model).optional(),
   models: z.array(providerModelSchema).max(MAX_PROVIDER_MODELS),
 });
 

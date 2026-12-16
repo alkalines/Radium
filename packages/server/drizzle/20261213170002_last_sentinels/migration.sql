@@ -1,0 +1,2 @@
+ALTER TABLE "chat_completions" ADD COLUMN "kind" text DEFAULT 'completion' NOT NULL;--> statement-breakpoint
+ALTER TABLE "chat_completions" ADD CONSTRAINT "chat_completions_kind_check" CHECK ("kind" in ('completion', 'embedding', 'decisions'));

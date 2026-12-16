@@ -1,0 +1,47 @@
+{
+  "type": "diff",
+  "version": "10",
+  "dialect": "postgres",
+  "id": "d5744b70-b77f-4e2a-a966-b171d6ca250c",
+  "prevIds": [
+    "f32b96f0-29bc-4dfe-891b-c3e476756085"
+  ],
+  "footprints": [
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "workspace_settings",
+        "title_decisions_model"
+      ],
+      "writes": [
+        "s|col|public.workspace_settings.title_decisions_model",
+        "n|col|public.workspace_settings.title_decisions_model",
+        "e|col|public.workspace_settings.title_decisions_model"
+      ],
+      "reads": [
+        "n|tbl|public.workspace_settings",
+        "n|sch|public"
+      ]
+    }
+  ],
+  "deltas": [
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "workspace_settings",
+        "name": "title_decisions_model",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    }
+  ]
+}

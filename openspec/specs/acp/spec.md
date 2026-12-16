@@ -188,3 +188,161 @@ Host-backend execution SHALL be described (settings, reports, docs) as running o
 
 - **WHEN** the owner views an agent configured for host execution
 - **THEN** the UI states it runs on the host (not sandboxed), and does not offer it the sandbox's isolation claims
+
+### Requirement: A Gateway profile can be established by provider redirect over ACP
+
+A Gateway-enabled definition without env rows SHALL offer `<Name> · Gateway` under existing access rules when the agent advertises compatible ACP providers. Compatibility SHALL depend on protocol and request flow, never agent name or ACP version alone.
+
+#### Scenario: An agent advertises a verified Interactions protocol
+
+- **WHEN** an eligible definition without env rows reports a verified stateless Gemini Interactions protocol and the live provider still supports it
+- **THEN** the Gateway profile is available and the agent discovers models and sends successive prompts through the Gateway under the Worker key
+
+#### Scenario: Model family alone does not qualify a provider
+
+- **WHEN** a definition without env rows reports only an unverified protocol that lists Gemini models
+- **THEN** the picker offers no redirect profile even if the Gateway serves those models
+
+#### Scenario: Live capabilities differ from the report
+
+- **WHEN** the reported protocol qualified for redirect but the live provider list no longer offers a compatible protocol
+- **THEN** launch fails explicitly before session creation without a native retry
+
+### Requirement: Redirect credentials stay in authentication headers
+
+Before the first session the Worker SHALL set the provider's Gateway base URL and send its key only in authentication headers, including `Authorization` for `openai` and `anthropic`. Redirect headers MUST NOT be logged, persisted or copied into URLs, launch arguments or the agent environment.
+
+#### Scenario: Codex session runs through the Gateway by redirect
+
+- **WHEN** an owner starts a Gateway-profile session for a definition whose Worker reports a providers-capable agent supporting `openai`
+- **THEN** the Worker sets that provider to the Gateway Responses base URL with the Worker key as a header before creating the session, the agent's model calls arrive at the Gateway under the Worker's key, and no Gateway secret appears in the agent process environment
+
+#### Scenario: Unsupported protocol is not offered
+
+- **WHEN** a reported agent advertises providers but supports only protocol types the Gateway does not serve
+- **THEN** no redirect Gateway entry is offered for it (env-template definitions still work exactly as before)
+
+#### Scenario: Redirect failure never falls back to the native provider
+
+- **WHEN** `providers/set` fails, the agent rejects the configuration, no listed provider supports a Gateway protocol, or a required provider supports no Gateway protocol
+- **THEN** the spawn fails with a fixed explicit reason shown in the session state, and the agent makes no model calls under its native credentials for that session
+
+#### Scenario: Sandboxed redirect keeps the key out of the environment
+
+- **WHEN** a Gateway-profile session runs on the sandbox backend for a providers-capable agent without Gateway env rows
+- **THEN** the provider is configured over the in-sandbox ACP connection with the Worker key in its headers, the key never appears in the sandbox environment or launch arguments, and the Gateway host is reachable under the sandbox network policy; an env-template Gateway sandbox session still fails with the fixed credential-binding reason when no binding is declared
+
+### Requirement: Agents without the providers capability keep the env-template profile
+
+An agent that does not advertise the providers capability, or a definition with Gateway env rows, SHALL use the existing environment-template Gateway profile unchanged: placeholders expanded on the Worker, the same availability rules, and the same stored-signature verification. Availability probing SHALL NOT call `providers/set` with a real Gateway key; a probe may at most list providers. The current ACP protocol negotiation is unchanged by this requirement.
+
+#### Scenario: Env-template agent unaffected
+
+- **WHEN** a Gateway-profile session starts for an agent without the providers capability
+- **THEN** its environment is expanded from the definition's Gateway env exactly as before, and its stored signature still verifies
+
+#### Scenario: Probing does not configure the real Gateway
+
+- **WHEN** the Worker probes a providers-capable agent for availability
+- **THEN** no `providers/set` carrying the Gateway key is sent during the probe, and the agent is not redirected to the Gateway by probing alone
+
+### Requirement: A Gateway-profile draft can choose its model before the first prompt
+
+A new Gateway-profile session draft SHALL offer the workspace's Gateway models in the model selector. The chosen model SHALL be applied to the agent before the first prompt runs, including when the agent's live choice values are provider-prefixed forms of the Gateway slug. A native-profile draft SHALL keep using the agent's reported defaults exactly as before.
+
+#### Scenario: Gateway draft lists Gateway models
+
+- **WHEN** the owner opens a new session for an agent's Gateway profile in a workspace with Gateway models
+- **THEN** the model selector lists those Gateway models with the first as the starting value, and changing the selector records a draft choice
+
+#### Scenario: Draft choice is applied before the first turn
+
+- **WHEN** a Gateway draft with a chosen model sends its first prompt
+- **THEN** the agent receives that model selection before the prompt, even when its live choice value is the provider-prefixed form of the chosen slug, and the first turn runs on the chosen model
+
+#### Scenario: Native draft unchanged
+
+- **WHEN** the owner opens a new session for an agent's native profile
+- **THEN** the model selector lists the agent's reported native models and draft choices apply by exact value as before
+
+### Requirement: Each turn retains its own model attribution
+
+Chatroom SHALL label each assistant message with the model explicitly reported for its turn, falling back to the model selected at dispatch. The details SHALL distinguish a selection from a reported model. Changing the session model afterwards MUST NOT change earlier messages' labels. A turn with no recorded model SHALL show no model label.
+
+#### Scenario: An agent reports a different model
+
+- **WHEN** the turn starts with model A selected and the agent explicitly identifies model B for that turn
+- **THEN** the completed turn identifies B as reported and a later session update cannot overwrite it
+
+#### Scenario: Model change does not relabel earlier messages
+
+- **WHEN** a session runs one turn on model A, the owner switches the session to model B, and another turn runs
+- **THEN** the first turn's messages still label model A and the second turn's messages label model B
+
+#### Scenario: Provider display prefix is not shown in model names
+
+- **WHEN** the agent's choice display name carries its routing provider first (e.g. `Radium Gateway / Model A` for choice `radium/model-a`)
+- **THEN** the model selector and the per-turn label show only the model part (`Model A`), never the provider segment
+
+#### Scenario: Replayed history without a recorded model shows no label
+
+- **WHEN** a session's history is replayed after a Worker restart without a reported or recorded model
+- **THEN** those messages show no model label, while subsequent live turns retain their own attribution
+
+### Requirement: Reasoning choices follow the active model
+
+Native and Gateway sessions SHALL preserve the agent's reasoning choice labels, order and exact values for the active model. Chatroom MUST NOT invent levels or offer unconfirmed choices from another profile or model. It SHALL hide the control when no applicable choices exist.
+
+#### Scenario: A model exposes custom reasoning values
+
+- **WHEN** an agent offers `Minimal`, `XHigh` and `Max` with values `minimal`, `xhigh` and `custom/max` in that order
+- **THEN** the selector displays those labels in order and selecting `Max` sends `custom/max` unchanged
+
+#### Scenario: A model switch replaces the choices
+
+- **WHEN** a switch from A to B replaces A's choices with B's choices and a late response for A arrives
+- **THEN** only B's choices and confirmed value remain visible, and an absent reasoning option hides the control
+
+#### Scenario: First prompt depends on two explicit selections
+
+- **WHEN** a draft requests a model and reasoning level
+- **THEN** the agent confirms the model first, the level is checked against the refreshed choices and the prompt runs only after both selections are confirmed
+
+#### Scenario: Requested reasoning is unavailable
+
+- **WHEN** the agent rejects, removes or substitutes an explicitly requested level before dispatch
+- **THEN** the dependent prompt stays unsent, its text remains available and Chatroom explains the mismatch so the user can choose again
+
+#### Scenario: An older agent offers no reasoning control
+
+- **WHEN** the agent offers no reasoning choices and the user requests no level
+- **THEN** the prompt runs with the agent default without a reasoning configuration request
+
+### Requirement: Chatroom preserves measured ACP turn details
+
+Chatroom SHALL show available reasoning selection, elapsed interaction time, time to first assistant text (TTFT), input and output token counts and tokens per second (TPS) for each completed assistant turn. It SHALL distinguish Worker observations from upstream measurements and MUST NOT infer missing values from other turns or session totals.
+
+#### Scenario: A streamed turn has comparable measurements
+
+- **WHEN** the Worker dispatches a prompt, sees a thought at 100 ms and first assistant text at 400 ms, and the turn completes at 3 seconds with 20 input tokens and 60 output tokens over 2 seconds of reported generation
+- **THEN** details show Worker TTFT of 400 ms, elapsed time of 3 seconds, 20 input tokens, 60 output tokens and reported-generation throughput of 30 tokens per second
+
+#### Scenario: A tool loop has no matching generation duration
+
+- **WHEN** a turn includes permission waits and several assistant segments but reports only aggregate output tokens
+- **THEN** elapsed time includes the waits, the output count appears once and no model TPS is inferred from the interaction duration
+
+#### Scenario: Partial or missing measurements
+
+- **WHEN** a turn has no assistant text, no turn usage or no positive matching generation interval
+- **THEN** the corresponding TTFT, token counts or TPS are unavailable rather than fabricated, and independent valid measurements remain visible
+
+#### Scenario: History survives reconnect and configuration changes
+
+- **WHEN** the user changes model and reasoning level, reconnects and loads an earlier retained turn
+- **THEN** its original selection and measurements appear once for that turn, and older messages without recorded details do not inherit them
+
+#### Scenario: An interrupted turn precedes a new prompt
+
+- **WHEN** a turn fails or is cancelled before completion and another prompt starts
+- **THEN** the interrupted turn is not presented as a completed generation and its timing and counters do not carry into the next turn

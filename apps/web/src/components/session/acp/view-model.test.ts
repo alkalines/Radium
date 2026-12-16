@@ -143,6 +143,28 @@ describe("ACP message mapping", () => {
     expect(runState(createAcpViewModel()(next, "running"), 1)).toBe("cancelled");
   });
 
+  test("labels each assistant message with its own turn's stamped model", () => {
+    const modelA = { id: "radium/model-a", name: "Radium Gateway / Model A" };
+    const modelB = { id: "radium/model-b", name: "Model B" };
+    const state = timeline([
+      user,
+      { ...agent, model: modelA },
+      { id: "u2", order: 4, kind: "user", text: "Again", turnId: "turn2" },
+      { id: "a2", order: 5, kind: "agent", text: "Second", turnId: "turn2", model: modelB },
+      { id: "u3", order: 6, kind: "user", text: "Replayed", turnId: "turn3" },
+      { id: "a3", order: 7, kind: "agent", text: "Old", turnId: "turn3" },
+    ]);
+    const view = createAcpViewModel()(state, "idle");
+    const assistantIds = view.messages
+      .filter((message) => message.role === "assistant")
+      .map((message) => message.id);
+    expect(assistantIds).toEqual(["assistant:a", "assistant:a2", "assistant:a3"]);
+    expect(view.messageModels.get("assistant:a")).toBe("Model A");
+    expect(view.messageModels.get("assistant:a2")).toBe("Model B");
+    // Replayed turns without a recorded model have no label.
+    expect(view.messageModels.has("assistant:a3")).toBe(false);
+  });
+
   test("prepends shared history without changing existing user message identity", () => {
     const build = createAcpViewModel();
     const state = timeline([user, agent]);

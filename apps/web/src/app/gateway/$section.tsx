@@ -1,7 +1,7 @@
-import { createFileRoute, notFound } from "@tanstack/react-router";
+import { ModelsPanel } from "@/components/gateway/models-panel";
+import { createFileRoute, notFound, redirect } from "@tanstack/react-router";
 import type { ComponentType } from "react";
 
-import { CredentialsPanel } from "@/components/gateway/credentials-panel";
 import { gatewaySections, type GatewaySection } from "@/components/gateway/gateway-settings";
 import { KeysPanel } from "@/components/gateway/keys-panel";
 import { LimitsPanel } from "@/components/gateway/limits-panel";
@@ -16,6 +16,9 @@ export const Route = createFileRoute("/gateway/$section")({
     screen: "settings",
   },
   async beforeLoad({ params: { section }, context: { queryClient }, location }) {
+    if (section === "credentials") {
+      throw redirect({ to: "/gateway/$section", params: { section: "providers" } });
+    }
     if (!gatewaySections.some((entry) => entry.value === section)) {
       throw notFound();
     }
@@ -28,8 +31,8 @@ export const Route = createFileRoute("/gateway/$section")({
 
 // Each panel renders its own `WorkspacePageHeader`, so the route adds no heading.
 const gatewayPanels: Record<GatewaySection, ComponentType> = {
+  models: ModelsPanel,
   providers: ProvidersPanel,
-  credentials: CredentialsPanel,
   routing: RoutingPanel,
   limits: LimitsPanel,
   keys: KeysPanel,

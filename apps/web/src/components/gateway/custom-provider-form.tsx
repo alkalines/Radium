@@ -24,6 +24,7 @@ import { useGatewayRefresh } from "./use-gateway-refresh";
 const DEFAULT_ENV: Partial<Record<AIProviderNpmPackage, string>> = {
   "@ai-sdk/openai": "OPENAI_API_KEY",
   "@ai-sdk/anthropic": "ANTHROPIC_API_KEY",
+  "@ai-sdk/google": "GOOGLE_GENERATIVE_AI_API_KEY",
   "@openrouter/ai-sdk-provider": "OPENROUTER_API_KEY",
   "@ai-sdk/openai-compatible": "API_KEY",
 };
@@ -39,7 +40,7 @@ function slugify(value: string): string {
 /**
  * Create a provider that isn't in the models.dev catalogue (self-hosted,
  * OpenAI-compatible gateways, etc.). Persists an empty provider shell — models
- * are added afterwards through the per-provider model manager.
+ * are added afterwards on the Gateway Models page.
  */
 export function CustomProviderForm({
   importedSlugs,
@@ -108,7 +109,7 @@ export function CustomProviderForm({
         },
         models: [],
       });
-      toast.success(`Created ${name.trim()}. Add models from the model manager.`);
+      toast.success(`Created ${name.trim()}. Manage offers in Gateway → Models.`);
       onDone();
     } catch (error) {
       toast.error(error instanceof Error ? error.message : "Failed to create provider.");

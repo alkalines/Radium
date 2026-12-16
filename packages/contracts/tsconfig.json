@@ -5,6 +5,7 @@
     "lib": ["ESNext", "DOM"],
     "module": "Preserve",
     "moduleResolution": "bundler",
+    "types": ["bun"],
     "moduleDetection": "force",
 
     "noEmit": true,

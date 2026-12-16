@@ -101,6 +101,7 @@ const builtinToolIcons: Record<string, LucideIcon> = {
   todo_write: ListTodoIcon,
   web_search: GlobeIcon,
   code_interpreter: CodeXmlIcon,
+  radium: TerminalIcon,
   image_generation: ImageIcon,
 };
 

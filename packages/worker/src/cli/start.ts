@@ -194,7 +194,8 @@ export async function startWorker(options: CliOptions): Promise<void> {
       serverAcpTransport(client, control),
       {
         gateway: {
-          url: `${state.setup.serverUrl}/api/openai/v1`,
+          // The Gateway origin; env templates get `${origin}/api/openai/v1` from the host.
+          url: state.setup.serverUrl,
           keys: createGatewayKeyStore(options.stateDirectory),
         },
         sandbox: createdManager,

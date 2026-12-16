@@ -10,7 +10,12 @@ import type { Bus } from "platform/ports/bus";
 import type { Kv } from "platform/ports/kv";
 import type { Database } from "platform/ports/types";
 import type { SecretStore } from "platform/secrets/store";
-import type { AcpChatPort, CompletionPort } from "platform/trpc/context";
+import type {
+  AcpChatPort,
+  CompletionPort,
+  ConnectorPort,
+  DecisionsExtractionPort,
+} from "platform/trpc/context";
 
 import type { ChatWorkspace } from "./chats/access";
 import type { CodeModeInteractions } from "./tools/code-mode-runtime";
@@ -33,6 +38,7 @@ export type WorkerChatToolsResult = {
  * implementation decides usable-directory/transport blocking, as it did inline before extraction.
  */
 export type ChatToolsPort = {
+  connectors?: ConnectorPort;
   buildWorkerTools(
     deps: { db: Database; kv: Kv; bus: Bus },
     scope: {
@@ -71,6 +77,8 @@ export type ChatroomDeps = {
   chatStreams: ChatStreams;
   /** Internal model creation over the gateway pipeline; see {@link CompletionPort}. */
   completion: CompletionPort;
+  /** Internal extraction-model creation over the gateway pipeline; see {@link DecisionsExtractionPort}. */
+  decisionsExtraction: DecisionsExtractionPort;
   /** Worker-provided chat tools; see {@link ChatToolsPort}. */
   chatTools: ChatToolsPort;
   /** ACP session reads and binding writes; see {@link AcpChatPort}. */

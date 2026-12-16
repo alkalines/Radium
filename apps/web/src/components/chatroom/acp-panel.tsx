@@ -897,8 +897,11 @@ function AgentDefinitionDialog({
               <FieldDescription>
                 Also offers this agent as <q>{name.trim() || "Agent"} · Gateway</q>: its model calls
                 go through the Radium Gateway with a key each Worker creates for itself, and it
-                lists the workspace's Gateway models. The Gateway serves the OpenAI Chat Completions
-                API, so the agent must support an OpenAI-compatible provider.
+                lists the workspace's Gateway models. With env rows below, the Gateway profile uses
+                them. Without rows, agents that advertise ACP provider configuration (such as Codex
+                or Claude Agent) are redirected to the Gateway over their ACP connection on Workers
+                whose agent reports a supported provider protocol; the Gateway key then never
+                appears in the agent's environment.
               </FieldDescription>
               <Field orientation="horizontal">
                 <Switch
@@ -912,7 +915,9 @@ function AgentDefinitionDialog({
               {gatewayEnabled ? (
                 <>
                   <FieldDescription>
-                    Added to the variables above only in the Gateway profile. The Worker fills in{" "}
+                    Added to the variables above only in the Gateway profile; leave the rows empty
+                    to use provider redirect instead where the agent supports it. The Worker fills
+                    in{" "}
                     {ACP_GATEWAY_PLACEHOLDERS.map((placeholder, index) => (
                       <span key={placeholder}>
                         {index > 0 ? ", " : null}

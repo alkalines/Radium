@@ -1,5 +1,5 @@
 import type { AcpBackend, AcpProfile, AcpSandboxReason } from "contracts/acp/contract";
-import { acpGatewayProfileOffered } from "contracts/acp/gateway";
+import { acpGatewayProfileOffered, acpProvidersOfferGateway } from "contracts/acp/gateway";
 import { isWorkerOnline } from "contracts/worker/presence";
 import type { ProjectSummary } from "@/components/projects/project-glyph";
 import type { RouterOutputs } from "@/lib/trpc";
@@ -16,6 +16,11 @@ export type AcpSessionAgent = Pick<SessionAgentDefinition, "agentId" | "name" | 
   protocol: "acp";
   /** `gateway` runs the same harness with its model calls through the Radium Gateway. */
   profile: AcpProfile;
+  /**
+   * How a Gateway entry is established: `env` expands the definition's Gateway env rows on the
+   * Worker; `redirect` configures the agent's advertised provider over ACP (no env rows).
+   */
+  gatewayForm?: "env" | "redirect";
   /** `sandbox` runs the harness inside a Docker Sandbox on the Worker; `host` runs it on the host. */
   backend: AcpBackend;
   installation?: SessionAgentRow;
@@ -78,11 +83,18 @@ export function workspaceAgents(
             name: `${definition.name} · Sandbox`,
           });
         }
-        if (acpGatewayProfileOffered(definition)) {
+        // Redirect offering is report-based: any Worker's row offering Gateway (availability
+        // re-checks per Worker), so a bare first row does not hide a capable later one.
+        const reportedProviders =
+          agentRows?.find(
+            (row) => row.agentId === definition.agentId && acpProvidersOfferGateway(row.providers),
+          )?.providers ?? native.installation?.providers;
+        if (acpGatewayProfileOffered(definition, reportedProviders)) {
           const gateway: AcpSessionAgent = {
             ...native,
             id: `${gatewayPrefix}${definition.agentId}`,
             profile: "gateway",
+            gatewayForm: definition.gateway?.env.length ? "env" : "redirect",
             name: `${definition.name} · Gateway`,
           };
           entries.push(gateway);
@@ -103,10 +115,11 @@ export function workspaceAgents(
 /**
  * Presence wins over a stale installation's status; missing reports are unavailable online. The
  * Gateway profile follows the Worker's Gateway access, then the native report, where a missing
- * agent login does not matter because the Gateway key replaces it. A sandbox entry follows the
- * report's own sandbox availability instead of its host probe, and the Gateway+sandbox combo is
- * always labelled with the binding reason: no verified credential binding exists yet, so the
- * Gateway key is never placed inside a sandbox.
+ * agent login does not matter because the Gateway key replaces it; a redirect-form entry also
+ * needs this Worker's reported providers. A sandbox entry follows the report's own sandbox
+ * availability instead of its host probe. The env-form Gateway+sandbox combo is always labelled
+ * with the binding reason, so the Gateway key is never placed inside a sandbox by env; the
+ * redirect form instead configures the provider over the ACP connection.
  */
 export function agentAvailability(
   agent: SessionAgent,
@@ -126,6 +139,9 @@ export function agentAvailability(
     : agent.installation?.workerId === worker.workerId
       ? agent.installation
       : undefined;
+  // A redirect entry is only available where this Worker's agent reported a Gateway protocol.
+  if (agent.gatewayForm === "redirect" && !acpProvidersOfferGateway(installation?.providers))
+    return "unavailable";
   if (agent.backend === "sandbox") return sandboxAvailability(agent, installation);
   if (installation?.status === "ready") return "ready";
   if (installation?.status === "needs_auth") {
@@ -136,13 +152,16 @@ export function agentAvailability(
 
 /**
  * Sandbox availability from the chosen Worker's report: the report's own sandbox state decides,
- * never its host probe. The Gateway+sandbox combo always reports the binding reason.
+ * never its host probe. An env-form Gateway+sandbox combo always reports the binding reason; a
+ * redirect-form combo follows sandbox availability (the key travels over ACP stdio, never the
+ * sandbox environment) — `agentAvailability` already required this Worker's providers report.
  */
 function sandboxAvailability(
   agent: AcpSessionAgent,
   installation: SessionAgentRow | undefined,
 ): AgentAvailability {
-  if (agent.profile === "gateway") return "sandbox_binding_unavailable";
+  if (agent.profile === "gateway" && agent.gatewayForm !== "redirect")
+    return "sandbox_binding_unavailable";
   if (installation?.sandbox?.available === true) return "ready";
   if (installation?.sandbox?.reason === "sandbox_too_old") return "sandbox_too_old";
   if (installation?.sandbox?.reason === "sandbox_binding_unavailable") {

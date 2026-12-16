@@ -10,6 +10,9 @@ import type { RoutableTarget } from "./routing/state";
 /** A settled generation as the translator reports it. */
 export type Generation = Parameters<genCallbackType>[0];
 
+/** Operation kind of a recorded usage row: chat completions, embeddings, or decisions evaluations. */
+export type CompletionKind = "completion" | "embedding" | "decisions";
+
 /** One completion to record: who asked, which credential served it, and what it produced. */
 export type CompletionRecord = {
   workspaceId: string;
@@ -29,6 +32,8 @@ export type CompletionRecord = {
   genId: string;
   providerGenId: string;
   finishReason: string;
+  /** Operation kind of the call; `completion` for every chat surface. */
+  kind: CompletionKind;
   generation: Generation;
 };
 
@@ -92,7 +97,7 @@ export async function recordCompletion(
       insert into chat_completions (
         id, workspace_id, api_key_id, chat_id, user_id, client_session, provider, credential_id,
         model_id, streamed, canceled, requested_service_tier, inference_mode, quote_source, quote,
-        gen_id, provider_gen_id, prompt_tokens, completion_tokens, reasoning_tokens, cached_tokens,
+        gen_id, provider_gen_id, kind, prompt_tokens, completion_tokens, reasoning_tokens, cached_tokens,
         written_cache_tokens, written_cache_tokens_1h, ttft_ms, gen_time_ms, finish_reason,
         served_service_tier, served_quote, prompt_cost, completion_cost, cache_read_cost,
         cache_write_cost, cache_write_1h_cost, estimated_cost, reported_cost,
@@ -103,7 +108,7 @@ export async function recordCompletion(
         ${record.chat?.userId ?? null}, ${record.chat ? null : (record.clientSession ?? null)},
         ${target.slug}, (select id from credential), model.id, ${record.stream}, ${record.canceled},
         ${record.requestedServiceTier ?? null}, ${target.inferenceMode?.id ?? null}, ${quoteSource},
-        ${json(target.quote)}::jsonb, ${record.genId}, ${record.providerGenId},
+        ${json(target.quote)}::jsonb, ${record.genId}, ${record.providerGenId}, ${record.kind},
         ${usage.prompt_tokens}, ${usage.completion_tokens},
         ${usage.completion_tokens_details.reasoning_tokens ?? null}::integer,
         ${usage.prompt_tokens_details.cached_tokens ?? null}::integer,

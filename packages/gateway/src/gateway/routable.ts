@@ -14,6 +14,7 @@ import { and, asc, eq, exists, inArray, isNull, sql } from "drizzle-orm";
 
 import { authors, models, workspaceCredentials, workspaceProviders } from "../db/schema/gateway";
 import type { Database } from "platform/ports/types";
+import type { CompletionKind } from "./usage";
 
 /**
  * A request the Gateway cannot route because of the request or the workspace configuration
@@ -88,6 +89,32 @@ export function routableCandidateId(
 }
 
 /**
+ * Refuse an operation the catalogue type cannot serve, before any routing or upstream call:
+ * embedding models serve only embeddings, decisions models only decisions/extractions, chat
+ * models only completions. An unknown slug passes through so {@link resolveRoutableProviders}
+ * keeps answering the 404. The mismatch is an explicit 400.
+ */
+export async function assertModelKind(
+  db: Database,
+  modelSlug: string,
+  kind: CompletionKind,
+): Promise<void> {
+  const [row] = await db
+    .select({ type: models.type })
+    .from(models)
+    .where(eq(models.slug, modelSlug))
+    .limit(1);
+  if (!row) return;
+  let required: "chat" | "embedding" | "decisions" = "chat";
+  if (kind === "embedding") required = "embedding";
+  else if (kind === "decisions") required = "decisions";
+  if (row.type === required) return;
+  throw new GatewayRequestError(
+    `Model ${modelSlug} is a ${row.type} model, not a ${required} model.`,
+  );
+}
+
+/**
  * Enabled, non-tombstoned providers of the workspace that offer `modelSlug`, with their enabled
  * credentials and owner routing overrides, in configuration order. One statement: the snapshot's
  * matching model is extracted in SQL, so large snapshots are not shipped per request.
@@ -101,12 +128,12 @@ export async function resolveRoutableProviders(
   workspaceId: string,
   modelSlug: string,
 ): Promise<RoutableProvider[]> {
-  const offered = sql<ProviderModel | null>`jsonb_path_query_first(${workspaceProviders.snapshot}->'models', '$[*] ? (@.model == $slug)', jsonb_build_object('slug', ${modelSlug}::text))`;
+  const offered = sql<ProviderModel | null>`jsonb_path_query_first(${workspaceProviders.snapshot}->'models', '$[*] ? (@.model == $slug && !(exists(@.availability)))', jsonb_build_object('slug', ${modelSlug}::text))`;
 
   const rows = await db
     .select({
       slug: workspaceProviders.slug,
-      info: sql<ProviderInfo>`${workspaceProviders.snapshot} - 'models'`,
+      info: sql<ProviderInfo>`${workspaceProviders.snapshot} - 'models' - 'disabled_models'`,
       // The one Radium Local AI provider carries several offers of one catalogue model (one
       // per engine endpoint), which the scalar extraction below cannot return; its full
       // snapshot ships only for that adapter and is expanded into candidates in JS.
@@ -133,6 +160,7 @@ export async function resolveRoutableProviders(
         eq(workspaceProviders.workspaceId, workspaceId),
         eq(workspaceProviders.enabled, true),
         isNull(workspaceProviders.deletedAt),
+        sql`not coalesce((${workspaceProviders.snapshot}->'disabled_models') @> jsonb_build_array(${modelSlug}::text),false)`,
         sql`${workspaceProviders.snapshot}->'models' @> jsonb_build_array(jsonb_build_object('model', ${modelSlug}::text))`,
       ),
     )
@@ -245,7 +273,7 @@ function localOfferCandidates(
 ): RoutableProvider[] {
   const candidates: RoutableProvider[] = [];
   for (const offer of local.snapshot.models) {
-    if (offer.model !== modelSlug) continue;
+    if (offer.availability || offer.model !== modelSlug) continue;
     const offerKey = localAiOfferKey(offer);
     candidates.push({
       workspaceId,
@@ -319,7 +347,9 @@ export async function listRoutableModels(
 
   const offersBySlug = new Map<string, RoutableModel["providers"]>();
   for (const provider of providers) {
+    const disabled = new Set(provider.snapshot.disabled_models);
     for (const offer of provider.snapshot.models) {
+      if (offer.availability || disabled.has(offer.model)) continue;
       const offers = offersBySlug.get(offer.model) ?? [];
       // The Radium Local AI provider may offer one catalogue model from several engines;
       // the listing names providers, so its sibling offers collapse to the first entry.
@@ -357,7 +387,7 @@ export async function routableModelSlugs(
 ): Promise<Set<string>> {
   if (slugs.length === 0) return new Set();
 
-  const offered = sql`${workspaceProviders.snapshot}->'models' @> jsonb_build_array(jsonb_build_object('model', ${models.slug}))`;
+  const offered = sql`jsonb_path_exists(${workspaceProviders.snapshot}->'models', '$[*] ? (@.model == $slug && !(exists(@.availability)))', jsonb_build_object('slug', ${models.slug}))`;
   const rows = await db
     .selectDistinct({ slug: models.slug })
     .from(models)
@@ -367,6 +397,7 @@ export async function routableModelSlugs(
         eq(workspaceProviders.workspaceId, workspaceId),
         eq(workspaceProviders.enabled, true),
         isNull(workspaceProviders.deletedAt),
+        sql`not coalesce((${workspaceProviders.snapshot}->'disabled_models') @> jsonb_build_array(${models.slug}),false)`,
         offered,
       ),
     )

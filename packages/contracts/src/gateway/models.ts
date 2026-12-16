@@ -8,7 +8,7 @@ import { providerModelSchema } from "./provider";
  * availability are per provider in the workspace snapshot, not here.
  */
 
-export const modelTypeSchema = z.enum(["chat", "embedding", "image-generation"]);
+export const modelTypeSchema = z.enum(["chat", "embedding", "decisions", "image-generation"]);
 
 export const modelFeaturesSchema = z.object({
   reasoning_minimal: z.boolean().optional(),

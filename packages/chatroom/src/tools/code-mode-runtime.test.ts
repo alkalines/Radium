@@ -9,6 +9,8 @@ import {
   type CodeModeInventory,
 } from "./code-mode-runtime";
 import { buildSessionTools } from "./session-tools";
+import { radiumTools, parseCommand, scopedConnectors } from "./radium";
+import { virtualCommand } from "contracts/gateway/playground";
 
 /**
  * Interactions answered with `answer` from poll number `answerOnPoll` on (the runtime polls once
@@ -57,6 +59,66 @@ async function run(
   for await (const output of stream) outputs.push(output);
   return { outputs, final: outputs.at(-1)! };
 }
+
+test("virtual Bash accepts quoted connector payloads but rejects shell and authority arguments", () => {
+  const body = { model: "m", input: ["it's 'quoted'", "$HOME; $(literal)", "two\nlines"] };
+  expect(parseCommand(virtualCommand({ operation: "embeddings", body }))).toEqual({
+    operation: "embeddings",
+    body,
+  });
+  expect(parseCommand('radium embeddings --model m --input "hello world"')).toMatchObject({
+    body: { input: "hello world" },
+  });
+  for (const command of [
+    "radium list; ls",
+    "radium list | cat",
+    "radium image --json '{}'",
+    'radium embeddings --json \'{"workspace":"foreign","model":"m","input":"hi"}\'',
+  ]) {
+    expect(() => parseCommand(command)).toThrow();
+  }
+});
+
+test("Code Mode and virtual Bash share scoped discovery and calls, including access revocation", async () => {
+  let revoked = false;
+  const tools = radiumTools(
+    scopedConnectors(
+      {
+        list: async () => [{ operation: "decisions", models: ["d"] }],
+        run: async (request, scope) => ({
+          status: 200,
+          latency: 3,
+          body: { model: request.body.model, chat: scope.chat?.chatId },
+        }),
+      },
+      async () => {
+        if (revoked) throw new Error("Chat unavailable.");
+        return { workspaceId: "w", chat: { chatId: "private", userId: "member" } };
+      },
+    ),
+  );
+  const inventory = {
+    tools: { radium_bash: { tool: tools.command } },
+    namespaces: { radium: tools.namespace },
+  };
+  const { final } = await run(
+    inventory,
+    `const list=await tools.radium.list({});
+    const decision=await tools.radium.decisions({model:list[0].models[0],state:"test",questions:{ok:{type:"noul"}}});
+    const embedding=await tools.radium.embeddings({model:"e",input:"hi"});
+    const command=await tools.radium_bash({command:"radium embeddings --model e --input hi"});
+    return [decision,embedding,command]`,
+  );
+  expect(JSON.parse(final.output)).toEqual([
+    { model: "d", chat: "private" },
+    { model: "e", chat: "private" },
+    { model: "e", chat: "private" },
+  ]);
+  revoked = true;
+  expect((await run(inventory, "return await tools.radium.list({})")).final.output).toContain(
+    "Chat unavailable",
+  );
+});
 
 test("programs call direct tools and MCP namespaces; only the final output carries text", async () => {
   const ran: string[] = [];

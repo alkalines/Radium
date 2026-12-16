@@ -20,6 +20,7 @@ import { boundedMessage } from "gateway/routing/failures";
 import type { RoutingSession } from "gateway/routing/session";
 import { canonicalJson } from "./canonical";
 import {
+  allowlistedHeaders,
   assembleOutputMessage,
   type DecomposedRequest,
   decomposeRequest,
@@ -108,6 +109,7 @@ type Generation = {
   ttftMs: number;
   generationMs: number;
   providerId?: string;
+  finishReason?: string;
   servedServiceTier?: string;
   estimatedCost?: number;
   reportedCost?: number;
@@ -127,6 +129,7 @@ export class TelemetryCapture implements GatewayCaptureHandle {
   private responseOutput:
     | { message?: OutputMessage; id?: string; finishReason?: string }
     | undefined;
+  private opaqueOutput: { payload: unknown; finishReason?: string } | undefined;
   private generation: Generation | undefined;
   private readonly inputs: Promise<PreparedInputs | undefined>;
   private finishing: Promise<void> | undefined;
@@ -168,6 +171,28 @@ export class TelemetryCapture implements GatewayCaptureHandle {
     }
   }
 
+  /**
+   * Record a complete Messages/Responses/Interactions response payload, before the Gateway
+   * rewrites its id. Stored as one opaque output blob under the record-outputs flag.
+   */
+  outputPayload(payload: unknown) {
+    try {
+      const fields =
+        payload && typeof payload === "object" ? (payload as Record<string, unknown>) : undefined;
+      const text = (key: string) => {
+        const value = fields?.[key];
+        return typeof value === "string" ? value : undefined;
+      };
+      // Snapshot before the caller rewrites ids in place; the stored blob keeps the served ids.
+      this.opaqueOutput = {
+        payload: structuredClone(payload),
+        finishReason: text("finish_reason") ?? text("stop_reason") ?? text("status"),
+      };
+    } catch {
+      console.error("[telemetry] output capture failed");
+    }
+  }
+
   /** Record usage, timing and costs of the committed generation. */
   recordGeneration(generation: SettledGeneration) {
     const usage = generation.usageUnavailable ? undefined : generation.usage;
@@ -184,6 +209,7 @@ export class TelemetryCapture implements GatewayCaptureHandle {
       ttftMs: generation.ttft,
       generationMs: generation.genTime,
       providerId: generation.genId,
+      finishReason: generation.finishReason,
       servedServiceTier: generation.serviceTier,
       estimatedCost: generation.estimatedCost,
       reportedCost: generation.reportedCost,
@@ -223,7 +249,23 @@ export class TelemetryCapture implements GatewayCaptureHandle {
     const { workspaceId, capture } = this.options;
     const record = capture.settings.recordInputs;
     const hasher = this.deps.hasher(workspaceId);
-    const parts = decomposeRequest(this.options.rawBody, this.options.headers);
+    // Non-Chat-Completions surfaces keep the raw body as one params blob: attempts, timing,
+    // usage and status capture exactly as Chat Completions, with no message decomposition.
+    const parts: DecomposedRequest =
+      this.options.protocol && this.options.protocol !== "chat-completions"
+        ? {
+            system: [],
+            chain: [],
+            tools: [],
+            params:
+              this.options.rawBody &&
+              typeof this.options.rawBody === "object" &&
+              !Array.isArray(this.options.rawBody)
+                ? { ...(this.options.rawBody as Record<string, unknown>) }
+                : { value: this.options.rawBody },
+            headers: allowlistedHeaders(this.options.headers),
+          }
+        : decomposeRequest(this.options.rawBody, this.options.headers);
 
     const [system, params, headers, tools, messages] = await Promise.all([
       parts.system.length > 0 ? this.prepare(hasher, "system", parts.system, record) : undefined,
@@ -267,9 +309,10 @@ export class TelemetryCapture implements GatewayCaptureHandle {
     const { options, deps } = this;
     const { settings } = options.capture;
 
-    const outputMessage = this.responseOutput
-      ? this.responseOutput.message
-      : this.streamOutput.message();
+    let outputMessage: unknown;
+    if (this.responseOutput) outputMessage = this.responseOutput.message;
+    else if (this.opaqueOutput) outputMessage = this.opaqueOutput.payload;
+    else outputMessage = this.streamOutput.message();
     const outputBlob = outputMessage
       ? await this.prepare(
           inputs.hasher,
@@ -329,7 +372,11 @@ export class TelemetryCapture implements GatewayCaptureHandle {
         endedAt,
         ttftMs: this.generation?.ttftMs,
         generationMs: this.generation?.generationMs,
-        finishReason: this.streamOutput.finishReason ?? this.responseOutput?.finishReason,
+        finishReason:
+          this.streamOutput.finishReason ??
+          this.responseOutput?.finishReason ??
+          this.generation?.finishReason ??
+          this.opaqueOutput?.finishReason,
         usage: this.generation?.usage,
         requestedServiceTier: options.requestedServiceTier,
         servedServiceTier: this.generation?.servedServiceTier,

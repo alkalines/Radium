@@ -304,6 +304,18 @@ export const ACP_AGENT_STATUSES = ["ready", "needs_auth", "unavailable", "failed
 export const acpAgentStatusSchema = z.enum(ACP_AGENT_STATUSES);
 export type AcpAgentStatus = z.infer<typeof acpAgentStatusSchema>;
 
+/**
+ * One configurable provider from `providers/list`, non-secret fields only (headers are never
+ * returned by agents). Present on a report only when the agent advertised the providers
+ * capability and the Worker listed its providers at probe time.
+ */
+export const acpProviderReportSchema = z.object({
+  providerId: z.string().min(1).max(128),
+  supported: z.array(z.string().min(1).max(128)).max(16),
+  required: z.boolean(),
+});
+export type AcpProviderReport = z.infer<typeof acpProviderReportSchema>;
+
 /** Last config/commands seen from `session/new` on one Worker, for drafts. */
 export const acpAgentDefaultsSchema = z.object({
   config: acpConfigSchema.optional(),
@@ -327,6 +339,12 @@ export const acpAgentReportSchema = z.object({
   status: acpAgentStatusSchema,
   capabilities: acpAgentCapabilitiesSchema,
   authMethods: z.array(acpAuthMethodSchema).max(32),
+  /**
+   * Providers the agent offered at probe time (`agentCapabilities.providers` plus
+   * `providers/list`). Absent means the agent does not advertise provider configuration, so
+   * its Gateway profile is the environment-template form only.
+   */
+  providers: z.array(acpProviderReportSchema).max(32).optional(),
   defaults: acpAgentDefaultsSchema.optional(),
   /**
    * Sandbox-backend availability on this Worker, present only when the definition declares a
@@ -484,8 +502,8 @@ export function acpAgentDefinitionError(definition: AcpAgentDefinition): string 
       seen.add(key);
     }
   }
-  if (definition.gateway?.enabled && !definition.gateway.env.length)
-    return "Add at least one Gateway environment variable.";
+  // An enabled Gateway profile with no env rows is the provider-redirect form: it is offered
+  // only on Workers whose agent advertises a Gateway-served provider protocol.
   if (definition.sandbox) return sandboxDefinitionError(definition.sandbox, noNul);
   return null;
 }
@@ -1051,7 +1069,13 @@ export type AcpMessagePart =
   | { type: "audio"; mimeType: string };
 
 /** Fields shared by every timeline item; `order` sorts items and addresses history pages. */
-type AcpItemBase = { id: string; order: number; turnId?: string };
+type AcpItemBase = {
+  id: string;
+  order: number;
+  turnId?: string;
+  /** The model the item's turn started with; absent on turns replayed without a recorded model. */
+  model?: AcpTurnModel;
+};
 
 /**
  * One timeline item. Item kinds follow `docs/deprecated/ACP/Transport.md#normalized-timeline`:

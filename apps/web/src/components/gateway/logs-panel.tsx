@@ -42,6 +42,7 @@ import {
 import { cn } from "@/lib/utils";
 import { useTRPC } from "@/lib/use-trpc";
 import type { RouterOutputs } from "@/lib/trpc";
+import { Tag } from "@/components/harness/group-list";
 import { useWorkspace } from "@/components/workspaces/workspace-provider";
 import { ProviderLogo } from "./provider-logo";
 import { DataSection } from "./data-section";
@@ -259,7 +260,12 @@ function GenerationRow({ generation, onSelect }: { generation: Generation; onSel
       <TableCell className="max-w-28 truncate font-mono text-xs text-muted-foreground">
         {generation.genId}
       </TableCell>
-      <TableCell className="font-medium">{generation.model.name}</TableCell>
+      <TableCell className="font-medium">
+        <span className="flex items-center gap-1.5">
+          <span className="truncate">{generation.model.name}</span>
+          {generation.kind !== "completion" && <Tag>{generation.kind}</Tag>}
+        </span>
+      </TableCell>
       <TableCell>
         <span className="flex items-center gap-1.5">
           <ProviderLogo slug={generation.provider} className="size-4" />
@@ -345,6 +351,7 @@ function GenerationDetail({ generation }: { generation: Generation }) {
         </DetailSection>
 
         <DetailSection title="Request">
+          <DetailRow label="Kind" value={generation.kind} />
           <DetailRow label="Finish reason" value={generation.finishReason} />
           <DetailRow label="Streamed" value={generation.streamed ? "Yes" : "No"} />
           <DetailRow label="Canceled" value={generation.canceled ? "Yes" : "No"} />

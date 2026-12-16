@@ -1,4 +1,5 @@
 import * as z from "zod";
+import { supportedParameterSchema } from "contracts/gateway/provider";
 
 /** One entry of the OpenAI/OpenRouter-compatible `GET /models` listing. */
 export const Models_Response = z.object({
@@ -78,32 +79,7 @@ export const Models_Response = z.object({
       completion_tokens: z.nullish(z.number()),
     }),
   ),
-  supported_parameters: z.nullish(
-    z.array(
-      z.union([
-        z.literal("temperature"),
-        z.literal("top_p"),
-        z.literal("top_k"),
-        z.literal("frequency_penalty"),
-        z.literal("presence_penalty"),
-        z.literal("repetition_penalty"),
-        z.literal("min_p"),
-        z.literal("top_a"),
-        z.literal("seed"),
-        z.literal("max_tokens"),
-        z.literal("logit_bias"),
-        z.literal("logprobs"),
-        z.literal("top_logprobs"),
-        z.literal("response_format"),
-        z.literal("structured_outputs"),
-        z.literal("stop"),
-        z.literal("tools"),
-        z.literal("tool_choice"),
-        z.literal("parallel_tool_calls"),
-        z.literal("verbosity"),
-      ]),
-    ),
-  ),
+  supported_parameters: z.nullish(z.array(supportedParameterSchema)),
   default_parameters: z.nullish(
     z.object({
       temperature: z.number().min(0).max(2),

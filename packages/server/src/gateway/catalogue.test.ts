@@ -1,9 +1,16 @@
+import { claimDueProviders, syncProviderModels } from "gateway/gateway/model-sync";
 import { beforeAll, describe, expect, test } from "bun:test";
 import type { ImportModel } from "contracts/gateway/models";
 import { and, eq } from "drizzle-orm";
 
 import { secrets } from "platform/db/schema/secrets";
-import { workspaceProviders } from "gateway/db/schema/gateway";
+import {
+  chatCompletions,
+  models,
+  workspaceProviders,
+  providerModelSync,
+} from "gateway/db/schema/gateway";
+import { newId } from "platform/db/id";
 import type { Database } from "platform/ports/types";
 import { workspaceProviderSecretNamespace } from "platform/secrets/namespaces";
 import { createTestContext, createTestUser, getTestServices } from "../test/auth";
@@ -31,13 +38,17 @@ async function team() {
 }
 
 /** A model entry whose global slug is unique to this test run. */
-function model(slug: string, input = "0.000001"): ImportModel {
+function model(
+  slug: string,
+  input = "0.000001",
+  type: "chat" | "embedding" | "decisions" = "chat",
+): ImportModel {
   return {
     global: {
       name: slug,
       slug,
       launch_date: Date.UTC(2026, 0, 1),
-      type: "chat",
+      type,
       description: "Test model",
       reasoning: false,
       features: {},
@@ -172,6 +183,36 @@ describe("providers", () => {
         serviceTiers: [],
       }),
     ).rejects.toMatchObject({ code: "NOT_FOUND" });
+  });
+
+  test("imported embedding models land as embedding type, stay routable, and leave chat listings", async () => {
+    const { owner, workspace } = await team();
+    const embedSlug = `emb-${crypto.randomUUID()}`;
+    const chatSlug = `chat-${crypto.randomUUID()}`;
+    await owner.caller.gateway.providers.import({
+      workspace,
+      provider: provider("acme"),
+      models: [model(embedSlug, "0.000001", "embedding"), model(chatSlug)],
+    });
+
+    const [embedRow] = await db
+      .select({ type: models.type })
+      .from(models)
+      .where(eq(models.slug, embedSlug));
+    expect(embedRow?.type).toBe("embedding");
+
+    // The routable set itself is unchanged (one definition); chat listings filter by type.
+    await owner.caller.gateway.credentials.create({
+      workspace,
+      provider: "acme",
+      values: { API_KEY: "sk-test" },
+    });
+    const providers = await resolveRoutableProviders(db, workspace, embedSlug);
+    expect(providers.map((entry) => entry.slug)).toEqual(["acme"]);
+
+    const available = await owner.caller.gateway.models.available({ workspace });
+    expect(available.map((entry) => entry.slug)).toContain(chatSlug);
+    expect(available.map((entry) => entry.slug)).not.toContain(embedSlug);
   });
 
   test("OpenAI-compatible providers need a base URL", async () => {
@@ -357,6 +398,64 @@ describe("default and title models", () => {
       defaultModel: null,
     });
   });
+
+  test("decisions title model accepts only routable decisions models and reads as unset when unroutable", async () => {
+    const { owner, member, workspace } = await team();
+    const decisionsSlug = `d-${crypto.randomUUID()}`;
+    const chatSlug = `m-${crypto.randomUUID()}`;
+    await owner.caller.gateway.providers.import({
+      workspace,
+      provider: provider("p"),
+      models: [model(decisionsSlug, "0.000001", "decisions"), model(chatSlug)],
+    });
+    await owner.caller.gateway.credentials.create({
+      workspace,
+      provider: "p",
+      values: { API_KEY: "k-1" },
+    });
+
+    // A chat model cannot be the decisions title model; a decisions model cannot be the title model.
+    await expect(
+      owner.caller.gateway.models.setTitleDecisionsModel({ workspace, model: chatSlug }),
+    ).rejects.toMatchObject({ code: "BAD_REQUEST" });
+    await expect(
+      owner.caller.gateway.models.setTitleModel({ workspace, model: decisionsSlug }),
+    ).rejects.toMatchObject({ code: "BAD_REQUEST" });
+    await expect(
+      member.caller.gateway.models.setTitleDecisionsModel({
+        workspace,
+        model: decisionsSlug,
+      }),
+    ).rejects.toMatchObject({ code: "FORBIDDEN" });
+
+    await owner.caller.gateway.models.setTitleDecisionsModel({
+      workspace,
+      model: decisionsSlug,
+    });
+    expect(await member.caller.workspaces.settings({ workspace })).toMatchObject({
+      titleDecisionsModel: decisionsSlug,
+    });
+    // The decisions listing carries it; the chat listing does not.
+    expect(
+      (await member.caller.gateway.models.availableDecisions({ workspace })).map(
+        (entry) => entry.slug,
+      ),
+    ).toContain(decisionsSlug);
+    expect(
+      (await member.caller.gateway.models.available({ workspace })).map((entry) => entry.slug),
+    ).not.toContain(decisionsSlug);
+
+    await owner.caller.gateway.providers.setEnabled({ workspace, slug: "p", enabled: false });
+    expect(await member.caller.workspaces.settings({ workspace })).toMatchObject({
+      titleDecisionsModel: null,
+    });
+    await owner.caller.gateway.providers.setEnabled({ workspace, slug: "p", enabled: true });
+
+    await owner.caller.gateway.models.setTitleDecisionsModel({ workspace, model: null });
+    expect(await member.caller.workspaces.settings({ workspace })).toMatchObject({
+      titleDecisionsModel: null,
+    });
+  });
 });
 
 describe("API keys", () => {
@@ -430,4 +529,245 @@ describe("API keys", () => {
     await owner.caller.workspaces.archive({ workspace });
     expect(await authenticateGatewayKey(db, created.key)).toEqual({ ok: false, reason: "invalid" });
   });
+});
+
+describe("completion kind", () => {
+  test("kind defaults to completion, accepts embedding, and rejects unknown kinds", async () => {
+    const { owner, workspace } = await team();
+    const slug = `m-${crypto.randomUUID()}`;
+    await owner.caller.gateway.providers.import({
+      workspace,
+      provider: provider("acme"),
+      models: [model(slug)],
+    });
+    const [row] = await db.select({ id: models.id }).from(models).where(eq(models.slug, slug));
+    const base = {
+      workspaceId: workspace,
+      provider: "acme",
+      modelId: row!.id,
+      streamed: false,
+      canceled: false,
+      genId: `gen-${crypto.randomUUID()}`,
+      providerGenId: "",
+      promptTokens: 3,
+      completionTokens: 0,
+      ttftMs: 0,
+      genTimeMs: 0,
+      finishReason: "stop",
+    };
+
+    await db.insert(chatCompletions).values({ id: newId(), ...base });
+    await db.insert(chatCompletions).values({ id: newId(), ...base, kind: "embedding" });
+    let rejected = false;
+    try {
+      await db.insert(chatCompletions).values({ id: newId(), ...base, kind: "bogus" as never });
+    } catch {
+      rejected = true;
+    }
+    expect(rejected).toBe(true);
+
+    const kinds = await db
+      .select({ kind: chatCompletions.kind })
+      .from(chatCompletions)
+      .where(eq(chatCompletions.workspaceId, workspace))
+      .orderBy(chatCompletions.createdAt);
+    expect(kinds.map(({ kind }) => kind)).toEqual(["completion", "embedding"]);
+  });
+});
+
+test("owner registration, native assignment and durable suppression share one routable set", async () => {
+  const { owner, member, workspace } = await team();
+  const gateway = owner.caller.gateway;
+  const slug = `lab/${crypto.randomUUID()}`,
+    candidate = crypto.randomUUID();
+  const entry = model(slug);
+  const input = { workspace, slug: "native" };
+  await expect(
+    member.caller.gateway.models.register({ workspace, model: entry.global }),
+  ).rejects.toMatchObject({ code: "FORBIDDEN" });
+  await expect(member.caller.gateway.providers.syncModels(input)).rejects.toMatchObject({
+    code: "FORBIDDEN",
+  });
+  await gateway.models.register({ workspace, model: entry.global });
+  await gateway.models.register({ workspace, model: { ...entry.global, name: "replacement" } });
+  expect(await gateway.models.registered({ workspace })).toMatchObject([
+    { name: slug, registered: true },
+  ]);
+  expect(await gateway.models.available({ workspace })).toEqual([]);
+  let data = [{ id: slug }, { id: candidate }];
+  let status = 200;
+  const server = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    fetch(request) {
+      if (request.headers.get("authorization") !== "Bearer test-listing-key")
+        return new Response(null, { status: 401 });
+      return Response.json({ data }, { status });
+    },
+  });
+  try {
+    await gateway.providers.import({
+      workspace,
+      provider: { ...provider("native"), api: `http://127.0.0.1:${server.port}/v1` },
+      models: [],
+    });
+    expect(await gateway.providers.syncModels(input)).toBe("disconnected");
+    await gateway.credentials.create({
+      workspace,
+      provider: "native",
+      values: { API_KEY: "test-listing-key" },
+    });
+    expect(await gateway.providers.syncModels(input)).toBe("queued");
+    expect(await gateway.providers.syncModels(input)).toBe("pending");
+    const deps = (await getTestServices()).gateway.deps;
+    await syncProviderModels(deps, workspace, "native");
+    expect(await gateway.providers.list({ workspace })).toMatchObject([
+      { sync: { assigned: 1, candidates: [{ upstreamId: candidate }] } },
+    ]);
+    expect(await gateway.models.available({ workspace })).toMatchObject([{ slug }]);
+    data = [];
+    status = 503;
+    await syncProviderModels(deps, workspace, "native");
+    expect(await gateway.providers.list({ workspace })).toMatchObject([
+      { sync: { lastError: { status: 503 } } },
+    ]);
+    const visible = await member.caller.gateway.models.available({ workspace });
+    expect(visible).toHaveLength(1);
+    expect(JSON.stringify(visible)).not.toContain("Model listing failed");
+    status = 200;
+    await syncProviderModels(deps, workspace, "native");
+    expect(await gateway.models.available({ workspace })).toEqual([]);
+    await expect(resolveRoutableProviders(db, workspace, slug)).rejects.toThrow(
+      "no configured providers",
+    );
+    await expect(gateway.models.setDefaultModel({ workspace, model: slug })).rejects.toMatchObject({
+      code: "BAD_REQUEST",
+    });
+    data = [{ id: slug }];
+    await syncProviderModels(deps, workspace, "native");
+    expect(await gateway.models.available({ workspace })).toHaveLength(1);
+    await gateway.providers.removeModel({ ...input, model: slug });
+    await syncProviderModels(deps, workspace, "native");
+    expect(await gateway.models.available({ workspace })).toEqual([]);
+    await gateway.providers.addModels({ ...input, models: [entry] });
+    expect(await gateway.providers.list({ workspace })).toMatchObject([
+      { sync: { suppressedIds: [] } },
+    ]);
+    await gateway.providers.addModels({ ...input, models: [entry], autoManaged: false });
+    expect(await gateway.providers.list({ workspace })).toMatchObject([
+      { sync: { suppressedIds: [slug] } },
+    ]);
+    data = [];
+    await syncProviderModels(deps, workspace, "native");
+    expect(await gateway.models.available({ workspace })).toHaveLength(1);
+    await gateway.providers.setModelAutoManaged({ ...input, upstreamId: slug, autoManaged: true });
+    const other = `lab/${crypto.randomUUID()}`;
+    const elsewhere = await owner.caller.workspaces.create();
+    await gateway.models.register({ workspace: elsewhere.id, model: model(other).global });
+    data = [{ id: other }];
+    await syncProviderModels(deps, workspace, "native");
+    expect(await gateway.models.available({ workspace })).toMatchObject([{ slug: other }]);
+    expect(await gateway.models.registered({ workspace })).toContainEqual(
+      expect.objectContaining({ slug: other, registered: false }),
+    );
+    await db
+      .update(providerModelSync)
+      .set({ nextSyncAt: new Date(0) })
+      .where(eq(providerModelSync.workspaceId, workspace));
+    const now = new Date();
+    expect(await claimDueProviders(db, now)).toContainEqual({
+      workspaceId: workspace,
+      slug: "native",
+    });
+    expect(await claimDueProviders(db, now)).not.toContainEqual({
+      workspaceId: workspace,
+      slug: "native",
+    });
+  } finally {
+    server.stop(true);
+  }
+});
+
+test("reviewed registration is atomic and per-model access survives provider disablement and sync", async () => {
+  const { owner, member, workspace } = await team();
+  const api = owner.caller.gateway;
+  const first = model(`lab/${crypto.randomUUID()}`),
+    second = model(`lab/${crypto.randomUUID()}`);
+  const server = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    fetch: () => Response.json({ data: [{ id: first.global.slug }, { id: second.global.slug }] }),
+  });
+  try {
+    for (const slug of ["a", "b"]) {
+      await api.providers.import({
+        workspace,
+        provider: { ...provider(slug), api: `http://127.0.0.1:${server.port}/v1` },
+        models: [],
+      });
+      await api.credentials.create({
+        workspace,
+        provider: slug,
+        values: { API_KEY: "key-for-test" },
+      });
+    }
+    const selection = {
+      workspace,
+      model: first.global,
+      providers: [
+        { slug: "a", enabled: true, offer: first.provider },
+        { slug: "b", enabled: false },
+      ],
+    };
+    await expect(
+      api.models.register({
+        ...selection,
+        providers: [...selection.providers, { slug: "gone", enabled: false }],
+      }),
+    ).rejects.toMatchObject({ code: "NOT_FOUND" });
+    expect(await api.models.registered({ workspace })).toEqual([]);
+    expect((await api.providers.list({ workspace })).map((p) => p.models)).toEqual([[], []]);
+    await api.models.register(selection);
+    await api.models.register({
+      workspace,
+      model: second.global,
+      providers: [
+        { slug: "a", enabled: true, offer: second.provider },
+        { slug: "b", enabled: true, offer: second.provider },
+      ],
+    });
+    const route = { workspace, slug: "a", model: second.global.slug };
+    await expect(
+      member.caller.gateway.providers.setModelEnabled({ ...route, enabled: false }),
+    ).rejects.toMatchObject({ code: "FORBIDDEN" });
+    await expect(member.caller.gateway.models.listings({ workspace })).rejects.toMatchObject({
+      code: "FORBIDDEN",
+    });
+    await api.providers.setModelEnabled({ ...route, enabled: false });
+    const deps = (await getTestServices()).gateway.deps;
+    for (const slug of ["a", "b"]) await syncProviderModels(deps, workspace, slug);
+    expect(
+      (await api.providers.list({ workspace })).find((p) => p.slug === "b")?.models,
+    ).toHaveLength(1);
+    expect(
+      (await resolveRoutableProviders(db, workspace, second.global.slug)).map((p) => p.slug),
+    ).toEqual(["b"]);
+    expect(
+      (await resolveRoutableProviders(db, workspace, first.global.slug)).map((p) => p.slug),
+    ).toEqual(["a"]);
+    await api.providers.setEnabled({ workspace, slug: "b", enabled: false });
+    expect(await api.providers.syncModels({ workspace, slug: "b" })).toBe("disabled");
+    expect((await api.models.available({ workspace })).map((m) => m.slug)).toEqual([
+      first.global.slug,
+    ]);
+    await expect(
+      api.models.setDefaultModel({ workspace, model: second.global.slug }),
+    ).rejects.toMatchObject({ code: "BAD_REQUEST" });
+    await api.providers.setEnabled({ workspace, slug: "b", enabled: true });
+    await api.providers.setModelEnabled({ ...route, enabled: true });
+    expect(await resolveRoutableProviders(db, workspace, second.global.slug)).toHaveLength(2);
+    expect(await resolveRoutableProviders(db, workspace, first.global.slug)).toHaveLength(1);
+  } finally {
+    server.stop(true);
+  }
 });

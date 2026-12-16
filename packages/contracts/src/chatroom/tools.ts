@@ -93,6 +93,14 @@ export const BUILTIN_TOOL_SETS = [
     defaultEnabled: true,
   },
   {
+    id: "radium",
+    name: "Radium",
+    description:
+      "Use workspace Decisions and Embeddings models through virtual commands and Code Mode.",
+    available: true,
+    defaultEnabled: true,
+  },
+  {
     id: "image_generation",
     name: "Image Generation",
     description: "Generate images from natural-language prompts.",

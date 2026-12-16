@@ -38,9 +38,9 @@ export const OpenAI_Input_File = z.object({
   type: z.literal("file"),
   file: z.object({
     file_data: z.optional(z.string()),
+    file_url: z.optional(z.string()),
     file_id: z.optional(z.string()),
     filename: z.optional(z.string()),
-    // OpenAI API reference lets everything as optional, so i guess its okay????
   }),
 });
 

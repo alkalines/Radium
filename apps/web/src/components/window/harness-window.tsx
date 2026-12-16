@@ -10,10 +10,11 @@ import {
 import { useQuery } from "@tanstack/react-query";
 import { useNavigate, useParams, useRouterState, useSearch } from "@tanstack/react-router";
 import { AnimatePresence, Reorder } from "motion/react";
-import { HouseIcon, PlusIcon, ServerIcon, SquarePenIcon, XIcon } from "lucide-react";
+import { HouseIcon, PlusIcon, ServerIcon, SquarePenIcon, TerminalIcon, XIcon } from "lucide-react";
 
 import { AgentStatus, type RunState } from "@/components/agentic/agent-status";
 import { UserButton, type UserButtonLink } from "@/components/auth/user/user-button";
+import { PlaygroundScreen } from "@/components/gateway/playground/playground-screen";
 import { StripTab, TabEars, stripTabClassName } from "@/components/harness/strip-tab";
 import { NotificationCenter } from "@/components/notifications/notification-center";
 import { SessionProjectTile } from "@/components/session/run-target-picker";
@@ -34,13 +35,13 @@ import { cn } from "@/lib/utils";
 import { keyManager } from "@/lib/crypto/key-manager";
 import {
   newTabId,
+  playgroundTabId,
   readPersistedTabs,
   type SessionTab,
-  type TabProjectHint,
   writePersistedTabs,
+  type PlaygroundStartIntent,
 } from "./window-tabs";
 
-/** RunStates that replace a Tab's icon with its live status. */
 const isWorkingRunState: Record<RunState, boolean> = {
   idle: false,
   queued: true,
@@ -72,7 +73,7 @@ function ScreenPanel({
   backHref,
   children,
 }: {
-  screen: "home" | "session" | "settings" | "admin" | undefined;
+  screen: "home" | "session" | "settings" | "admin" | "playground" | undefined;
   wide: boolean;
   backHref: string;
   children: ReactNode;
@@ -123,9 +124,13 @@ export function HarnessWindow({ children }: { children: ReactNode }) {
   const params = useParams({ strict: false });
   // Merged search of the matched chat route: `draft`/`project` on `/chat`, fork targets on
   // `/chat/$chatId`.
-  const search: { draft?: string; project?: string; model?: string; provider?: string } = useSearch(
-    { strict: false },
-  );
+  const search: {
+    draft?: string;
+    project?: string;
+    model?: string;
+    provider?: string;
+    generation?: string;
+  } = useSearch({ strict: false });
 
   // The User menu's Admin Dashboard entry, shown only to instance admins (the read answers
   // `false` for everyone else; the server enforces the grant on every `admin.*` procedure).
@@ -156,9 +161,15 @@ export function HarnessWindow({ children }: { children: ReactNode }) {
   const routeDraftId = isSessionScreen && !routeChatId ? search.draft : undefined;
 
   // The Tab the URL points at. It may not be in `tabs` yet (first render, a link from elsewhere);
-  // it renders anyway so server and client agree, and the effect below appends it.
   let activeTab: SessionTab | undefined;
-  if (routeChatId) {
+  if (screen === "playground") {
+    // The Playground is a singleton Tab: `/playground` always addresses the same workbench, so a
+    // round trip through another Tab keeps its editor, response and Temporary state mounted.
+    activeTab = tabs.find((tab) => tab.kind === "playground") ?? {
+      id: playgroundTabId,
+      kind: "playground",
+    };
+  } else if (routeChatId) {
     activeTab = tabs.find((tab) => tab.chatId === routeChatId) ?? {
       id: `chat-${routeChatId}`,
       chatId: routeChatId,
@@ -197,6 +208,33 @@ export function HarnessWindow({ children }: { children: ReactNode }) {
     );
   }, [activeTab, isActiveTabOpen, isRestored]);
 
+  // The Playground Tab keeps the run the URL names: opening a saved generation from Home
+  // re-points it, and a plain `/playground` (New generation) clears it, so returning to the Tab
+  // later reopens what the owner last chose instead of a blank workbench. A start intent (the
+  // operation/Temporary picked while leaving a saved generation) survives the clear so the
+  // remounted fresh workbench seeds from it; opening a saved generation drops any stale intent.
+  useEffect(() => {
+    if (!isRestored || screen !== "playground") return;
+    setTabs((current) =>
+      current.map((tab) => {
+        if (tab.kind !== "playground") return tab;
+        if (tab.generation === search.generation && !(search.generation && tab.playgroundStart))
+          return tab;
+        return {
+          ...tab,
+          generation: search.generation,
+          playgroundStart: search.generation ? undefined : tab.playgroundStart,
+        };
+      }),
+    );
+  }, [isRestored, screen, search.generation]);
+
+  const handlePlaygroundStart = useCallback((intent: PlaygroundStartIntent) => {
+    setTabs((current) =>
+      current.map((tab) => (tab.kind === "playground" ? { ...tab, playgroundStart: intent } : tab)),
+    );
+  }, []);
+
   // `/chat` without a draft id is a request for a new draft; give it an id so it is addressable.
   useEffect(() => {
     if (!isSessionScreen || routeChatId || routeDraftId) return;
@@ -220,11 +258,7 @@ export function HarnessWindow({ children }: { children: ReactNode }) {
   }
 
   function focusTab(tab: SessionTab) {
-    if (tab.chatId) {
-      void navigate({ to: "/chat/$chatId", params: { chatId: tab.chatId } });
-      return;
-    }
-    void navigate({ to: "/chat", search: { draft: tab.id } });
+    void navigate(tabHref(tab));
   }
 
   const removeTab = useCallback((tabId: string) => {
@@ -248,13 +282,7 @@ export function HarnessWindow({ children }: { children: ReactNode }) {
     const index = tabs.findIndex((tab) => tab.id === tabId);
     const remaining = tabs.filter((tab) => tab.id !== tabId);
     const neighbor = remaining[index] ?? remaining[index - 1];
-    const leave = neighbor
-      ? navigate(
-          neighbor.chatId
-            ? { to: "/chat/$chatId", params: { chatId: neighbor.chatId } }
-            : { to: "/chat", search: { draft: neighbor.id } },
-        )
-      : navigate({ to: "/" });
+    const leave = neighbor ? navigate(tabHref(neighbor)) : navigate({ to: "/" });
     void leave.then(() => removeTab(tabId));
   }
 
@@ -322,7 +350,9 @@ export function HarnessWindow({ children }: { children: ReactNode }) {
 
   if (shell === "bare") return children;
 
-  const activeTabId = isSessionScreen ? activeTab?.id : undefined;
+  // Both screens are owned by a Tab, so both take the Tab id (the Playground is a Tab too).
+  const isTabScreen = isSessionScreen || screen === "playground";
+  const activeTabId = isTabScreen ? activeTab?.id : undefined;
   const requestedSearch: typeof search = isSessionScreen ? search : {};
 
   return (
@@ -394,7 +424,7 @@ export function HarnessWindow({ children }: { children: ReactNode }) {
                     onClick={() => focusTab(tab)}
                     className="flex min-w-0 flex-1 items-center gap-1.5 text-[13px] font-medium outline-none after:absolute after:inset-0 after:rounded-t-[10px] focus-visible:after:ring-3 focus-visible:after:ring-ring/30"
                   >
-                    <TabIcon runState={runStates[tab.id] ?? "idle"} project={tab.project} />
+                    <TabIcon tab={tab} runState={runStates[tab.id] ?? "idle"} />
                     <span className="truncate">{title}</span>
                   </button>
                   <Button
@@ -465,17 +495,28 @@ export function HarnessWindow({ children }: { children: ReactNode }) {
 
           return (
             <div key={tab.id} role="tabpanel" hidden={!isActive} className="h-full">
-              <SessionTabScreen
-                tabId={tab.id}
-                chatId={tab.chatId}
-                isActive={isActive}
-                requestedModel={isActive ? requestedSearch.model : undefined}
-                requestedProvider={isActive ? requestedSearch.provider : undefined}
-                requestedProject={isActive ? requestedSearch.project : undefined}
-                onTabHint={handleTabHint}
-                onCreated={handleCreated}
-                onUnavailable={handleUnavailable}
-              />
+              {tab.kind === "playground" ? (
+                // Keyed by generation so opening a saved run from Home reloads that run, while
+                // ordinary navigation leaves the workbench's edits alone.
+                <PlaygroundScreen
+                  key={tab.generation ?? "new"}
+                  generation={tab.generation}
+                  startIntent={tab.playgroundStart}
+                  onStartIntent={handlePlaygroundStart}
+                />
+              ) : (
+                <SessionTabScreen
+                  tabId={tab.id}
+                  chatId={tab.chatId}
+                  isActive={isActive}
+                  requestedModel={isActive ? requestedSearch.model : undefined}
+                  requestedProvider={isActive ? requestedSearch.provider : undefined}
+                  requestedProject={isActive ? requestedSearch.project : undefined}
+                  onTabHint={handleTabHint}
+                  onCreated={handleCreated}
+                  onUnavailable={handleUnavailable}
+                />
+              )}
             </div>
           );
         })}
@@ -541,7 +582,20 @@ const SessionTabScreen = memo(function SessionTabScreen(props: {
   return <SessionScreen {...props} onAcpCreated={handleAcpCreated} />;
 });
 
+/**
+ * The URL that focuses a Tab. The Playground carries its own generation so focusing its Tab never
+ * resets the workbench it holds.
+ */
+function tabHref(tab: SessionTab) {
+  if (tab.kind === "playground") {
+    return { to: "/playground", search: { generation: tab.generation } } as const;
+  }
+  if (tab.chatId) return { to: "/chat/$chatId", params: { chatId: tab.chatId } } as const;
+  return { to: "/chat", search: { draft: tab.id } } as const;
+}
+
 function tabTitle(tab: SessionTab) {
+  if (tab.kind === "playground") return "Playground";
   if (tab.title) return tab.title;
   return tab.chatId ? "Untitled session" : "New session";
 }
@@ -561,11 +615,12 @@ function plainTitle(title: string | undefined) {
  * A working Tab shows its RunState; otherwise it shows its Project tile, or the new-session icon
  * without a Project (spec §2).
  */
-function TabIcon({ runState, project }: { runState: RunState; project?: TabProjectHint }) {
+function TabIcon({ tab, runState }: { tab: SessionTab; runState: RunState }) {
+  if (tab.kind === "playground") return <TerminalIcon className="size-3.5 shrink-0" />;
   if (isWorkingRunState[runState]) {
     return <AgentStatus state={runState} hideLabel className="w-4 justify-center" />;
   }
-  if (project) return <SessionProjectTile project={project} />;
+  if (tab.project) return <SessionProjectTile project={tab.project} />;
 
   return <SquarePenIcon className="size-3.5 shrink-0" />;
 }

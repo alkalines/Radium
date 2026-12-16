@@ -4,9 +4,8 @@ import { cn } from "@/lib/utils";
 
 /**
  * The empty-Session ambient layer: a brand-tinted glow behind a masked dot field, drifting slowly.
- * It is the only decorative element in the product (`docs/Interface_Design.md` §5.3); unmount it as
- * soon as the Session has a message. The drift is CSS so it stays off the main thread, and it stops
- * under reduced motion.
+ * Unmount it as soon as the Session has a message. The drift is CSS so it stays off the main
+ * thread, and it stops under reduced motion.
  */
 function SessionAmbient({ className, ...props }: React.ComponentProps<"div">) {
   return (

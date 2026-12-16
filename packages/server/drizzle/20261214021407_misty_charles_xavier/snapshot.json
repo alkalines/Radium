@@ -1,0 +1,47 @@
+{
+  "type": "diff",
+  "version": "10",
+  "dialect": "postgres",
+  "id": "c9bbd967-a52e-424a-b151-4188ba4e7bf6",
+  "prevIds": [
+    "d5744b70-b77f-4e2a-a966-b171d6ca250c"
+  ],
+  "footprints": [
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "worker_agents",
+        "providers"
+      ],
+      "writes": [
+        "s|col|public.worker_agents.providers",
+        "n|col|public.worker_agents.providers",
+        "e|col|public.worker_agents.providers"
+      ],
+      "reads": [
+        "n|tbl|public.worker_agents",
+        "n|sch|public"
+      ]
+    }
+  ],
+  "deltas": [
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "worker_agents",
+        "name": "providers",
+        "type": "jsonb",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    }
+  ]
+}

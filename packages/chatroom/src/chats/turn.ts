@@ -42,7 +42,15 @@ import { currentChatPublicKey, lockChat, type PinnedChatRecipient } from "./keys
 import { type MessageHead, saveSealedMessages } from "./messages";
 import { type ChatSealing, sealChatTitle } from "./sealing";
 import { chatSystemPrompt, resolveSystemPrompt } from "./system-prompt";
-import { firstUserMessageText, generateChatTitle, type ChatTitle, titleModelFor } from "./titles";
+import {
+  chatCaptureContext,
+  firstUserMessageText,
+  generateChatTitle,
+  generateChatTitleByExtraction,
+  type ChatTitle,
+  titleDecisionsModelFor,
+  titleModelFor,
+} from "./titles";
 
 /**
  * Model calls one request may make before it stops. A request still calling tools at the cap
@@ -388,7 +396,6 @@ export async function handleChatTurn(deps: ChatroomDeps, request: Request): Prom
       ? last.metadata.gatewayExecutions
       : [];
   const gatewayExecutions: unknown[] = [...previousExecutions];
-  const { telemetry } = workspace.settings;
   const modelContext: CompletionModelContext = {
     workspaceId: workspace.id,
     chat: { chatId: chat.id, userId },
@@ -396,14 +403,7 @@ export async function handleChatTurn(deps: ChatroomDeps, request: Request): Prom
     // timing and usage only — unless the owner opted into Chatroom recording, in which case
     // the workspace record flags apply and content is sealed to the owner key as for Gateway
     // traffic. Read/export visibility filtering decides who can open it either way.
-    capture: telemetry.enabled
-      ? {
-          settings: telemetry.recordChatroomContent
-            ? telemetry
-            : { ...telemetry, recordInputs: false, recordOutputs: false },
-          userId,
-        }
-      : undefined,
+    capture: chatCaptureContext(workspace, userId),
     onGeneration(generationResult: CompletionGeneration) {
       generations.push({
         completionTokens: generationResult.usage.completion_tokens,
@@ -678,8 +678,11 @@ export async function finishTurn(
 }
 
 /**
- * Generates a first turn's title from its first prompt, held only in memory. Failures (no title
- * model, provider errors that may echo the prompt) yield `null` and are logged without detail.
+ * Generates a first turn's title from its first prompt, held only in memory. A configured
+ * routable decisions model extracts the title first; any extraction failure (refusal, null
+ * fields, unreachable provider) falls through to the LLM title path. Both paths run under the
+ * turn's chat-attributed capture context. Failures (no title model, provider errors that may
+ * echo the prompt) yield `null` and are logged without detail.
  */
 async function generateTitle(
   deps: ChatroomDeps,
@@ -690,12 +693,29 @@ async function generateTitle(
 ): Promise<ChatTitle | null> {
   try {
     const prompt = firstUserMessageText(messages);
-    const slug = prompt ? await titleModelFor(deps.db, workspace) : null;
+    if (!prompt) return null;
+    const capture = chatCaptureContext(workspace, userId);
+    const decisionsSlug = await titleDecisionsModelFor(deps.db, workspace);
+    if (decisionsSlug) {
+      try {
+        return await generateChatTitleByExtraction(
+          deps.decisionsExtraction(
+            { workspaceId: workspace.id, chat: { chatId, userId }, capture },
+            decisionsSlug,
+          ),
+          prompt,
+        );
+      } catch {
+        // Extraction failed; the LLM title path below is the fallback.
+      }
+    }
+    const slug = await titleModelFor(deps.db, workspace);
     if (!slug) return null;
     const model = deps.completion(
       {
         workspaceId: workspace.id,
         chat: { chatId, userId },
+        capture,
       },
       slug,
       {},

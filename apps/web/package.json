@@ -16,7 +16,7 @@
     "test": "bun test src"
   },
   "dependencies": {
-    "@ai-sdk/react": "4.0.169",
+    "@ai-sdk/react": "4.0.201",
     "@alkalines/better-auth-opaque": "0.2.2",
     "@base-ui/react": "^1.9.0",
     "@better-auth-ui/core": "^1.7.33",
@@ -40,7 +40,7 @@
     "@trpc/server": "^11.32.2",
     "@trpc/tanstack-react-query": "^11.32.2",
     "@vitejs/plugin-react": "^6.1.2",
-    "ai": "7.0.165",
+    "ai": "7.1.5",
     "better-auth": "1.7.18",
     "bowser": "^2.14.1",
     "class-variance-authority": "^0.7.1",

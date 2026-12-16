@@ -1,10 +1,14 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { ProviderModelsDialog } from "./models-panel";
+import { CredentialsDialog } from "./credentials-dialog";
+import { ProviderStatus } from "./provider-credentials";
+import { useEffect, useRef, useState } from "react";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import {
+  KeyRoundIcon,
+  RefreshCwIcon,
   MoreHorizontalIcon,
   PlusIcon,
   RouteIcon,
-  SlidersHorizontalIcon,
   Trash2Icon,
 } from "lucide-react";
 import { toast } from "sonner";
@@ -41,7 +45,7 @@ import { useTRPC } from "@/lib/use-trpc";
 import { RADIUM_LOCAL_AI_SLUG } from "contracts/gateway/provider";
 
 import { ImportProviderDialog } from "./import-provider-dialog";
-import { ModelManagerDialog, type WorkspaceProviderView } from "./model-manager-dialog";
+import type { WorkspaceProviderView } from "./model-manager-dialog";
 import { ProviderLogo } from "./provider-logo";
 import { useGatewayRefresh } from "./use-gateway-refresh";
 
@@ -89,25 +93,19 @@ export function ProvidersPanel() {
   const input = { workspace: workspaceId ?? "" };
   const options = { enabled: workspaceId !== undefined };
   const { data: providers } = useQuery(trpc.gateway.providers.list.queryOptions(input, options));
+  const credentials = useQuery(trpc.gateway.credentials.list.queryOptions(input, options));
+  const pools = Object.groupBy(credentials.data ?? [], (credential) => credential.provider);
+  const sync = useMutation(trpc.gateway.providers.syncModels.mutationOptions(useGatewayRefresh()));
   const setEnabled = useMutation(
     trpc.gateway.providers.setEnabled.mutationOptions(useGatewayRefresh()),
   );
 
-  const { data: credentials } = useQuery(
-    trpc.gateway.credentials.list.queryOptions(input, options),
-  );
-
-  // Disabled credentials are kept but never routed, so they do not make a provider connected.
-  const connectedSlugs = useMemo(() => {
-    const set = new Set<string>();
-    for (const credential of credentials ?? []) {
-      if (credential.enabled) set.add(credential.provider);
-    }
-    return set;
-  }, [credentials]);
-
   const [importOpen, setImportOpen] = useState(false);
-  const [managingSlug, setManagingSlug] = useState<string | null>(null);
+
+  const [credentialsId, setCredentialsId] = useState<string>();
+  const credentialsProvider = providers?.find((provider) => provider.id === credentialsId);
+  const [modelsId, setModelsId] = useState<string>();
+  const modelsProvider = providers?.find((provider) => provider.id === modelsId);
   const [deletingSlug, setDeletingSlug] = useState<string | null>(null);
 
   const showSkeleton = useMinimumLoading(providers === undefined);
@@ -115,7 +113,7 @@ export function ProvidersPanel() {
   const importedSlugs = (providers ?? []).map((provider) => provider.slug);
 
   // Resolve dialog targets from live query data so edits reflect immediately.
-  const managing = providers?.find((provider) => provider.slug === managingSlug) ?? null;
+
   const deleting = providers?.find((provider) => provider.slug === deletingSlug) ?? null;
 
   async function toggle(slug: string, enabled: boolean) {
@@ -131,7 +129,7 @@ export function ProvidersPanel() {
     <>
       <WorkspacePageHeader
         title="Providers"
-        description="Connect upstream providers, manage their models, and choose which to expose."
+        description="Manage provider connections, credentials and models."
         action={
           <Button onClick={() => setImportOpen(true)}>
             <PlusIcon data-icon="inline-start" />
@@ -140,8 +138,12 @@ export function ProvidersPanel() {
         }
       />
 
+      {credentials.error && <p role="alert">Could not load provider credentials.</p>}
       {showSkeleton || providers === undefined ? (
-        <GroupList title="Connected">
+        <GroupList
+          title="Providers"
+          description="Turning off a provider stops routing and model sync for the whole workspace."
+        >
           {[0, 1].map((placeholder) => (
             <RowBlock key={placeholder}>
               <Skeleton className="h-6" />
@@ -165,36 +167,49 @@ export function ProvidersPanel() {
           </Button>
         </Empty>
       ) : (
-        <GroupList title="Connected">
+        <GroupList
+          title="Providers"
+          description="Turning off a provider stops routing and model sync for the whole workspace."
+        >
           {providers.map((provider) => {
-            const needsKey = provider.env.length > 0;
-            const disconnected = needsKey && !connectedSlugs.has(provider.slug);
+            const pool = pools[provider.slug] ?? [];
+            const needsCredentials = provider.env.length > 0;
+            const manage = needsCredentials ? () => setCredentialsId(provider.id) : undefined;
+            const count =
+              provider.slug === RADIUM_LOCAL_AI_SLUG
+                ? new Set(provider.models.map((m) => m.model)).size
+                : provider.models.length;
             return (
               <Row
-                key={provider.id}
+                key={`${workspaceId}:${provider.id}`}
                 data-disabled={!provider.enabled}
-                className="data-[disabled=true]:opacity-60"
+                className="flex-wrap data-[disabled=true]:opacity-60 [&>div:first-of-type]:min-w-36"
                 leading={<ProviderLogo slug={provider.slug} className="size-8" />}
-                title={provider.name}
-                tag={disconnected ? "Not connected" : undefined}
+                title={<span title={provider.name}>{provider.name}</span>}
                 description={
-                  <>
-                    <span className="font-mono text-xs">{provider.slug}</span> ·{" "}
-                    {provider.slug === RADIUM_LOCAL_AI_SLUG
-                      ? new Set(provider.models.map((model) => model.model)).size
-                      : provider.models.length}{" "}
-                    models
-                  </>
+                  <ProviderStatus
+                    enabled={provider.enabled}
+                    connected={provider.sync.connected}
+                    credentials={manage && credentials.data ? pool : undefined}
+                    manage={manage}
+                  />
                 }
               >
-                <Button variant="outline" size="sm" onClick={() => setManagingSlug(provider.slug)}>
-                  <SlidersHorizontalIcon data-icon="inline-start" />
-                  Manage models
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  aria-label={`View models for ${provider.name}`}
+                  onClick={() => setModelsId(provider.id)}
+                >
+                  <span className="tabular-nums">
+                    {count} {count === 1 ? "model" : "models"}
+                  </span>
                 </Button>
                 <Switch
+                  disabled={setEnabled.isPending}
                   checked={provider.enabled}
                   onCheckedChange={(value) => toggle(provider.slug, value)}
-                  aria-label={`${provider.enabled ? "Disable" : "Enable"} ${provider.name}`}
+                  aria-label={`${provider.enabled ? "Disable" : "Enable"} ${provider.name} for workspace`}
                 />
                 <DropdownMenu>
                   <DropdownMenuTrigger asChild>
@@ -203,10 +218,27 @@ export function ProvidersPanel() {
                     </Button>
                   </DropdownMenuTrigger>
                   <DropdownMenuContent align="end">
-                    <DropdownMenuItem onSelect={() => setManagingSlug(provider.slug)}>
-                      <SlidersHorizontalIcon />
-                      Manage models
-                    </DropdownMenuItem>
+                    {manage && (
+                      <DropdownMenuItem onSelect={manage}>
+                        <KeyRoundIcon /> Manage credentials
+                      </DropdownMenuItem>
+                    )}
+                    {provider.enabled && provider.sync.supported && workspaceId && (
+                      <DropdownMenuItem
+                        disabled={!provider.sync.connected || sync.isPending}
+                        onSelect={() =>
+                          sync.mutate(
+                            { workspace: workspaceId, slug: provider.slug },
+                            {
+                              onSuccess: (result) => toast.info(`Model sync: ${result}`),
+                              onError: (error) => toast.error(error.message),
+                            },
+                          )
+                        }
+                      >
+                        <RefreshCwIcon /> Sync now
+                      </DropdownMenuItem>
+                    )}
                     <DropdownMenuItem
                       variant="destructive"
                       onSelect={() => setDeletingSlug(provider.slug)}
@@ -221,16 +253,25 @@ export function ProvidersPanel() {
           })}
         </GroupList>
       )}
+      {credentialsProvider && (
+        <CredentialsDialog
+          key={`${workspaceId}:${credentialsProvider.id}`}
+          target={credentialsProvider}
+          credentials={pools[credentialsProvider.slug] ?? []}
+          workspaceId={workspaceId}
+          onOpenChange={(open) => {
+            if (!open) setCredentialsId(undefined);
+          }}
+        />
+      )}
+      {modelsProvider && (
+        <ProviderModelsDialog provider={modelsProvider} close={() => setModelsId(undefined)} />
+      )}
       <ImportProviderDialog
         open={importOpen}
         onOpenChange={setImportOpen}
         importedSlugs={importedSlugs}
         workspaceId={workspaceId}
-      />
-
-      <ModelManagerDialog
-        provider={managing}
-        onOpenChange={(open) => !open && setManagingSlug(null)}
       />
 
       <DeleteProviderDialog

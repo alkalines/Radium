@@ -1,3 +1,5 @@
+import type { DiscoveredModel } from "contracts/gateway/discovery";
+import type { PlaygroundGeneration } from "contracts/gateway/playground";
 import type { CredentialBudget, AlertState, LimitEventKind, Meter } from "contracts/limits/meters";
 import type { LimitSettings } from "contracts/limits/settings";
 import type {
@@ -17,6 +19,7 @@ import {
   integer,
   jsonb,
   pgTable,
+  primaryKey,
   text,
   timestamp,
   unique,
@@ -29,6 +32,21 @@ import { workspaces } from "platform/db/schema/workspaces";
 
 export { apiKeys } from "platform/db/schema/gateway-keys";
 export type { ApiKeyRow } from "platform/db/schema/gateway-keys";
+
+export const playgroundHistory = pgTable(
+  "playground_history",
+  {
+    id: text("id").primaryKey(),
+    workspaceId: text("workspace_id")
+      .notNull()
+      .references(() => workspaces.id, { onDelete: "cascade" }),
+    userId: text("user_id")
+      .notNull()
+      .references(() => user.id, { onDelete: "cascade" }),
+    entries: jsonb("entries").$type<PlaygroundGeneration[]>().notNull(),
+  },
+  (table) => [unique().on(table.workspaceId, table.userId)],
+);
 
 /*
  * Gateway tables (the gateway package's gateway and limits code). Routing state (cursors, session affinity,
@@ -62,7 +80,7 @@ export const models = pgTable(
       .notNull()
       .references(() => authors.id, { onDelete: "restrict" }),
     launchDate: timestamp("launch_date", { withTimezone: true, mode: "date" }).notNull(),
-    type: text("type").$type<"chat" | "embedding" | "image-generation">().notNull(),
+    type: text("type").$type<"chat" | "embedding" | "decisions" | "image-generation">().notNull(),
     description: text("description").notNull(),
     warning: text("warning"),
     /** Link to published weights. */
@@ -74,7 +92,10 @@ export const models = pgTable(
     createdAt: timestamp("created_at", { withTimezone: true, mode: "date" }).notNull().defaultNow(),
   },
   (table) => [
-    check("models_type_check", sql`${table.type} in ('chat', 'embedding', 'image-generation')`),
+    check(
+      "models_type_check",
+      sql`${table.type} in ('chat', 'embedding', 'decisions', 'image-generation')`,
+    ),
   ],
 );
 
@@ -285,6 +306,11 @@ export const chatCompletions = pgTable(
     quote: jsonb("quote").$type<ProviderPricing>(),
     genId: text("gen_id").notNull(),
     providerGenId: text("provider_gen_id").notNull(),
+    /** Operation kind: completions, embeddings, or decisions evaluations; distinguishes usage rows. */
+    kind: text("kind")
+      .$type<"completion" | "embedding" | "decisions">()
+      .notNull()
+      .default("completion"),
     promptTokens: integer("prompt_tokens").notNull(),
     completionTokens: integer("completion_tokens").notNull(),
     reasoningTokens: integer("reasoning_tokens"),
@@ -323,8 +349,51 @@ export const chatCompletions = pgTable(
     index("chat_completions_client_session_idx")
       .on(table.workspaceId, table.clientSession)
       .where(sql`${table.clientSession} is not null`),
+    check(
+      "chat_completions_kind_check",
+      sql`${table.kind} in ('completion', 'embedding', 'decisions')`,
+    ),
   ],
 );
 
 export type WorkspaceProviderRow = typeof workspaceProviders.$inferSelect;
 export type WorkspaceCredentialRow = typeof workspaceCredentials.$inferSelect;
+
+/** Explicit workspace registrations persist independently of provider offers. */
+export const workspaceModels = pgTable(
+  "workspace_models",
+  {
+    workspaceId: text("workspace_id")
+      .notNull()
+      .references(() => workspaces.id, { onDelete: "cascade" }),
+    modelSlug: text("model_slug")
+      .notNull()
+      .references(() => models.slug),
+  },
+  (t) => [primaryKey({ columns: [t.workspaceId, t.modelSlug] })],
+);
+
+/** Last complete native listing and independent retry/owner state. */
+export const providerModelSync = pgTable(
+  "provider_model_sync",
+  {
+    workspaceId: text("workspace_id").notNull(),
+    slug: text("slug").notNull(),
+    lastSyncedAt: timestamp("last_synced_at", { withTimezone: true }),
+    lastAttemptAt: timestamp("last_attempt_at", { withTimezone: true }),
+    nextSyncAt: timestamp("next_sync_at", { withTimezone: true }).notNull().defaultNow(),
+    lastError: jsonb("last_error").$type<{ message: string; status?: number; at: number }>(),
+    failures: integer("failures").notNull().default(0),
+    assigned: integer("assigned").notNull().default(0),
+    suppressedIds: jsonb("suppressed_ids").$type<string[]>().notNull().default([]),
+    lastListing: jsonb("last_listing").$type<DiscoveredModel[]>().notNull().default([]),
+  },
+  (t) => [
+    primaryKey({ columns: [t.workspaceId, t.slug] }),
+    foreignKey({
+      columns: [t.workspaceId, t.slug],
+      foreignColumns: [workspaceProviders.workspaceId, workspaceProviders.slug],
+    }).onDelete("cascade"),
+    index("provider_model_sync_due").on(t.nextSyncAt),
+  ],
+);

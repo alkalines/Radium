@@ -96,7 +96,7 @@ export function ToolsPanel() {
   async function persist(next: ToolSelection) {
     if (!signedIn || !workspaceId) return;
     try {
-      await setToolDefaults.mutateAsync({ workspace: workspaceId, selection: next });
+      await setToolDefaults.mutateAsync({ workspace: workspaceId, ...next });
     } catch (error) {
       toast.error(error instanceof Error ? error.message : "Failed to update default tools.");
     }

@@ -254,6 +254,7 @@ describe("settings", () => {
     expect(settings).toEqual({
       defaultModel: null,
       titleModel: null,
+      titleDecisionsModel: null,
       enableChainOfThought: true,
       builtinToolSets: [],
       disabledBuiltinToolSets: [],

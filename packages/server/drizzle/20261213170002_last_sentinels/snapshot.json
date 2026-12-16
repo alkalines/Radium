@@ -1,0 +1,76 @@
+{
+  "type": "diff",
+  "version": "10",
+  "dialect": "postgres",
+  "id": "2a0d3de9-7745-47e2-9a24-c561f7ebc7df",
+  "prevIds": [
+    "b35a611b-31e0-49f0-82b3-4d34a4e3a310"
+  ],
+  "footprints": [
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "chat_completions",
+        "kind"
+      ],
+      "writes": [
+        "s|col|public.chat_completions.kind",
+        "n|col|public.chat_completions.kind",
+        "e|col|public.chat_completions.kind"
+      ],
+      "reads": [
+        "n|tbl|public.chat_completions",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_check",
+      "statementTarget": [
+        "table",
+        "public",
+        "chat_completions"
+      ],
+      "writes": [
+        "s|ck|public.chat_completions.chat_completions_kind_check",
+        "n|ck|public.chat_completions.chat_completions_kind_check",
+        "e|ck|public.chat_completions.chat_completions_kind_check",
+        "n|con|public.chat_completions.chat_completions_kind_check"
+      ],
+      "reads": [
+        "n|tbl|public.chat_completions",
+        "n|sch|public",
+        "n|col|public.chat_completions.kind"
+      ]
+    }
+  ],
+  "deltas": [
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "chat_completions",
+        "name": "kind",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "'completion'",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "chat_completions",
+        "name": "chat_completions_kind_check",
+        "value": "\"kind\" in ('completion', 'embedding', 'decisions')",
+        "entityType": "checks"
+      }
+    }
+  ]
+}

@@ -37,11 +37,12 @@ import {
   type AcpProfile,
   type AcpSessionStatus,
 } from "contracts/acp/contract";
-import { selectedAcpModel } from "contracts/acp/models";
-import { acpGatewayProfileOffered, expandGatewayEnv } from "contracts/acp/gateway";
+import { acpConfigValueFor, selectedAcpModel } from "contracts/acp/models";
+import { expandGatewayEnv } from "contracts/acp/gateway";
 import type { GatewayKey, GatewayKeyStore } from "../auth/gateway.js";
 import { agentEnvironment, resolveAgentCommand, sandboxEnvironment } from "./config.js";
 import { AcpAgentProcess, agentReport, probeAgent } from "./process.js";
+import { probeProviders, redirectProviderToGateway } from "./providers.js";
 import {
   SandboxError,
   sandboxErrorForExit,
@@ -152,7 +153,7 @@ interface PendingInteraction {
 }
 
 export interface AcpHostOptions {
-  /** Gateway-profile agents: the Worker's Gateway URL (server origin + `/api/openai/v1`) and key. */
+  /** Gateway-profile agents: the Gateway origin (env templates append `/api/openai/v1`) and key. */
   gateway?: { url: string; keys: GatewayKeyStore };
   /** Docker Sandboxes backend for sandbox-backend sessions and agent reports. */
   sandbox?: SandboxManager;
@@ -494,7 +495,9 @@ export class AcpHost {
       if (checks[index] !== "ok") continue;
       if (!definition.enabled) continue;
       for (const profile of ["native", "gateway"] as const) {
-        if (profile === "gateway" && !acpGatewayProfileOffered(definition)) continue;
+        // A Gateway slot exists for both forms; which one applies is decided at spawn from the
+        // definition's env rows and the agent's advertised providers capability.
+        if (profile === "gateway" && !definition.gateway?.enabled) continue;
         const key = slotKey(definition.agentId, profile);
         const existing = previous.get(key);
         if (existing && JSON.stringify(existing.definition) === JSON.stringify(definition)) {
@@ -995,21 +998,31 @@ export class AcpHost {
       if (invalid) throw new Error(invalid);
       let environment: NodeJS.ProcessEnv | undefined;
       let gatewayKey: GatewayKey | undefined;
+      let gatewayOrigin: string | undefined;
+      let redirect = false;
       if (profile === "gateway") {
-        if (!acpGatewayProfileOffered(slot.definition) || !this.options.gateway)
+        const gateway = this.options.gateway;
+        if (!gateway || !slot.definition.gateway?.enabled)
           throw new Error("This agent does not offer a Gateway profile.");
+        gatewayOrigin = gateway.url.replace(/\/+$/, "");
         gatewayKey = this.activeGatewayKey();
         const models = await this.transport.gatewayModels();
         if (!models.length) throw new Error("The workspace has no Gateway models.");
         if (this.activeGatewayKey() !== gatewayKey) throw new Error("Gateway key deleted");
-        environment = agentEnvironment(
-          slot.definition,
-          expandGatewayEnv(slot.definition.gateway!.env, {
-            url: this.options.gateway.url,
-            key: gatewayKey.key,
-            models,
-          }),
-        );
+        if (slot.definition.gateway.env.length) {
+          environment = agentEnvironment(
+            slot.definition,
+            expandGatewayEnv(slot.definition.gateway.env, {
+              url: `${gatewayOrigin}/api/openai/v1`,
+              key: gatewayKey.key,
+              models,
+            }),
+          );
+        } else {
+          // Redirect form: no Gateway secret in the child environment; the key is configured
+          // over the ACP connection after initialize, before any session exists.
+          redirect = true;
+        }
       }
       const command = await resolveAgentCommand(slot.definition.command);
       if (!command)
@@ -1036,9 +1049,23 @@ export class AcpHost {
         if (this.stopped) throw new Error("ACP host stopped");
         if (gatewayKey && this.activeGatewayKey() !== gatewayKey)
           throw new Error("Gateway key deleted");
+        if (redirect) {
+          if (!process.providersAdvertised)
+            throw new Error("This agent does not offer a Gateway profile.");
+          if (!gatewayOrigin || !gatewayKey)
+            throw new Error("This agent does not offer a Gateway profile.");
+          await redirectProviderToGateway(process.connection, {
+            origin: gatewayOrigin,
+            key: gatewayKey.key,
+          });
+          if (this.activeGatewayKey() !== gatewayKey) throw new Error("Gateway key deleted");
+        }
         if (profile === "native" && this.slots.get(key) === slot) {
           const previous = this.reports.find((entry) => entry.agentId === agentId);
-          const report = agentReport(slot.definition, response, previous?.sandbox);
+          const providers = process.providersAdvertised
+            ? await probeProviders(process.connection)
+            : [];
+          const report = agentReport(slot.definition, response, previous?.sandbox, providers);
           if (previous?.defaults) report.defaults = previous.defaults;
           this.reports = [...this.reports.filter((entry) => entry.agentId !== agentId), report];
         }
@@ -1119,9 +1146,12 @@ export class AcpHost {
   /**
    * The per-session sandbox process for a sandbox-backend session: lazily creates the session
    * sandbox (session directory mounted at its real path, definition network policy) and spawns
-   * `sbx exec -i` with definition env only. Gateway-profile sandbox sessions require a declared
-   * credential binding (the Gateway key itself is never placed in the sandbox) and fail with the
-   * fixed binding reason otherwise; a definition without a sandbox block is refused the same way.
+   * `sbx exec -i` with definition env only. An env-template Gateway sandbox session requires a
+   * declared credential binding and fails with the fixed binding reason otherwise; a
+   * redirect-form Gateway sandbox session (no Gateway env rows) needs no binding — the
+   * provider is configured over the in-sandbox stdio connection, the key never entering the
+   * sandbox environment or launch arguments. A definition without a sandbox block is refused
+   * the binding way in both forms.
    */
   private async sandboxProcessFor(local: LocalSession, slot: AgentSlot): Promise<AcpAgentProcess> {
     if (local.process) return local.process;
@@ -1133,9 +1163,14 @@ export class AcpHost {
     const invalid = acpAgentDefinitionError(definition);
     if (invalid) throw new Error(invalid);
     const hosts = [...sandbox.network];
-    if (local.binding.profile === "gateway") {
-      if (!sandbox.credentialBinding) throw new SandboxError("sandbox_binding_unavailable");
-      hosts.push(sandbox.credentialBinding.host);
+    const gatewayProfile = local.binding.profile === "gateway";
+    const gatewayEnvForm = (definition.gateway?.env.length ?? 0) > 0;
+    if (gatewayProfile) {
+      if (!definition.gateway?.enabled)
+        throw new Error("This agent does not offer a Gateway profile.");
+      if (gatewayEnvForm && !sandbox.credentialBinding)
+        throw new SandboxError("sandbox_binding_unavailable");
+      if (sandbox.credentialBinding) hosts.push(sandbox.credentialBinding.host);
       const gatewayUrl = this.options.gateway?.url;
       if (gatewayUrl) {
         try {
@@ -1183,6 +1218,17 @@ export class AcpHost {
     local.lastUsed = Date.now();
     try {
       await process.ready;
+      if (gatewayProfile && !gatewayEnvForm) {
+        const origin = this.options.gateway?.url.replace(/\/+$/, "");
+        if (!origin || !process.providersAdvertised)
+          throw new Error("This agent does not offer a Gateway profile.");
+        await this.reconcileGateway();
+        const key = this.activeGatewayKey();
+        const models = await this.transport.gatewayModels();
+        if (!models.length) throw new Error("The workspace has no Gateway models.");
+        if (this.activeGatewayKey() !== key) throw new Error("Gateway key deleted");
+        await redirectProviderToGateway(process.connection, { origin, key: key.key });
+      }
       return process;
     } catch (error) {
       if (local.process === process) local.process = undefined;
@@ -1469,12 +1515,17 @@ export class AcpHost {
       } else if (payload.kind === "set_config") {
         if (!local) throw new Error("Session deleted");
         await this.ensureSession(local);
+        // Drafted Gateway choices arrive as bare Gateway slugs; the live Gateway session's
+        // choice values may be provider-prefixed, so map the slug onto the agent's value.
+        // Native sessions keep exact-value application.
+        const value =
+          local.binding.profile === "gateway"
+            ? acpConfigValueFor(local.binding.config, payload.configId, payload.value)
+            : payload.value;
         const request: SetSessionConfigOptionRequest = {
           sessionId: local.binding.sessionId!,
           configId: payload.configId,
-          ...(typeof payload.value === "boolean"
-            ? { type: "boolean", value: payload.value }
-            : { value: payload.value }),
+          ...(typeof value === "boolean" ? { type: "boolean", value } : { value }),
         };
         const response = await local.process!.connection.agent.request<
           SetSessionConfigOptionResponse,
@@ -1684,6 +1735,8 @@ export class AcpHost {
     // starts with, and the cumulative cost baseline (zero for a session created in this process).
     const startedAt = Date.now();
     const model = selectedAcpModel(local.binding.config);
+    // Freeze the starting model onto this turn's items; later config changes must not relabel it.
+    local.timeline.setTurnModel(model);
     const costBefore = local.timeline.sessionPatch.usage?.cost;
     const costFromZero = local.costFromZero === true && !costBefore;
     try {

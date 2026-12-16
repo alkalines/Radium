@@ -9,7 +9,7 @@ import type { Database } from "platform/ports/types";
 import type { SecretStore } from "platform/secrets/store";
 import type { WorkspaceContext } from "platform/workspaces/access";
 
-import type { SettledGeneration } from "./gateway/completions";
+import type { SettledGeneration } from "./gateway/pipeline";
 import type {
   ChatCompletions_NotStreaming_ResponseBody_Type,
   ChatCompletions_Streaming_Chunk_Type,
@@ -90,8 +90,20 @@ export type CaptureResult = {
  */
 export type CaptureContext = { settings: TelemetrySettings; userId: string };
 
+/** Inbound wire format of a captured request; absent means Chat Completions. */
+export type CaptureProtocol =
+  | "chat-completions"
+  | "anthropic-messages"
+  | "openai-responses"
+  | "google-interactions"
+  | "openai-embeddings"
+  | "decisions"
+  | "extractions";
+
 /** Everything a capture sink needs to start capturing one completion. */
 export type CaptureStart = {
+  /** Inbound wire format; the sink decomposes only Chat Completions bodies. */
+  protocol?: CaptureProtocol;
   workspaceId: string;
   apiKeyId?: string;
   chat?: { chatId: string; userId: string };
@@ -121,6 +133,12 @@ export interface GatewayCaptureHandle {
   outputChunk(chunk: ChatCompletions_Streaming_Chunk_Type): void;
   /** Record a complete non-streaming response, before the gateway rewrites its id. */
   outputResponse(response: ChatCompletions_NotStreaming_ResponseBody_Type): void;
+  /**
+   * Record a complete non-Chat-Completions response payload (Messages/Responses/Interactions),
+   * before the gateway rewrites its id. The sink stores it as an opaque payload blob gated by
+   * the record-outputs flag, without message-node decomposition.
+   */
+  outputPayload(payload: unknown): void;
   /** Record usage, timing and costs of the committed generation. */
   recordGeneration(generation: SettledGeneration): void;
   /** Store the request; idempotent and never rejects. */

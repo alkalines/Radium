@@ -117,6 +117,7 @@ export const workspaceSettings = pgTable("workspace_settings", {
     .references(() => workspaces.id, { onDelete: "cascade" }),
   defaultModel: text("default_model"),
   titleModel: text("title_model"),
+  titleDecisionsModel: text("title_decisions_model"),
   /** `null` means on. */
   enableChainOfThought: boolean("enable_chain_of_thought"),
   telemetry: jsonb("telemetry").$type<TelemetrySettings>(),

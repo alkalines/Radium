@@ -22,6 +22,10 @@
     "./router": "./src/gateway/router.ts",
     "./usage": "./src/gateway/usage.ts",
     "./openai/*": "./src/gateway/openai/*.ts",
+    "./anthropic/*": "./src/gateway/anthropic/*.ts",
+    "./responses/*": "./src/gateway/responses/*.ts",
+    "./interactions/*": "./src/gateway/interactions/*.ts",
+    "./pipeline": "./src/gateway/pipeline.ts",
     "./routing/*": "./src/gateway/routing/*.ts"
   },
   "scripts": {
@@ -29,15 +33,16 @@
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {
-    "@ai-sdk/anthropic": "^4.0.99",
-    "@ai-sdk/openai": "^4.0.111",
-    "@ai-sdk/openai-compatible": "^3.0.87",
-    "@ai-sdk/provider": "^4.0.37",
+    "@ai-sdk/anthropic": "^4.0.120",
+    "@ai-sdk/google": "^4.0.139",
+    "@ai-sdk/openai": "^4.0.134",
+    "@ai-sdk/openai-compatible": "^3.0.105",
+    "@ai-sdk/provider": "^4.0.40",
     "@opencoredev/loginwithchatgpt-ai": "^0.2.0",
     "@opencoredev/loginwithchatgpt-server": "^0.2.0",
     "@openrouter/ai-sdk-provider": "^3.1.0",
     "@trpc/server": "^11.32.2",
-    "ai": "^7.0.165",
+    "ai": "^7.1.5",
     "contracts": "workspace:*",
     "drizzle-orm": "1.0.0-rc.6",
     "hono": "^4.13.23",

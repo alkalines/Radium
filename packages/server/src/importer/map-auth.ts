@@ -206,7 +206,12 @@ export function mapAuthorsAndModels(ctx: ImportContext): void {
         return;
       }
       const type = reqString(row, where, "type");
-      if (type !== "chat" && type !== "embedding" && type !== "image-generation") {
+      if (
+        type !== "chat" &&
+        type !== "embedding" &&
+        type !== "decisions" &&
+        type !== "image-generation"
+      ) {
         addIssue(ctx, where, `unknown model type ${type}`);
         return;
       }

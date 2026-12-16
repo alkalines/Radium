@@ -2,12 +2,10 @@ import { useMemo, useState } from "react";
 import { useMutation } from "@tanstack/react-query";
 import {
   ArrowLeftIcon,
-  BrainIcon,
   CheckIcon,
   SearchIcon,
   SlidersHorizontalIcon,
   TriangleAlertIcon,
-  WrenchIcon,
 } from "lucide-react";
 import { toast } from "sonner";
 
@@ -38,10 +36,7 @@ import { Spinner } from "@/components/ui/spinner";
 import { useTRPC } from "@/lib/use-trpc";
 import { cn } from "@/lib/utils";
 import {
-  fetchOpenRouterServiceTiers,
   isSupportedNpm,
-  mapModelsDevModel,
-  type MappedModel,
   type ModelsDevApi,
   type ModelsDevProvider,
 } from "contracts/gateway/models-dev";
@@ -49,7 +44,7 @@ import {
   OPENAI_CODEX_SLUG,
   type ProviderNpm as AIProviderNpmPackage,
 } from "contracts/gateway/provider";
-import { formatPerMillion, formatTokens, useModelsDevCatalogue } from "./models-dev-catalogue";
+import { useModelsDevCatalogue } from "./models-dev-catalogue";
 import { CustomProviderForm } from "./custom-provider-form";
 import { ProviderLogo } from "./provider-logo";
 import { useGatewayRefresh } from "./use-gateway-refresh";
@@ -224,7 +219,7 @@ function BrowseProviders({
                 <button
                   key={provider.id}
                   type="button"
-                  disabled={!supported}
+                  disabled={!supported || imported}
                   onClick={() => supported && onSelect(provider as SupportedProvider)}
                   className={cn(
                     "flex items-center gap-3 rounded-md px-3 py-2.5 text-left transition-colors",
@@ -274,108 +269,36 @@ function ConfigureProvider({
   const importProvider = useMutation(trpc.gateway.providers.import.mutationOptions(refresh));
   const createCredential = useMutation(trpc.gateway.credentials.create.mutationOptions(refresh));
 
-  const mapped = useMemo<MappedModel[]>(
-    () =>
-      Object.values(provider.models ?? {}).map((model) =>
-        mapModelsDevModel(provider.catalogue_provider ?? provider.id, model),
-      ),
-    [provider],
-  );
-
-  const [selected, setSelected] = useState<Set<string>>(() => new Set());
-  const [authorNames, setAuthorNames] = useState<Record<string, string>>({});
+  const sync = useMutation(trpc.gateway.providers.syncModels.mutationOptions(refresh));
   const [credentials, setCredentials] = useState<Record<string, string>>({});
   const [addKeyNow, setAddKeyNow] = useState(false);
-  const [search, setSearch] = useState("");
   const [submitting, setSubmitting] = useState(false);
-
-  const filtered = useMemo(() => {
-    const query = search.trim().toLowerCase();
-    return query
-      ? mapped.filter((m) => `${m.global.name} ${m.global.slug}`.toLowerCase().includes(query))
-      : mapped;
-  }, [mapped, search]);
-
-  /** Distinct authors across the *selected* models, for unknown-author renaming. */
-  const authors = useMemo(() => {
-    const bySlug = new Map<string, string>();
-    for (const model of mapped) {
-      if (selected.has(model.upstreamId))
-        bySlug.set(model.global.author.slug, model.global.author.name);
-    }
-    return [...bySlug.entries()].map(([slug, name]) => ({ slug, name }));
-  }, [mapped, selected]);
-
-  function toggle(upstreamId: string) {
-    setSelected((prev) => {
-      const next = new Set(prev);
-      if (next.has(upstreamId)) next.delete(upstreamId);
-      else next.add(upstreamId);
-      return next;
-    });
-  }
-
+  const [importCompleted, setImportCompleted] = useState(false);
   async function submit() {
-    const chosen = mapped.filter((model) => selected.has(model.upstreamId));
-    if (chosen.length === 0) {
-      toast.error("Select at least one model to import.");
-      return;
-    }
-
+    if (!workspaceId) return;
     setSubmitting(true);
     try {
-      if (!workspaceId) return;
-      const tiered =
-        provider.npm === "@openrouter/ai-sdk-provider"
-          ? await Promise.all(
-              chosen.map(async (model) => {
-                const fetched = await fetchOpenRouterServiceTiers(model.upstreamId);
-                return {
-                  ...model,
-                  provider: {
-                    ...model.provider,
-                    service_tiers: [
-                      ...(model.provider.service_tiers ?? []).map((tier) => {
-                        const endpoint = fetched?.find((item) => item.id === tier.id);
-                        return tier.pricing || !endpoint?.pricing
-                          ? tier
-                          : { ...tier, pricing: endpoint.pricing };
-                      }),
-                      ...(fetched ?? []).filter(
-                        (tier) =>
-                          !model.provider.service_tiers?.some((item) => item.id === tier.id),
-                      ),
-                    ],
-                  },
-                };
-              }),
-            )
-          : chosen;
-      await importProvider.mutateAsync({
-        workspace: workspaceId,
-        provider: {
-          slug: provider.id,
-          name: provider.name,
-          npm: provider.npm,
-          env: provider.env ?? [],
-          catalogue_provider: provider.catalogue_provider,
-          credential_type: provider.credential_type,
-          oauth_flow: provider.oauth_flow,
-          doc: provider.doc,
-          api: provider.api,
-          enabled: true,
-        },
-        models: tiered.map((model) => ({
-          global: {
-            ...model.global,
-            author: {
-              slug: model.global.author.slug,
-              name: authorNames[model.global.author.slug]?.trim() || model.global.author.name,
-            },
+      // A retry after a partial import skips only the completed import step; the credential
+      // creation and model sync below still run.
+      if (!alreadyImported && !importCompleted) {
+        await importProvider.mutateAsync({
+          workspace: workspaceId,
+          provider: {
+            slug: provider.id,
+            name: provider.name,
+            npm: provider.npm,
+            env: provider.env ?? [],
+            catalogue_provider: provider.catalogue_provider ?? provider.id,
+            credential_type: provider.credential_type,
+            oauth_flow: provider.oauth_flow,
+            doc: provider.doc,
+            api: provider.api,
+            enabled: true,
           },
-          provider: model.provider,
-        })),
-      });
+          models: [],
+        });
+        setImportCompleted(true);
+      }
 
       if (provider.credential_type !== "oauth" && addKeyNow && (provider.env?.length ?? 0) > 0) {
         await createCredential.mutateAsync({
@@ -383,9 +306,10 @@ function ConfigureProvider({
           provider: provider.id,
           values: credentials,
         });
+        await sync.mutateAsync({ workspace: workspaceId, slug: provider.id });
       }
 
-      toast.success(`Imported ${provider.name} with ${chosen.length} models.`);
+      toast.success(`Added ${provider.name}.`);
       onDone();
     } catch (error) {
       toast.error(error instanceof Error ? error.message : "Failed to import provider.");
@@ -411,112 +335,20 @@ function ConfigureProvider({
               {alreadyImported && <Badge variant="secondary">Re-import</Badge>}
             </DialogTitle>
             <DialogDescription>
-              {provider.npm} · {selected.size}/{mapped.length} models selected
+              {provider.credential_type === "oauth"
+                ? "Add offers manually after connecting."
+                : "Sync assigns listed models after you connect a credential."}
             </DialogDescription>
           </div>
         </div>
       </DialogHeader>
-
-      <div className="flex items-center gap-2 px-6 pb-3">
-        <InputGroup className="flex-1">
-          <InputGroupInput
-            placeholder="Filter models…"
-            value={search}
-            onChange={(event) => setSearch(event.target.value)}
-          />
-          <InputGroupAddon>
-            <SearchIcon />
-          </InputGroupAddon>
-        </InputGroup>
-        <Button
-          variant="outline"
-          size="sm"
-          onClick={() =>
-            setSelected((prev) =>
-              prev.size === mapped.length ? new Set() : new Set(mapped.map((m) => m.upstreamId)),
-            )
-          }
-        >
-          {selected.size === mapped.length ? "Clear all" : "Select all"}
-        </Button>
-      </div>
-
-      <ScrollArea className="h-[38svh] border-y">
-        <div className="flex flex-col p-2">
-          {filtered.map((model) => {
-            const checked = selected.has(model.upstreamId);
-            return (
-              <label
-                key={model.upstreamId}
-                className={cn(
-                  "flex cursor-pointer items-start gap-3 rounded-md px-3 py-2.5 transition-colors hover:bg-accent",
-                  checked && "bg-accent/50",
-                )}
-              >
-                <Checkbox
-                  checked={checked}
-                  onCheckedChange={() => toggle(model.upstreamId)}
-                  className="mt-0.5"
-                />
-                <div className="flex min-w-0 flex-1 flex-col gap-1">
-                  <div className="flex items-center gap-2">
-                    <span className="truncate font-medium">{model.global.name}</span>
-                    {model.global.reasoning && (
-                      <BrainIcon className="size-3.5 shrink-0 text-muted-foreground" />
-                    )}
-                    {model.provider.supported_parameters.includes("tools") && (
-                      <WrenchIcon className="size-3.5 shrink-0 text-muted-foreground" />
-                    )}
-                  </div>
-                  <span className="truncate font-mono text-xs text-muted-foreground">
-                    {model.global.slug}
-                  </span>
-                  <div className="flex flex-wrap gap-1.5 pt-0.5">
-                    {model.provider.context > 0 && (
-                      <Badge variant="outline">{formatTokens(model.provider.context)} ctx</Badge>
-                    )}
-                    <Badge variant="outline">
-                      {formatPerMillion(model.provider.pricing.input)} in
-                    </Badge>
-                    <Badge variant="outline">
-                      {formatPerMillion(model.provider.pricing.output)} out
-                    </Badge>
-                  </div>
-                </div>
-              </label>
-            );
-          })}
-        </div>
-      </ScrollArea>
-
-      <div className="max-h-[28svh] overflow-y-auto px-6 py-4">
+      <div className="max-h-[55svh] overflow-auto px-6 pb-4">
         <FieldGroup>
-          {authors.length > 0 && (
-            <Field>
-              <FieldLabel>Authors</FieldLabel>
-              <div className="flex flex-col gap-2">
-                {authors.map((author) => (
-                  <div key={author.slug} className="flex items-center gap-2">
-                    <ProviderLogo slug={author.slug} variant="labs" className="size-5" />
-                    <Input
-                      aria-label={`Author name for ${author.slug}`}
-                      value={authorNames[author.slug] ?? author.name}
-                      onChange={(event) =>
-                        setAuthorNames((prev) => ({ ...prev, [author.slug]: event.target.value }))
-                      }
-                    />
-                    <code className="shrink-0 text-xs text-muted-foreground">{author.slug}</code>
-                  </div>
-                ))}
-              </div>
-            </Field>
-          )}
-
           {provider.credential_type === "oauth" ? (
             <Field>
               <FieldLabel>Subscription authentication</FieldLabel>
               <p className="text-sm text-muted-foreground">
-                Import the provider first, then connect your ChatGPT plan from Credentials using
+                Import the provider first, then connect your ChatGPT plan from Providers using
                 OpenAI's device-code flow.
               </p>
             </Field>
@@ -562,7 +394,7 @@ function ConfigureProvider({
         </Button>
         <Button onClick={submit} disabled={submitting || (addKeyNow && !credentialsComplete)}>
           {submitting && <Spinner data-icon="inline-start" />}
-          Import {selected.size} {selected.size === 1 ? "model" : "models"}
+          Add provider
         </Button>
       </DialogFooter>
     </>

@@ -28,7 +28,7 @@ export default defineConfig({
     // ChatGPT sessions, old limit events, expired invites and unreferenced files are pruned hourly.
     // `jobs:drain` is the edge presets' job runner (on Bun/Node it is a backstop next to the
     // in-process worker): each tick drains the outbox in batches until quiet.
-    "* * * * *": ["limits:poll", "chats:reap", "jobs:drain"],
+    "* * * * *": ["gateway:models-sync", "limits:poll", "chats:reap", "jobs:drain"],
     "23 * * * *": [
       "limits:prune",
       "subscriptions:prune",
