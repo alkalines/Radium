@@ -28,7 +28,7 @@ If a fact is behavior, `docs/` is the wrong place for it: propose it as an OpenS
 - Implementation choices (libraries, tables, ports, file layout, algorithms) never appear in a spec; they go in the change's `design.md` with the alternatives that were rejected and why.
 - A proposal names the owning package(s) and any cross-package seams (ports, jobs, topics), states what is out of scope, and stays focused on one change.
 - Pure refactors and pure documentation changes may skip delta specs by setting `skip_specs: true` for the change, with the reason recorded; everything else needs scenarios.
-- Workflow for a behavior change: branch per change off the integration branch, write `openspec/changes/<name>/` artifacts, implement task by task, run `openspec validate --all --strict`, then archive so the delta merges into `openspec/specs/`.
+- Workflow for a behavior change: write `openspec/changes/<name>/` artifacts, implement task by task, run `openspec validate --all --strict`, then archive so the delta merges into `openspec/specs/`.
 - Never present planned behavior as implemented, intended work as verified, or a local test pass as proof about a deployed system. Say which of the three it is.
 
 ## Bug assessments
@@ -93,6 +93,5 @@ Bug assessment skeleton:
 ## Radium profile
 
 - Capabilities (one spec per capability under `openspec/specs/`): `platform`, `workspaces`, `e2ee`, `gateway`, `chatroom`, `worker-backend`, `acp`, `telemetry`, `notifications`, `live-layer`. `openspec/config.yaml` carries the project context and per-artifact rules; read it before writing a change.
-- The integration branch while the backend rewrite is unmerged is `refactor/openspec-new-backend`; changes live in `openspec/changes/<name>/` and merge into specs on archive.
 - `docs/deployment.md` is the operational runbook home (setup, environment, deployment procedure); `docs/deprecated/` holds preserved originals such as the former rewrite plan and gateway/chatroom research — link to them as history, never as current behavior.
 - Before finishing documentation work: run `openspec validate --all --strict` when specs or changes changed, re-read the diff to confirm prose is unwrapped single lines, and confirm no behavior was duplicated into `docs/`.
