@@ -1,4 +1,6 @@
 import type { SystemPromptSettings } from "contracts/chatroom/system-prompt";
+import { WORKER_INSTRUCTION_BYTES } from "contracts/worker/tasks";
+import type { SkillCatalog } from "./skills";
 import { eq } from "drizzle-orm";
 
 import { authors, models } from "gateway/db/schema/gateway";
@@ -25,13 +27,42 @@ const RADIUM_ORIENTATION = `You are running inside Radium, a self-hosted workspa
 /** Catalogue identity of the answering model; name and author are absent without a catalogue row. */
 export type ChatModelIdentity = { slug: string; name?: string; author?: string };
 
-/**
- * The Chatroom system prompt: orientation, then the Code Mode catalog when the request has an
- * `execute` tool, then the model's identity unless the workspace hid it. Pure and deterministic,
- * so identical inputs keep the same cacheable text.
- */
-export function chatSystemPrompt(options: { model?: ChatModelIdentity; codeMode?: string }) {
+/** Independent of orientation settings. Reserve the user's bytes before truncating project guidance. */
+export function skillInstructions(catalog?: SkillCatalog) {
+  if (!catalog) return "";
+  const sections: string[] = [];
+  const text = [catalog.userInstructions, catalog.projectInstructions]
+    .filter((value) => value?.trim())
+    .join("\n\n");
+  if (text) {
+    const buffer = new Uint8Array(WORKER_INSTRUCTION_BYTES);
+    const { written } = new TextEncoder().encodeInto(text, buffer);
+    sections.push(`# AGENTS.md\n${new TextDecoder().decode(buffer.subarray(0, written))}`);
+  }
+  if (catalog.skills.length) {
+    const rows = catalog.skills.map(({ name, description, scope }) =>
+      JSON.stringify({ name, description, scope }),
+    );
+    sections.push(
+      [
+        "# Skills",
+        "Use load_skill by name for relevant instructions or a listed resource.",
+        ...rows,
+      ].join("\n"),
+    );
+  }
+  return sections.join("\n\n");
+}
+
+/** Keep the invariant orientation first, before all per-turn sections. */
+export function chatSystemPrompt(options: {
+  model?: ChatModelIdentity;
+  codeMode?: string;
+  catalog?: SkillCatalog;
+}) {
   const sections = [RADIUM_ORIENTATION];
+  const guidance = skillInstructions(options.catalog);
+  if (guidance) sections.push(guidance);
   if (options.codeMode) sections.push(options.codeMode);
   const model = options.model;
   if (model) {

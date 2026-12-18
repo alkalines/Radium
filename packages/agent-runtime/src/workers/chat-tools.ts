@@ -1,4 +1,5 @@
 import type { CodeModeInteractions } from "chatroom/tools/code-mode-runtime";
+import type { SkillSourcePort } from "chatroom";
 import { type ToolApprovalConfiguration, type ToolSet, tool } from "ai";
 import { type ChatWorkerGrant, validChatWorkerDirectory } from "contracts/worker/chat-tools";
 import {
@@ -10,6 +11,11 @@ import {
   type WorkerEditResult,
   workerChatTaskRequestId,
   workerEditResultSchema,
+  WORKER_GRANT_TTL_MS,
+  type WorkerInstruction,
+  workerSkillResultSchema,
+  WORKER_SKILL_TIMEOUT_MS,
+  type SkillReadOperation,
   WORKER_SEALED_REQUEST_PLAINTEXT_BYTES,
   type WorkerSealedTaskRequest,
   workerTaskAad,
@@ -27,7 +33,7 @@ import type { Bus } from "platform/ports/bus";
 import type { Kv } from "platform/ports/kv";
 import type { Database } from "platform/ports/types";
 import { certifiedWorkerKeys } from "./keys";
-import { sandboxCapability } from "./presence";
+import { sandboxCapability, lastSeen } from "./presence";
 import { dispatchSealedTask, waitForSealedOutcome } from "./tasks";
 
 /*
@@ -189,7 +195,7 @@ async function resolveTransport(
  * Worker authorizes execution from the user's signature. Derived from `BETTER_AUTH_SECRET` under a
  * dedicated HKDF label.
  */
-async function approvalSecret(
+async function scopedWorkerSecret(
   secret: string,
   scope: {
     userId: string;
@@ -200,6 +206,7 @@ async function approvalSecret(
     tools: string[];
     executionTarget: string;
   },
+  label = APPROVAL_REPLAY_GUARD_LABEL,
 ): Promise<Uint8Array> {
   const encoder = new TextEncoder();
   const base = await crypto.subtle.importKey("raw", encoder.encode(secret), "HKDF", false, [
@@ -210,7 +217,7 @@ async function approvalSecret(
       name: "HKDF",
       hash: "SHA-256",
       salt: new Uint8Array(),
-      info: encoder.encode(APPROVAL_REPLAY_GUARD_LABEL),
+      info: encoder.encode(label),
     },
     base,
     { name: "HMAC", hash: "SHA-256", length: 256 },
@@ -298,6 +305,8 @@ function outcomeUnknown(taskId: string) {
 
 /** The Worker tools of one turn, with the approval settings `streamText` needs for them. */
 export type WorkerChatTools = {
+  instructionKey?: Uint8Array;
+  skills?: SkillSourcePort;
   tools: ToolSet;
   toolApproval: ToolApprovalConfiguration<ToolSet, unknown>;
   /** Set when some tool needs approval; see {@link approvalSecret}. */
@@ -320,6 +329,7 @@ export async function buildWorkerChatTools(
     userId: string;
     /** Approval signatures by tool call id: the request's, plus Code Mode answers as they arrive. */
     approvals: Map<string, WorkerApprovalSignature>;
+    onInstructions?: (entries: WorkerInstruction[]) => void;
   },
 ): Promise<WorkerChatTools> {
   const { db } = deps;
@@ -376,6 +386,7 @@ export async function buildWorkerChatTools(
       return {
         kind: "grant",
         tools: grant.tools,
+        skillScopes: grant.skillScopes,
         issuedAt: grant.issuedAt,
         signature: grant.signature,
         signerKeyId: grant.signerKeyId,
@@ -398,12 +409,14 @@ export async function buildWorkerChatTools(
     stage: WorkerChatStage,
     input: string,
     signal?: AbortSignal,
+    skill?: SkillReadOperation,
   ): Promise<Record<string, unknown>> {
     if (transport.kind !== "sealed" || directory === null || workerId === null) {
       return unavailable();
     }
     if (
       executionTarget === "sandbox" &&
+      skill?.scope !== "user" &&
       (await sandboxCapability(deps.kv, [workerId])).get(workerId)?.available !== true
     ) {
       return SANDBOX_UNAVAILABLE_RESULT;
@@ -438,7 +451,11 @@ export async function buildWorkerChatTools(
         members: receipt.members,
       },
     };
-    const plaintext = utf8(JSON.stringify(request));
+    const plaintext = utf8(
+      JSON.stringify(
+        skill ? { ...request, tool: undefined, input: undefined, operation: skill } : request,
+      ),
+    );
     if (plaintext.length > WORKER_SEALED_REQUEST_PLAINTEXT_BYTES) {
       return { ok: false, code: "WORKER_INPUT_TOO_LARGE" };
     }
@@ -470,6 +487,7 @@ export async function buildWorkerChatTools(
         encapsulated: sender.encapsulated,
         request: sealed,
         receiptEpoch: receipt.epoch,
+        grantSignature: auth.kind === "grant" ? auth.signature : undefined,
       });
       if (replay) return ALREADY_EXECUTED;
 
@@ -502,9 +520,12 @@ export async function buildWorkerChatTools(
             field: "result",
           }),
         });
-        return toolOutput(
-          workerEditResultSchema.parse(JSON.parse(new TextDecoder().decode(opened))),
-        );
+        const value: unknown = JSON.parse(new TextDecoder().decode(opened));
+        if (skill) return workerSkillResultSchema.parse(value);
+        const result = workerEditResultSchema.parse(value);
+        if (kind === "read" && result.ok && result.instructions)
+          scope.onInstructions?.(result.instructions);
+        return toolOutput(result);
       } catch {
         return { ok: false, code: "INVALID_WORKER_OUTPUT" };
       }
@@ -589,11 +610,59 @@ export async function buildWorkerChatTools(
     if (usable) toolApproval.worker_bash = "user-approval";
   }
 
-  if (Object.keys(toolApproval).length === 0 || directory === null) return { tools, toolApproval };
+  const skills: WorkerChatTools["skills"] =
+    selected.includes("read") && grant?.skillScopes?.length
+      ? {
+          async read(operation) {
+            if (
+              !grant.skillScopes?.includes(operation.scope) ||
+              !workerId ||
+              !(await lastSeen(deps.kv, [workerId])).has(workerId)
+            )
+              return;
+            const signal = AbortSignal.timeout(WORKER_SKILL_TIMEOUT_MS[operation.tool]);
+            const value = await executeSealed(
+              "read",
+              `skill-${crypto.randomUUID()}`,
+              "read",
+              "",
+              signal,
+              operation,
+            );
+            const parsed = workerSkillResultSchema.safeParse(value);
+            if (parsed.success && parsed.data.ok && parsed.data.tool === operation.tool)
+              return parsed.data;
+          },
+        }
+      : undefined;
+  const instructionKey =
+    usable &&
+    directory &&
+    selected.includes("read") &&
+    grant?.tools.includes("read") &&
+    Date.now() - grant.issuedAt <= WORKER_GRANT_TTL_MS
+      ? await scopedWorkerSecret(
+          deps.authSecret,
+          {
+            userId,
+            workspaceId: workspace.id,
+            chatId: chat.id,
+            workerId,
+            directory,
+            tools: ["read"],
+            executionTarget,
+          },
+          "radium/v1/nested-instructions",
+        )
+      : undefined;
+  if (Object.keys(toolApproval).length === 0 || directory === null)
+    return { tools, toolApproval, skills, instructionKey };
   return {
     tools,
+    skills,
+    instructionKey,
     toolApproval,
-    approvalSecret: await approvalSecret(deps.authSecret, {
+    approvalSecret: await scopedWorkerSecret(deps.authSecret, {
       userId,
       workspaceId: workspace.id,
       chatId: chat.id,

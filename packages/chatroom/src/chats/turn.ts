@@ -41,7 +41,7 @@ import { acquireGeneration } from "./generation";
 import { currentChatPublicKey, lockChat, type PinnedChatRecipient } from "./keys";
 import { type MessageHead, saveSealedMessages } from "./messages";
 import { type ChatSealing, sealChatTitle } from "./sealing";
-import { chatSystemPrompt, resolveSystemPrompt } from "./system-prompt";
+import { chatSystemPrompt, resolveSystemPrompt, skillInstructions } from "./system-prompt";
 import {
   chatCaptureContext,
   firstUserMessageText,
@@ -317,6 +317,8 @@ export async function handleChatTurn(deps: ChatroomDeps, request: Request): Prom
     return jsonError("The chat's tools could not be prepared.", 400);
   }
   const { tools, close: closeTools } = chatTools;
+  const tail = messages.at(-1);
+  const responseId = tail?.role === "assistant" ? tail.id : generateId();
 
   let modelMessages: ModelMessage[];
   try {
@@ -325,6 +327,7 @@ export async function handleChatTurn(deps: ChatroomDeps, request: Request): Prom
       workspace.id,
       await convertToModelMessages(messages, { tools }),
     );
+    await chatTools.instructions.restore(messages, responseId);
   } catch {
     await closeTools();
     return jsonError("The chat messages could not be prepared.", 400);
@@ -441,9 +444,14 @@ export async function handleChatTurn(deps: ChatroomDeps, request: Request): Prom
       reasoningBudget: input.reasoningBudget,
     }),
     instructions: systemPrompt
-      ? chatSystemPrompt({ model: systemPrompt.model, codeMode: chatTools.codeModeInstructions })
-      : undefined,
+      ? chatSystemPrompt({
+          model: systemPrompt.model,
+          codeMode: chatTools.codeModeInstructions,
+          catalog: chatTools.catalog,
+        })
+      : skillInstructions(chatTools.catalog) || undefined,
     messages: modelMessages,
+    prepareStep: ({ messages: stepMessages }) => chatTools.instructions.prepare(stepMessages),
     tools,
     toolApproval: chatTools.toolApproval,
     experimental_toolApprovalSecret: chatTools.approvalSecret,
@@ -466,7 +474,7 @@ export async function handleChatTurn(deps: ChatroomDeps, request: Request): Prom
   const uiStream = toUIMessageStream({
     stream: result.stream,
     originalMessages: messages,
-    generateMessageId: generateId,
+    generateMessageId: () => responseId,
     sendSources: true,
     sendReasoning: true,
     onError(error) {
@@ -490,11 +498,14 @@ export async function handleChatTurn(deps: ChatroomDeps, request: Request): Prom
         return {
           ...selection,
           gatewayExecutions,
+          ...chatTools.instructions.metadata(),
           usage: part.totalUsage,
           ...(performance ? { performance } : {}),
         };
       }
-      return selection;
+      return part.type === "start-step"
+        ? { ...selection, ...chatTools.instructions.metadata() }
+        : selection;
     },
     onEnd: async ({ messages: ended, isAborted, isCancelled, outcome, responseMessage }) => {
       let reasoningIndex = 0;

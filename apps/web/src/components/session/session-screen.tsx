@@ -1104,10 +1104,7 @@ export const SessionScreen = memo(function SessionScreen({
     }
     toast("Allow Worker reads in this chat?", {
       id: `worker-grant:${chatId}`,
-      description:
-        selection.executionTarget === "sandbox"
-          ? `The agent may read files in ${target.directory} through its Docker Sandbox on this chat's Worker without asking.`
-          : `The agent may read files in ${target.directory} on this chat's Worker without asking.`,
+      description: `The agent may read files and project skills in ${target.directory}${selection.executionTarget === "sandbox" ? " through Docker Sandbox" : ""} without asking. This includes skills and AGENTS.md from the Worker account’s home, outside the sandbox.`,
       duration: Infinity,
       action: {
         label: "Allow",

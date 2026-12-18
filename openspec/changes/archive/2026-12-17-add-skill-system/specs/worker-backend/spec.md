@@ -4,7 +4,7 @@
 
 ### Requirement: Skill discovery and reads are sealed, granted, and confined
 
-The Worker SHALL support sealed read-class skill discovery and single-resource reads under the standing owner Read grant like `read`. Discovery SHALL be confined to the selected directory's and the user home's skill roots and AGENTS.md locations, return only bounded catalog metadata plus capped AGENTS.md contents, and reject paths resolving outside those roots.
+For chat turns the Worker SHALL support sealed read-class skill discovery and single-resource reads under the standing owner Read grant like `read`. Discovery SHALL be confined to the selected directory's and the user home's skill roots and AGENTS.md locations, return only bounded catalog metadata plus capped AGENTS.md contents, and reject paths resolving outside those roots.
 
 #### Scenario: Granted discovery returns a bounded catalog
 
@@ -15,6 +15,26 @@ The Worker SHALL support sealed read-class skill discovery and single-resource r
 
 - **WHEN** a discovery request names a path outside the skill and AGENTS.md roots
 - **THEN** the Worker refuses it before reading anything
+
+#### Scenario: Sandbox project and Worker user scopes remain distinct
+
+- **WHEN** a sandbox-target chat has a signed Read grant covering both scopes
+- **THEN** project skills and project guidance come only from the sandbox, while user skills and user guidance come from the Worker account’s home
+- **AND** an unavailable sandbox never causes a host project read
+
+### Requirement: Settings manages Worker skills independently of chats
+
+An owner SHALL be able to manage Worker skills from workspace Settings without creating or selecting a chat. Settings discovery SHALL require short-lived owner-signed permission for the workspace, Worker, scope and target directory and return only bounded catalog and trash metadata. Settings permissions SHALL NOT authorize chat operations, file reads or access to skill bodies or AGENTS.md. Each mutation SHALL require separate approval for the exact action and Worker.
+
+#### Scenario: Owner manages two Workers without a chat
+
+- **WHEN** an owner with no chats lists skills and approves an installation on two Workers
+- **THEN** discovery returns metadata only, each Worker requires its own approval and neither operation creates a chat or transcript entry
+
+#### Scenario: Discovery permission is expired or reused outside its scope
+
+- **WHEN** a Settings discovery permission has expired or is presented for another workspace, Worker, scope, directory or operation
+- **THEN** the Worker refuses before accessing files or executing a command
 
 ### Requirement: Nested instructions stay within the authorized read
 
@@ -37,7 +57,7 @@ Installing, trashing, or restoring a skill SHALL be a sealed Worker task requiri
 #### Scenario: Approved install lands in scope
 
 - **WHEN** an owner-approved install targets user scope
-- **THEN** the skill exists under `~/.agents/skills/<name>/` on that Worker and the receipt reports it
+- **THEN** the skill exists in a supported user skills directory on that Worker and the receipt reports it
 
 #### Scenario: Unapproved install refuses
 

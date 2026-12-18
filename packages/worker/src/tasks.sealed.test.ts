@@ -1,4 +1,7 @@
 import { expect, test, vi } from "vitest";
+import { mkdtemp, mkdir, writeFile, rm, symlink } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { TRPCClientError } from "@trpc/client";
 import {
   buildAad,
@@ -12,6 +15,7 @@ import {
   openSym,
   pad,
   sign,
+  skillSettingsStatement,
   toBase64Url,
   toolApprovalStatement,
   toolGrantStatement,
@@ -27,15 +31,19 @@ import {
   workerChatTaskRequestId,
   workerReceiptAad,
   workerTaskAad,
+  skillSettingsAad,
+  workerSkillResultSchema,
   type WorkerSealedTaskRequest,
 } from "contracts/worker/tasks";
 import {
   consumeEditTasks,
   type AssignedTask,
+  type QueueTask,
   type TaskCompletion,
   type TaskTransport,
   type TaskTrust,
 } from "./tasks.js";
+import { executeSkillSettings } from "./skills/settings";
 
 const workspaceId = "workspace";
 const workerId = "worker";
@@ -51,7 +59,7 @@ type Fixture = {
   marks: Map<string, number>;
 };
 
-async function fixture(): Promise<Fixture> {
+async function fixture(machineId = workerId): Promise<Fixture> {
   const [worker, chatKey, owner, member] = await Promise.all([
     generateEncryptionKeyPair(),
     generateEncryptionKeyPair(),
@@ -68,7 +76,7 @@ async function fixture(): Promise<Fixture> {
   // Mirrors WorkerTrust: a known roster identity whose signature verifies, else null.
   const trust: TaskTrust = {
     workspaceId,
-    workerId,
+    workerId: machineId,
     encryptionSeed: () => worker.seed.slice(),
     verifyUser: async ({ signerKeyId, message, signature }) => {
       const user = users.get(signerKeyId);
@@ -93,11 +101,40 @@ async function fixture(): Promise<Fixture> {
 }
 
 type Call = {
+  operation?: unknown;
+  directory?: string;
   tool: WorkerSealedTaskRequest["tool"];
   stage: WorkerSealedTaskRequest["stage"];
   toolCallId: string;
   input: unknown;
 };
+
+test("a claimed Settings install cannot run twice, even after failure", async () => {
+  const f = await fixture();
+  const request = {
+    v: 1 as const,
+    workspaceId,
+    workerId,
+    directory,
+    issuedAt: Date.now(),
+    requestId: "install-1",
+    input: JSON.stringify({ tool: "install_skill", scope: "project", source: "owner/repo" }),
+    signerKeyId: "owner-key",
+  };
+  const signed = {
+    ...request,
+    signature: toBase64Url(await sign(f.owner.seed, skillSettingsStatement(request))),
+  };
+  await expect(executeSkillSettings({ ...signed, directory: "/other" }, f.trust)).rejects.toThrow(
+    "INVALID_PERMISSION",
+  );
+  const tampered = { ...signed, installArgs: ["--all"] };
+  expect(await executeSkillSettings(tampered, f.trust)).toEqual({
+    ok: false,
+    code: "INPUT_INVALID",
+  });
+  await expect(executeSkillSettings(tampered, f.trust)).rejects.toThrow("PERMISSION_USED");
+});
 
 /** The receipt recipient {@link receiptProof} serves by default, as the signing owner saw it. */
 const defaultRecipient = {
@@ -142,6 +179,7 @@ async function grant(
   signer: SigningKeyPair,
   issuedAt: number,
   receipt: ToolReceiptRecipient = defaultRecipient,
+  selection?: { directory: string; skillScopes: ("user" | "project")[] },
 ) {
   const signature = await sign(
     signer.seed,
@@ -151,6 +189,7 @@ async function grant(
       workerId,
       directory,
       tools: ["read"],
+      ...selection,
       issuedAt,
       receipt,
     }),
@@ -158,6 +197,7 @@ async function grant(
   return {
     kind: "grant" as const,
     tools: ["read" as const],
+    skillScopes: selection?.skillScopes,
     issuedAt,
     signature: toBase64Url(signature),
     signerKeyId: "owner-key",
@@ -234,7 +274,7 @@ async function sealedTask(
     workspaceId,
     chatId,
     workerId,
-    directory,
+    directory: call.directory ?? directory,
     tool: call.tool,
     toolCallId: call.toolCallId,
     stage: call.stage,
@@ -245,7 +285,22 @@ async function sealedTask(
   const requestId = await workerChatTaskRequestId(chatId, call.toolCallId, call.stage);
   const sender = await openRequestSender(f.worker.publicKey);
   const sealedRequest = await sender.seal(
-    pad(utf8(JSON.stringify(request)), "content"),
+    pad(
+      utf8(
+        JSON.stringify(
+          call.operation
+            ? {
+                ...request,
+                tool: undefined,
+                input: undefined,
+                operation: call.operation,
+                directory: call.directory,
+              }
+            : request,
+        ),
+      ),
+      "content",
+    ),
     buildAad(workerTaskAad({ workspaceId, chatId, requestId, field: "request" })),
   );
   const task: AssignedTask = {
@@ -272,7 +327,7 @@ async function sealedTask(
 }
 
 /** A server holding `tasks` as `sent` until claimed, recording every completion. */
-function taskServer(tasks: AssignedTask[]) {
+function taskServer(tasks: QueueTask[]) {
   let pending = [...tasks];
   const completions = new Map<string, TaskCompletion>();
   const transport = {
@@ -314,7 +369,7 @@ function executors() {
 }
 
 /** Run raw tasks through a paired Worker's consumer; returns each `worker.tasks.complete` call. */
-async function consume(f: Fixture, tasks: AssignedTask[]) {
+async function consume(f: Fixture, tasks: QueueTask[]) {
   const { transport, completions } = taskServer(tasks);
   const { editor, bash } = executors();
   const consumer = consumeEditTasks(transport, editor, bash, f.trust);
@@ -323,6 +378,150 @@ async function consume(f: Fixture, tasks: AssignedTask[]) {
   await consumer.close();
   return { completions, editor, bash };
 }
+
+test("two Settings targets require independent current signatures and never produce chat receipts", async () => {
+  const base = await mkdtemp(join(tmpdir(), "radium-multi-"));
+  try {
+    const machines = await Promise.all([fixture("first"), fixture("second")]);
+    await Promise.all(
+      machines.map(async (f) => {
+        const workerId = f.trust.workerId;
+        const directory = join(base, workerId);
+        const folder = join(directory, ".agents/skills/demo");
+        await mkdir(folder, { recursive: true });
+        await writeFile(
+          join(folder, "SKILL.md"),
+          "---\nname: demo\ndescription: example\n---\nbody",
+        );
+        const location = { scope: "project", sourceId: ".agents", name: "demo" };
+        async function submit(
+          requestId: string,
+          operation: unknown,
+          issuedAt = Date.now(),
+          signedWorker = workerId,
+        ) {
+          const request = {
+            v: 1,
+            workspaceId,
+            workerId,
+            directory,
+            issuedAt,
+            requestId,
+            signerKeyId: "owner-key",
+            input: JSON.stringify(operation),
+          };
+          const signature = toBase64Url(
+            await sign(
+              f.owner.seed,
+              skillSettingsStatement({ ...request, workerId: signedWorker }),
+            ),
+          );
+          const sender = await openRequestSender(f.worker.publicKey);
+          const sealed = await sender.seal(
+            pad(utf8(JSON.stringify({ ...request, signature })), "content"),
+            buildAad(skillSettingsAad({ ...request, field: "request" })),
+          );
+          const { completions } = await consume(f, [
+            {
+              settings: true,
+              id: requestId,
+              workspaceId,
+              requestId,
+              encapsulated: toBase64Url(sender.encapsulated),
+              request: toBase64Url(sealed),
+            },
+          ]);
+          const completion = completions.get(requestId);
+          expect(completion?.receipt).toBeUndefined();
+          if (!completion?.result) return null;
+          const bytes = await openSym({
+            key: sender.responseKey,
+            envelope: fromBase64Url(completion.result),
+            aad: skillSettingsAad({ ...request, field: "result" }),
+          });
+          return workerSkillResultSchema.parse(JSON.parse(new TextDecoder().decode(bytes)));
+        }
+        const trash = { ...location, tool: "trash_skill" };
+        expect(await submit("expired", trash, Date.now() - 61000)).toBeNull();
+        expect(
+          await submit("wrong", trash, Date.now(), workerId === "first" ? "second" : "first"),
+        ).toBeNull();
+        const moved = await submit("move", trash);
+        if (!moved?.ok || moved.tool !== "trash_skill") throw new Error("Move failed");
+        expect(moved).toMatchObject({ ...trash, ok: true });
+        expect(
+          await submit("restore", {
+            ...location,
+            tool: "restore_skill",
+            trashedAt: moved.trashedAt,
+          }),
+        ).toMatchObject({ ok: true, tool: "restore_skill" });
+      }),
+    );
+  } finally {
+    await rm(base, { recursive: true, force: true });
+  }
+});
+
+test("Settings discovery returns metadata under its own request key without a chat receipt", async () => {
+  const f = await fixture();
+  const root = await mkdtemp(join(tmpdir(), "radium-settings-"));
+  try {
+    await mkdir(join(root, ".agents/skills/demo"), { recursive: true });
+    await writeFile(
+      join(root, ".agents/skills/demo/SKILL.md"),
+      "---\nname: demo\ndescription: Safe\n---\nprivate body",
+    );
+    await writeFile(join(root, "AGENTS.md"), "private guidance");
+    const request = {
+      v: 1,
+      workspaceId,
+      workerId,
+      requestId: "settings-1",
+      directory: root,
+      issuedAt: Date.now(),
+      signerKeyId: "owner-key",
+      input: JSON.stringify({ tool: "discover_skills", scope: "project" }),
+    };
+    const signature = toBase64Url(await sign(f.owner.seed, skillSettingsStatement(request)));
+    const sender = await openRequestSender(f.worker.publicKey);
+    const sealed = await sender.seal(
+      pad(utf8(JSON.stringify({ ...request, signature })), "content"),
+      buildAad(skillSettingsAad({ ...request, field: "request" })),
+    );
+    const task = {
+      settings: true as const,
+      id: "first",
+      workspaceId,
+      requestId: request.requestId,
+      encapsulated: toBase64Url(sender.encapsulated),
+      request: toBase64Url(sealed),
+    };
+    const { completions } = await consume(f, [
+      task,
+      { ...task, id: "replayed" },
+      { ...task, id: "moved", requestId: "other" },
+    ]);
+    const first = completions.get("first");
+    expect(first?.receipt).toBeUndefined();
+    if (!first?.result) throw new Error("no sealed result");
+    const bytes = await openSym({
+      key: sender.responseKey,
+      envelope: fromBase64Url(first.result),
+      aad: skillSettingsAad({ ...request, field: "result" }),
+    });
+    expect(JSON.parse(new TextDecoder().decode(bytes))).toEqual({
+      skills: [
+        { name: "demo", sourceId: ".agents", description: "Safe", scope: "project", resources: [] },
+      ],
+      trash: [],
+    });
+    expect(completions.get("replayed")?.ok).toBe(false);
+    expect(completions.get("moved")?.ok).toBe(false);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
 
 /** Run tasks through the consumer and open each sealed result with its request key. */
 async function run(f: Fixture, tasks: Awaited<ReturnType<typeof sealedTask>>[]) {
@@ -432,6 +631,108 @@ test("unsigned, member-signed, tampered and expired approvals never execute", as
   expect(bash.execute).not.toHaveBeenCalled();
   expect(outcomes.map((outcome) => outcome.result.code)).toEqual(cases.map(([code]) => code));
   expect(outcomes.every((outcome) => !outcome.ok)).toBe(true);
+});
+
+test("sealed skill discovery and loads bind the signed scope and refuse superseded grants", async () => {
+  const f = await fixture();
+  const root = await mkdtemp(join(tmpdir(), "radium-skill-grant-"));
+  try {
+    const folder = join(root, ".agents/skills/demo");
+    await mkdir(folder, { recursive: true });
+    await writeFile(
+      join(folder, "SKILL.md"),
+      "---\nname: demo\ndescription: Catalog only\n---\nPrivate body",
+    );
+    const selection = { directory: root, skillScopes: ["project" as const] };
+    const now = Date.now();
+    const current = await grant(f.owner, now, defaultRecipient, selection);
+    const call: Call = {
+      tool: "read",
+      stage: "read",
+      directory: root,
+      toolCallId: "discover",
+      input: null,
+      operation: { tool: "discover_skills", scope: "project" },
+    };
+    const { outcomes } = await run(f, [await sealedTask(f, call, current, "discover")]);
+    expect(outcomes[0]?.result).toMatchObject({
+      ok: true,
+      skills: [{ name: "demo", description: "Catalog only" }],
+    });
+    expect(JSON.stringify(outcomes)).not.toContain("Private body");
+    const load = {
+      ...call,
+      toolCallId: "load",
+      operation: {
+        tool: "read_skill_resource",
+        scope: "project",
+        sourceId: ".agents",
+        name: "demo",
+      },
+    };
+    const loaded = await run(f, [await sealedTask(f, load, current, "load")]);
+    expect(loaded.outcomes[0]?.result).toMatchObject({
+      ok: true,
+      content: expect.stringContaining("Private body"),
+    });
+    const old = await grant(f.owner, now - 1, defaultRecipient, selection);
+    const denied = await run(f, [
+      await sealedTask(f, { ...call, toolCallId: "stale" }, old, "stale"),
+      await sealedTask(
+        f,
+        { ...call, toolCallId: "forged" },
+        { ...current, skillScopes: ["project", "user"] },
+        "forged",
+      ),
+    ]);
+    expect(denied.outcomes.map((item) => item.result.code)).toEqual([
+      "GRANT_SUPERSEDED",
+      "SIGNATURE_INVALID",
+    ]);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("sealed read includes only authorized nearest ancestors and skips escaping instructions", async () => {
+  const f = await fixture();
+  const base = await mkdtemp(join(tmpdir(), "radium-nested-"));
+  const root = join(base, "project");
+  try {
+    await mkdir(join(root, "src/app/lib"), { recursive: true });
+    await mkdir(join(root, "sibling"));
+    for (const path of ["", "src", "src/app", "sibling"])
+      await writeFile(join(root, path, "AGENTS.md"), path || "root");
+    await writeFile(join(root, "src/app/lib/file"), "contents");
+    await writeFile(join(base, "private"), "private");
+    await symlink(join(base, "private"), join(root, "src/app/lib/AGENTS.md"));
+    const call: Call = {
+      tool: "read",
+      stage: "read",
+      toolCallId: "nested",
+      directory: root,
+      input: { path: "src/app/lib/file" },
+    };
+    const selection = { directory: root, skillScopes: [] };
+    const now = Date.now();
+    const current = await grant(f.owner, now, defaultRecipient, selection);
+    const stale = await grant(f.owner, now - 1, defaultRecipient, selection);
+    const { outcomes } = await run(f, [
+      await sealedTask(f, call, current, "new"),
+      await sealedTask(f, { ...call, toolCallId: "old" }, stale, "old"),
+    ]);
+    expect(outcomes[0]?.result).toMatchObject({
+      ok: true,
+      instructions: [
+        { path: "src/app/AGENTS.md", text: "src/app" },
+        { path: "src/AGENTS.md", text: "src" },
+      ],
+    });
+    expect(outcomes[1]?.result.code).toBe("GRANT_SUPERSEDED");
+    expect(outcomes[1]?.result).not.toHaveProperty("instructions");
+  } finally {
+    await rm(base, { recursive: true, force: true });
+  }
 });
 
 test("Read runs only under a current owner grant; older grants are refused after a newer one", async () => {

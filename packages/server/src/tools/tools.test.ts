@@ -18,6 +18,8 @@ import {
   openInteraction,
 } from "chatroom/tools/interactions";
 import { resolveChatTools } from "chatroom/tools/resolve";
+import { discoverSkills, skillStates } from "chatroom/chats/skills";
+import { systemSkills } from "chatroom";
 
 type Caller = ReturnType<typeof appRouter.createCaller>;
 type User = { id: string; email: string; caller: Caller };
@@ -47,6 +49,30 @@ async function insertChat(workspaceId: string, userId: string, scope: "personal"
 
 beforeAll(async () => {
   anonymous = appRouter.createCaller(await createTestContext());
+});
+
+test("only owners change skill availability; member turns see current system skills", async () => {
+  const { owner, member, stranger, workspace } = await team();
+  const input = { workspace, name: "radium-playground", scope: "system" as const, enabled: false };
+  const turn = async () =>
+    discoverSkills({
+      assets: systemSkills,
+      states: await skillStates(db, workspace),
+      workerId: null,
+      enabled: true,
+    });
+  await expect(member.caller.skills.setEnabled(input)).rejects.toMatchObject({ code: "FORBIDDEN" });
+  await expect(stranger.caller.skills.list({ workspace })).rejects.toMatchObject({
+    code: "NOT_FOUND",
+  });
+  expect((await turn()).skills).toMatchObject([{ scope: "system", name: input.name }]);
+  await owner.caller.skills.setEnabled(input);
+  expect((await member.caller.skills.list({ workspace })).disabled).toMatchObject([
+    { name: input.name },
+  ]);
+  expect((await turn()).skills).toEqual([]);
+  await owner.caller.skills.setEnabled({ ...input, enabled: true });
+  expect((await turn()).skills).toMatchObject([{ scope: "system", name: input.name }]);
 });
 
 describe("MCP servers", () => {
@@ -294,6 +320,7 @@ describe("defaults", () => {
       "todo_write",
       "code_interpreter",
       "radium",
+      "skills",
     ]);
 
     const selection = {
@@ -321,7 +348,7 @@ describe("defaults", () => {
     expect(await member.caller.tools.defaults({ workspace })).toEqual(saved);
     expect(await member.caller.workspaces.settings({ workspace })).toMatchObject({
       builtinToolSets: ["web_search"],
-      disabledBuiltinToolSets: ["todo_write", "code_interpreter", "radium"],
+      disabledBuiltinToolSets: ["todo_write", "code_interpreter", "radium", "skills"],
       mcpServers: [own],
     });
     expect(
@@ -434,7 +461,7 @@ describe("resolveChatTools", () => {
     const row = async () => (await db.select().from(chats).where(eq(chats.id, chatId)))[0]!;
 
     expect(await resolveChatTools(db, store, await row(), { id: workspace })).toEqual({
-      builtinToolSets: ["question", "todo_write", "code_interpreter", "radium"],
+      builtinToolSets: ["question", "todo_write", "code_interpreter", "radium", "skills"],
       mcpServers: [],
       exaApiKey: null,
     });

@@ -1,10 +1,10 @@
-# Skills
+# skills Specification
 
 ## Purpose
 
 Skills are reusable instruction packs discovered from three scopes — Radium built-ins bundled with the server, a user's skills on the chat's Worker, and a project's skills in the chat's Worker directory — listed to the model by name and description only and loaded in full on demand, alongside merged user and project `AGENTS.md` guidance.
 
-## ADDED Requirements
+## Requirements
 
 ### Requirement: Skills are discovered from system, user, and project scopes
 
@@ -38,6 +38,16 @@ A directory is a skill only with a `SKILL.md` carrying a valid `name` matching i
 
 - **WHEN** only `.claude/skills/<name>/SKILL.md` exists for a name with no `.agents/skills` entry
 - **THEN** the skill is discovered from the compatibility location
+
+#### Scenario: Both user locations are supported
+
+- **WHEN** the Worker has skills under `~/.agents/skills` and `~/.config/agents/skills`
+- **THEN** the user catalog includes both locations, preferring `~/.agents/skills` for duplicate names and using `~/.claude/skills` last
+
+#### Scenario: Install preserves existing skills
+
+- **WHEN** an approved installation conflicts with a skill already present in the target scope
+- **THEN** the Worker reports a conflict and leaves the existing skill intact
 
 ### Requirement: The catalog uses progressive disclosure
 

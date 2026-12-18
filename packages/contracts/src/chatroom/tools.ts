@@ -101,6 +101,13 @@ export const BUILTIN_TOOL_SETS = [
     defaultEnabled: true,
   },
   {
+    id: "skills",
+    name: "Skills",
+    description: "Let the model load instructions and resources from available skills.",
+    available: true,
+    defaultEnabled: true,
+  },
+  {
     id: "image_generation",
     name: "Image Generation",
     description: "Generate images from natural-language prompts.",
@@ -115,6 +122,7 @@ export const QUESTION_TOOL_ID = "question" satisfies BuiltinToolSetId;
 export const TODO_TOOL_ID = "todo_write" satisfies BuiltinToolSetId;
 /** The Code Mode tool set, which contributes the `execute` tool. */
 export const CODE_MODE_TOOL_SET_ID = "code_interpreter" satisfies BuiltinToolSetId;
+export const SKILLS_TOOL_SET_ID = "skills" satisfies BuiltinToolSetId;
 
 export function getBuiltinToolSet(id: string): BuiltinToolSet | undefined {
   return BUILTIN_TOOL_SETS.find((toolSet) => toolSet.id === id);

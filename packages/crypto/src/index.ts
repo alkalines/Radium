@@ -66,6 +66,7 @@ export {
   localAiCommandStatement,
   recoveryWrapperStatement,
   rosterStatement,
+  skillSettingsStatement,
   toolApprovalStatement,
   toolGrantStatement,
   workerKeysStatement,

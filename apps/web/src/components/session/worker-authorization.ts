@@ -94,6 +94,9 @@ export async function signToolGrant(
   selection: ChatWorkerSelection,
 ): Promise<ChatWorkerGrant> {
   const tools = grantedChatWorkerTools(selection.tools);
+  const skillScopes: ChatWorkerGrant["skillScopes"] = tools.includes("read")
+    ? ["project", "user"]
+    : undefined;
   const recipient = await receiptRecipient(target);
   const receipt = {
     chatE2eeId: recipient.chatE2eeId,
@@ -108,12 +111,13 @@ export async function signToolGrant(
       workerId: target.workerId,
       directory: target.directory,
       tools,
+      skillScopes,
       issuedAt,
       executionTarget: selection.executionTarget,
       receipt,
     }),
   );
-  return { tools, issuedAt, signature: wire(signature), signerKeyId };
+  return { tools, skillScopes, issuedAt, signature: wire(signature), signerKeyId };
 }
 
 /**
@@ -131,7 +135,7 @@ type WorkerApproval = {
 };
 
 const approvalStorageKey = (userId: string, workspaceId: string, chatId: string) =>
-  `radium.worker-approval.v1:${userId}:${workspaceId}:${chatId}`;
+  `radium.worker-approval.v2:${userId}:${workspaceId}:${chatId}`;
 
 /**
  * Drops the chat's approval when the user picks a Worker selection (the Worker picker, or sending

@@ -1,0 +1,447 @@
+{
+  "type": "diff",
+  "version": "10",
+  "dialect": "postgres",
+  "id": "73bd13c6-1a59-42c9-8e67-795fa890447e",
+  "prevIds": [
+    "c54d7f65-ad9d-4153-82e7-4044475b6e3a"
+  ],
+  "footprints": [
+    {
+      "statementType": "create_table",
+      "statementTarget": [
+        "table",
+        "public",
+        "workspace_skill_states"
+      ],
+      "writes": [
+        "s|tbl|public.workspace_skill_states",
+        "n|tbl|public.workspace_skill_states",
+        "e|tbl|public.workspace_skill_states",
+        "n|rel|public.workspace_skill_states",
+        "n|type|public.workspace_skill_states",
+        "n|rel|public.workspace_skill_states_pkey"
+      ],
+      "reads": [
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "workspace_skill_states",
+        "workspace_skill_states_global_key"
+      ],
+      "writes": [
+        "s|idx|public.workspace_skill_states_global_key",
+        "n|idx|public.workspace_skill_states_global_key",
+        "e|idx|public.workspace_skill_states_global_key",
+        "n|rel|public.workspace_skill_states_global_key"
+      ],
+      "reads": [
+        "n|tbl|public.workspace_skill_states",
+        "n|sch|public",
+        "n|col|public.workspace_skill_states.workspace_id",
+        "n|col|public.workspace_skill_states.scope",
+        "n|col|public.workspace_skill_states.name"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "workspace_skill_states",
+        "workspace_skill_states_worker_key"
+      ],
+      "writes": [
+        "s|idx|public.workspace_skill_states_worker_key",
+        "n|idx|public.workspace_skill_states_worker_key",
+        "e|idx|public.workspace_skill_states_worker_key",
+        "n|rel|public.workspace_skill_states_worker_key"
+      ],
+      "reads": [
+        "n|tbl|public.workspace_skill_states",
+        "n|sch|public",
+        "n|col|public.workspace_skill_states.workspace_id",
+        "n|col|public.workspace_skill_states.scope",
+        "n|col|public.workspace_skill_states.name",
+        "n|col|public.workspace_skill_states.worker_id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "workspace_skill_states"
+      ],
+      "writes": [
+        "s|fk|public.workspace_skill_states.workspace_skill_states_workspace_id_workspaces_id_fkey",
+        "n|fk|public.workspace_skill_states.workspace_skill_states_workspace_id_workspaces_id_fkey",
+        "e|fk|public.workspace_skill_states.workspace_skill_states_workspace_id_workspaces_id_fkey",
+        "n|con|public.workspace_skill_states.workspace_skill_states_workspace_id_workspaces_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.workspace_skill_states",
+        "n|sch|public",
+        "n|tbl|public.workspaces",
+        "n|sch|public",
+        "n|col|public.workspace_skill_states.workspace_id",
+        "n|col|public.workspaces.id",
+        "e|uniqueness|public.workspaces.id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "workspace_skill_states"
+      ],
+      "writes": [
+        "s|fk|public.workspace_skill_states.workspace_skill_states_worker_id_workers_id_fkey",
+        "n|fk|public.workspace_skill_states.workspace_skill_states_worker_id_workers_id_fkey",
+        "e|fk|public.workspace_skill_states.workspace_skill_states_worker_id_workers_id_fkey",
+        "n|con|public.workspace_skill_states.workspace_skill_states_worker_id_workers_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.workspace_skill_states",
+        "n|sch|public",
+        "n|tbl|public.workers",
+        "n|sch|public",
+        "n|col|public.workspace_skill_states.worker_id",
+        "n|col|public.workers.id",
+        "e|uniqueness|public.workers.id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "workspace_skill_states"
+      ],
+      "writes": [
+        "s|fk|public.workspace_skill_states.workspace_skill_states_updated_by_user_id_user_id_fkey",
+        "n|fk|public.workspace_skill_states.workspace_skill_states_updated_by_user_id_user_id_fkey",
+        "e|fk|public.workspace_skill_states.workspace_skill_states_updated_by_user_id_user_id_fkey",
+        "n|con|public.workspace_skill_states.workspace_skill_states_updated_by_user_id_user_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.workspace_skill_states",
+        "n|sch|public",
+        "n|tbl|public.user",
+        "n|sch|public",
+        "n|col|public.workspace_skill_states.updated_by_user_id",
+        "n|col|public.user.id",
+        "e|uniqueness|public.user.id"
+      ]
+    }
+  ],
+  "deltas": [
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "name": "workspace_skill_states",
+        "isRlsEnabled": false,
+        "entityType": "tables"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "workspace_skill_states",
+        "name": "id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "workspace_skill_states",
+        "name": "workspace_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "workspace_skill_states",
+        "name": "scope",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "workspace_skill_states",
+        "name": "name",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "workspace_skill_states",
+        "name": "worker_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "workspace_skill_states",
+        "name": "enabled",
+        "type": "boolean",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "workspace_skill_states",
+        "name": "updated_at",
+        "type": "timestamp with time zone",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "now()",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "workspace_skill_states",
+        "name": "updated_by_user_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "workspace_skill_states",
+        "name": "workspace_skill_states_global_key",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "workspace_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "scope",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "name",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": true,
+        "where": "\"worker_id\" is null",
+        "with": "",
+        "method": "btree",
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "workspace_skill_states",
+        "name": "workspace_skill_states_worker_key",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "workspace_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "scope",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "name",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "worker_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": true,
+        "where": "\"worker_id\" is not null",
+        "with": "",
+        "method": "btree",
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "workspace_skill_states",
+        "name": "workspace_skill_states_workspace_id_workspaces_id_fkey",
+        "nameExplicit": false,
+        "columns": [
+          "workspace_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "workspaces",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "CASCADE",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "workspace_skill_states",
+        "name": "workspace_skill_states_worker_id_workers_id_fkey",
+        "nameExplicit": false,
+        "columns": [
+          "worker_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "workers",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "CASCADE",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "workspace_skill_states",
+        "name": "workspace_skill_states_updated_by_user_id_user_id_fkey",
+        "nameExplicit": false,
+        "columns": [
+          "updated_by_user_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "user",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "SET NULL",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "workspace_skill_states",
+        "name": "workspace_skill_states_pkey",
+        "columns": [
+          "id"
+        ],
+        "nameExplicit": false,
+        "entityType": "pks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "workspace_skill_states",
+        "name": "workspace_skill_states_scope_check",
+        "value": "\"scope\" in ('user','project') or (\"scope\" = 'system' and \"worker_id\" is null)",
+        "entityType": "checks"
+      }
+    }
+  ]
+}

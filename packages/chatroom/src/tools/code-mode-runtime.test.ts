@@ -11,6 +11,7 @@ import {
 import { buildSessionTools } from "./session-tools";
 import { radiumTools, parseCommand, scopedConnectors } from "./radium";
 import { virtualCommand } from "contracts/gateway/playground";
+import { TurnInstructions } from "../chats/instructions";
 
 /**
  * Interactions answered with `answer` from poll number `answerOnPoll` on (the runtime polls once
@@ -59,6 +60,58 @@ async function run(
   for await (const output of stream) outputs.push(output);
   return { outputs, final: outputs.at(-1)! };
 }
+
+test("discarded Code Mode reads and direct reads share one authenticated instruction trace", async () => {
+  const key = crypto.getRandomValues(new Uint8Array(32));
+  const turn = new TurnInstructions("workspace", "chat", key);
+  await turn.restore([], "response");
+  const path = "src/AGENTS.md";
+  const read = tool({
+    inputSchema: z.object({ path: z.string() }),
+    execute: async () => {
+      turn.collect([{ path, text: "private guidance" }]);
+      return { ok: true };
+    },
+  });
+  const { final } = await run(
+    { tools: { worker_read: { tool: read } }, namespaces: {} },
+    `await Promise.all([tools.worker_read({path:"src/a"}), tools.worker_read({path:"src/b"})]); return "done"`,
+  );
+  expect(final.output).toBe("done");
+  expect(JSON.stringify(final)).not.toContain("private guidance");
+  const first = await turn.prepare([]);
+  expect(JSON.stringify(first).match(/private guidance/g)).toHaveLength(1);
+  await read.execute!({ path: "src/c" }, { toolCallId: "direct", messages: [], context: {} });
+  expect(await turn.prepare(first.messages ?? [])).toEqual({});
+  const metadata = turn.metadata();
+  expect(metadata.instructionPaths).toEqual([path]);
+  expect(JSON.stringify(metadata)).not.toContain("private guidance");
+  const history = [
+    {
+      id: "response",
+      role: "assistant" as const,
+      metadata,
+      parts: [{ type: "text" as const, text: "done" }],
+    },
+  ];
+  const resumed = new TurnInstructions("workspace", "chat", key);
+  await resumed.restore(history, "next");
+  expect(await resumed.prepare([])).toEqual(first);
+  resumed.collect([{ path, text: "duplicate" }]);
+  expect(await resumed.prepare([])).toEqual({});
+  for (const next of [
+    new TurnInstructions("workspace", "chat"),
+    new TurnInstructions("workspace", "chat", new Uint8Array(32)),
+    new TurnInstructions("workspace", "other", key),
+  ]) {
+    await next.restore(history, "next");
+    expect(await next.prepare([])).toEqual({});
+  }
+  const removed = new TurnInstructions("workspace", "chat", key);
+  await removed.restore([], "new");
+  removed.collect([{ path, text: "read again" }]);
+  expect(JSON.stringify(await removed.prepare([]))).toContain("read again");
+});
 
 test("virtual Bash accepts quoted connector payloads but rejects shell and authority arguments", () => {
   const body = { model: "m", input: ["it's 'quoted'", "$HOME; $(literal)", "two\nlines"] };
