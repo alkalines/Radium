@@ -76,6 +76,7 @@ import {
   applyAcpDraft,
 } from "./acp/config-controls";
 import { ApprovalPrompt } from "./approval-gate";
+import { SendFromUi } from "./openui";
 import { QUESTION_DISMISSED_MESSAGE, QuestionPrompt } from "./question-prompt";
 import { RunInterruptionCard, type RunInterruption } from "./run-interruption";
 import { TodoPanel, useTodoTrayItems } from "./todo-list";
@@ -1809,19 +1810,27 @@ export const SessionScreen = memo(function SessionScreen({
               <Spinner className="text-muted-foreground" />
             </div>
           ) : (
-            <SessionThread
-              messages={messages}
-              status={status}
-              pendingPrompt={visiblePendingPrompt || undefined}
-              showChainOfThought={chainOfThoughtEnabled}
-              forkModels={models}
-              agentName={builtInAgent.name}
-              canRevert={!isRunning && !isRemoteRun && chat !== undefined}
-              onCopy={threadActions.onCopy}
-              onRevert={threadActions.onRevert}
-              onRegenerate={threadActions.onRegenerate}
-              onFork={threadActions.onFork}
-            />
+            <SendFromUi.Provider
+              value={
+                canSend && !isComposerReplaced
+                  ? (text) => submitTurn({ text, files: [] })
+                  : undefined
+              }
+            >
+              <SessionThread
+                messages={messages}
+                status={status}
+                pendingPrompt={visiblePendingPrompt || undefined}
+                showChainOfThought={chainOfThoughtEnabled}
+                forkModels={models}
+                agentName={builtInAgent.name}
+                canRevert={!isRunning && !isRemoteRun && chat !== undefined}
+                onCopy={threadActions.onCopy}
+                onRevert={threadActions.onRevert}
+                onRegenerate={threadActions.onRegenerate}
+                onFork={threadActions.onFork}
+              />
+            </SendFromUi.Provider>
           )}
         </>
       )}

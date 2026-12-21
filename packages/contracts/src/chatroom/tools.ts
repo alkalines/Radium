@@ -108,6 +108,12 @@ export const BUILTIN_TOOL_SETS = [
     defaultEnabled: true,
   },
   {
+    id: "openui",
+    name: "OpenUI",
+    description: "Let the model show charts, tables, and interactive forms in chat.",
+    available: true,
+  },
+  {
     id: "image_generation",
     name: "Image Generation",
     description: "Generate images from natural-language prompts.",
@@ -123,6 +129,8 @@ export const TODO_TOOL_ID = "todo_write" satisfies BuiltinToolSetId;
 /** The Code Mode tool set, which contributes the `execute` tool. */
 export const CODE_MODE_TOOL_SET_ID = "code_interpreter" satisfies BuiltinToolSetId;
 export const SKILLS_TOOL_SET_ID = "skills" satisfies BuiltinToolSetId;
+/** Selects an assistant response format independently of model tool support. */
+export const OPENUI_TOOL_SET_ID = "openui" satisfies BuiltinToolSetId;
 
 export function getBuiltinToolSet(id: string): BuiltinToolSet | undefined {
   return BUILTIN_TOOL_SETS.find((toolSet) => toolSet.id === id);

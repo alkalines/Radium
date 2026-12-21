@@ -54,6 +54,7 @@ test("default-on sets stay on until a saved opt-out switches them off", () => {
     "web_search",
     CODE_MODE_TOOL_SET_ID,
     "radium",
+    "skills",
   ]);
   expect(Object.keys(buildSessionTools(legacy))).toEqual([QUESTION_TOOL_ID, TODO_TOOL_ID]);
 
@@ -62,8 +63,9 @@ test("default-on sets stay on until a saved opt-out switches them off", () => {
   const stored = storedBuiltinToolSets([TODO_TOOL_ID, "web_search"]);
   expect(stored).toEqual({
     builtinToolSets: ["web_search"],
-    disabledBuiltinToolSets: [QUESTION_TOOL_ID, CODE_MODE_TOOL_SET_ID, "radium"],
+    disabledBuiltinToolSets: [QUESTION_TOOL_ID, CODE_MODE_TOOL_SET_ID, "radium", "skills"],
   });
   expect(enabledBuiltinToolSets(stored)).toEqual([TODO_TOOL_ID, "web_search"]);
+  expect(enabledBuiltinToolSets(storedBuiltinToolSets(["openui"]))).toEqual(["openui"]);
   expect(Object.keys(buildSessionTools(enabledBuiltinToolSets(stored)))).toEqual([TODO_TOOL_ID]);
 });

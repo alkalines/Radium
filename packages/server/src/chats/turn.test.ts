@@ -19,6 +19,7 @@ import { type ChatTestUser, createKeyedChat, keyedTeam } from "../test/chats";
 
 /** Upstream replies held open per API key until the test resolves them. */
 const gates = new Map<string, PromiseWithResolvers<void>>();
+const inlineReplies = new Set<string>();
 let upstream: Server<undefined>;
 let app: ReturnType<typeof createApp>;
 
@@ -43,11 +44,24 @@ beforeAll(async () => {
       return new Response(
         new ReadableStream({
           async start(controller) {
+            const inline = inlineReplies.delete(key);
             controller.enqueue(
-              encoder.encode(chunk({ role: "assistant", content: "Hello " }, null)),
+              encoder.encode(
+                chunk(
+                  {
+                    role: "assistant",
+                    content: inline
+                      ? 'Before\n```openui-lang\nroot = Stack([TextContent("Re'
+                      : "Hello ",
+                  },
+                  null,
+                ),
+              ),
             );
             await gate?.promise;
-            controller.enqueue(encoder.encode(chunk({ content: "world" }, null)));
+            controller.enqueue(
+              encoder.encode(chunk({ content: inline ? 'ady")])\n```\nAfter' : "world" }, null)),
+            );
             controller.enqueue(
               encoder.encode(
                 chunk({}, "stop", { prompt_tokens: 3, completion_tokens: 2, total_tokens: 5 }),
@@ -94,7 +108,7 @@ function model(slug: string): ImportModel {
 }
 
 /** A keyed team whose workspace routes a fresh model to the fake upstream through one key. */
-async function routedTeam() {
+async function routedTeam(inline = false) {
   const setup = await keyedTeam();
   const slug = `m-${crypto.randomUUID()}`;
   await setup.owner.caller.gateway.providers.import({
@@ -111,6 +125,7 @@ async function routedTeam() {
   const key = `sk-${crypto.randomUUID()}`;
   const gate = Promise.withResolvers<void>();
   gates.set(key, gate);
+  if (inline) inlineReplies.add(key);
   await setup.owner.caller.gateway.credentials.create({
     workspace: setup.workspace,
     provider: "p",
@@ -178,6 +193,30 @@ async function settled(user: ChatTestUser, chatId: string) {
 }
 
 describe("chat streams", () => {
+  test("an opt-in inline reply streams through Gateway and settles without a rendering call", async () => {
+    const setup = await routedTeam(true);
+    const { owner, slug, gate } = setup;
+    const chat = await createKeyedChat(setup, owner, "workspace");
+    await owner.caller.tools.setChatTools({
+      chatId: chat.id,
+      selection: { builtinToolSets: ["openui"], mcpServers: [] },
+    });
+    const stream = sse(await send(owner, chat, slug));
+    try {
+      const first = await stream.until("openui-lang");
+      expect(first).toContain("openui-lang");
+      expect(first).toContain('"openUi":true');
+      expect(first).toContain('"openUiVersion":2');
+      expect(first).not.toContain("After");
+    } finally {
+      gate.resolve();
+    }
+    const body = await stream.all();
+    expect(body).toContain("After");
+    expect(body).not.toContain("render_ui");
+    expect((await owner.caller.chats.messages({ chatId: chat.id })).entries).toHaveLength(2);
+  });
+
   test("a second Tab attaches to the running reply; after it ends, resume answers 204", async () => {
     const setup = await routedTeam();
     const { member, other, stranger } = setup;

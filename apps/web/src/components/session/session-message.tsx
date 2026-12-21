@@ -7,6 +7,7 @@ import { BrainIcon } from "lucide-react";
 
 import type { RunState } from "@/components/agentic/agent-status";
 import { Markdown } from "@/components/markdown";
+import { AssistantText } from "./openui";
 import type { ModelOption } from "@/components/models/model-options";
 import { Bubble, BubbleContent } from "@/components/ui/bubble";
 import { Message, MessageContent } from "@/components/ui/message";
@@ -205,7 +206,11 @@ function AssistantParts({ message, isLive, showChainOfThought }: SessionMessageP
 
       return (
         <Reveal key={`${message.id}-${index}`} isNew={index >= mountedPartCount}>
-          <Markdown isAnimating={isLive && index === lastTextIndex}>{part.text}</Markdown>
+          <AssistantText
+            part={part}
+            metadata={message.role === "assistant" ? message.metadata : undefined}
+            live={isLive && index === lastTextIndex}
+          />
         </Reveal>
       );
     }

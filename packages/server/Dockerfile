@@ -2,6 +2,7 @@
 # Build from the repository root: docker build -f packages/server/Dockerfile .
 
 FROM oven/bun:1 AS builder
+ENV OPENUI_TELEMETRY_DISABLED=1 DO_NOT_TRACK=1
 WORKDIR /app
 COPY . .
 RUN bun install --frozen-lockfile \
@@ -11,6 +12,7 @@ RUN bun install --frozen-lockfile \
 FROM oven/bun:1 AS runner
 WORKDIR /app
 ENV NODE_ENV=production
+ENV OPENUI_TELEMETRY_DISABLED=1 DO_NOT_TRACK=1
 ENV PORT=3001
 # The Nitro output is self-contained except for traced node_modules; the entrypoint also
 # runs `db:migrate`, so the Drizzle migrations, config and schema sources come along.

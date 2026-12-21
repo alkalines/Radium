@@ -40,6 +40,7 @@ import { type CodeModeInventory, createCodeMode } from "./code-mode-runtime";
 import { closeInteraction, interactionResponse, openInteraction } from "./interactions";
 import { resolveChatTools } from "./resolve";
 import { buildSessionTools } from "./session-tools";
+import { openUiPrompt } from "./openui-prompt";
 
 /**
  * Exa's `userLocation` is a two-letter ISO country code.
@@ -56,6 +57,7 @@ export type ChatTools = {
   close: () => Promise<void>;
   /** The Code Mode catalog for the system prompt; absent when Code Mode is off or empty. */
   codeModeInstructions?: string;
+  openUiInstructions?: string;
   /** Tools that need the user's approval (Worker writes and Bash), for `streamText`. */
   toolApproval: WorkerChatToolsResult["toolApproval"];
   /** `experimental_toolApprovalSecret` while some tool needs approval. */
@@ -170,6 +172,7 @@ export async function buildChatTools(
   // MCP tools are typed with `unknown` inputs; collect them loosely and cast to `ToolSet` once at
   // the boundary to avoid the invariance friction.
   const enabled = modelSupportsToolCalls ? config.builtinToolSets : [];
+  const openUiInstructions = openUiPrompt(config.builtinToolSets);
   const tools: Record<string, ToolSet[string]> = { ...buildSessionTools(enabled) };
   const codeModeEnabled = enabled.includes(CODE_MODE_TOOL_SET_ID);
   const directMcpTools = new Set<string>();
@@ -333,6 +336,7 @@ export async function buildChatTools(
     catalog,
     instructions,
     codeModeInstructions,
+    openUiInstructions,
     toolApproval: worker.toolApproval,
     approvalSecret: worker.approvalSecret,
   };
