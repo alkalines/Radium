@@ -24,6 +24,8 @@ export const RATE_LIMITS = {
   workerChallenge: { kind: "fixed window", rate: 120, periodMs: 60_000 },
   /** Machine-metrics reports per Worker: a small burst, then one per 10 s sustained. */
   workerMachineMetrics: { kind: "token bucket", rate: 6, periodMs: 60_000, capacity: 6 },
+  /** Rich UI image-proxy fetches per user: a page of images at once, then two per second. */
+  openUiImage: { kind: "token bucket", rate: 120, periodMs: 60_000, capacity: 120 },
   /** Log envelopes per user. */
   logIngest: {
     kind: "fixed window",

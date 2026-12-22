@@ -69,7 +69,10 @@ export const settingsProcedures = {
     });
   }),
 
-  /** Changes the defaults validated here (Chain of Thought, system prompt, Worker tools). Owner. */
+  /**
+   * Changes the defaults validated here (Chain of Thought, system prompt, Worker tools, response
+   * format, interactive HTML views). Owner.
+   */
   updateSettings: ownedWorkspaceProcedure
     .input(workspaceSettingsUpdateSchema)
     .mutation(async ({ ctx, input }) => {

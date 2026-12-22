@@ -50,9 +50,7 @@ beforeAll(async () => {
                 chunk(
                   {
                     role: "assistant",
-                    content: inline
-                      ? 'Before\n```openui-lang\nroot = Stack([TextContent("Re'
-                      : "Hello ",
+                    content: inline ? 'Before\n```openui-lang\nroot = Col([Text("Re' : "Hello ",
                   },
                   null,
                 ),
@@ -193,20 +191,23 @@ async function settled(user: ChatTestUser, chatId: string) {
 }
 
 describe("chat streams", () => {
-  test("an opt-in inline reply streams through Gateway and settles without a rendering call", async () => {
+  test("a Rich UI chat streams inline programs through Gateway without a rendering call", async () => {
     const setup = await routedTeam(true);
     const { owner, slug, gate } = setup;
-    const chat = await createKeyedChat(setup, owner, "workspace");
-    await owner.caller.tools.setChatTools({
-      chatId: chat.id,
-      selection: { builtinToolSets: ["openui"], mcpServers: [] },
+    // The chat's own format wins over a Markdown-only workspace default.
+    await owner.caller.workspaces.updateSettings({
+      workspace: setup.workspace,
+      responseFormat: "markdown",
     });
+    const chat = await createKeyedChat(setup, owner, "workspace");
+    await owner.caller.chats.setResponseFormat({ chatId: chat.id, responseFormat: "openui" });
     const stream = sse(await send(owner, chat, slug));
     try {
       const first = await stream.until("openui-lang");
       expect(first).toContain("openui-lang");
       expect(first).toContain('"openUi":true');
-      expect(first).toContain('"openUiVersion":2');
+      expect(first).toContain('"openUiVersion":3');
+      expect(first).not.toContain("openUiHtmlView");
       expect(first).not.toContain("After");
     } finally {
       gate.resolve();
@@ -215,6 +216,19 @@ describe("chat streams", () => {
     expect(body).toContain("After");
     expect(body).not.toContain("render_ui");
     expect((await owner.caller.chats.messages({ chatId: chat.id })).entries).toHaveLength(2);
+  });
+
+  test("a Markdown-only chat's reply carries no Rich UI metadata", async () => {
+    const setup = await routedTeam();
+    const { owner, slug, gate } = setup;
+    const chat = await createKeyedChat(setup, owner, "workspace");
+    await owner.caller.chats.setResponseFormat({ chatId: chat.id, responseFormat: "markdown" });
+    const stream = sse(await send(owner, chat, slug));
+    gate.resolve();
+    const body = await stream.all();
+    expect(body).toContain("world");
+    expect(body).not.toContain('"openUi"');
+    expect(body).not.toContain("openUiVersion");
   });
 
   test("a second Tab attaches to the running reply; after it ends, resume answers 204", async () => {

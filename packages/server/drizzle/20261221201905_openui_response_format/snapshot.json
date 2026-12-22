@@ -1,0 +1,139 @@
+{
+  "type": "diff",
+  "version": "10",
+  "dialect": "postgres",
+  "id": "0a107b0b-c1d7-4b87-8488-46079949175e",
+  "prevIds": [
+    "3db95a55-9462-4e25-8dad-82ec8759e1ac"
+  ],
+  "footprints": [
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "workspace_settings",
+        "response_format"
+      ],
+      "writes": [
+        "s|col|public.workspace_settings.response_format",
+        "n|col|public.workspace_settings.response_format",
+        "e|col|public.workspace_settings.response_format"
+      ],
+      "reads": [
+        "n|tbl|public.workspace_settings",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "chats",
+        "response_format"
+      ],
+      "writes": [
+        "s|col|public.chats.response_format",
+        "n|col|public.chats.response_format",
+        "e|col|public.chats.response_format"
+      ],
+      "reads": [
+        "n|tbl|public.chats",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_check",
+      "statementTarget": [
+        "table",
+        "public",
+        "workspace_settings"
+      ],
+      "writes": [
+        "s|ck|public.workspace_settings.workspace_settings_response_format_check",
+        "n|ck|public.workspace_settings.workspace_settings_response_format_check",
+        "e|ck|public.workspace_settings.workspace_settings_response_format_check",
+        "n|con|public.workspace_settings.workspace_settings_response_format_check"
+      ],
+      "reads": [
+        "n|tbl|public.workspace_settings",
+        "n|sch|public",
+        "n|col|public.workspace_settings.response_format"
+      ]
+    },
+    {
+      "statementType": "add_check",
+      "statementTarget": [
+        "table",
+        "public",
+        "chats"
+      ],
+      "writes": [
+        "s|ck|public.chats.chats_response_format_check",
+        "n|ck|public.chats.chats_response_format_check",
+        "e|ck|public.chats.chats_response_format_check",
+        "n|con|public.chats.chats_response_format_check"
+      ],
+      "reads": [
+        "n|tbl|public.chats",
+        "n|sch|public",
+        "n|col|public.chats.response_format"
+      ]
+    }
+  ],
+  "deltas": [
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "workspace_settings",
+        "name": "response_format",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "chats",
+        "name": "response_format",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "workspace_settings",
+        "name": "workspace_settings_response_format_check",
+        "value": "\"response_format\" is null or \"response_format\" in ('markdown', 'openui')",
+        "entityType": "checks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "chats",
+        "name": "chats_response_format_check",
+        "value": "\"response_format\" is null or \"response_format\" in ('markdown', 'openui')",
+        "entityType": "checks"
+      }
+    }
+  ]
+}

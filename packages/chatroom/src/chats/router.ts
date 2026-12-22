@@ -5,6 +5,7 @@ import {
   acpSignedBindingInputSchema,
 } from "contracts/acp/contract";
 import { chatInterruptionSchema, chatScopeSchema, MAX_CHAT_MEMBERS } from "contracts/chatroom/chat";
+import { responseFormatSchema } from "contracts/chatroom/response-format";
 import { keyIdSchema } from "contracts/e2ee/account";
 import {
   chatCapsuleSchema,
@@ -110,6 +111,8 @@ export const createInput = z.object({
   files: z.array(z.string().min(1).max(64)).max(MAX_CHAT_FILES).default([]),
   /** The draft's Worker selection; workspace owner only (`workers/selection.ts`). */
   worker: chatWorkerSelectionInputSchema.optional(),
+  /** The draft's reply format; omitted follows the workspace default. */
+  responseFormat: responseFormatSchema.optional(),
 });
 
 /** No Worker selection; the fallback for embedders that wire no selection port (drafts pick none). */
@@ -175,6 +178,7 @@ export async function insertChat(
       sealedQueue: input.sealedQueue ? toBuffer(input.sealedQueue.box) : null,
       sealedQueueEpoch: input.sealedQueue?.epoch ?? null,
       ...worker,
+      responseFormat: input.responseFormat ?? null,
     })
     .returning();
   if (!chat) throw new Error("Chat insert returned nothing");
@@ -477,6 +481,8 @@ export const chatsRouter = router({
         project: z.string().nullable(),
         /** The owner-set Worker selection, `null` when none. */
         worker: chatWorkerSelectionSchema.nullable(),
+        /** The chat's own reply format; `null` follows the workspace default. */
+        responseFormat: responseFormatSchema.nullable(),
         /**
          * The ACP agent session the chat is bound to (`acp.session` has its state), `null` for
          * Radium's built-in agent.
@@ -513,6 +519,7 @@ export const chatsRouter = router({
         interruption: chat.interruption,
         project: chat.projectId,
         worker: ctx.workerSelection?.selectionOf(chat) ?? null,
+        responseFormat: chat.responseFormat,
         agent: acpSession
           ? {
               workerId: acpSession.workerId,
@@ -800,6 +807,24 @@ export const chatsRouter = router({
           })
         : selection.none;
       await ctx.db.update(chats).set(worker).where(eq(chats.id, ctx.chat.id));
+      await announceChatChange(ctx.kv, await chatAudience(ctx.db, ctx.chat, ctx.workspace), {
+        id: ctx.chat.id,
+        workspaceId: ctx.workspace.id,
+      });
+    }),
+
+  /**
+   * Sets how the chat's replies are formatted (`openui`: Rich UI, `markdown`: Markdown only), or
+   * follows the workspace default again (`null`). Managers only; every member of the chat's
+   * audience sees the change and its next turns use it.
+   */
+  setResponseFormat: managedChatProcedure
+    .input(z.object({ responseFormat: responseFormatSchema.nullable() }))
+    .mutation(async ({ ctx, input }) => {
+      await ctx.db
+        .update(chats)
+        .set({ responseFormat: input.responseFormat })
+        .where(eq(chats.id, ctx.chat.id));
       await announceChatChange(ctx.kv, await chatAudience(ctx.db, ctx.chat, ctx.workspace), {
         id: ctx.chat.id,
         workspaceId: ctx.workspace.id,

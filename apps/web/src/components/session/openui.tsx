@@ -2,9 +2,17 @@ import { Component, createContext, lazy, Suspense, type ReactNode } from "react"
 import { inlineBlocks } from "chatroom/tools/openui-blocks";
 import { Markdown } from "@/components/markdown";
 
-export type Program = { code: string; streaming: boolean; version: 1 | 2 };
+/**
+ * One fenced program of a reply. `version` selects the component library the reply was generated
+ * against (1 original, 2 react-ui subset, 3 Intelligent UI); `htmlView` records whether the turn
+ * allowed `HtmlView`, so programs using it validate.
+ */
+export type Program = { code: string; streaming: boolean; version: 1 | 2 | 3; htmlView: boolean };
 
 export const SendFromUi = createContext<((message: string) => void) | undefined>(undefined);
+
+/** The workspace's current HTML view switch; off hides scripts even in replies that used them. */
+export const HtmlViewsAllowed = createContext(false);
 
 export function ProgramSource({ code }: { code: string }) {
   return (
@@ -67,7 +75,9 @@ export function AssistantText({
       ? new Set(part.rejectedPrograms)
       : new Set();
   const blocks = inlineBlocks(part.text);
-  const version = "openUiVersion" in metadata && metadata.openUiVersion === 2 ? 2 : 1;
+  const stored = "openUiVersion" in metadata ? metadata.openUiVersion : undefined;
+  const version = stored === 2 || stored === 3 ? stored : 1;
+  const htmlView = "openUiHtmlView" in metadata && metadata.openUiHtmlView === true;
   return (
     <div className="grid min-w-0 gap-3">
       {blocks.map((block, index) => {
@@ -82,7 +92,7 @@ export function AssistantText({
         return (
           <OpenUi
             key={block.offset}
-            program={{ code: block.code, streaming: !block.closed, version }}
+            program={{ code: block.code, streaming: !block.closed, version, htmlView }}
           />
         );
       })}

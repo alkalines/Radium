@@ -43,6 +43,17 @@ test("GET /api/health returns 503 when a dependency is down", async () => {
   expect(await response.json()).toEqual({ status: "degraded", postgres: true, valkey: false });
 });
 
+test("GET /api/openui/image needs a session and refuses cross-site loads", async () => {
+  const path = `/api/openui/image?url=${encodeURIComponent("https://example.com/a.png")}`;
+
+  const anonymous = await app.request(path, { headers: { "Sec-Fetch-Site": "same-origin" } });
+  expect(anonymous.status).toBe(401);
+
+  const crossSite = await app.request(path, { headers: { "Sec-Fetch-Site": "cross-site" } });
+  expect(crossSite.status).toBe(403);
+  expect(await crossSite.json()).toEqual({ error: "Forbidden" });
+});
+
 test("typed queries run over the batched HTTP endpoint", async () => {
   const trpc = createTRPCClient<AppRouter>({
     links: [httpBatchLink({ url: `http://localhost:${server.port}/api/trpc` })],

@@ -1,21 +1,93 @@
-import { expect, test } from "bun:test";
+import { afterEach, expect, test } from "bun:test";
 import { renderToStaticMarkup } from "react-dom/server";
-import { AssistantText } from "./openui";
-import OpenUiRenderer from "./openui-renderer";
-import { chatroomLibrary } from "../../../scripts/generate-openui";
+import type { ActionEvent } from "@openuidev/react-lang";
+import { AssistantText, HtmlViewsAllowed, type Program } from "./openui";
+import OpenUiRenderer, { actionMessage } from "./openui-renderer";
+import { proxiedImageSrc } from "./openui-intelligent";
+import { chatroomIntelligentLibrary, chatroomLibrary } from "../../../scripts/generate-openui";
 import spec from "../../../../../packages/chatroom/src/tools/openui-spec.json";
-import { inlineBlocks } from "chatroom/tools/openui-blocks";
-import { openUiPrompt } from "chatroom/tools/openui-prompt";
+import intelligentSpec from "../../../../../packages/chatroom/src/tools/openui-intelligent-spec.json";
 
-function render(code: string, streaming = false, version: 1 | 2 = 2) {
-  return renderToStaticMarkup(<OpenUiRenderer program={{ code, streaming, version }} />);
+function render(
+  code: string,
+  streaming = false,
+  version: Program["version"] = 2,
+  htmlView = false,
+) {
+  return renderToStaticMarkup(<OpenUiRenderer program={{ code, streaming, version, htmlView }} />);
 }
 
-test("the exported Chatroom schema and every prompt example match the active library", () => {
+afterEach(() => {
+  Reflect.deleteProperty(globalThis, "location");
+});
+
+test("the exported Chatroom schemas match the active libraries", () => {
   expect(chatroomLibrary()).toEqual(spec);
-  for (const block of inlineBlocks(openUiPrompt(["openui"]) ?? "")) {
-    if (block.kind === "program") expect(render(block.code)).toContain("<fieldset");
+  expect(JSON.parse(JSON.stringify(chatroomIntelligentLibrary()))).toEqual(intelligentSpec);
+});
+
+test("every Intelligent UI prompt example renders without falling back to source", () => {
+  for (const example of intelligentSpec.promptOptions.examples) {
+    const html = render(example.slice(example.indexOf("\n\n") + 2), false, 3);
+    expect(html).toContain("<fieldset");
+    expect(html).not.toContain("OpenUI source");
   }
+});
+
+test("a version 3 reply renders a title, badges and a chart", () => {
+  const html = render(
+    `root = Col([Title("Ad spend vs sales", "xl"), Row([Badge("ROI 121.8%", "success")]), chart])
+chart = Chart("bar", [{month: "Jan", spend: 4, sales: 9}, {month: "Feb", spend: 5, sales: 11}], "month", ["spend", "sales"])`,
+    false,
+    3,
+  );
+  expect(html).toContain("Ad spend vs sales");
+  expect(html).toContain("ROI 121.8%");
+  expect(html).not.toContain("OpenUI source");
+});
+
+test("remote images load through the Radium proxy and other schemes are dropped", () => {
+  Object.defineProperty(globalThis, "location", {
+    value: { origin: "https://radium.test" },
+    configurable: true,
+  });
+  expect(proxiedImageSrc(" https://img.example/a.jpg?x=1 ")).toBe(
+    "https://radium.test/api/openui/image?url=https%3A%2F%2Fimg.example%2Fa.jpg%3Fx%3D1",
+  );
+  expect(proxiedImageSrc("data:image/png;base64,AAAA")).toBe("data:image/png;base64,AAAA");
+  expect(proxiedImageSrc("javascript:alert(1)")).toBeNull();
+  expect(proxiedImageSrc("/api/files/1")).toBeNull();
+  const html = render('root = Col([Image("https://img.example/a.jpg", "Tower")])', false, 3);
+  expect(html).toContain("https://radium.test/api/openui/image?url=");
+  expect(html).not.toContain('src="https://img.example');
+});
+
+test("HTML views run only when the reply allowed them and the workspace still does", () => {
+  const code = 'root = Col([HtmlView("<p>game</p>", 200, "Game")])';
+  expect(render(code, false, 3, false)).toContain("OpenUI source");
+  expect(render(code, false, 3, true)).toContain("turned off in this workspace");
+  const allowed = renderToStaticMarkup(
+    <HtmlViewsAllowed.Provider value>
+      <OpenUiRenderer program={{ code, streaming: false, version: 3, htmlView: true }} />
+    </HtmlViewsAllowed.Provider>,
+  );
+  expect(allowed).toContain("<iframe");
+  expect(allowed).toContain('sandbox="allow-scripts"');
+});
+
+test("form values and context travel visibly in the version 3 message", () => {
+  const event: ActionEvent = {
+    type: "continue_conversation",
+    params: { context: { orderId: 42 } },
+    humanFriendlyMessage: "Plan my trip",
+    formName: "form",
+    formState: { $pace: "Relaxed", days: { value: 3, componentType: "Slider" } },
+  };
+  expect(actionMessage(event, 3)).toBe(
+    'Plan my trip\n\n```json\n{\n  "$pace": "Relaxed",\n  "days": 3,\n  "context": {\n    "orderId": 42\n  }\n}\n```',
+  );
+  expect(actionMessage(event, 2)).toBe("Plan my trip");
+  expect(actionMessage({ ...event, humanFriendlyMessage: " " }, 3)).toBeUndefined();
 });
 
 test("the station example renders a status card with a follow-up button", () => {
@@ -63,7 +135,7 @@ test("older replies retain their original form and text signatures", () => {
   expect(render('root = Button("Go", @OpenUrl("https://example.org"))')).toContain("OpenUI source");
 });
 
-test("only enabled replies interpret fences, and rejected source stays between the paragraphs", () => {
+test("replies pick their library from metadata and rejected source stays between the paragraphs", () => {
   const part = {
     text: 'Before\n```openui-lang\nroot = Text("Blocked")\n```\nAfter',
     rejectedPrograms: [7],
@@ -74,4 +146,12 @@ test("only enabled replies interpret fences, and rejected source stays between t
   expect(stored).toMatch(/Before[\s\S]*OpenUI source[\s\S]*Blocked[\s\S]*After/);
   const plain = renderToStaticMarkup(<AssistantText part={part} metadata={{}} live={false} />);
   expect(plain).not.toContain("OpenUI source");
+  const current = renderToStaticMarkup(
+    <AssistantText
+      part={{ text: 'Intro\n```openui-lang\nroot = Col([Title("Plan", "lg")])\n```\n' }}
+      metadata={{ openUi: true, openUiVersion: 3 }}
+      live={false}
+    />,
+  );
+  expect(current).not.toContain("OpenUI source");
 });

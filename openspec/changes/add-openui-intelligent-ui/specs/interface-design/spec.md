@@ -4,7 +4,7 @@
 
 ### Requirement: Generative UI supports rich OpenUI compositions
 
-Programs SHALL render exclusively through Radium-registered components built on semantic tokens (flat surfaces, no added shadows, gradients, or decorative chrome) inside the standard content column. Registered components SHALL NOT render model-controlled strings as raw HTML and SHALL NOT pass model-controlled strings to `href`/`src` or navigation targets; text props render as text. There SHALL be no component that renders model-supplied HTML, CSS, or JavaScript, in an iframe or otherwise.
+Programs SHALL render only through registered components, inside the standard content column. Registered components SHALL NOT render model-supplied strings as raw HTML; text props SHALL render as text. Remote images SHALL load only through Radium's server, so the image host never receives the viewer's address, cookies or referrer. Model-supplied HTML, CSS or JavaScript SHALL run only in the sandboxed HTML view that the workspace switch controls.
 
 #### Scenario: A status card includes a follow-up
 
@@ -26,14 +26,39 @@ Programs SHALL render exclusively through Radium-registered components built on 
 - **WHEN** a program passes `<script>` markup as a Text prop
 - **THEN** it displays as literal text and executes nothing
 
-#### Scenario: No escape-hatch component exists
+#### Scenario: HTML runs only in the sandboxed view
 
-- **WHEN** a program names an HTML-artifact or script component
-- **THEN** validation rejects it server-side and the renderer drops it client-side
+- **WHEN** a program names an HTML-artifact component, or uses an HTML view the turn did not allow
+- **THEN** validation rejects it server-side and the client shows its source instead of running it
+
+#### Scenario: Remote image
+
+- **WHEN** a program shows an image from a URL a tool returned
+- **THEN** the browser requests it from Radium, Radium fetches it without the viewer's identity, and it refuses private, local or non-image targets
+
+#### Scenario: Image proxy refuses other sites
+
+- **WHEN** another site embeds Radium's image address while the user is signed in
+- **THEN** the request is refused
+
+#### Scenario: YouTube video
+
+- **WHEN** a program embeds a YouTube video
+- **THEN** it plays in a sandboxed frame from `youtube-nocookie.com`, the only third-party content a program loads directly
 
 ### Requirement: Program effects are limited to allowlisted host actions
 
-Program effects SHALL be limited to ordinary focus and typing, local state changes (`@Set`, `@Reset`) and explicit `@ToAssistant` actions that send visible text as a new user turn. Programs SHALL NOT fetch data, navigate, open URLs, or invoke tools or MCP servers.
+Program effects SHALL be limited to ordinary focus and typing, local state changes (`@Set`, `@Reset`), explicit `@ToAssistant` actions that send visible text as a new user turn, and links. A link or `@OpenUrl` SHALL open only after the user confirms it in the same dialog Markdown links use. Programs SHALL NOT fetch data or invoke tools or MCP servers.
+
+#### Scenario: Link needs confirmation
+
+- **WHEN** the user activates a link or an `@OpenUrl` button in a program
+- **THEN** a confirmation shows the full URL, and the page opens in a new tab without a referrer only after the user confirms
+
+#### Scenario: Form values are visible
+
+- **WHEN** the user submits a form whose action is `@ToAssistant`
+- **THEN** the sent message shows the form's values and any action context below the message text
 
 #### Scenario: Button click becomes a user message
 

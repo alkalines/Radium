@@ -1,5 +1,6 @@
 import { z } from "zod";
 
+import { responseFormatSchema } from "../chatroom/response-format";
 import { systemPromptSettingsSchema } from "../chatroom/system-prompt";
 import { limitSettingsSchema } from "../limits/settings";
 import { routingSettingsSchema } from "../routing/settings";
@@ -39,6 +40,13 @@ export const workspaceSettingsSchema = z.object({
   limits: limitSettingsSchema,
   /** Chatroom system prompt switches. */
   systemPrompt: systemPromptSettingsSchema,
+  /** How new chats format replies unless a chat chooses its own (Rich UI on by default). */
+  responseFormat: responseFormatSchema,
+  /**
+   * Rich UI may render sandboxed HTML/JavaScript views (games, animations); scripts may load from
+   * public CDNs. Off by default.
+   */
+  openUiHtmlView: z.boolean(),
 });
 
 export type WorkspaceSettings = z.infer<typeof workspaceSettingsSchema>;
@@ -57,6 +65,8 @@ export const workspaceDefaultsSchema = workspaceSettingsSchema.pick({
   mcpServers: true,
   workerTools: true,
   systemPrompt: true,
+  responseFormat: true,
+  openUiHtmlView: true,
 });
 
 export type WorkspaceDefaults = z.infer<typeof workspaceDefaultsSchema>;
@@ -70,6 +80,8 @@ export const workspaceSettingsUpdateSchema = z
   .object({
     enableChainOfThought: z.boolean(),
     systemPrompt: systemPromptSettingsSchema,
+    responseFormat: responseFormatSchema,
+    openUiHtmlView: z.boolean(),
     workerTools: z
       .array(chatWorkerToolSchema)
       .refine((tools) => new Set(tools).size === tools.length, "Worker tools must be unique."),

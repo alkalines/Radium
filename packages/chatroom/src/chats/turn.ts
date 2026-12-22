@@ -34,7 +34,8 @@ import {
 
 import type { ChatroomDeps } from "../deps";
 import { buildChatTools, type ChatTools } from "../tools/runtime";
-import { rejectedPrograms } from "../tools/openui-validation";
+import { openUiPrompt } from "../tools/openui-prompt";
+import { OPENUI_VERSION, rejectedPrograms } from "../tools/openui-validation";
 import { loadWorkspaceAccess, type WorkspaceContext } from "platform/workspaces/access";
 import { authorizeChat } from "./access";
 import { announceChatChange, chatAudience } from "./audience";
@@ -301,6 +302,10 @@ export async function handleChatTurn(deps: ChatroomDeps, request: Request): Prom
   );
 
   const systemPrompt = await resolveSystemPrompt(db, workspace.settings.systemPrompt, input.model);
+  // Rich UI follows the chat's own choice, else the workspace default.
+  const responseFormat = chat.responseFormat ?? workspace.settings.responseFormat;
+  const htmlView = workspace.settings.openUiHtmlView;
+  const openUiInstructions = responseFormat === "openui" ? openUiPrompt({ htmlView }) : undefined;
   let chatTools: ChatTools;
   try {
     chatTools = await buildChatTools(
@@ -426,7 +431,13 @@ export async function handleChatTurn(deps: ChatroomDeps, request: Request): Prom
     },
   };
   const selection = {
-    ...(chatTools.openUiInstructions ? { openUi: true, openUiVersion: 2 } : {}),
+    ...(openUiInstructions
+      ? {
+          openUi: true,
+          openUiVersion: OPENUI_VERSION,
+          ...(htmlView ? { openUiHtmlView: true } : {}),
+        }
+      : {}),
     model: input.model,
     ...(input.provider ? { provider: input.provider } : {}),
     ...(input.serviceTier ? { serviceTier: input.serviceTier } : {}),
@@ -449,12 +460,11 @@ export async function handleChatTurn(deps: ChatroomDeps, request: Request): Prom
       ? chatSystemPrompt({
           model: systemPrompt.model,
           codeMode: chatTools.codeModeInstructions,
-          openUi: chatTools.openUiInstructions,
+          openUi: openUiInstructions,
           catalog: chatTools.catalog,
         })
-      : [skillInstructions(chatTools.catalog), chatTools.openUiInstructions]
-          .filter(Boolean)
-          .join("\n\n") || undefined,
+      : [openUiInstructions, skillInstructions(chatTools.catalog)].filter(Boolean).join("\n\n") ||
+        undefined,
     messages: modelMessages,
     prepareStep: ({ messages: stepMessages }) => chatTools.instructions.prepare(stepMessages),
     tools,
@@ -518,8 +528,8 @@ export async function handleChatTurn(deps: ChatroomDeps, request: Request): Prom
       const withDurations = ended.map((message) => ({
         ...message,
         parts: message.parts.map((part, index) => {
-          if (part.type === "text" && chatTools.openUiInstructions && message.id === responseId) {
-            const rejected = rejectedPrograms(part.text);
+          if (part.type === "text" && openUiInstructions && message.id === responseId) {
+            const rejected = rejectedPrograms(part.text, { htmlView });
             if (rejected.length) return { ...part, rejectedPrograms: rejected };
           }
           if (part.type !== "reasoning" || index < (originalParts.get(message.id) ?? 0))

@@ -18,8 +18,9 @@ import { useTRPC } from "@/lib/use-trpc";
 
 /**
  * Chat defaults of the current workspace (owner-only; the route gates members): the model new
- * chats pre-select, the model that titles chats, the Chain of Thought timeline, and the system
- * prompt sent with every request. Unset models fall back to the first available model.
+ * chats pre-select, the model that titles chats, the Chain of Thought timeline, whether replies may
+ * use Rich UI, and the system prompt sent with every request. Unset models fall back to the first
+ * available model.
  */
 export function PreferencesPanel() {
   const { workspaceId } = useWorkspace();
@@ -42,6 +43,8 @@ export function PreferencesPanel() {
   const titleDecisionsModel = workspaceDefaults?.titleDecisionsModel;
   const chainOfThoughtEnabled = workspaceDefaults?.enableChainOfThought;
   const systemPrompt = workspaceDefaults?.systemPrompt;
+  const responseFormat = workspaceDefaults?.responseFormat;
+  const openUiHtmlView = workspaceDefaults?.openUiHtmlView;
   // The server also announces every change on the live feed; refreshing here makes the switch follow at once.
   const refreshSettings = {
     onSuccess: (_data: unknown, { workspace }: { workspace: string }) =>
@@ -131,6 +134,8 @@ export function PreferencesPanel() {
   const decisionsModelsLoading = sessionLoading || (enabled && decisionsModels === undefined);
   const chainOfThoughtLoading = chainOfThoughtEnabled === undefined;
   const systemPromptLoading = systemPrompt === undefined;
+  const responseFormatLoading = responseFormat === undefined;
+  const openUiHtmlViewLoading = openUiHtmlView === undefined;
 
   return (
     <>
@@ -217,6 +222,46 @@ export function PreferencesPanel() {
                 void persistSettings(
                   { enableChainOfThought },
                   "Failed to update Chain of Thought setting.",
+                )
+              }
+            />
+          )}
+        </Row>
+        <Row
+          title="Rich UI"
+          description="Let replies include charts, tables, and forms. Each chat can change it from the + menu."
+        >
+          {responseFormatLoading ? (
+            <Skeleton className="h-5 w-8 shrink-0" />
+          ) : (
+            <Switch
+              aria-label="Enable Rich UI"
+              checked={responseFormat === "openui"}
+              disabled={!isAuthenticated}
+              onCheckedChange={(checked) =>
+                void persistSettings(
+                  { responseFormat: checked ? "openui" : "markdown" },
+                  "Failed to update Rich UI setting.",
+                )
+              }
+            />
+          )}
+        </Row>
+        <Row
+          title="Interactive HTML views"
+          description="Let Rich UI replies run sandboxed HTML and JavaScript for games and animations. Scripts can load from public CDNs."
+        >
+          {openUiHtmlViewLoading ? (
+            <Skeleton className="h-5 w-8 shrink-0" />
+          ) : (
+            <Switch
+              aria-label="Enable interactive HTML views"
+              checked={openUiHtmlView}
+              disabled={!isAuthenticated || responseFormat === "markdown"}
+              onCheckedChange={(checked) =>
+                void persistSettings(
+                  { openUiHtmlView: checked },
+                  "Failed to update interactive HTML views setting.",
                 )
               }
             />

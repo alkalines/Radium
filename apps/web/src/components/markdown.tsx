@@ -1,7 +1,12 @@
 import { cjk } from "@streamdown/cjk";
 import { math } from "@streamdown/math";
 import * as React from "react";
-import { Streamdown, useIsCodeFenceIncomplete, type ExtraProps } from "streamdown";
+import {
+  Streamdown,
+  useIsCodeFenceIncomplete,
+  type ExtraProps,
+  type LinkSafetyConfig,
+} from "streamdown";
 
 import {
   CodeBlock,
@@ -12,6 +17,7 @@ import {
   CodeBlockLine,
   CodeBlockTitle,
 } from "@/components/ui/code-block";
+import { ExternalLinkDialog } from "@/components/external-link-dialog";
 import { MermaidDiagram } from "@/components/mermaid-diagram";
 import { useHighlightedCode } from "@/hooks/use-highlighted-code";
 import { cn } from "@/lib/utils";
@@ -71,6 +77,13 @@ function MarkdownCode({
 const components = { code: MarkdownCode };
 // Math uses the plugin default, `$$…$$` only, so prices like "$5 and $10" stay plain text.
 const plugins = { math, cjk };
+// Every reply link, in Markdown or Rich UI, confirms through the same dialog before it opens.
+const linkSafety: LinkSafetyConfig = {
+  enabled: true,
+  renderModal: ({ isOpen, onClose, onConfirm, url }) => (
+    <ExternalLinkDialog url={isOpen ? url : null} onClose={onClose} onConfirm={onConfirm} />
+  ),
+};
 
 /**
  * Agent Markdown rendered with Streamdown, which repairs unterminated syntax while a reply
@@ -95,6 +108,7 @@ export const Markdown = React.memo(
         components={components}
         plugins={plugins}
         isAnimating={isAnimating}
+        linkSafety={linkSafety}
         caret={isAnimating ? "block" : undefined}
       >
         {children}

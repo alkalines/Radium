@@ -120,6 +120,8 @@ describe("workspaceProcedure", () => {
       routing: DEFAULT_ROUTING_SETTINGS,
       limits: { warnPercent: 80, criticalPercent: 95, lowBalance: 5 },
       systemPrompt: { enabled: true, modelIdentity: true },
+      responseFormat: "openui",
+      openUiHtmlView: false,
     });
   });
 

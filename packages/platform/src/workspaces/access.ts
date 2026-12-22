@@ -1,3 +1,4 @@
+import { DEFAULT_RESPONSE_FORMAT } from "contracts/chatroom/response-format";
 import { DEFAULT_SYSTEM_PROMPT_SETTINGS } from "contracts/chatroom/system-prompt";
 import { DEFAULT_LIMIT_SETTINGS } from "contracts/limits/settings";
 import { DEFAULT_ROUTING_SETTINGS } from "contracts/routing/settings";
@@ -47,6 +48,8 @@ export function effectiveWorkspaceSettings(
     routing: row?.routing ?? DEFAULT_ROUTING_SETTINGS,
     limits: row?.limits ?? DEFAULT_LIMIT_SETTINGS,
     systemPrompt: row?.systemPrompt ?? DEFAULT_SYSTEM_PROMPT_SETTINGS,
+    responseFormat: row?.responseFormat ?? DEFAULT_RESPONSE_FORMAT,
+    openUiHtmlView: row?.openUiHtmlView ?? false,
   };
 }
 

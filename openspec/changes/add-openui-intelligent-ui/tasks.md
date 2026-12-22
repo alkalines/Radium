@@ -16,3 +16,21 @@ The local upstream integration test in `packages/server/src/chats/turn.test.ts` 
 - [x] 3.2 Verify the station card, rich compositions, unsafe input and schema alignment. Run web and package checks and validate OpenSpec.
 
 An isolated Chromium check rendered the station card, tabbed table and form. Clicking the checklist button passed the expected text to the send callback. The standalone web TypeScript check reports errors outside the OpenUI files.
+
+## 4. Render mode
+
+- [x] 4.1 Contracts and platform: add the response format values and workspace setting, add nullable `response_format` columns to `workspace_settings` and `chats`, and add a migration that removes the retired `openui` tool set id from stored selections.
+- [x] 4.2 Chatroom: return and accept the chat override in `chats.get` and `chats.create`, add `chats.setResponseFormat` for chat managers, resolve the effective format per turn, and remove OpenUI from tool sets and tool runtime.
+- [x] 4.3 Web: add the Composer + menu item, the differs-from-default chip, the draft snapshot field and the Chat defaults switch. Remove OpenUI from the Tools dialog and Tools settings.
+- [x] 4.4 Guidance: rewrite the model instructions and examples, and generate them once per process.
+- [x] 4.5 Verify: update affected tests, add default and override coverage, run package typechecks, lint, focused tests and `openspec validate --all --strict`. Record service-dependent tests that could not run.
+
+## 5. Intelligent UI library
+
+- [x] 5.1 Add the pinned library, wrap `Image` and `HtmlView`, render version 3 replies with its theme, and keep versions 1 and 2. Verified by the web spec, example and render tests.
+- [x] 5.2 Generate `openui-intelligent-spec.json`, validate version 3 programs (functions, `Action`, `@OpenUrl`, `@Each` loop variables, no `Query`/`Mutation`/`@Run`) and build the prompt from the library rules. Verified by the chatroom OpenUI tests.
+- [x] 5.3 Add the image proxy route with address classification, redirect re-checks, type sniffing, limits, rate limit and in-flight cap. Verified by the gateway media, image proxy and server route tests.
+- [x] 5.4 Add the workspace HTML view switch (contract, column, migration, Chat defaults row) and the turn metadata. Verified by the workspace settings and turn tests.
+- [x] 5.5 Route program links and `@OpenUrl` through the shared confirmation dialog, also used by Markdown, and send form values visibly. Verified in a browser on a standalone render.
+
+No signed-in end-to-end browser run was done. The dev app requires an account, and the standalone render did not use the app's Tailwind styles.

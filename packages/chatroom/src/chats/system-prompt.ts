@@ -54,7 +54,11 @@ export function skillInstructions(catalog?: SkillCatalog) {
   return sections.join("\n\n");
 }
 
-/** Keep the invariant orientation first, before all per-turn sections. */
+/**
+ * Keep the invariant orientation first. Rich UI guidance follows it because it only changes with
+ * the build and the workspace HTML view switch, so providers can cache both as one prefix before
+ * the per-turn sections.
+ */
 export function chatSystemPrompt(options: {
   model?: ChatModelIdentity;
   codeMode?: string;
@@ -62,10 +66,10 @@ export function chatSystemPrompt(options: {
   catalog?: SkillCatalog;
 }) {
   const sections = [RADIUM_ORIENTATION];
+  if (options.openUi) sections.push(options.openUi);
   const guidance = skillInstructions(options.catalog);
   if (guidance) sections.push(guidance);
   if (options.codeMode) sections.push(options.codeMode);
-  if (options.openUi) sections.push(options.openUi);
   const model = options.model;
   if (model) {
     // The slug comes from the request; JSON strings keep newlines and `#` inside each value.

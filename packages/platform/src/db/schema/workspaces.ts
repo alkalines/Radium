@@ -1,3 +1,4 @@
+import { RESPONSE_FORMATS } from "contracts/chatroom/response-format";
 import type { SystemPromptSettings } from "contracts/chatroom/system-prompt";
 import type { LimitSettings } from "contracts/limits/settings";
 import type { RoutingSettings } from "contracts/routing/settings";
@@ -111,31 +112,44 @@ export const workspaceMembers = pgTable(
  * Default MCP servers are the `workspace_default_mcp_servers` join table (`src/db/schema/tools.ts`),
  * so deleting a server drops it from defaults.
  */
-export const workspaceSettings = pgTable("workspace_settings", {
-  workspaceId: text("workspace_id")
-    .primaryKey()
-    .references(() => workspaces.id, { onDelete: "cascade" }),
-  defaultModel: text("default_model"),
-  titleModel: text("title_model"),
-  titleDecisionsModel: text("title_decisions_model"),
-  /** `null` means on. */
-  enableChainOfThought: boolean("enable_chain_of_thought"),
-  telemetry: jsonb("telemetry").$type<TelemetrySettings>(),
-  builtinToolSets: text("builtin_tool_sets")
-    .array()
-    .notNull()
-    .default(sql`'{}'::text[]`),
-  disabledBuiltinToolSets: text("disabled_builtin_tool_sets")
-    .array()
-    .notNull()
-    .default(sql`'{}'::text[]`),
-  workerTools: text("worker_tools")
-    .$type<ChatWorkerTool>()
-    .array()
-    .notNull()
-    .default(sql`'{}'::text[]`),
-  routing: jsonb("routing").$type<RoutingSettings>(),
-  limits: jsonb("limits").$type<LimitSettings>(),
-  systemPrompt: jsonb("system_prompt").$type<SystemPromptSettings>(),
-  createdAt: timestamp("created_at", { withTimezone: true, mode: "date" }).notNull().defaultNow(),
-});
+export const workspaceSettings = pgTable(
+  "workspace_settings",
+  {
+    workspaceId: text("workspace_id")
+      .primaryKey()
+      .references(() => workspaces.id, { onDelete: "cascade" }),
+    defaultModel: text("default_model"),
+    titleModel: text("title_model"),
+    titleDecisionsModel: text("title_decisions_model"),
+    /** `null` means on. */
+    enableChainOfThought: boolean("enable_chain_of_thought"),
+    telemetry: jsonb("telemetry").$type<TelemetrySettings>(),
+    builtinToolSets: text("builtin_tool_sets")
+      .array()
+      .notNull()
+      .default(sql`'{}'::text[]`),
+    disabledBuiltinToolSets: text("disabled_builtin_tool_sets")
+      .array()
+      .notNull()
+      .default(sql`'{}'::text[]`),
+    workerTools: text("worker_tools")
+      .$type<ChatWorkerTool>()
+      .array()
+      .notNull()
+      .default(sql`'{}'::text[]`),
+    routing: jsonb("routing").$type<RoutingSettings>(),
+    limits: jsonb("limits").$type<LimitSettings>(),
+    systemPrompt: jsonb("system_prompt").$type<SystemPromptSettings>(),
+    /** How new chats format replies; `null` means the default (`DEFAULT_RESPONSE_FORMAT`). */
+    responseFormat: text("response_format", { enum: RESPONSE_FORMATS }),
+    /** Whether Rich UI may render sandboxed HTML/JavaScript views; `null` means off. */
+    openUiHtmlView: boolean("open_ui_html_view"),
+    createdAt: timestamp("created_at", { withTimezone: true, mode: "date" }).notNull().defaultNow(),
+  },
+  (table) => [
+    check(
+      "workspace_settings_response_format_check",
+      sql`${table.responseFormat} is null or ${table.responseFormat} in ('markdown', 'openui')`,
+    ),
+  ],
+);

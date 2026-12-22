@@ -52,7 +52,8 @@ function ipv6Groups(hostname: string): number[] | undefined {
   return [...head, ...Array.from({ length: fill }, () => 0), ...tail];
 }
 
-type HostRisk = "metadata" | "link-local" | "loopback" | "private";
+/** Non-public address classes an SSRF guard refuses; `undefined` from a classifier means public. */
+export type HostRisk = "metadata" | "link-local" | "loopback" | "private";
 
 /** Packed IPv4 ranges by risk class; metadata exacts precede the ranges containing them. */
 const ipv4Ranges: ReadonlyArray<[number, number, HostRisk]> = [
@@ -66,6 +67,11 @@ const ipv4Ranges: ReadonlyArray<[number, number, HostRisk]> = [
   [0xac100000, 0xac1fffff, "private"],
   [0xc0a80000, 0xc0a8ffff, "private"],
   [0x64400000, 0x647fffff, "private"],
+  // Benchmarking 198.18.0.0/15, IETF protocol assignments 192.0.0.0/24.
+  [0xc6120000, 0xc613ffff, "private"],
+  [0xc0000000, 0xc00000ff, "private"],
+  // Multicast 224.0.0.0/4 through reserved 240.0.0.0/4, including broadcast 255.255.255.255.
+  [0xe0000000, 0xffffffff, "private"],
 ];
 
 function ipv4Risk(parts: readonly number[]): HostRisk | undefined {
@@ -76,22 +82,44 @@ function ipv4Risk(parts: readonly number[]): HostRisk | undefined {
   return undefined;
 }
 
+/** Risk of an IPv4 address embedded as two IPv6 groups. */
+function embeddedIpv4Risk(high: number, low: number): HostRisk | undefined {
+  return ipv4Risk([high >> 8, high & 255, low >> 8, low & 255]);
+}
+
+/**
+ * IPv4-mapped (`::ffff:0:0/96`), NAT64 (`64:ff9b::/96`) and 6to4 (`2002::/16`) addresses reach
+ * their embedded IPv4 address, so they classify as it does.
+ */
 function ipv6Risk(groups: readonly number[]): HostRisk | undefined {
-  const mapped =
-    groups[0] === 0 &&
-    groups[1] === 0 &&
-    groups[2] === 0 &&
-    groups[3] === 0 &&
-    groups[4] === 0 &&
-    groups[5] === 0xffff;
-  if (mapped)
-    return ipv4Risk([groups[6]! >> 8, groups[6]! & 255, groups[7]! >> 8, groups[7]! & 255]);
+  const zeroPrefix = groups.slice(0, 5).every((group) => group === 0);
+  if (zeroPrefix && groups[5] === 0xffff) return embeddedIpv4Risk(groups[6]!, groups[7]!);
+  const nat64 =
+    groups[0] === 0x64 && groups[1] === 0xff9b && groups.slice(2, 6).every((group) => group === 0);
+  if (nat64) return embeddedIpv4Risk(groups[6]!, groups[7]!);
+  if (groups[0] === 0x2002) return embeddedIpv4Risk(groups[1]!, groups[2]!);
+
   if (groups.every((group) => group === 0)) return "loopback";
   if (groups[7] === 1 && groups.slice(0, 7).every((group) => group === 0)) return "loopback";
   if ((groups[0]! & 0xffc0) === 0xfe80) return "link-local";
   if (groups[0] === 0xfd00 && groups[1] === 0x0ec2 && groups[7] === 0x254) return "metadata";
   if ((groups[0]! & 0xfe00) === 0xfc00) return "private";
+  // Multicast ff00::/8.
+  if ((groups[0]! & 0xff00) === 0xff00) return "private";
   return undefined;
+}
+
+/**
+ * Classify one bare IPv4/IPv6 address (as DNS resolution returns it, without brackets) for guards
+ * that vet the address actually dialled rather than the URL host. Input that is not an IP literal
+ * (a name, a zoned `fe80::1%eth0` address) fails closed as `private`.
+ */
+export function addressRisk(address: string): HostRisk | undefined {
+  const v4 = ipv4Parts(address);
+  if (v4) return ipv4Risk(v4);
+  const v6 = ipv6Groups(address);
+  if (v6) return ipv6Risk(v6);
+  return "private";
 }
 
 function hostRisk(url: URL): HostRisk | undefined {

@@ -1,59 +1,78 @@
-import { generateSystemPrompt } from "@openuidev/lang-core";
-import library from "./openui-spec.json";
-import { openUiFunctions } from "./openui-validation";
-import { OPENUI_TOOL_SET_ID } from "contracts/chatroom/tools";
+import { generateSystemPrompt, type PromptSpec } from "@openuidev/lang-core";
+import intelligent from "./openui-intelligent-spec.json";
 
-/** OpenUI 1.3 also suggests navigation and patching a persistent dashboard. Each chat block stands alone. */
-export function openUiPrompt(enabled: readonly string[]) {
-  if (!enabled.includes(OPENUI_TOOL_SET_ID)) return undefined;
-  const generated = generateSystemPrompt({
+/**
+ * Judgment before syntax: when UI helps, how a reply is shaped and how to keep numbers honest. The
+ * library's own rules and examples that follow teach composition and the syntax.
+ */
+const GUIDANCE = `# Rich UI
+
+Radium renders every \`openui-lang\` fence in your reply as interactive UI, in place between your Markdown paragraphs. Use it to show data, options and tools instead of describing them. Plain Markdown is still the right answer for conversation, explanations, opinions and short answers.
+
+## When to use UI
+- Use UI when structure carries the meaning: numbers to compare, trends, parts of a whole, rankings, options compared on several attributes, schedules, step-by-step guides, calculators, quizzes, or input the user has to give in several fields.
+- When the user asks for a chart, table, form, dashboard or anything visual, render it directly. Do not describe what you would build or ask for permission.
+- Prefer one focused program. Add another fence only for a separate artifact.
+- UI cannot fetch data or run tools. Call tools first, then render what they returned.
+
+## Shape of a reply
+1. Open with one or two sentences that answer the question.
+2. Put the detail in the UI.
+3. Close with a short takeaway: what stands out, a recommendation or a caveat. Do not repeat what the UI already shows.
+
+## Data
+- Use real values from the conversation, tool results, files or well-established facts. Never invent figures to fill a chart. When you illustrate with estimates or sample data, say so in the UI.
+- Keep units visible in titles, labels and table headers, and scale large numbers with @Format.
+- Order data meaningfully: by value for rankings, chronologically for time.
+
+## Radium specifics
+- Links and @OpenUrl ask the user to confirm before a page opens.
+- Form values and @ToAssistant context appear as JSON in the user's next message, so you can read them there.
+
+The rest of this section is the openui-lang syntax, the components Radium can render, and how to compose them.`;
+
+const HTML_VIEW_RULE = "; HtmlView only for a game or animation that needs a loop.";
+
+const prompts = new Map<boolean, string>();
+
+/**
+ * Rich UI instructions for the turn model, sent when a chat's response format is `openui`. Built
+ * from the Intelligent UI library spec generated into `openui-intelligent-spec.json` and its own
+ * prompt rules and examples, once per process for each HTML view setting. `HtmlView` is listed
+ * only when the workspace allows it.
+ */
+export function openUiPrompt(options: { htmlView: boolean }): string {
+  const cached = prompts.get(options.htmlView);
+  if (cached) return cached;
+
+  const spec = intelligent.spec as PromptSpec;
+  const library: PromptSpec = options.htmlView
+    ? spec
+    : {
+        ...spec,
+        components: Object.fromEntries(
+          Object.entries(spec.components).filter(([name]) => name !== "HtmlView"),
+        ),
+        componentGroups: spec.componentGroups?.map((group) => ({
+          ...group,
+          components: group.components.filter((name) => name !== "HtmlView"),
+        })),
+      };
+  const rules = intelligent.promptOptions.additionalRules.map((rule) =>
+    options.htmlView ? rule : rule.replace(HTML_VIEW_RULE, "."),
+  );
+  const prompt = generateSystemPrompt({
     library,
     promptOptions: {
-      inlineMode: true,
+      preamble: GUIDANCE,
       bindings: true,
-      builtinFunctions: false,
-      toolCalls: false,
-      preamble:
-        "Radium renders openui-lang fences as interactive UI in this chat. When asked for UI, render it directly. Use cards, tabs, charts, tables and forms when they help. Use only the registered signatures below.",
+      examples: intelligent.promptOptions.examples,
+      additionalRules: [
+        "Every program is complete and independent: write `root = Col(...)` first and define everything it references in the same fence (32 KiB maximum).",
+        ...rules,
+      ],
     },
   });
-  const instructions = generated
-    .replace(/^Props typed `ActionExpression`.*$/m, "")
-    .replace(/## Action — Button Behavior[\s\S]*?(?=## Hoisting)/, "")
-    .replace(
-      /You are in inline mode[\s\S]*?## Important Rules/,
-      `Answer in ordinary Markdown whenever it suffices. To include UI, put a complete independent program in each openui-lang fence (32 KiB maximum). You can include prose before and after it.
-
-For a status card with a follow-up:
-
-\`\`\`openui-lang
-root = Stack([summary])
-summary = Card([CardHeader("System status", "Today"), TextContent("All services available."), actions])
-actions = Buttons([Button("Details", @ToAssistant("Show service details"))], "row")
-\`\`\`
-
-For a comparison:
-
-\`\`\`openui-lang
-root = Stack([Card([CardHeader("Wins"), chart])])
-chart = BarChart(["Red", "Blue"], [Series("Wins", [3, 5])])
-\`\`\`
-
-For a form:
-
-\`\`\`openui-lang
-root = Stack([Form("feedback", actions, [field])])
-$note = ""
-field = FormControl("Note", Input("note", "Write a note", "text", null, $note))
-actions = Buttons([Button("Submit", @ToAssistant("Note: " + $note))])
-\`\`\`
-
-## Important Rules`,
-    );
-  return [
-    "# OpenUI",
-    instructions,
-    `Functions: ${openUiFunctions.map((name) => `@${name}`).join(", ")}.`,
-    "Use one action: @ToAssistant(message) for a new user turn, @Set($name, value) or @Reset($name) for local state.",
-  ].join("\n");
+  prompts.set(options.htmlView, prompt);
+  return prompt;
 }
