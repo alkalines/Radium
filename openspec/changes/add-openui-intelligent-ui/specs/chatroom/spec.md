@@ -37,7 +37,7 @@ Only the workspace owner SHALL change the default response format, and only chat
 
 ### Requirement: Optional inline assistant responses
 
-When Rich UI is on, the turn model MAY interleave Markdown with complete fenced `openui-lang` programs. Rendering SHALL require no extra generation and SHALL expose no rendering tool, either directly or through Code Mode.
+When Rich UI is on, the turn model MAY interleave Markdown with complete fenced `openui-lang` programs. Rendering a valid program SHALL require no extra generation, and Chatroom SHALL expose no rendering tool, either directly or through Code Mode.
 
 #### Scenario: Enabled reply
 
@@ -85,13 +85,70 @@ Every example in the guidance SHALL pass validation and render with the client l
 - **WHEN** the component library or the guidance changes
 - **THEN** every example program in the guidance validates on the server and renders on the client without the fallback source block
 
-### Requirement: Validate and preserve inline programs
+### Requirement: Programs that do not render are repaired
 
-The server SHALL validate finished programs without executing them. A program SHALL remain inert if it is over 32 KiB or incomplete, or if it uses an unknown component or function, a data query or mutation, or an action other than `@ToAssistant`, `@Set`, `@Reset` or `@OpenUrl`. Chatroom SHALL preserve the original assistant text, the library version and rendering eligibility through sealed history, fork and revert, even if the chat's response format changes later.
+When a Rich UI reply contains a program that would not render, Chatroom SHALL ask a repair model to correct it before the reply ends. A correction SHALL pass the same validation as any program before it is shown. A failed repair SHALL NOT fail, change or indefinitely delay the reply.
+
+#### Scenario: Swapped arguments
+
+- **WHEN** a reply calls a function with its arguments in the wrong order
+- **THEN** the repair model gets the program and the problems found, and the corrected program shows in place of the original in the live reply and in history
+
+#### Scenario: Program cut off midway
+
+- **WHEN** a reply's text ends inside a program
+- **THEN** the program is repaired like any other
+
+#### Scenario: Only the closing fence is missing
+
+- **WHEN** a reply's text ends after a complete program without its closing fence
+- **THEN** the program renders without a repair model call
+
+#### Scenario: Repair does not help
+
+- **WHEN** the repair model fails, takes longer than a minute or answers twice with a program that still does not render
+- **THEN** the reply is saved as written and the program shows its source
+
+#### Scenario: User stops the reply during a repair
+
+- **WHEN** the user stops the reply while a program is being repaired
+- **THEN** the repair stops and the reply is saved as written
+
+#### Scenario: Follow-up turn
+
+- **WHEN** the user continues a chat that has a repaired program
+- **THEN** the turn model reads the corrected program
+
+### Requirement: Repair model is a workspace choice
+
+The repair model SHALL be the workspace's Rich UI repair model, else its default model, else the chat's own model. Only the workspace owner SHALL choose the Rich UI repair model, from the chat models the workspace can route.
+
+#### Scenario: Owner picks a small model
+
+- **WHEN** the owner sets a Rich UI repair model and a later reply contains a broken program
+- **THEN** that model corrects the program, whichever model wrote the reply
+
+#### Scenario: Chosen model is no longer available
+
+- **WHEN** the workspace can no longer route the chosen model
+- **THEN** the setting reads as unset, and the chat's own model corrects broken programs until it is routable again
+
+### Requirement: Validate inline programs
+
+The server SHALL validate finished programs without executing them, and SHALL reject every program the client would not render. A program SHALL remain inert if it is over 32 KiB or incomplete, if its arguments do not match the component library, or if it uses an unknown component or function, a data query or mutation, or an action other than `@ToAssistant`, `@Set`, `@Reset` or `@OpenUrl`.
+
+#### Scenario: Examples and untrusted data
+
+- **WHEN** a fence appears inside a code example, user message or tool result
+- **THEN** it never becomes interactive UI
+
+### Requirement: Preserve inline programs in history
+
+Chatroom SHALL preserve the original assistant text, the library version, the repairs and rendering eligibility through sealed history, fork and revert, even if the chat's response format changes later.
 
 #### Scenario: History preserves a mixed response
 
-- **WHEN** a user reopens a reply containing prose, a valid program and an invalid program
+- **WHEN** a user reopens a reply containing prose, a valid program and an invalid program that was not repaired
 - **THEN** the valid program renders in place, the invalid one shows source and the prose remains readable
 
 #### Scenario: Earlier Rich UI replies after switching to Markdown
@@ -103,8 +160,3 @@ The server SHALL validate finished programs without executing them. A program SH
 
 - **WHEN** a user reopens a reply generated with an earlier component library
 - **THEN** it renders with that library's components
-
-#### Scenario: Examples and untrusted data
-
-- **WHEN** a fence appears inside a code example, user message or tool result
-- **THEN** it never becomes interactive UI

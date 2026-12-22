@@ -79,4 +79,9 @@ if (import.meta.main) {
     new URL("openui-intelligent-spec.json", tools),
     JSON.stringify(chatroomIntelligentLibrary(), null, 2) + "\n",
   );
+  // Argument types, so the server rejects exactly the programs the client would.
+  await Bun.write(
+    new URL("openui-intelligent-schema.json", tools),
+    JSON.stringify(intelligentLibrary.toJSONSchema(), null, 2) + "\n",
+  );
 }

@@ -7,7 +7,6 @@ import {
   type ASTNode,
 } from "@openuidev/lang-core";
 import { openUiComponents } from "./openui-components";
-import { inlineBlocks } from "./openui-blocks";
 import intelligentSpec from "./openui-intelligent-spec.json";
 import richSpec from "./openui-spec.json";
 
@@ -174,20 +173,6 @@ function checkReferences(statements: Map<string, ASTNode>, streaming: boolean) {
     path.delete(name);
   }
   visit("root");
-}
-
-/**
- * Seal rejection offsets alongside the original text, leaving surrounding prose untouched. Replies
- * are generated with {@link OPENUI_VERSION}.
- */
-export function rejectedPrograms(text: string, options: { htmlView: boolean }) {
-  return inlineBlocks(text).flatMap((block) =>
-    block.kind === "program" &&
-    (!block.closed ||
-      !validateOpenUi(block.code, { version: OPENUI_VERSION, htmlView: options.htmlView }).ok)
-      ? [block.offset]
-      : [],
-  );
 }
 
 /** Never evaluate expressions or run actions. Only live previews may have unresolved references. */

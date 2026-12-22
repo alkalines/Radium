@@ -39,6 +39,7 @@ export function effectiveWorkspaceSettings(
     defaultModel: row?.defaultModel ?? null,
     titleModel: row?.titleModel ?? null,
     titleDecisionsModel: row?.titleDecisionsModel ?? null,
+    openUiRepairModel: row?.openUiRepairModel ?? null,
     enableChainOfThought: row?.enableChainOfThought ?? true,
     telemetry: row?.telemetry ?? DEFAULT_TELEMETRY_SETTINGS,
     builtinToolSets: row?.builtinToolSets ?? [],

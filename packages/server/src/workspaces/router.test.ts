@@ -255,6 +255,7 @@ describe("settings", () => {
       defaultModel: null,
       titleModel: null,
       titleDecisionsModel: null,
+      openUiRepairModel: null,
       enableChainOfThought: true,
       builtinToolSets: [],
       disabledBuiltinToolSets: [],

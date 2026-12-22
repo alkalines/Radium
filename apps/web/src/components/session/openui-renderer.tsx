@@ -1,6 +1,6 @@
 import { useContext, useMemo, useState, type MouseEvent, type ReactNode } from "react";
 import { Renderer, type ActionEvent } from "@openuidev/react-lang";
-import { autoClose, createParser } from "@openuidev/lang-core";
+import { autoClose, createParser, split, tokenize } from "@openuidev/lang-core";
 import { ThemeProvider as IntelligentThemeProvider } from "@openuidev/intelligent-ui-library";
 import { validateOpenUi } from "chatroom/tools/openui-validation";
 import { library } from "./openui-library";
@@ -39,12 +39,39 @@ const theme: Theme = {
   shadowL: "none",
 };
 
-function renderable({ code, streaming, version, htmlView }: Program) {
-  if (code.length > 32768 || code.includes("]]>openui:")) return false;
-  const source = streaming ? autoClose(code).text : code;
-  if (!validateOpenUi(source, { streaming, version, htmlView }).ok) return false;
-  const parsed = parsers[version].parse(source);
-  return parsed.root && (streaming || !parsed.meta.errors.length);
+function RepairStatus() {
+  return (
+    <p
+      role="status"
+      className="w-fit rounded-full border bg-background px-3 py-1 text-xs text-muted-foreground"
+    >
+      Fixing this view…
+    </p>
+  );
+}
+
+/**
+ * The statements of a live program that are ready to show. Arguments arrive one at a time, and a
+ * half-written call can lay out differently from the finished one (a grid before its column
+ * count), so the statement being written waits until it is complete. A program that is one long
+ * `root` still grows as it is written.
+ */
+function settledStatements(code: string) {
+  const statements = split(tokenize(code));
+  const last = statements.at(-1);
+  if (!last || !statements.some(({ id }) => id === "root") || last.id === "root") return code;
+  const complete = /(?:[)\]}]\s*|\n)$/.test(code) && !autoClose(code).wasIncomplete;
+  return complete ? code : code.slice(0, last.start);
+}
+
+/** What the library can render of a program now, or `null` when it cannot be shown. */
+function renderableSource({ code, streaming, version, htmlView }: Omit<Program, "repairing">) {
+  if (code.length > 32768 || code.includes("]]>openui:")) return null;
+  const source = streaming ? settledStatements(code) : code;
+  const closed = streaming ? autoClose(source).text : source;
+  if (!validateOpenUi(closed, { streaming, version, htmlView }).ok) return null;
+  const { root, meta } = parsers[version].parse(closed);
+  return root && (streaming || !meta.errors.length) ? source : null;
 }
 
 /**
@@ -72,15 +99,24 @@ export function actionMessage(event: ActionEvent, version: Program["version"]) {
 }
 
 export default function OpenUiRenderer({ program }: { program: Program }) {
-  const { code, streaming, version, htmlView } = program;
+  const { code, streaming, repairing, version, htmlView } = program;
   const { resolvedTheme } = useTheme();
   const send = useContext(SendFromUi);
   const [link, setLink] = useState<string | null>(null);
-  const valid = useMemo(
-    () => renderable({ code, streaming, version, htmlView }),
+  const source = useMemo(
+    () => renderableSource({ code, streaming, version, htmlView }),
     [code, streaming, version, htmlView],
   );
-  if (!valid) return streaming ? null : <ProgramSource code={code} />;
+  // The last preview that rendered stays while the current text does not: clearing it would
+  // collapse the reply and move the reader's scroll position.
+  const [preview, setPreview] = useState<string | null>(null);
+  if (source !== null && preview !== source) setPreview(source);
+  const final = source !== null && !streaming;
+  const shown = source ?? (streaming || repairing ? preview : null);
+  if (shown === null) {
+    if (repairing) return <RepairStatus />;
+    return streaming ? null : <ProgramSource code={code} />;
+  }
 
   const mode = resolvedTheme === "dark" ? "dark" : "light";
   // Links inside a program (Link, inline Markdown) confirm before leaving, like Markdown replies.
@@ -93,18 +129,18 @@ export default function OpenUiRenderer({ program }: { program: Program }) {
   };
   const content = (
     <fieldset
-      disabled={streaming}
+      disabled={!final}
       className="radium-openui min-w-0 text-sm wrap-anywhere"
       onClickCapture={confirmLink}
       onAuxClickCapture={confirmLink}
     >
       <Renderer
         library={libraries[version]}
-        response={code}
-        isStreaming={streaming}
+        response={shown}
+        isStreaming={!final}
         publishObservability={false}
         onAction={(event) => {
-          if (streaming) return;
+          if (!final) return;
           if (event.type === "open_url") return setLink(externalUrl(event.params.url));
           const message = event.type === "continue_conversation" && actionMessage(event, version);
           if (message) send?.(message);
@@ -128,9 +164,14 @@ export default function OpenUiRenderer({ program }: { program: Program }) {
     );
   }
   return (
-    <>
+    <div className="relative min-w-0">
       {themed}
+      {repairing && !final ? (
+        <div className="absolute inset-x-0 bottom-2 flex justify-center">
+          <RepairStatus />
+        </div>
+      ) : null}
       <ExternalLinkDialog url={link} onClose={() => setLink(null)} />
-    </>
+    </div>
   );
 }

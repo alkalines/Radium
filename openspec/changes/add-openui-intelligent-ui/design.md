@@ -2,7 +2,7 @@
 
 ## Context
 
-Rich UI is a per-chat render mode, independent of tool selection and model tool support. The assistant writes complete `openui-lang` fences in ordinary text. The raw text travels through the existing resumable stream and sealed message history. No new jobs, ports or topics are needed. Three nullable columns are added (`chats.response_format`, `workspace_settings.response_format`, `workspace_settings.open_ui_html_view`), along with one HTTP route for the image proxy.
+Rich UI is a per-chat render mode, independent of tool selection and model tool support. The assistant writes complete `openui-lang` fences in ordinary text. The raw text travels through the existing resumable stream and sealed message history. No new jobs, ports or topics are needed. Four nullable columns are added (`chats.response_format`, `workspace_settings.response_format`, `workspace_settings.open_ui_html_view`, `workspace_settings.open_ui_repair_model`), along with one HTTP route for the image proxy.
 
 ## Decisions
 
@@ -25,7 +25,11 @@ Generate instructions with `@openuidev/lang-core` 1.3.0, once per process for ea
 
 Version 3 validation admits the library's components and functions plus `@ToAssistant`, `@Set`, `@Reset`, `@OpenUrl` and `Action([...])`. `Query`, `Mutation` and `@Run` stay out, so programs never fetch. `@Each` loop variables are not treated as missing statements. Form values and `@ToAssistant` context are appended to the sent message as a visible JSON block of at most 8 KiB, never hidden.
 
-Mark Rich UI replies in message metadata with the library version. Scan top-level fences on the server before sealing and on the client during streaming and replay. Validate each program independently with the expression parser and bounded reference traversal. Only the client evaluates approved expressions. Preserve rejected source for inspection and keep controls inactive during streaming.
+Mark Rich UI replies in message metadata with the library version. Scan top-level fences on the server before sealing and on the client during streaming and replay. Validate each program independently with the expression parser and bounded reference traversal, then with the library's argument types. `openui-intelligent-schema.json`, generated next to the prompt spec, lets the server use the same parser as the client; before, the server accepted programs that the client then showed as source. Only the client evaluates approved expressions. Preserve rejected source for inspection and keep controls inactive during streaming.
+
+Repair programs in the turn, not later (`packages/chatroom/src/tools/openui-repair.ts`). Chats are end-to-end encrypted, so the server has the plaintext only while the reply streams. A watcher on the model stream starts a repair when a broken fence closes and holds only the `finish` part until running repairs settle, so text never waits. Each repair gets two attempts and 60 seconds, and one request repairs at most four programs. Corrections travel in the message metadata as `openUiRepairs`, pairs of the exact source and its replacement, so the assistant text stays as written. We rejected rewriting the text because streamed deltas cannot be taken back, and an offset key because continued replies add text parts. We rejected a client-triggered repair because it needs a second route that accepts plaintext and a write to a sealed message. The repair model gets the library syntax without the guidance and examples, the program and the problems found, but not the conversation. The setting is `workspace_settings.open_ui_repair_model`, written by `gateway.models.setOpenUiRepairModel` like the title model.
+
+Keep a live program mounted. The renderer used to blank the program on every prefix that did not validate and to remount it when the fence closed. It now keeps the last source that rendered and shows only finished statements once `root` is complete, because a call without its last arguments can lay out differently, such as a grid before its column count. We rejected a minimum height during streaming because releasing it at the end causes the same jump.
 
 Remove waiting interactions. Forms bind local state and use explicit actions for follow-ups through the normal send path. Old tool calls remain ordinary history traces. Keep the Gateway adapter reading across filtered frames until it produces output or settles.
 
@@ -35,6 +39,7 @@ Remove waiting interactions. Forms bind local state and use explicit actions for
 - Gateway and chatroom tests cover address classification and proxy refusals: private targets, redirects, SVG, mismatched bytes, oversize and the in-flight cap. A server test covers the route's 401 and 403.
 - Server tests cover default and override resolution, chat-manager authorization, the shape of workspace settings and version 3 metadata on streamed turns.
 - A browser check of a standalone render confirmed charts, a KPI row, the form, the carousel, proxied image requests, the link confirmation and visible form values.
+- A headless browser run of `SessionThread` streamed the library examples and a trip planner token by token and measured the reply's height and scroll position each frame. See task 6.3.
 
 ## Risks
 

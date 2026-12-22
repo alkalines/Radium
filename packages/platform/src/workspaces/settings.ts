@@ -42,30 +42,33 @@ export function settingsKey(workspace: string) {
 export const settingsProcedures = {
   /**
    * The workspace's effective Chatroom defaults, for the owner and every member. A default,
-   * title, or decisions title model the workspace can no longer route (provider removed,
-   * disabled, no credential) reads as `null`; the stored choice comes back once it is routable
-   * again. Routability is
+   * title, decisions title, or Rich UI repair model the workspace can no longer route (provider
+   * removed, disabled, no credential) reads as `null`; the stored choice comes back once it is
+   * routable again. Routability is
    * the gateway domain's catalogue decision, reached through the host-injected
    * `ctx.routableModels` port (its settings writer validates the same way on write); without
    * a gateway wired, the stored choice reads back as-is.
    */
   settings: workspaceProcedure.output(workspaceDefaultsSchema).query(async ({ ctx }) => {
-    const { defaultModel, titleModel, titleDecisionsModel } = ctx.workspace.settings;
-    const chosen = [defaultModel, titleModel, titleDecisionsModel].filter(
-      (model) => model !== null,
-    );
+    const { settings } = ctx.workspace;
+    const chosen = [
+      settings.defaultModel,
+      settings.titleModel,
+      settings.titleDecisionsModel,
+      settings.openUiRepairModel,
+    ].filter((model) => model !== null);
     const routable = ctx.routableModels
       ? await ctx.routableModels(ctx.db, ctx.workspace.id, chosen)
       : new Set(chosen);
+    const ifRoutable = (model: string | null) =>
+      model !== null && routable.has(model) ? model : null;
 
     return workspaceDefaultsSchema.parse({
-      ...ctx.workspace.settings,
-      defaultModel: defaultModel !== null && routable.has(defaultModel) ? defaultModel : null,
-      titleModel: titleModel !== null && routable.has(titleModel) ? titleModel : null,
-      titleDecisionsModel:
-        titleDecisionsModel !== null && routable.has(titleDecisionsModel)
-          ? titleDecisionsModel
-          : null,
+      ...settings,
+      defaultModel: ifRoutable(settings.defaultModel),
+      titleModel: ifRoutable(settings.titleModel),
+      titleDecisionsModel: ifRoutable(settings.titleDecisionsModel),
+      openUiRepairModel: ifRoutable(settings.openUiRepairModel),
     });
   }),
 

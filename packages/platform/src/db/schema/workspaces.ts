@@ -121,6 +121,7 @@ export const workspaceSettings = pgTable(
     defaultModel: text("default_model"),
     titleModel: text("title_model"),
     titleDecisionsModel: text("title_decisions_model"),
+    openUiRepairModel: text("open_ui_repair_model"),
     /** `null` means on. */
     enableChainOfThought: boolean("enable_chain_of_thought"),
     telemetry: jsonb("telemetry").$type<TelemetrySettings>(),

@@ -77,12 +77,31 @@ Program effects SHALL be limited to ordinary focus and typing, local state chang
 
 ### Requirement: Streaming and history rendering are stable and causal
 
-As assistant text streams, the renderer SHALL update each inline program in place without layout animation, preserve surrounding Markdown in order, and show saved content without entrance motion. Invalid prefixes SHALL stay quiet while streaming. Invalid or unfinished programs SHALL show labelled inert source when finished.
+As assistant text streams, the renderer SHALL update each inline program in place without layout animation, preserve surrounding Markdown in order, and show saved content without entrance motion. A live program SHALL show its finished statements and SHALL keep what it already shows while later text is unfinished or invalid. Finishing a reply SHALL NOT rebuild a program that is already on screen.
 
 #### Scenario: Partial program renders progressively
 
 - **WHEN** the model is still streaming a program whose first statements are complete
 - **THEN** the completed prefix renders and updates in place without animating size changes
+
+#### Scenario: Reader's position while a program streams
+
+- **WHEN** the reader watches or scrolls up in a reply while statements are added to its program
+- **THEN** what is on screen stays, new parts appear below it, and the reader is not moved to another part of the reply
+
+#### Scenario: Program fence is being typed
+
+- **WHEN** the reply's text ends in the first characters of a program fence
+- **THEN** no code block appears before the program does
+
+### Requirement: Broken programs keep their preview while being fixed
+
+While a reply is still open, a finished program that does not render SHALL keep its last preview, with its controls off and a note that it is being fixed. Invalid or unfinished programs SHALL show labelled inert source when the reply is finished.
+
+#### Scenario: Broken program is being fixed
+
+- **WHEN** a finished program does not render and its reply is still open
+- **THEN** the last preview stays with a "Fixing this view" note, and the corrected program takes its place
 
 #### Scenario: Invalid finished program falls back
 

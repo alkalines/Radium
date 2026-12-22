@@ -34,8 +34,10 @@ import {
 
 import type { ChatroomDeps } from "../deps";
 import { buildChatTools, type ChatTools } from "../tools/runtime";
+import { openUiRepairs } from "../tools/openui-blocks";
 import { openUiPrompt } from "../tools/openui-prompt";
-import { OPENUI_VERSION, rejectedPrograms } from "../tools/openui-validation";
+import { openUiRepairer, rejectedPrograms, withRepairedPrograms } from "../tools/openui-repair";
+import { OPENUI_VERSION } from "../tools/openui-validation";
 import { loadWorkspaceAccess, type WorkspaceContext } from "platform/workspaces/access";
 import { authorizeChat } from "./access";
 import { announceChatChange, chatAudience } from "./audience";
@@ -50,6 +52,7 @@ import {
   generateChatTitle,
   generateChatTitleByExtraction,
   type ChatTitle,
+  routableTextModel,
   titleDecisionsModelFor,
   titleModelFor,
 } from "./titles";
@@ -331,7 +334,7 @@ export async function handleChatTurn(deps: ChatroomDeps, request: Request): Prom
     modelMessages = await inlineStoredFiles(
       { db, blobs },
       workspace.id,
-      await convertToModelMessages(messages, { tools }),
+      await convertToModelMessages(withRepairedPrograms(messages), { tools }),
     );
     await chatTools.instructions.restore(messages, responseId);
   } catch {
@@ -484,10 +487,33 @@ export async function handleChatTurn(deps: ChatroomDeps, request: Request): Prom
     abortSignal: generation.signal,
   });
 
+  const repairer = openUiInstructions
+    ? openUiRepairer({
+        htmlView,
+        previous: last?.role === "assistant" ? openUiRepairs(last.metadata) : [],
+        signal: generation.signal,
+        async model() {
+          const { openUiRepairModel, defaultModel } = workspace.settings;
+          const preferred = openUiRepairModel ?? defaultModel;
+          // The chat's own model answers when the preferred one cannot be routed now.
+          const slug = (await routableTextModel(db, workspace.id, preferred)) ?? input.model;
+          return deps.completion(
+            {
+              workspaceId: workspace.id,
+              chat: { chatId: chat.id, userId },
+              capture: chatCaptureContext(workspace, userId),
+            },
+            slug,
+            {},
+          );
+        },
+      })
+    : undefined;
+
   const reasoningStarts = new Map<string, { startedAt: number; index: number }>();
   const reasoningDurations: number[] = [];
   const uiStream = toUIMessageStream({
-    stream: result.stream,
+    stream: repairer ? repairer.watch(result.stream) : result.stream,
     originalMessages: messages,
     generateMessageId: () => responseId,
     sendSources: true,
@@ -508,10 +534,12 @@ export async function handleChatTurn(deps: ChatroomDeps, request: Request): Prom
           reasoningDurations[timing.index] = Math.ceil((Date.now() - timing.startedAt) / 1000);
         }
       }
+      const repairs = repairer?.metadata();
       if (part.type === "finish") {
         const performance = aggregatePerformance(generations, previous);
         return {
           ...selection,
+          ...repairs,
           gatewayExecutions,
           ...chatTools.instructions.metadata(),
           usage: part.totalUsage,
@@ -519,8 +547,8 @@ export async function handleChatTurn(deps: ChatroomDeps, request: Request): Prom
         };
       }
       return part.type === "start-step"
-        ? { ...selection, ...chatTools.instructions.metadata() }
-        : selection;
+        ? { ...selection, ...repairs, ...chatTools.instructions.metadata() }
+        : { ...selection, ...repairs };
     },
     onEnd: async ({ messages: ended, isAborted, isCancelled, outcome, responseMessage }) => {
       let reasoningIndex = 0;
@@ -528,6 +556,7 @@ export async function handleChatTurn(deps: ChatroomDeps, request: Request): Prom
       const withDurations = ended.map((message) => ({
         ...message,
         parts: message.parts.map((part, index) => {
+          // Marks the text as written; readers prefer a repair from the metadata over the source.
           if (part.type === "text" && openUiInstructions && message.id === responseId) {
             const rejected = rejectedPrograms(part.text, { htmlView });
             if (rejected.length) return { ...part, rejectedPrograms: rejected };

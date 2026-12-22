@@ -111,6 +111,7 @@ describe("workspaceProcedure", () => {
       defaultModel: null,
       titleModel: null,
       titleDecisionsModel: null,
+      openUiRepairModel: null,
       enableChainOfThought: true,
       telemetry: DEFAULT_TELEMETRY_SETTINGS,
       builtinToolSets: [],

@@ -34,3 +34,11 @@ An isolated Chromium check rendered the station card, tabbed table and form. Cli
 - [x] 5.5 Route program links and `@OpenUrl` through the shared confirmation dialog, also used by Markdown, and send form values visibly. Verified in a browser on a standalone render.
 
 No signed-in end-to-end browser run was done. The dev app requires an account, and the standalone render did not use the app's Tailwind styles.
+
+## 6. Repair and steady streaming
+
+- [x] 6.1 Reject on the server every program the client would not render: generate `openui-intelligent-schema.json` and check argument types. Verified by the chatroom repair tests and the web schema test.
+- [x] 6.2 Repair broken programs before the reply ends: watcher, two attempts, time limit, message metadata, corrected programs in later turns, and the Rich UI repair model setting (contract, column, migration, `gateway.models.setOpenUiRepairModel`, Chat defaults row). Verified by the chatroom repair tests and the server turn, settings and catalogue tests.
+- [x] 6.3 Keep live programs mounted, show finished statements only, hide a half-typed fence and show the repair note. Verified by the web OpenUI tests and a headless Chromium run of `SessionThread`: before, a streamed program collapsed 9 to 17 times and moved the scroll position by up to 584 px; after, it never shrank, remounted or scrolled back.
+
+The repair model's answers were simulated in tests. A repair by a live provider and the settings row in a signed-in browser remain unverified.

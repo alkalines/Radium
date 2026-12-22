@@ -210,6 +210,7 @@ function AssistantParts({ message, isLive, showChainOfThought }: SessionMessageP
             part={part}
             metadata={message.role === "assistant" ? message.metadata : undefined}
             live={isLive && index === lastTextIndex}
+            messageLive={isLive}
           />
         </Reveal>
       );

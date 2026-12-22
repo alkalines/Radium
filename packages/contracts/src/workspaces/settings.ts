@@ -19,6 +19,8 @@ export const workspaceSettingsSchema = z.object({
   titleModel: z.string().nullable(),
   /** Decisions model slug used to extract chat titles; `null` means the LLM title path. */
   titleDecisionsModel: z.string().nullable(),
+  /** Model slug that repairs Rich UI a reply got wrong; `null` means none chosen. */
+  openUiRepairModel: z.string().nullable(),
   /** Show reasoning output in Chatroom. Defaults to on. */
   enableChainOfThought: z.boolean(),
   /** Gateway capture. Owner-only configuration: procedures must not return it to members. */
@@ -59,6 +61,7 @@ export const workspaceDefaultsSchema = workspaceSettingsSchema.pick({
   defaultModel: true,
   titleModel: true,
   titleDecisionsModel: true,
+  openUiRepairModel: true,
   enableChainOfThought: true,
   builtinToolSets: true,
   disabledBuiltinToolSets: true,

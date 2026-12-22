@@ -3,9 +3,10 @@ import { renderToStaticMarkup } from "react-dom/server";
 import type { ActionEvent } from "@openuidev/react-lang";
 import { AssistantText, HtmlViewsAllowed, type Program } from "./openui";
 import OpenUiRenderer, { actionMessage } from "./openui-renderer";
-import { proxiedImageSrc } from "./openui-intelligent";
+import { intelligentLibrary, proxiedImageSrc } from "./openui-intelligent";
 import { chatroomIntelligentLibrary, chatroomLibrary } from "../../../scripts/generate-openui";
 import spec from "../../../../../packages/chatroom/src/tools/openui-spec.json";
+import intelligentSchema from "../../../../../packages/chatroom/src/tools/openui-intelligent-schema.json";
 import intelligentSpec from "../../../../../packages/chatroom/src/tools/openui-intelligent-spec.json";
 
 function render(
@@ -14,7 +15,19 @@ function render(
   version: Program["version"] = 2,
   htmlView = false,
 ) {
-  return renderToStaticMarkup(<OpenUiRenderer program={{ code, streaming, version, htmlView }} />);
+  return renderToStaticMarkup(
+    <OpenUiRenderer program={{ code, streaming, repairing: false, version, htmlView }} />,
+  );
+}
+
+function reply(
+  part: { text: string; rejectedPrograms?: number[] },
+  metadata: object,
+  live = false,
+) {
+  return renderToStaticMarkup(
+    <AssistantText part={part} metadata={metadata} live={live} messageLive={live} />,
+  );
 }
 
 afterEach(() => {
@@ -24,6 +37,7 @@ afterEach(() => {
 test("the exported Chatroom schemas match the active libraries", () => {
   expect(chatroomLibrary()).toEqual(spec);
   expect(JSON.parse(JSON.stringify(chatroomIntelligentLibrary()))).toEqual(intelligentSpec);
+  expect(JSON.parse(JSON.stringify(intelligentLibrary.toJSONSchema()))).toEqual(intelligentSchema);
 });
 
 test("every Intelligent UI prompt example renders without falling back to source", () => {
@@ -68,7 +82,9 @@ test("HTML views run only when the reply allowed them and the workspace still do
   expect(render(code, false, 3, true)).toContain("turned off in this workspace");
   const allowed = renderToStaticMarkup(
     <HtmlViewsAllowed.Provider value>
-      <OpenUiRenderer program={{ code, streaming: false, version: 3, htmlView: true }} />
+      <OpenUiRenderer
+        program={{ code, streaming: false, repairing: false, version: 3, htmlView: true }}
+      />
     </HtmlViewsAllowed.Provider>,
   );
   expect(allowed).toContain("<iframe");
@@ -140,18 +156,59 @@ test("replies pick their library from metadata and rejected source stays between
     text: 'Before\n```openui-lang\nroot = Text("Blocked")\n```\nAfter',
     rejectedPrograms: [7],
   };
-  const stored = renderToStaticMarkup(
-    <AssistantText part={part} metadata={{ openUi: true }} live={false} />,
+  expect(reply(part, { openUi: true })).toMatch(
+    /Before[\s\S]*OpenUI source[\s\S]*Blocked[\s\S]*After/,
   );
-  expect(stored).toMatch(/Before[\s\S]*OpenUI source[\s\S]*Blocked[\s\S]*After/);
-  const plain = renderToStaticMarkup(<AssistantText part={part} metadata={{}} live={false} />);
-  expect(plain).not.toContain("OpenUI source");
-  const current = renderToStaticMarkup(
-    <AssistantText
-      part={{ text: 'Intro\n```openui-lang\nroot = Col([Title("Plan", "lg")])\n```\n' }}
-      metadata={{ openUi: true, openUiVersion: 3 }}
-      live={false}
-    />,
+  expect(reply(part, {})).not.toContain("OpenUI source");
+  expect(
+    reply(
+      { text: 'Intro\n```openui-lang\nroot = Col([Title("Plan", "lg")])\n```\n' },
+      { openUi: true, openUiVersion: 3 },
+    ),
+  ).not.toContain("OpenUI source");
+});
+
+test("a repaired program replaces its rejected source", () => {
+  const source = 'root = Col([Text(@Format(5, "currency", "EUR", 0))])\n';
+  const part = { text: `\`\`\`openui-lang\n${source}\`\`\``, rejectedPrograms: [0] };
+  const metadata = { openUi: true, openUiVersion: 3 };
+  expect(reply(part, metadata)).toContain("OpenUI source");
+  const code = 'root = Col([Text(@Format(5, "currency", 0, "EUR"))])';
+  expect(reply(part, { ...metadata, openUiRepairs: [{ source, code }] })).not.toContain(
+    "OpenUI source",
   );
-  expect(current).not.toContain("OpenUI source");
+  expect(render(source, false, 3)).toContain("OpenUI source");
+  expect(render(code, false, 3)).toContain("€5");
+});
+
+test("a broken program reads as being fixed while its reply is still open", () => {
+  const program = {
+    code: "root = Unknown()",
+    streaming: false,
+    version: 3,
+    htmlView: false,
+  } as const;
+  const html = renderToStaticMarkup(<OpenUiRenderer program={{ ...program, repairing: true }} />);
+  expect(html).toContain("Fixing this view");
+  expect(html).not.toContain("OpenUI source");
+});
+
+test("a live program shows finished statements and holds back the one being written", () => {
+  const html = render(
+    'root = Col([first, second])\nfirst = Title("Ready", "lg")\nsecond = Grid([Text("Half',
+    true,
+    3,
+  );
+  expect(html).toContain("Ready");
+  expect(html).not.toContain("Half");
+});
+
+test("a fence that is still being typed does not show as a code block", () => {
+  const metadata = { openUi: true, openUiVersion: 3 };
+  for (const fence of ["`", "```", "```openui", "```openui-la"]) {
+    const html = reply({ text: `Intro\n\n${fence}` }, metadata, true);
+    expect(html).toContain("Intro");
+    expect(html).not.toMatch(/`|openui|<pre/);
+  }
+  expect(reply({ text: "Intro\n\n```python" }, metadata, true)).toContain("python");
 });

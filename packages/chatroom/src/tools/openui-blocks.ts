@@ -1,3 +1,17 @@
+import { z } from "zod";
+
+const repairsSchema = z.object({
+  openUiRepairs: z.array(z.object({ source: z.string().min(1), code: z.string() })),
+});
+
+/** A program that did not render (`source`, exactly as fenced) and the one shown in its place. */
+export type OpenUiRepair = z.infer<typeof repairsSchema>["openUiRepairs"][number];
+
+/** Repairs recorded in an assistant message's metadata. */
+export function openUiRepairs(metadata: unknown): OpenUiRepair[] {
+  return repairsSchema.safeParse(metadata).data?.openUiRepairs ?? [];
+}
+
 export type InlineBlock =
   | { kind: "markdown"; text: string; offset: number }
   | { kind: "program"; code: string; offset: number; closed: boolean };

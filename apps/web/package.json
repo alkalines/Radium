@@ -8,7 +8,7 @@
     "vite:dev": "bun run build:notifications-sw && vite dev",
     "vite:build": "bun run build:notifications-sw && vite build",
     "build:notifications-sw": "bun build src/notifications-sw.ts --target browser --outfile public/notifications-sw.js",
-    "generate:openui": "bun scripts/generate-openui.ts && bun run --cwd ../.. format packages/chatroom/src/tools/openui-spec.json packages/chatroom/src/tools/openui-intelligent-spec.json",
+    "generate:openui": "bun scripts/generate-openui.ts && bun run --cwd ../.. format packages/chatroom/src/tools/openui-spec.json packages/chatroom/src/tools/openui-intelligent-spec.json packages/chatroom/src/tools/openui-intelligent-schema.json",
     "vite:start": "bun .output/server/index.mjs",
     "start": "bun .output/server/index.mjs",
     "lint": "oxlint",

@@ -18,9 +18,9 @@ import { useTRPC } from "@/lib/use-trpc";
 
 /**
  * Chat defaults of the current workspace (owner-only; the route gates members): the model new
- * chats pre-select, the model that titles chats, the Chain of Thought timeline, whether replies may
- * use Rich UI, and the system prompt sent with every request. Unset models fall back to the first
- * available model.
+ * chats pre-select, the models that title chats and repair Rich UI, the Chain of Thought timeline,
+ * whether replies may use Rich UI, and the system prompt sent with every request. Unset models fall
+ * back to the first available model.
  */
 export function PreferencesPanel() {
   const { workspaceId } = useWorkspace();
@@ -41,6 +41,7 @@ export function PreferencesPanel() {
   const defaultModel = workspaceDefaults?.defaultModel;
   const titleModel = workspaceDefaults?.titleModel;
   const titleDecisionsModel = workspaceDefaults?.titleDecisionsModel;
+  const openUiRepairModel = workspaceDefaults?.openUiRepairModel;
   const chainOfThoughtEnabled = workspaceDefaults?.enableChainOfThought;
   const systemPrompt = workspaceDefaults?.systemPrompt;
   const responseFormat = workspaceDefaults?.responseFormat;
@@ -59,6 +60,9 @@ export function PreferencesPanel() {
   const setTitleDecisionsModel = useMutation(
     trpc.gateway.models.setTitleDecisionsModel.mutationOptions(refreshSettings),
   );
+  const setOpenUiRepairModel = useMutation(
+    trpc.gateway.models.setOpenUiRepairModel.mutationOptions(refreshSettings),
+  );
   const updateSettings = useMutation(
     trpc.workspaces.updateSettings.mutationOptions(refreshSettings),
   );
@@ -66,11 +70,13 @@ export function PreferencesPanel() {
   const [open, setOpen] = useState(false);
   const [titleOpen, setTitleOpen] = useState(false);
   const [decisionsTitleOpen, setDecisionsTitleOpen] = useState(false);
+  const [repairOpen, setRepairOpen] = useState(false);
   const selected = models?.find((model) => model.slug === defaultModel);
   const selectedTitleModel = models?.find((model) => model.slug === titleModel);
   const selectedDecisionsTitleModel = decisionsModels?.find(
     (model) => model.slug === titleDecisionsModel,
   );
+  const selectedRepairModel = models?.find((model) => model.slug === openUiRepairModel);
   const chatModels =
     models?.filter(
       (model) =>
@@ -115,6 +121,20 @@ export function PreferencesPanel() {
       }
     },
     [isAuthenticated, setTitleDecisionsModel, workspaceId],
+  );
+
+  const persistOpenUiRepairModel = useCallback(
+    async (model: string | null) => {
+      if (!isAuthenticated || !workspaceId) return;
+      try {
+        await setOpenUiRepairModel.mutateAsync({ workspace: workspaceId, model });
+      } catch (error) {
+        toast.error(
+          error instanceof Error ? error.message : "Failed to update Rich UI repair model.",
+        );
+      }
+    },
+    [isAuthenticated, setOpenUiRepairModel, workspaceId],
   );
 
   const persistSettings = useCallback(
@@ -202,6 +222,27 @@ export function PreferencesPanel() {
             onOpenChange={setDecisionsTitleOpen}
             onSelect={(slug) => void persistTitleDecisionsModel(slug)}
             onReset={() => void persistTitleDecisionsModel(null)}
+          />
+        </Row>
+        <Row
+          title="Rich UI repair model"
+          description="Corrects charts, tables, and forms a reply got wrong. Unset follows the default model."
+        >
+          <ModelPicker
+            models={chatModels}
+            selectedSlug={openUiRepairModel}
+            label={
+              selectedRepairModel
+                ? modelDisplayName(selectedRepairModel)
+                : "Auto (default chat model)"
+            }
+            isLoading={modelsLoading}
+            signInRequired={signInRequired}
+            disabled={!isAuthenticated}
+            open={repairOpen}
+            onOpenChange={setRepairOpen}
+            onSelect={(slug) => void persistOpenUiRepairModel(slug)}
+            onReset={() => void persistOpenUiRepairModel(null)}
           />
         </Row>
       </GroupList>
