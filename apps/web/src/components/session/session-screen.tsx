@@ -77,6 +77,7 @@ import {
   applyAcpDraft,
 } from "./acp/config-controls";
 import { ApprovalPrompt } from "./approval-gate";
+import { fetchChat } from "./chat-fetch";
 import { HtmlViewsAllowed, SendFromUi } from "./openui";
 import { QUESTION_DISMISSED_MESSAGE, QuestionPrompt } from "./question-prompt";
 import { RunInterruptionCard, type RunInterruption } from "./run-interruption";
@@ -852,6 +853,7 @@ export const SessionScreen = memo(function SessionScreen({
     () =>
       new SessionTransport({
         api: "/api/chat",
+        fetch: fetchChat,
         credentials: "include",
         body: {
           model: selectedModel,
