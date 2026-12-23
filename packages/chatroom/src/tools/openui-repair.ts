@@ -39,15 +39,6 @@ export function programErrors(code: string, options: { htmlView: boolean }): str
   return errors.length || root ? errors : ["Declare root = Component(...)."];
 }
 
-/** Offsets of the programs in a finished text that the client must keep as source. */
-export function rejectedPrograms(text: string, options: { htmlView: boolean }): number[] {
-  return inlineBlocks(text).flatMap((block) =>
-    block.kind === "program" && (!block.closed || programErrors(block.code, options).length > 0)
-      ? [block.offset]
-      : [],
-  );
-}
-
 /** The program in a model answer: the first fence's content, or the whole answer without one. */
 function programFrom(answer: string): string {
   const fence = /^ {0,3}```[^\n]*\n/m.exec(answer);
@@ -94,7 +85,9 @@ export async function repairProgram(
 /**
  * Watches one reply and repairs the programs in it that would not render. A repair starts as soon
  * as its fence closes and runs beside the reply; the `finish` part waits for the running ones, so
- * the final message metadata can carry them. A failed or stopped repair changes nothing.
+ * the final message metadata can carry them. Every settled repair is reported at once, also one
+ * that did not help: its program is recorded as its own replacement, so readers stop waiting for
+ * it. A stopped repair changes nothing.
  *
  * @param options.previous Repairs already stored on the message this request continues.
  * @param options.model Resolves the repair model; called only once a program needs it.
@@ -110,18 +103,22 @@ export function openUiRepairer(options: {
   const running: Array<Promise<void>> = [];
   let reported = repairs.length;
   let text = "";
+  let report = () => {};
 
   async function repair(source: string, errors: string[]) {
+    let code: string | null = null;
     try {
-      const code = await repairProgram(await options.model(), source, {
+      code = await repairProgram(await options.model(), source, {
         htmlView: options.htmlView,
         errors,
         signal: AbortSignal.any([options.signal, AbortSignal.timeout(REPAIR_TIMEOUT_MS)]),
       });
-      if (code !== null) repairs.push({ source, code });
     } catch {
       console.warn("[chats] Rich UI repair failed");
     }
+    if (options.signal.aborted) return;
+    repairs.push({ source, code: code ?? source });
+    report();
   }
 
   function scan(ended: boolean) {
@@ -134,6 +131,7 @@ export function openUiRepairer(options: {
       if (!errors.length) repairs.push({ source: block.code, code: block.code });
       else if (block.code.trim() && running.length < MAX_REPAIRS)
         running.push(repair(block.code, errors));
+      else if (block.code) repairs.push({ source: block.code, code: block.code });
     }
   }
 
@@ -143,6 +141,17 @@ export function openUiRepairer(options: {
     ): ReadableStream<TextStreamPart<TOOLS>> {
       return stream.pipeThrough(
         new TransformStream<TextStreamPart<TOOLS>, TextStreamPart<TOOLS>>({
+          start(controller) {
+            // Metadata travels with stream parts. The model may be silent for a while (a long tool
+            // call), so a settled repair sends an empty `raw` part, which readers never see.
+            report = () => {
+              try {
+                controller.enqueue({ type: "raw", rawValue: undefined });
+              } catch {
+                // The reply failed or its reader left before the repair settled.
+              }
+            };
+          },
           async transform(part, controller) {
             if (part.type === "text-start") text = "";
             else if (part.type === "text-delta") {

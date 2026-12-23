@@ -117,12 +117,14 @@ function parseStatements(code: string, dialect: Dialect) {
   const statements = new Map<string, ASTNode>();
   const tokens = tokenize(code);
   // split and parseExpression recover from malformed input and can silently drop trailing calls.
-  const componentToken = tokenize("Text()")[0]?.t;
+  const [componentToken, openParen] = tokenize("Text()").map(({ t }) => t);
   const functionToken = tokenize("@Sum()")[0]?.t;
-  for (const { t, v } of tokens) {
+  for (const [index, { t, v }] of tokens.entries()) {
     const name = String(v);
+    // Only a call names a component: `{Hotel: 1}` and `row.Hotel` are data with capitalized keys.
     if (
       t === componentToken &&
+      tokens[index + 1]?.t === openParen &&
       !Object.hasOwn(dialect.components, name) &&
       !dialect.reserved.has(name)
     )

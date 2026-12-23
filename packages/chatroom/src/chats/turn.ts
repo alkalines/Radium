@@ -36,7 +36,7 @@ import type { ChatroomDeps } from "../deps";
 import { buildChatTools, type ChatTools } from "../tools/runtime";
 import { openUiRepairs } from "../tools/openui-blocks";
 import { openUiPrompt } from "../tools/openui-prompt";
-import { openUiRepairer, rejectedPrograms, withRepairedPrograms } from "../tools/openui-repair";
+import { openUiRepairer, withRepairedPrograms } from "../tools/openui-repair";
 import { OPENUI_VERSION } from "../tools/openui-validation";
 import { loadWorkspaceAccess, type WorkspaceContext } from "platform/workspaces/access";
 import { authorizeChat } from "./access";
@@ -556,11 +556,6 @@ export async function handleChatTurn(deps: ChatroomDeps, request: Request): Prom
       const withDurations = ended.map((message) => ({
         ...message,
         parts: message.parts.map((part, index) => {
-          // Marks the text as written; readers prefer a repair from the metadata over the source.
-          if (part.type === "text" && openUiInstructions && message.id === responseId) {
-            const rejected = rejectedPrograms(part.text, { htmlView });
-            if (rejected.length) return { ...part, rejectedPrograms: rejected };
-          }
           if (part.type !== "reasoning" || index < (originalParts.get(message.id) ?? 0))
             return part;
           const duration = reasoningDurations[reasoningIndex++];

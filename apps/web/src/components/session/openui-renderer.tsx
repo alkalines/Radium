@@ -11,7 +11,7 @@ import { ThemeProvider, type Theme } from "@openuidev/react-components/theme";
 import { ExternalLinkDialog, externalUrl } from "@/components/external-link-dialog";
 import "@openuidev/react-ui/layered/styles/index.css";
 import "./openui.css";
-import { ProgramSource, SendFromUi, type Program } from "./openui";
+import { ProgramSkeleton, ProgramSource, RepairStatus, SendFromUi, type Program } from "./openui";
 
 const libraries = { 1: library, 2: richLibrary, 3: intelligentLibrary };
 
@@ -39,17 +39,6 @@ const theme: Theme = {
   shadowL: "none",
 };
 
-function RepairStatus() {
-  return (
-    <p
-      role="status"
-      className="w-fit rounded-full border bg-background px-3 py-1 text-xs text-muted-foreground"
-    >
-      Fixing this view…
-    </p>
-  );
-}
-
 /**
  * The statements of a live program that are ready to show. Arguments arrive one at a time, and a
  * half-written call can lay out differently from the finished one (a grid before its column
@@ -65,7 +54,12 @@ function settledStatements(code: string) {
 }
 
 /** What the library can render of a program now, or `null` when it cannot be shown. */
-function renderableSource({ code, streaming, version, htmlView }: Omit<Program, "repairing">) {
+function renderableSource({
+  code,
+  streaming,
+  version,
+  htmlView,
+}: Pick<Program, "code" | "streaming" | "version" | "htmlView">) {
   if (code.length > 32768 || code.includes("]]>openui:")) return null;
   const source = streaming ? settledStatements(code) : code;
   const closed = streaming ? autoClose(source).text : source;
@@ -99,7 +93,7 @@ export function actionMessage(event: ActionEvent, version: Program["version"]) {
 }
 
 export default function OpenUiRenderer({ program }: { program: Program }) {
-  const { code, streaming, repairing, version, htmlView } = program;
+  const { code, streaming, repairing, replyWritten, version, htmlView } = program;
   const { resolvedTheme } = useTheme();
   const send = useContext(SendFromUi);
   const [link, setLink] = useState<string | null>(null);
@@ -114,8 +108,9 @@ export default function OpenUiRenderer({ program }: { program: Program }) {
   const final = source !== null && !streaming;
   const shown = source ?? (streaming || repairing ? preview : null);
   if (shown === null) {
-    if (repairing) return <RepairStatus />;
-    return streaming ? null : <ProgramSource code={code} />;
+    if (streaming) return <ProgramSkeleton />;
+    if (repairing) return <RepairStatus replyWritten={replyWritten} />;
+    return <ProgramSource code={code} />;
   }
 
   const mode = resolvedTheme === "dark" ? "dark" : "light";
@@ -164,11 +159,11 @@ export default function OpenUiRenderer({ program }: { program: Program }) {
     );
   }
   return (
-    <div className="relative min-w-0">
+    <div className="min-w-0">
       {themed}
       {repairing && !final ? (
-        <div className="absolute inset-x-0 bottom-2 flex justify-center">
-          <RepairStatus />
+        <div className="mt-2">
+          <RepairStatus replyWritten={replyWritten} />
         </div>
       ) : null}
       <ExternalLinkDialog url={link} onClose={() => setLink(null)} />

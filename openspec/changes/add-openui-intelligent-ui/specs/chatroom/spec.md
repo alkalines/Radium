@@ -87,7 +87,7 @@ Every example in the guidance SHALL pass validation and render with the client l
 
 ### Requirement: Programs that do not render are repaired
 
-When a Rich UI reply contains a program that would not render, Chatroom SHALL ask a repair model to correct it before the reply ends. A correction SHALL pass the same validation as any program before it is shown. A failed repair SHALL NOT fail, change or indefinitely delay the reply.
+When a Rich UI reply contains a program that would not render, Chatroom SHALL ask a repair model to correct it before the reply ends. The assistant SHALL keep writing and running tools while a repair runs, and readers SHALL learn the outcome of each repair when it ends. A correction SHALL pass the same validation as any program before it is shown. A failed repair SHALL NOT fail, change or indefinitely delay the reply.
 
 #### Scenario: Swapped arguments
 
@@ -103,6 +103,11 @@ When a Rich UI reply contains a program that would not render, Chatroom SHALL as
 
 - **WHEN** a reply's text ends after a complete program without its closing fence
 - **THEN** the program renders without a repair model call
+
+#### Scenario: Repair ends during a long tool call
+
+- **WHEN** a repair ends while the assistant writes nothing
+- **THEN** readers get its outcome then, not with the assistant's next output
 
 #### Scenario: Repair does not help
 
@@ -135,7 +140,12 @@ The repair model SHALL be the workspace's Rich UI repair model, else its default
 
 ### Requirement: Validate inline programs
 
-The server SHALL validate finished programs without executing them, and SHALL reject every program the client would not render. A program SHALL remain inert if it is over 32 KiB or incomplete, if its arguments do not match the component library, or if it uses an unknown component or function, a data query or mutation, or an action other than `@ToAssistant`, `@Set`, `@Reset` or `@OpenUrl`.
+The server SHALL validate finished programs without executing them, and SHALL reject every program the client would not render and no program it would. A program SHALL remain inert if it is over 32 KiB or incomplete, if its arguments do not match the component library, or if it uses an unknown component or function, a data query or mutation, or an action other than `@ToAssistant`, `@Set`, `@Reset` or `@OpenUrl`.
+
+#### Scenario: Data with capitalized names
+
+- **WHEN** a program's data has keys that look like component names, such as `{Hotel: "Platzl"}`
+- **THEN** the program renders
 
 #### Scenario: Examples and untrusted data
 
@@ -144,7 +154,7 @@ The server SHALL validate finished programs without executing them, and SHALL re
 
 ### Requirement: Preserve inline programs in history
 
-Chatroom SHALL preserve the original assistant text, the library version, the repairs and rendering eligibility through sealed history, fork and revert, even if the chat's response format changes later.
+Chatroom SHALL preserve the original assistant text, the library version, the repairs and whether the turn allowed HTML views through sealed history, fork and revert, even if the chat's response format changes later. A saved program SHALL be validated again, against its own library version, each time it is shown.
 
 #### Scenario: History preserves a mixed response
 

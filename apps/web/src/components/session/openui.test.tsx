@@ -1,7 +1,7 @@
-import { afterEach, expect, test } from "bun:test";
+import { afterEach, beforeAll, expect, test } from "bun:test";
 import { renderToStaticMarkup } from "react-dom/server";
 import type { ActionEvent } from "@openuidev/react-lang";
-import { AssistantText, HtmlViewsAllowed, type Program } from "./openui";
+import { AssistantText, HtmlViewsAllowed, prepareOpenUi, type Program } from "./openui";
 import OpenUiRenderer, { actionMessage } from "./openui-renderer";
 import { intelligentLibrary, proxiedImageSrc } from "./openui-intelligent";
 import { chatroomIntelligentLibrary, chatroomLibrary } from "../../../scripts/generate-openui";
@@ -16,19 +16,35 @@ function render(
   htmlView = false,
 ) {
   return renderToStaticMarkup(
-    <OpenUiRenderer program={{ code, streaming, repairing: false, version, htmlView }} />,
+    <OpenUiRenderer
+      program={{ code, streaming, repairing: false, replyWritten: false, version, htmlView }}
+    />,
   );
 }
 
-function reply(
-  part: { text: string; rejectedPrograms?: number[] },
-  metadata: object,
-  live = false,
-) {
+function reply(part: { text: string }, metadata: object, live = false, messageLive = live) {
   return renderToStaticMarkup(
-    <AssistantText part={part} metadata={metadata} live={live} messageLive={live} />,
+    <AssistantText
+      part={part}
+      metadata={metadata}
+      live={live}
+      messageLive={messageLive}
+      replyWritten={messageLive && !live}
+    />,
   );
 }
+
+// Static markup cannot wait for the lazy renderer, so load it as opening a saved chat does.
+beforeAll(() =>
+  prepareOpenUi([
+    {
+      id: "a",
+      role: "assistant",
+      metadata: { openUi: true },
+      parts: [{ type: "text", text: "```openui-lang\n```" }],
+    },
+  ]),
+);
 
 afterEach(() => {
   Reflect.deleteProperty(globalThis, "location");
@@ -83,7 +99,14 @@ test("HTML views run only when the reply allowed them and the workspace still do
   const allowed = renderToStaticMarkup(
     <HtmlViewsAllowed.Provider value>
       <OpenUiRenderer
-        program={{ code, streaming: false, repairing: false, version: 3, htmlView: true }}
+        program={{
+          code,
+          streaming: false,
+          repairing: false,
+          replyWritten: false,
+          version: 3,
+          htmlView: true,
+        }}
       />
     </HtmlViewsAllowed.Provider>,
   );
@@ -127,12 +150,12 @@ more = TabItem("details", "Details", [TextContent("More")])`);
   expect(html).toContain("Wins");
 });
 
-test("streamed content renders while incomplete and invalid programs stay quiet until finished", () => {
+test("streamed content renders while incomplete and a program with nothing to show holds its place", () => {
   expect(render('root = Stack([TextContent("First"),TextContent("Sec', true)).toContain("First");
   expect(render('root = Stack([first, second])\nfirst = TextContent("Early")', true)).toContain(
     "Early",
   );
-  expect(render("root = Unknown(", true)).toBe("");
+  expect(render("root = Unknown(", true)).toContain("Loading view");
   expect(render("root = Unknown()")).toContain("OpenUI source");
   const text = render(
     'root = Stack([TextContent("<script>bad()</script> ![pixel](https://example.org)")])',
@@ -152,10 +175,7 @@ test("older replies retain their original form and text signatures", () => {
 });
 
 test("replies pick their library from metadata and rejected source stays between the paragraphs", () => {
-  const part = {
-    text: 'Before\n```openui-lang\nroot = Text("Blocked")\n```\nAfter',
-    rejectedPrograms: [7],
-  };
+  const part = { text: 'Before\n```openui-lang\nroot = Unknown("Blocked")\n```\nAfter' };
   expect(reply(part, { openUi: true })).toMatch(
     /Before[\s\S]*OpenUI source[\s\S]*Blocked[\s\S]*After/,
   );
@@ -170,7 +190,7 @@ test("replies pick their library from metadata and rejected source stays between
 
 test("a repaired program replaces its rejected source", () => {
   const source = 'root = Col([Text(@Format(5, "currency", "EUR", 0))])\n';
-  const part = { text: `\`\`\`openui-lang\n${source}\`\`\``, rejectedPrograms: [0] };
+  const part = { text: `\`\`\`openui-lang\n${source}\`\`\`` };
   const metadata = { openUi: true, openUiVersion: 3 };
   expect(reply(part, metadata)).toContain("OpenUI source");
   const code = 'root = Col([Text(@Format(5, "currency", 0, "EUR"))])';
@@ -181,16 +201,32 @@ test("a repaired program replaces its rejected source", () => {
   expect(render(code, false, 3)).toContain("€5");
 });
 
-test("a broken program reads as being fixed while its reply is still open", () => {
-  const program = {
-    code: "root = Unknown()",
-    streaming: false,
-    version: 3,
-    htmlView: false,
-  } as const;
-  const html = renderToStaticMarkup(<OpenUiRenderer program={{ ...program, repairing: true }} />);
-  expect(html).toContain("Fixing this view");
+test("data with capitalized keys renders, also in a reply saved as rejected", () => {
+  const code = `root = Col([Title(rows[0].Hotel), Chart("bar", rows, "Hotel", ["Low", "High"])])
+rows = [{Hotel: "Motel One", Low: 95, High: 160}, {Hotel: "Platzl", Low: 220, High: 380}]
+`;
+  const part = { text: `\`\`\`openui-lang\n${code}\`\`\``, rejectedPrograms: [0] };
+  const html = reply(part, { openUi: true, openUiVersion: 3 });
+  expect(html).toContain("Motel One");
   expect(html).not.toContain("OpenUI source");
+});
+
+test("a broken program reads as being fixed until its repair settles, not until the reply ends", () => {
+  const metadata = { openUi: true, openUiVersion: 3 };
+  const source = "root = Unknown()\n";
+  // Closed by its fence, or cut off by the end of the text.
+  for (const text of [`\`\`\`openui-lang\n${source}\`\`\``, `\`\`\`openui-lang\n${source}`]) {
+    const fixing = reply({ text }, metadata, false, true);
+    expect(fixing).toContain("Reply written. Fixing this view");
+    expect(fixing).not.toContain("OpenUI source");
+    const failed = { ...metadata, openUiRepairs: [{ source, code: source }] };
+    const settled = reply({ text }, failed, false, true);
+    expect(settled).toContain("OpenUI source");
+    expect(settled).not.toContain("Fixing this view");
+  }
+  const writing = reply({ text: `\`\`\`openui-lang\n${source}\`\`\`\nMore` }, metadata, true);
+  expect(writing).toContain("Fixing this view");
+  expect(writing).not.toContain("Reply written");
 });
 
 test("a live program shows finished statements and holds back the one being written", () => {

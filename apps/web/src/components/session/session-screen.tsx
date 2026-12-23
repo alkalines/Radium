@@ -48,10 +48,10 @@ import {
   getUsageMetadata,
   withoutUnfinishedStep,
 } from "@/components/session/message-parts";
+import { SessionLoading } from "@/components/session/session-loading";
 import { SessionThread } from "@/components/session/session-thread";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
-import { Spinner } from "@/components/ui/spinner";
 import type { TabProjectHint } from "@/components/window/window-tabs";
 import { useWorkspace } from "@/components/workspaces/workspace-provider";
 import { useWorkerPresenceClock } from "@/components/workspaces/worker-presence";
@@ -78,7 +78,7 @@ import {
 } from "./acp/config-controls";
 import { ApprovalPrompt } from "./approval-gate";
 import { fetchChat } from "./chat-fetch";
-import { HtmlViewsAllowed, SendFromUi } from "./openui";
+import { HtmlViewsAllowed, prepareOpenUi, SendFromUi } from "./openui";
 import { QUESTION_DISMISSED_MESSAGE, QuestionPrompt } from "./question-prompt";
 import { RunInterruptionCard, type RunInterruption } from "./run-interruption";
 import { TodoPanel, useTodoTrayItems } from "./todo-list";
@@ -330,6 +330,7 @@ export const SessionScreen = memo(function SessionScreen({
         chat.sealedQueue ? openQueue(chat.sealedQueue, context) : undefined,
         chat.sealedTitle ? openTitle(chat.sealedTitle, context) : undefined,
       ]);
+      await prepareOpenUi(opened.messages);
       if (cancelled) {
         return;
       }
@@ -347,6 +348,10 @@ export const SessionScreen = memo(function SessionScreen({
       setPersisted(undefined);
       setQueue(undefined);
       setOpenedTitle(undefined);
+      // Until the keys of a reloaded page are restored or found locked, the chat is still loading.
+      if (error instanceof KeysLockedError && keyManager.getSnapshot().state === "signed-out") {
+        return;
+      }
       setContentFailure(
         error instanceof KeysLockedError
           ? "Unlock to read"
@@ -1854,10 +1859,10 @@ export const SessionScreen = memo(function SessionScreen({
 
       {isEmpty ? null : (
         <>
-          {isWaitingForChat && visiblePendingPrompt === undefined ? (
-            <div className="flex min-h-0 flex-1 items-center justify-center">
-              <Spinner className="text-muted-foreground" />
-            </div>
+          {/* Opened history reaches `useChat` one render later; until then the thread is empty. */}
+          {(isWaitingForChat || (persisted && seededChatId !== chatId)) &&
+          visiblePendingPrompt === undefined ? (
+            <SessionLoading />
           ) : (
             <SendFromUi.Provider
               value={

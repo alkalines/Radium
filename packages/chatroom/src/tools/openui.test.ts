@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 import { createLibrary, createParser, defineComponent } from "@openuidev/lang-core";
 import { openUiComponents } from "./openui-components";
 import intelligent from "./openui-intelligent-spec.json";
-import { rejectedPrograms } from "./openui-repair";
+import { programErrors } from "./openui-repair";
 import { validateOpenUi } from "./openui-validation";
 import { inlineBlocks } from "./openui-blocks";
 import { openUiPrompt } from "./openui-prompt";
@@ -33,7 +33,7 @@ test("every library example validates as a version 3 program", () => {
   }
 });
 
-test("only top-level fences split Markdown, preserving source and rejecting individual blocks", () => {
+test("only top-level fences split Markdown, preserving source and individual blocks", () => {
   const example = "````markdown\n```openui-lang\nroot = Unknown()\n```\n````\n";
   const valid = '```openui-lang\r\nroot = Text("Ready")\r\n```\r\n';
   const bad = '```openui\nroot = Query("data")\n```\n';
@@ -45,10 +45,6 @@ test("only top-level fences split Markdown, preserving source and rejecting indi
     { kind: "markdown", text: "More\n" },
     { kind: "program", closed: true },
     { kind: "program", closed: false },
-  ]);
-  expect(rejectedPrograms(text, { htmlView: false })).toEqual([
-    text.indexOf(bad),
-    text.indexOf(partial),
   ]);
 });
 
@@ -104,6 +100,7 @@ test.each([
   'root = Col([Form([Input($email, "Email", "text", null, {required: true, email: true}), Button("Send", @ToAssistant("Subscribe me"))])])\n$email = ""',
   'root = Col([Text(@Format(@Sum([1, 2]), "currency", 2, "EUR"))])',
   'root = Col([YouTube("dQw4w9WgXcQ")])',
+  'root = Col([Chart("bar", rows, "Hotel", ["Low"]), Text(rows[0].Hotel)])\nrows = [{Hotel: "Platzl", Low: 220}]',
 ])("version 3 accepts Intelligent UI programs (case %#)", (code) => {
   expect(validateOpenUi(code, { version: 3 })).toEqual({ ok: true });
 });
@@ -115,6 +112,11 @@ test.each([
   ['root = Mutation("post")', "Mutation"],
   ["root = Col([Text(@Invented(1))])", "Invented"],
   ['root = Col([TextContent("old")])', "TextContent"],
+  // Calls the parser would drop, or that sit where data keys are allowed.
+  ['root = Col([Text("ok")])\nunused = 1 Query("secret")', "Query"],
+  ['root = Col([Text("ok")])\nunused = {Query("secret"): 1}', "Query"],
+  ['root = Col([Text("ok")])\nunused = row.Query("secret")', "Query"],
+  ["root = Col([Missing])", "Missing"],
 ])("version 3 rejects unsupported source (case %#)", (code, reason) => {
   expect(validateOpenUi(code, { version: 3 })).toEqual({
     ok: false,
@@ -125,7 +127,6 @@ test.each([
 test("HtmlView validates only when the turn allowed it", () => {
   const code = 'root = Col([HtmlView("<canvas></canvas>", 240, "Game")])';
   expect(validateOpenUi(code, { version: 3, htmlView: true })).toEqual({ ok: true });
-  const fenced = "```openui-lang\n" + code + "\n```\n";
-  expect(rejectedPrograms(fenced, { htmlView: false })).toEqual([0]);
-  expect(rejectedPrograms(fenced, { htmlView: true })).toEqual([]);
+  expect(programErrors(code, { htmlView: false })).not.toEqual([]);
+  expect(programErrors(code, { htmlView: true })).toEqual([]);
 });

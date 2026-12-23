@@ -4,7 +4,10 @@ const repairsSchema = z.object({
   openUiRepairs: z.array(z.object({ source: z.string().min(1), code: z.string() })),
 });
 
-/** A program that did not render (`source`, exactly as fenced) and the one shown in its place. */
+/**
+ * A program that did not render (`source`, exactly as fenced) and the one shown in its place. Both
+ * are the same when no repair helped, or when only the closing fence was missing.
+ */
 export type OpenUiRepair = z.infer<typeof repairsSchema>["openUiRepairs"][number];
 
 /** Repairs recorded in an assistant message's metadata. */

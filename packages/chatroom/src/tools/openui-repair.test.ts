@@ -48,8 +48,9 @@ async function run(
       controller.close();
     },
   });
+  // Settled repairs add empty `raw` parts; everything the model wrote passes unchanged.
   const passed = await Array.fromAsync(repairer.watch(stream));
-  expect(passed).toEqual(parts);
+  expect(passed.filter((part): boolean => part.type !== "raw")).toEqual(parts);
   return repairer.metadata().openUiRepairs;
 }
 
@@ -89,15 +90,16 @@ test("a program cut off midway is repaired once the text ends", async () => {
   ]);
 });
 
-test("useless answers, provider failures and a stopped reply leave the program as written", async () => {
-  expect(await run(fence(broken), answering(broken, "root = Unknown()"))).toBeUndefined();
-  expect(await run(fence(broken), answering(""))).toBeUndefined();
+test("a repair that does not help settles on the program as written; a stopped one records nothing", async () => {
+  const unchanged = [{ source: broken, code: broken }];
+  expect(await run(fence(broken), answering(broken, "root = Unknown()"))).toEqual(unchanged);
+  expect(await run(fence(broken), answering(""))).toEqual(unchanged);
   const failing = new MockLanguageModelV4({
     doGenerate: async () => {
       throw new Error("provider down");
     },
   });
-  expect(await run(fence(broken), failing)).toBeUndefined();
+  expect(await run(fence(broken), failing)).toEqual(unchanged);
   const hanging = new MockLanguageModelV4({
     doGenerate: ({ abortSignal }) => {
       const { promise, reject } = Promise.withResolvers<never>();
@@ -112,12 +114,42 @@ test("useless answers, provider failures and a stopped reply leave the program a
   expect(await stopped).toBeUndefined();
 });
 
+test("a settled repair is reported while the main model is silent, without ending the reply", async () => {
+  for (const [answer, code] of [
+    [fixed, fixed],
+    ["", broken],
+  ] as const) {
+    const repairer = openUiRepairer({
+      htmlView: false,
+      previous: [],
+      signal: new AbortController().signal,
+      model: async () => answering(answer),
+    });
+    const source = new TransformStream<TextStreamPart<ToolSet>, TextStreamPart<ToolSet>>();
+    const writer = source.writable.getWriter();
+    const reader = repairer.watch(source.readable).getReader();
+    void writer.write({ type: "text-start", id: "0" });
+    void writer.write({ type: "text-delta", id: "0", text: fence(broken) });
+    expect((await reader.read()).value?.type).toBe("text-start");
+    expect((await reader.read()).value?.type).toBe("text-delta");
+    // The model writes nothing more, yet the reader hears about the repair.
+    expect((await reader.read()).value?.type).toBe("raw");
+    expect(repairer.metadata().openUiRepairs).toEqual([{ source: broken, code }]);
+    void writer.write({ type: "text-delta", id: "0", text: "After" });
+    expect((await reader.read()).value).toMatchObject({ type: "text-delta", text: "After" });
+    await reader.cancel();
+  }
+});
+
 test("one reply repairs at most four programs and keeps the repairs it continues", async () => {
   const programs = Array.from({ length: 6 }, (_, index) =>
     fence(`root = Col([Unknown(${index})])\n`),
   );
   const model = answering(...programs.map(() => fixed));
-  expect(await run(programs.join("\n"), model)).toHaveLength(4);
+  const repairs = await run(programs.join("\n"), model);
+  expect(repairs?.filter(({ code }) => code === fixed)).toHaveLength(4);
+  // The two over the limit settle on their source instead of waiting for the reply to end.
+  expect(repairs?.filter(({ source, code }) => code === source)).toHaveLength(2);
   const previous = [{ source: broken, code: fixed }];
   const continued = answering(fixed);
   expect(await run(fence(broken) + fence("root = Unknown()\n"), continued, { previous })).toEqual([

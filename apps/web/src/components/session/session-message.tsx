@@ -209,8 +209,9 @@ function AssistantParts({ message, isLive, showChainOfThought }: SessionMessageP
           <AssistantText
             part={part}
             metadata={message.role === "assistant" ? message.metadata : undefined}
-            live={isLive && index === lastTextIndex}
+            live={isLive && index === lastTextIndex && part.state !== "done"}
             messageLive={isLive}
+            replyWritten={isLive && part.state === "done" && index === message.parts.length - 1}
           />
         </Reveal>
       );

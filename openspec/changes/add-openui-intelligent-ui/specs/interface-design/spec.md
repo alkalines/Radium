@@ -94,14 +94,43 @@ As assistant text streams, the renderer SHALL update each inline program in plac
 - **WHEN** the reply's text ends in the first characters of a program fence
 - **THEN** no code block appears before the program does
 
+### Requirement: Opening a chat shows a placeholder until its history is ready
+
+While an existing chat's history is being fetched, decrypted or prepared, the Session SHALL show a placeholder conversation in the message column, never an empty Session or a lock notice that does not apply. History with programs SHALL appear with its programs in place. A live program with nothing to show yet SHALL hold its place with a placeholder.
+
+#### Scenario: Opening a chat with programs
+
+- **WHEN** the user opens a chat whose replies contain programs
+- **THEN** the placeholder stays until text and programs can appear together
+
+#### Scenario: Reloading while keys are being restored
+
+- **WHEN** the chat's encrypted history arrives before this device's keys are restored
+- **THEN** the placeholder stays, and "Unlock to read" shows only if the keys turn out to be locked
+
+#### Scenario: A program starts streaming
+
+- **WHEN** a live reply starts a program and none of it can render yet
+- **THEN** a placeholder shows where the program will appear
+
 ### Requirement: Broken programs keep their preview while being fixed
 
-While a reply is still open, a finished program that does not render SHALL keep its last preview, with its controls off and a note that it is being fixed. Invalid or unfinished programs SHALL show labelled inert source when the reply is finished.
+While a broken program is being repaired, it SHALL keep its last preview, with its controls off and a note on its own line below that it is being fixed. The note SHALL NOT cover other content and SHALL end when the repair does, even if the reply goes on. A program that could not be repaired, and an invalid or unfinished program in a finished reply, SHALL show labelled inert source.
 
 #### Scenario: Broken program is being fixed
 
-- **WHEN** a finished program does not render and its reply is still open
-- **THEN** the last preview stays with a "Fixing this view" note, and the corrected program takes its place
+- **WHEN** a program does not render, whether its fence closed or the text ended inside it, and its repair is running
+- **THEN** the last preview stays with a "Fixing this view" note below it, and the corrected program takes its place as soon as it is ready
+
+#### Scenario: Only the repair is left
+
+- **WHEN** the reply's text is complete and a repair is still running
+- **THEN** the note reads "Reply written. Fixing this view…"
+
+#### Scenario: Repair fails while the reply goes on
+
+- **WHEN** a repair ends without a working program and the assistant is still writing or running a tool
+- **THEN** the note goes away and the program shows its source
 
 #### Scenario: Invalid finished program falls back
 
