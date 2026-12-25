@@ -6,12 +6,36 @@ import {
   chatKeyBindingStatement,
   recoveryWrapperStatement,
   rosterStatement,
+  skillSettingsStatement,
   toolApprovalStatement,
   toolGrantStatement,
 } from "./statements";
 import { sign, signingMessage, signingPublicKeyFromSeed, verify } from "./signatures";
 
 const receipt = { chatE2eeId: "object", scope: "shared" as const, creatorId: "creator" };
+
+it("binds Settings permission to one target, request, time and exact operation", () => {
+  const permission = {
+    workspaceId: "ws",
+    workerId: "w",
+    directory: "/repo",
+    requestId: "r",
+    issuedAt: 1,
+    input: '{"tool":"discover_skills","scope":"project"}',
+  };
+  const signed = skillSettingsStatement(permission);
+  for (const change of [
+    { workspaceId: "other" },
+    { workerId: "other" },
+    { directory: "/other" },
+    { requestId: "other" },
+    { issuedAt: 2 },
+    { input: '{"tool":"discover_skills","scope":"user"}' },
+    { input: '{"tool":"trash_skill"}' },
+  ]) {
+    expect(skillSettingsStatement({ ...permission, ...change })).not.toEqual(signed);
+  }
+});
 
 const approval = {
   workspaceId: "ws",
@@ -65,12 +89,17 @@ describe("tool authorization statements", () => {
     ).toBe(true);
     for (const variant of [
       { ...grant, issuedAt: 2 },
+      { ...grant, skillScopes: ["user"] },
       { ...grant, receipt: null },
       { ...grant, receipt: { ...receipt, creatorId: "other-creator" } },
       { ...grant, receipt: { ...receipt, scope: "personal" as const } },
     ]) {
       expect(equalBytes(toolGrantStatement(grant), toolGrantStatement(variant))).toBe(false);
     }
+    const scoped = toolGrantStatement({ ...grant, skillScopes: ["user", "project"] });
+    expect(scoped).toEqual(toolGrantStatement({ ...grant, skillScopes: ["project", "user"] }));
+    expect(scoped).not.toEqual(toolGrantStatement({ ...grant, skillScopes: ["project"] }));
+    expect(toolGrantStatement({ ...grant, skillScopes: [] })).toEqual(toolGrantStatement(grant));
   });
 
   it("binds the sandbox execution target without changing host statement bytes", () => {

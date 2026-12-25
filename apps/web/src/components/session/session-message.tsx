@@ -1,4 +1,5 @@
 import { memo, useState, type ReactNode } from "react";
+import { workerInstructionSchema } from "contracts/worker/tasks";
 import type { ToolUIPart, UIMessage } from "ai";
 import { AnimatePresence } from "motion/react";
 import * as m from "motion/react-m";
@@ -6,6 +7,7 @@ import { BrainIcon } from "lucide-react";
 
 import type { RunState } from "@/components/agentic/agent-status";
 import { Markdown } from "@/components/markdown";
+import { AssistantText } from "./openui";
 import type { ModelOption } from "@/components/models/model-options";
 import { Bubble, BubbleContent } from "@/components/ui/bubble";
 import { Message, MessageContent } from "@/components/ui/message";
@@ -141,6 +143,7 @@ export const SessionMessage = memo(function SessionMessage(props: SessionMessage
   return (
     <Message>
       <MessageContent className="gap-4">
+        <InstructionTrace metadata={message.metadata} />
         <AssistantParts {...props} />
         {showActions ? (
           <MessageActions
@@ -161,6 +164,26 @@ export const SessionMessage = memo(function SessionMessage(props: SessionMessage
     </Message>
   );
 });
+
+function InstructionTrace({ metadata }: { metadata: unknown }) {
+  if (!metadata || typeof metadata !== "object" || !("instructionPaths" in metadata)) return null;
+  const parsed = workerInstructionSchema.shape.path
+    .array()
+    .max(128)
+    .safeParse(metadata.instructionPaths);
+  if (!parsed.success || !parsed.data.length) return null;
+  return (
+    <Trace>
+      {[...new Set(parsed.data)].map((path) => (
+        <TraceLine key={path}>
+          <TraceTitle>
+            Loaded <span className="font-mono">{path}</span>
+          </TraceTitle>
+        </TraceLine>
+      ))}
+    </Trace>
+  );
+}
 
 function AssistantParts({ message, isLive, showChainOfThought }: SessionMessageProps) {
   // Parts that exist when the message mounts are history (or covered by the message's own
@@ -183,7 +206,13 @@ function AssistantParts({ message, isLive, showChainOfThought }: SessionMessageP
 
       return (
         <Reveal key={`${message.id}-${index}`} isNew={index >= mountedPartCount}>
-          <Markdown isAnimating={isLive && index === lastTextIndex}>{part.text}</Markdown>
+          <AssistantText
+            part={part}
+            metadata={message.role === "assistant" ? message.metadata : undefined}
+            live={isLive && index === lastTextIndex && part.state !== "done"}
+            messageLive={isLive}
+            replyWritten={isLive && part.state === "done" && index === message.parts.length - 1}
+          />
         </Reveal>
       );
     }

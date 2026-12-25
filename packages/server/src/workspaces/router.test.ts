@@ -255,12 +255,15 @@ describe("settings", () => {
       defaultModel: null,
       titleModel: null,
       titleDecisionsModel: null,
+      openUiRepairModel: null,
       enableChainOfThought: true,
       builtinToolSets: [],
       disabledBuiltinToolSets: [],
       mcpServers: [],
       workerTools: [],
       systemPrompt: { enabled: true, modelIdentity: true },
+      responseFormat: "openui",
+      openUiHtmlView: false,
     });
   });
 
@@ -272,11 +275,15 @@ describe("settings", () => {
       workspace: shared,
       enableChainOfThought: false,
       systemPrompt: { enabled: true, modelIdentity: false },
+      responseFormat: "markdown",
+      openUiHtmlView: true,
     });
     expect(await member.caller.workspaces.settings({ workspace: shared })).toMatchObject({
       enableChainOfThought: false,
       workerTools: ["bash"],
       systemPrompt: { enabled: true, modelIdentity: false },
+      responseFormat: "markdown",
+      openUiHtmlView: true,
     });
 
     await expect(

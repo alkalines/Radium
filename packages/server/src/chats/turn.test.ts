@@ -19,6 +19,9 @@ import { type ChatTestUser, createKeyedChat, keyedTeam } from "../test/chats";
 
 /** Upstream replies held open per API key until the test resolves them. */
 const gates = new Map<string, PromiseWithResolvers<void>>();
+const inlineReplies = new Set<string>();
+/** Whole replies by upstream model id; other models answer the gated greeting. */
+const replies = new Map<string, string>();
 let upstream: Server<undefined>;
 let app: ReturnType<typeof createApp>;
 
@@ -36,18 +39,49 @@ function chunk(delta: object, finish: string | null, usage?: object) {
 beforeAll(async () => {
   upstream = Bun.serve({
     port: 0,
-    fetch(request) {
+    async fetch(request) {
       const key = request.headers.get("authorization")?.replace("Bearer ", "") ?? "";
       const gate = gates.get(key);
+      const { model: asked, stream } = (await request.json()) as {
+        model: string;
+        stream?: boolean;
+      };
+      const reply = replies.get(asked);
+      if (reply !== undefined && !stream) {
+        return Response.json({
+          id: "upstream-1",
+          object: "chat.completion",
+          created: 1,
+          model: asked,
+          choices: [
+            { index: 0, message: { role: "assistant", content: reply }, finish_reason: "stop" },
+          ],
+          usage: { prompt_tokens: 3, completion_tokens: 2, total_tokens: 5 },
+        });
+      }
       const encoder = new TextEncoder();
       return new Response(
         new ReadableStream({
           async start(controller) {
+            const inline = inlineReplies.delete(key);
             controller.enqueue(
-              encoder.encode(chunk({ role: "assistant", content: "Hello " }, null)),
+              encoder.encode(
+                chunk(
+                  {
+                    role: "assistant",
+                    content:
+                      reply ?? (inline ? 'Before\n```openui-lang\nroot = Col([Text("Re' : "Hello "),
+                  },
+                  null,
+                ),
+              ),
             );
             await gate?.promise;
-            controller.enqueue(encoder.encode(chunk({ content: "world" }, null)));
+            if (reply === undefined) {
+              controller.enqueue(
+                encoder.encode(chunk({ content: inline ? 'ady")])\n```\nAfter' : "world" }, null)),
+              );
+            }
             controller.enqueue(
               encoder.encode(
                 chunk({}, "stop", { prompt_tokens: 3, completion_tokens: 2, total_tokens: 5 }),
@@ -94,7 +128,7 @@ function model(slug: string): ImportModel {
 }
 
 /** A keyed team whose workspace routes a fresh model to the fake upstream through one key. */
-async function routedTeam() {
+async function routedTeam(inline = false) {
   const setup = await keyedTeam();
   const slug = `m-${crypto.randomUUID()}`;
   await setup.owner.caller.gateway.providers.import({
@@ -111,6 +145,7 @@ async function routedTeam() {
   const key = `sk-${crypto.randomUUID()}`;
   const gate = Promise.withResolvers<void>();
   gates.set(key, gate);
+  if (inline) inlineReplies.add(key);
   await setup.owner.caller.gateway.credentials.create({
     workspace: setup.workspace,
     provider: "p",
@@ -178,6 +213,74 @@ async function settled(user: ChatTestUser, chatId: string) {
 }
 
 describe("chat streams", () => {
+  test("a Rich UI chat streams inline programs through Gateway without a rendering call", async () => {
+    const setup = await routedTeam(true);
+    const { owner, slug, gate } = setup;
+    // The chat's own format wins over a Markdown-only workspace default.
+    await owner.caller.workspaces.updateSettings({
+      workspace: setup.workspace,
+      responseFormat: "markdown",
+    });
+    const chat = await createKeyedChat(setup, owner, "workspace");
+    await owner.caller.chats.setResponseFormat({ chatId: chat.id, responseFormat: "openui" });
+    const stream = sse(await send(owner, chat, slug));
+    try {
+      const first = await stream.until("openui-lang");
+      expect(first).toContain("openui-lang");
+      expect(first).toContain('"openUi":true');
+      expect(first).toContain('"openUiVersion":3');
+      expect(first).not.toContain("openUiHtmlView");
+      expect(first).not.toContain("After");
+    } finally {
+      gate.resolve();
+    }
+    const body = await stream.all();
+    expect(body).toContain("After");
+    expect(body).not.toContain("render_ui");
+    expect((await owner.caller.chats.messages({ chatId: chat.id })).entries).toHaveLength(2);
+  });
+
+  test("a program that does not render is repaired by the workspace's model before the reply ends", async () => {
+    const setup = await routedTeam();
+    const { owner, slug, gate, workspace } = setup;
+    gate.resolve();
+    const repairSlug = `r-${crypto.randomUUID()}`;
+    await owner.caller.gateway.providers.addModels({
+      workspace,
+      slug: "p",
+      models: [model(repairSlug)],
+    });
+    await owner.caller.gateway.models.setOpenUiRepairModel({ workspace, model: repairSlug });
+    // The currency and its decimals are swapped: safe to run, but the library cannot draw it.
+    replies.set(
+      slug,
+      'Before\n```openui-lang\nroot = Col([Text(@Format(5,"currency","EUR",0))])\n```\nAfter',
+    );
+    const fixed = 'root = Col([Text(@Format(5,"currency",0,"EUR"))])';
+    replies.set(repairSlug, `\`\`\`openui-lang\n${fixed}\n\`\`\``);
+    const chat = await createKeyedChat(setup, owner, "workspace");
+    const body = await sse(await send(owner, chat, slug)).all();
+    expect(body).toContain("After");
+    const repairs = /"openUiRepairs":(\[\{.*?\}\])/.exec(body)?.[1];
+    expect(JSON.parse(repairs!)).toEqual([
+      { source: 'root = Col([Text(@Format(5,"currency","EUR",0))])\n', code: fixed },
+    ]);
+    expect((await owner.caller.chats.messages({ chatId: chat.id })).entries).toHaveLength(2);
+  });
+
+  test("a Markdown-only chat's reply carries no Rich UI metadata", async () => {
+    const setup = await routedTeam();
+    const { owner, slug, gate } = setup;
+    const chat = await createKeyedChat(setup, owner, "workspace");
+    await owner.caller.chats.setResponseFormat({ chatId: chat.id, responseFormat: "markdown" });
+    const stream = sse(await send(owner, chat, slug));
+    gate.resolve();
+    const body = await stream.all();
+    expect(body).toContain("world");
+    expect(body).not.toContain('"openUi"');
+    expect(body).not.toContain("openUiVersion");
+  });
+
   test("a second Tab attaches to the running reply; after it ends, resume answers 204", async () => {
     const setup = await routedTeam();
     const { member, other, stranger } = setup;

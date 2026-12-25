@@ -29,6 +29,7 @@ import {
 import { getMessageText } from "../message-parts";
 import { RunInterruptionCard } from "../run-interruption";
 import type { SessionTabHint } from "../session-screen";
+import { SessionLoading } from "../session-loading";
 import { SessionThread } from "../session-thread";
 import { patchTabState, readTabState } from "../tab-state";
 import { TodoPanel, useTodoTrayItems } from "../todo-list";
@@ -417,15 +418,15 @@ export const AcpSessionScreen = memo(function AcpSessionScreen({
             </EmptyHeader>
           </Empty>
         ) : waitingForSnapshot && isVisible ? (
-          <div className="flex min-h-0 flex-1 items-center justify-center px-6">
-            {acp.errorMessage && !running ? (
+          acp.errorMessage && !running ? (
+            <div className="flex min-h-0 flex-1 items-center justify-center px-6">
               <p className="max-w-sm text-center text-sm text-muted-foreground">
                 {acp.errorMessage}
               </p>
-            ) : (
-              <Spinner className="text-muted-foreground" />
-            )}
-          </div>
+            </div>
+          ) : (
+            <SessionLoading />
+          )
         ) : ended && !hasContent ? (
           <Empty className="min-h-0 flex-1">
             <EmptyHeader>
@@ -445,7 +446,7 @@ export const AcpSessionScreen = memo(function AcpSessionScreen({
             </EmptyContent>
           </Empty>
         ) : !hasOpened && !hasContent ? (
-          <div className="min-h-0 flex-1" />
+          <SessionLoading />
         ) : (
           <SessionThread
             messages={messages}

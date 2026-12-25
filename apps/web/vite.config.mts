@@ -9,6 +9,10 @@ export default defineConfig({
   server: {
     port: 3000,
   },
+  optimizeDeps: {
+    // Prebundle the reauthentication helper before the lazy settings route loads.
+    include: ["@better-auth-ui/core/plugins/two-factor"],
+  },
   resolve: {
     alias: {
       "@": fileURLToPath(new URL("./src", import.meta.url)),

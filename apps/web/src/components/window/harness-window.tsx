@@ -19,12 +19,12 @@ import { StripTab, TabEars, stripTabClassName } from "@/components/harness/strip
 import { NotificationCenter } from "@/components/notifications/notification-center";
 import { SessionProjectTile } from "@/components/session/run-target-picker";
 import { AcpSessionScreen } from "@/components/session/acp/acp-session-screen";
+import { SessionLoading } from "@/components/session/session-loading";
 import { SessionScreen, type SessionTabHint } from "@/components/session/session-screen";
 import { pruneTabStates, removeTabState } from "@/components/session/tab-state";
 import { AdminLayout } from "@/components/admin/admin-layout";
 import { SettingsLayout } from "@/components/settings/settings-layout";
 import { Button } from "@/components/ui/button";
-import { Spinner } from "@/components/ui/spinner";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { WorkspaceSwitcher } from "@/components/workspaces/workspace-switcher";
 import { EncryptionNotice } from "@/components/auth/encryption-notice";
@@ -574,8 +574,9 @@ const SessionTabScreen = memo(function SessionTabScreen(props: {
   // A failed read falls through: the built-in screen reports the unavailable chat to the Window.
   if (chatId && isPending && !startedAsDraft.current) {
     return (
-      <div className="flex h-full items-center justify-center">
-        <Spinner className="text-muted-foreground" />
+      // The offset is the Session controls row, so the placeholder stays put when the screen mounts.
+      <div className="flex h-full flex-col pt-11">
+        <SessionLoading />
       </div>
     );
   }

@@ -1,5 +1,6 @@
 import { z } from "zod";
 
+import { responseFormatSchema } from "../chatroom/response-format";
 import { systemPromptSettingsSchema } from "../chatroom/system-prompt";
 import { limitSettingsSchema } from "../limits/settings";
 import { routingSettingsSchema } from "../routing/settings";
@@ -18,6 +19,8 @@ export const workspaceSettingsSchema = z.object({
   titleModel: z.string().nullable(),
   /** Decisions model slug used to extract chat titles; `null` means the LLM title path. */
   titleDecisionsModel: z.string().nullable(),
+  /** Model slug that repairs Rich UI a reply got wrong; `null` means none chosen. */
+  openUiRepairModel: z.string().nullable(),
   /** Show reasoning output in Chatroom. Defaults to on. */
   enableChainOfThought: z.boolean(),
   /** Gateway capture. Owner-only configuration: procedures must not return it to members. */
@@ -39,6 +42,13 @@ export const workspaceSettingsSchema = z.object({
   limits: limitSettingsSchema,
   /** Chatroom system prompt switches. */
   systemPrompt: systemPromptSettingsSchema,
+  /** How new chats format replies unless a chat chooses its own (Rich UI on by default). */
+  responseFormat: responseFormatSchema,
+  /**
+   * Rich UI may render sandboxed HTML/JavaScript views (games, animations); scripts may load from
+   * public CDNs. Off by default.
+   */
+  openUiHtmlView: z.boolean(),
 });
 
 export type WorkspaceSettings = z.infer<typeof workspaceSettingsSchema>;
@@ -51,12 +61,15 @@ export const workspaceDefaultsSchema = workspaceSettingsSchema.pick({
   defaultModel: true,
   titleModel: true,
   titleDecisionsModel: true,
+  openUiRepairModel: true,
   enableChainOfThought: true,
   builtinToolSets: true,
   disabledBuiltinToolSets: true,
   mcpServers: true,
   workerTools: true,
   systemPrompt: true,
+  responseFormat: true,
+  openUiHtmlView: true,
 });
 
 export type WorkspaceDefaults = z.infer<typeof workspaceDefaultsSchema>;
@@ -70,6 +83,8 @@ export const workspaceSettingsUpdateSchema = z
   .object({
     enableChainOfThought: z.boolean(),
     systemPrompt: systemPromptSettingsSchema,
+    responseFormat: responseFormatSchema,
+    openUiHtmlView: z.boolean(),
     workerTools: z
       .array(chatWorkerToolSchema)
       .refine((tools) => new Set(tools).size === tools.length, "Worker tools must be unique."),

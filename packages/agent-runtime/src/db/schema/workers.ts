@@ -180,6 +180,42 @@ export const workerTasks = pgTable(
   ],
 );
 
+/** Transient Settings requests have no chat or durable chat receipt. */
+export const workerSkillTasks = pgTable(
+  "worker_skill_tasks",
+  {
+    id: text("id").primaryKey(),
+    workspaceId: text("workspace_id")
+      .notNull()
+      .references(() => workspaces.id, { onDelete: "cascade" }),
+    workerId: text("worker_id")
+      .notNull()
+      .references(() => workers.id, { onDelete: "cascade" }),
+    userId: text("user_id")
+      .notNull()
+      .references(() => user.id, { onDelete: "cascade" }),
+    requestId: text("request_id").notNull(),
+    status: text("status", { enum: WORKER_TASK_STATUSES }).notNull().default("sent"),
+    claimId: text("claim_id"),
+    keyId: text("key_id").notNull(),
+    encapsulated: bytea("encapsulated").notNull(),
+    request: bytea("request").notNull(),
+    sealedResult: bytea("sealed_result"),
+    createdAt: timestamptz("created_at").notNull().defaultNow(),
+    expiresAt: timestamptz("expires_at").notNull(),
+    terminalAt: timestamptz("terminal_at"),
+  },
+  (table) => [
+    uniqueIndex("worker_skill_tasks_request_key").on(table.workerId, table.requestId),
+    index("worker_skill_tasks_pending_idx").on(table.workerId, table.status, table.createdAt),
+    index("worker_skill_tasks_expiry_idx").on(table.expiresAt),
+    check(
+      "worker_skill_tasks_status_check",
+      sql`${table.status} in ('sent','processing','failed','success')`,
+    ),
+  ],
+);
+
 /**
  * Durable per-call/stage receipts that outlive short-lived tasks: one tool call stays bound to its
  * Worker, directory and tool across stages, and a stage is dispatched once (a retry is reported as

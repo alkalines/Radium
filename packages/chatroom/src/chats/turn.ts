@@ -34,6 +34,10 @@ import {
 
 import type { ChatroomDeps } from "../deps";
 import { buildChatTools, type ChatTools } from "../tools/runtime";
+import { openUiRepairs } from "../tools/openui-blocks";
+import { openUiPrompt } from "../tools/openui-prompt";
+import { openUiRepairer, withRepairedPrograms } from "../tools/openui-repair";
+import { OPENUI_VERSION } from "../tools/openui-validation";
 import { loadWorkspaceAccess, type WorkspaceContext } from "platform/workspaces/access";
 import { authorizeChat } from "./access";
 import { announceChatChange, chatAudience } from "./audience";
@@ -41,13 +45,14 @@ import { acquireGeneration } from "./generation";
 import { currentChatPublicKey, lockChat, type PinnedChatRecipient } from "./keys";
 import { type MessageHead, saveSealedMessages } from "./messages";
 import { type ChatSealing, sealChatTitle } from "./sealing";
-import { chatSystemPrompt, resolveSystemPrompt } from "./system-prompt";
+import { chatSystemPrompt, resolveSystemPrompt, skillInstructions } from "./system-prompt";
 import {
   chatCaptureContext,
   firstUserMessageText,
   generateChatTitle,
   generateChatTitleByExtraction,
   type ChatTitle,
+  routableTextModel,
   titleDecisionsModelFor,
   titleModelFor,
 } from "./titles";
@@ -300,6 +305,10 @@ export async function handleChatTurn(deps: ChatroomDeps, request: Request): Prom
   );
 
   const systemPrompt = await resolveSystemPrompt(db, workspace.settings.systemPrompt, input.model);
+  // Rich UI follows the chat's own choice, else the workspace default.
+  const responseFormat = chat.responseFormat ?? workspace.settings.responseFormat;
+  const htmlView = workspace.settings.openUiHtmlView;
+  const openUiInstructions = responseFormat === "openui" ? openUiPrompt({ htmlView }) : undefined;
   let chatTools: ChatTools;
   try {
     chatTools = await buildChatTools(
@@ -317,14 +326,17 @@ export async function handleChatTurn(deps: ChatroomDeps, request: Request): Prom
     return jsonError("The chat's tools could not be prepared.", 400);
   }
   const { tools, close: closeTools } = chatTools;
+  const tail = messages.at(-1);
+  const responseId = tail?.role === "assistant" ? tail.id : generateId();
 
   let modelMessages: ModelMessage[];
   try {
     modelMessages = await inlineStoredFiles(
       { db, blobs },
       workspace.id,
-      await convertToModelMessages(messages, { tools }),
+      await convertToModelMessages(withRepairedPrograms(messages), { tools }),
     );
+    await chatTools.instructions.restore(messages, responseId);
   } catch {
     await closeTools();
     return jsonError("The chat messages could not be prepared.", 400);
@@ -422,6 +434,13 @@ export async function handleChatTurn(deps: ChatroomDeps, request: Request): Prom
     },
   };
   const selection = {
+    ...(openUiInstructions
+      ? {
+          openUi: true,
+          openUiVersion: OPENUI_VERSION,
+          ...(htmlView ? { openUiHtmlView: true } : {}),
+        }
+      : {}),
     model: input.model,
     ...(input.provider ? { provider: input.provider } : {}),
     ...(input.serviceTier ? { serviceTier: input.serviceTier } : {}),
@@ -441,9 +460,16 @@ export async function handleChatTurn(deps: ChatroomDeps, request: Request): Prom
       reasoningBudget: input.reasoningBudget,
     }),
     instructions: systemPrompt
-      ? chatSystemPrompt({ model: systemPrompt.model, codeMode: chatTools.codeModeInstructions })
-      : undefined,
+      ? chatSystemPrompt({
+          model: systemPrompt.model,
+          codeMode: chatTools.codeModeInstructions,
+          openUi: openUiInstructions,
+          catalog: chatTools.catalog,
+        })
+      : [openUiInstructions, skillInstructions(chatTools.catalog)].filter(Boolean).join("\n\n") ||
+        undefined,
     messages: modelMessages,
+    prepareStep: ({ messages: stepMessages }) => chatTools.instructions.prepare(stepMessages),
     tools,
     toolApproval: chatTools.toolApproval,
     experimental_toolApprovalSecret: chatTools.approvalSecret,
@@ -461,12 +487,35 @@ export async function handleChatTurn(deps: ChatroomDeps, request: Request): Prom
     abortSignal: generation.signal,
   });
 
+  const repairer = openUiInstructions
+    ? openUiRepairer({
+        htmlView,
+        previous: last?.role === "assistant" ? openUiRepairs(last.metadata) : [],
+        signal: generation.signal,
+        async model() {
+          const { openUiRepairModel, defaultModel } = workspace.settings;
+          const preferred = openUiRepairModel ?? defaultModel;
+          // The chat's own model answers when the preferred one cannot be routed now.
+          const slug = (await routableTextModel(db, workspace.id, preferred)) ?? input.model;
+          return deps.completion(
+            {
+              workspaceId: workspace.id,
+              chat: { chatId: chat.id, userId },
+              capture: chatCaptureContext(workspace, userId),
+            },
+            slug,
+            {},
+          );
+        },
+      })
+    : undefined;
+
   const reasoningStarts = new Map<string, { startedAt: number; index: number }>();
   const reasoningDurations: number[] = [];
   const uiStream = toUIMessageStream({
-    stream: result.stream,
+    stream: repairer ? repairer.watch(result.stream) : result.stream,
     originalMessages: messages,
-    generateMessageId: generateId,
+    generateMessageId: () => responseId,
     sendSources: true,
     sendReasoning: true,
     onError(error) {
@@ -485,16 +534,21 @@ export async function handleChatTurn(deps: ChatroomDeps, request: Request): Prom
           reasoningDurations[timing.index] = Math.ceil((Date.now() - timing.startedAt) / 1000);
         }
       }
+      const repairs = repairer?.metadata();
       if (part.type === "finish") {
         const performance = aggregatePerformance(generations, previous);
         return {
           ...selection,
+          ...repairs,
           gatewayExecutions,
+          ...chatTools.instructions.metadata(),
           usage: part.totalUsage,
           ...(performance ? { performance } : {}),
         };
       }
-      return selection;
+      return part.type === "start-step"
+        ? { ...selection, ...repairs, ...chatTools.instructions.metadata() }
+        : { ...selection, ...repairs };
     },
     onEnd: async ({ messages: ended, isAborted, isCancelled, outcome, responseMessage }) => {
       let reasoningIndex = 0;

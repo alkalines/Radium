@@ -1193,10 +1193,12 @@ async function streamingCompletion<T>(
     const transformed = spec.transformChunk
       ? spec.transformChunk(providerPayload, frameState)
       : providerPayload;
-    if (transformed === undefined) return;
+    if (transformed === undefined) return false;
     if (metadata && spec.protocol === "chat-completions") {
-      if (pendingChat) send(`data: ${pendingChat}\n\n`);
+      const previous = pendingChat;
       pendingChat = transformed;
+      if (!previous) return false;
+      send(`data: ${previous}\n\n`);
     } else if (
       metadata &&
       /^(?:event: (?:response\.(?:completed|incomplete)|message_stop|interaction\.completed))\n/.test(
@@ -1207,6 +1209,7 @@ async function streamingCompletion<T>(
         transformed.replace(/^data: (.+)$/m, (_, json: string) => `data: ${attachMetadata(json)}`),
       );
     } else send(spec.frame ? spec.frame(transformed) : `data: ${transformed}\n\n`);
+    return true;
   };
   const finalize = async (
     controller: ReadableStreamDefaultController<Uint8Array>,
@@ -1226,18 +1229,20 @@ async function streamingCompletion<T>(
       try {
         if (firstPending) {
           firstPending = false;
-          forward(controller, first);
-          return;
+          if (forward(controller, first)) return;
         }
-        const next = await reader.read();
-        if (next.done) {
-          if (pendingChat) send(`data: ${attachMetadata(pendingChat)}\n\n`);
-          if (spec.endFrame) send(spec.endFrame);
-          // A canceled stream is finished by `cancel`, after the translator settled usage.
-          if (!streamCanceled) await finalize(controller, result);
-          return;
+        // A filtered marker or buffered metadata frame does not satisfy the pending read.
+        while (!streamCanceled) {
+          const next = await reader.read();
+          if (streamCanceled) return;
+          if (next.done) {
+            if (pendingChat) send(`data: ${attachMetadata(pendingChat)}\n\n`);
+            if (spec.endFrame) send(spec.endFrame);
+            await finalize(controller, result);
+            return;
+          }
+          if (forward(controller, next.value)) return;
         }
-        forward(controller, next.value);
       } catch (error) {
         if (streamCanceled) return;
         // Output already reached the client, so the failure is reported, never retried.

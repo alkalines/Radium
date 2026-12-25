@@ -378,15 +378,21 @@ describe("default and title models", () => {
     });
     await owner.caller.gateway.models.setDefaultModel({ workspace, model: slug });
     await owner.caller.gateway.models.setTitleModel({ workspace, model: slug });
+    await expect(
+      member.caller.gateway.models.setOpenUiRepairModel({ workspace, model: slug }),
+    ).rejects.toMatchObject({ code: "FORBIDDEN" });
+    await owner.caller.gateway.models.setOpenUiRepairModel({ workspace, model: slug });
     expect(await member.caller.workspaces.settings({ workspace })).toMatchObject({
       defaultModel: slug,
       titleModel: slug,
+      openUiRepairModel: slug,
     });
 
     await owner.caller.gateway.providers.setEnabled({ workspace, slug: "p", enabled: false });
     expect(await member.caller.workspaces.settings({ workspace })).toMatchObject({
       defaultModel: null,
       titleModel: null,
+      openUiRepairModel: null,
     });
     await owner.caller.gateway.providers.setEnabled({ workspace, slug: "p", enabled: true });
     expect(await member.caller.workspaces.settings({ workspace })).toMatchObject({

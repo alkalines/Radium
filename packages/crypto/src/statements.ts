@@ -434,6 +434,7 @@ export function toolGrantStatement(input: {
   workerId: string;
   directory: string;
   tools: string[];
+  skillScopes?: string[];
   issuedAt: number;
   executionTarget?: string;
   receipt: ToolReceiptRecipient;
@@ -450,5 +451,29 @@ export function toolGrantStatement(input: {
   // Appended only for sandbox execution: host grants keep legacy bytes; a target flip therefore
   // changes the signed statement and the old grant no longer verifies for the new target.
   if (input.executionTarget === "sandbox") parts.push(utf8("sandbox"));
+  // Legacy grants keep their exact bytes and confer no skill-root access.
+  if (input.skillScopes?.length) {
+    parts.push(utf8("skillScopes"), lengthPrefixed([...input.skillScopes].sort().map(utf8)));
+  }
   return signingMessage("radium/v2/tool-grant", ...parts);
+}
+
+/** Exact Settings operation JSON, including scope, signed independently for each Worker. */
+export function skillSettingsStatement(input: {
+  workspaceId: string;
+  workerId: string;
+  directory: string;
+  requestId: string;
+  issuedAt: number;
+  input: string;
+}): Uint8Array {
+  return signingMessage(
+    "radium/v1/skill-settings",
+    utf8(input.workspaceId),
+    utf8(input.workerId),
+    utf8(input.directory),
+    utf8(input.requestId),
+    decimal(input.issuedAt),
+    utf8(input.input),
+  );
 }

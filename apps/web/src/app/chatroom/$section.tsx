@@ -5,6 +5,7 @@ import { AcpPanel } from "@/components/chatroom/acp-panel";
 import { LocalAiPanel } from "@/components/chatroom/local-ai-panel";
 import { PreferencesPanel } from "@/components/chatroom/preferences-panel";
 import { ToolsPanel } from "@/components/chatroom/tools-panel";
+import { SkillsPanel } from "@/components/chatroom/skills-panel";
 import { WorkspaceSettingsGate } from "@/components/settings/workspace-settings-gate";
 import { WorkerManagement } from "@/components/workspaces/worker-management";
 import { requireSession } from "@/lib/require-session";
@@ -37,6 +38,12 @@ function ChatroomPage() {
   }
 
   switch (chatroomSection.value) {
+    case "skills":
+      return (
+        <WorkspaceSettingsGate title="Skills">
+          <SkillsPanel />
+        </WorkspaceSettingsGate>
+      );
     // Members may open the Workers page; it drops its owner controls itself.
     case "workers":
       return (

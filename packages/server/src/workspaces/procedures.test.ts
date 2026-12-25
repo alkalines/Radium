@@ -111,6 +111,7 @@ describe("workspaceProcedure", () => {
       defaultModel: null,
       titleModel: null,
       titleDecisionsModel: null,
+      openUiRepairModel: null,
       enableChainOfThought: true,
       telemetry: DEFAULT_TELEMETRY_SETTINGS,
       builtinToolSets: [],
@@ -120,6 +121,8 @@ describe("workspaceProcedure", () => {
       routing: DEFAULT_ROUTING_SETTINGS,
       limits: { warnPercent: 80, criticalPercent: 95, lowBalance: 5 },
       systemPrompt: { enabled: true, modelIdentity: true },
+      responseFormat: "openui",
+      openUiHtmlView: false,
     });
   });
 

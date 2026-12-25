@@ -30,6 +30,7 @@ import { clearPresence, lastSeen, reportPresence, sandboxCapability } from "./pr
 import { workerProcedure } from "./procedures";
 import { WORKER_REVOKED_CHANNEL } from "./sockets";
 import { workerTaskProcedures } from "./tasks";
+import { skillTaskProcedures } from "./skill-settings";
 
 /** Workers listed per workspace (identities, revoked ones included). */
 const MAX_LISTED_WORKERS = 100;
@@ -317,6 +318,7 @@ export const workerRouter = router({
   ),
 
   tasks: router(workerTaskProcedures),
+  skillTasks: router(skillTaskProcedures),
   acp: workerAcpRouter,
   localAi: router(localAiMachineProcedures),
   machineMetrics: router(machineMetricsMachineProcedures),

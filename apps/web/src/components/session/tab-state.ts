@@ -1,3 +1,4 @@
+import { type ResponseFormat, responseFormatSchema } from "contracts/chatroom/response-format";
 import type { ToolSelection } from "contracts/chatroom/tools";
 import {
   chatWorkerToolSchema,
@@ -20,6 +21,8 @@ export type DraftTabSnapshot = {
   project: string | null;
   /** Built-in/MCP override; `null` inherits the workspace defaults at creation. */
   tools: ToolSelection | null;
+  /** The draft's reply format; absent follows the workspace default at creation. */
+  responseFormat?: ResponseFormat;
 };
 
 /**
@@ -203,7 +206,16 @@ function parseDraft(value: unknown): DraftTabSnapshot | undefined {
     worker,
     project: value.project,
     tools,
+    ...parseResponseFormat(value),
   };
+}
+
+/** Lenient: a missing or unknown format follows the workspace default instead of dropping the draft. */
+function parseResponseFormat(draft: object): Pick<DraftTabSnapshot, "responseFormat"> {
+  const parsed = responseFormatSchema.safeParse(
+    "responseFormat" in draft ? draft.responseFormat : undefined,
+  );
+  return parsed.success ? { responseFormat: parsed.data } : {};
 }
 
 /**

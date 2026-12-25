@@ -21,6 +21,7 @@ import { WORKER_HEARTBEAT_INTERVAL_MS } from "contracts/worker/presence";
 import { fromBase64Url, openBox, toBase64Url } from "radium-crypto";
 
 import type { AcpCommandPayload, AcpDraftConfig } from "contracts/acp/contract";
+import { DEFAULT_RESPONSE_FORMAT, type ResponseFormat } from "contracts/chatroom/response-format";
 import type { CodeModeInteractionResponse, ToolSelection } from "contracts/chatroom/tools";
 import type { ProjectSummary as ProjectRow } from "contracts/projects/project";
 import type { ChatWorkerSelection, ChatWorkerSelectionInput } from "contracts/worker/chat-tools";
@@ -47,10 +48,10 @@ import {
   getUsageMetadata,
   withoutUnfinishedStep,
 } from "@/components/session/message-parts";
+import { SessionLoading } from "@/components/session/session-loading";
 import { SessionThread } from "@/components/session/session-thread";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
-import { Spinner } from "@/components/ui/spinner";
 import type { TabProjectHint } from "@/components/window/window-tabs";
 import { useWorkspace } from "@/components/workspaces/workspace-provider";
 import { useWorkerPresenceClock } from "@/components/workspaces/worker-presence";
@@ -76,6 +77,8 @@ import {
   applyAcpDraft,
 } from "./acp/config-controls";
 import { ApprovalPrompt } from "./approval-gate";
+import { fetchChat } from "./chat-fetch";
+import { HtmlViewsAllowed, prepareOpenUi, SendFromUi } from "./openui";
 import { QUESTION_DISMISSED_MESSAGE, QuestionPrompt } from "./question-prompt";
 import { RunInterruptionCard, type RunInterruption } from "./run-interruption";
 import { TodoPanel, useTodoTrayItems } from "./todo-list";
@@ -88,6 +91,8 @@ import {
   type ComposerHandle,
   type ComposerMessage,
   type ComposerTextStore,
+  ResponseFormatChip,
+  ResponseFormatMenuItem,
 } from "./composer";
 import { ModelPicker, validReasoningEffort } from "./model-picker";
 import { SessionContext, SessionWorkerControl } from "./session-context";
@@ -188,11 +193,12 @@ export type SessionTabHint = {
  * navigation re-renders only the Tabs whose `isActive` (or requested model/Project) changed.
  *
  * Per-Tab state: model/provider/reasoning choices and a draft's workspace, visibility, Worker,
- * Project, and tool override are kept in the Tab's snapshot (`tab-state.ts`), keyed by `tabId`.
- * Encrypted draft text stays in memory. The snapshot is restored once after mount and rewritten on
- * change; it never writes workspace or user defaults. Saved chats take visibility, Worker,
- * Project, and tools from the server, never from the snapshot, and never change Project here
- * (that is a Home action).
+ * Project, tool override, and reply format are kept in the Tab's snapshot (`tab-state.ts`), keyed
+ * by `tabId`. Encrypted draft text stays in memory. The snapshot is restored once after mount and
+ * rewritten on change; it never writes workspace or user defaults. Saved chats take visibility,
+ * Worker, Project, tools, and reply format from the server, never from the snapshot, and never
+ * change Project here (that is a Home action). A chat's reply format (Rich UI or Markdown only) is
+ * stored only when it differs from the workspace default (`chats.setResponseFormat`).
  *
  * Workers are owner-only: only the workspace owner sees and changes a Session's Worker and Worker
  * tools (`chats.create` `worker`, `chats.setWorker`), and picking a draft Project preselects its
@@ -324,6 +330,7 @@ export const SessionScreen = memo(function SessionScreen({
         chat.sealedQueue ? openQueue(chat.sealedQueue, context) : undefined,
         chat.sealedTitle ? openTitle(chat.sealedTitle, context) : undefined,
       ]);
+      await prepareOpenUi(opened.messages);
       if (cancelled) {
         return;
       }
@@ -341,6 +348,10 @@ export const SessionScreen = memo(function SessionScreen({
       setPersisted(undefined);
       setQueue(undefined);
       setOpenedTitle(undefined);
+      // Until the keys of a reloaded page are restored or found locked, the chat is still loading.
+      if (error instanceof KeysLockedError && keyManager.getSnapshot().state === "signed-out") {
+        return;
+      }
       setContentFailure(
         error instanceof KeysLockedError
           ? "Unlock to read"
@@ -474,6 +485,8 @@ export const SessionScreen = memo(function SessionScreen({
   const [draftWorker, setDraftWorker] = useState<ChatWorkerSelectionInput | null>(null);
   const [draftProject, setDraftProject] = useState<string | null>(null);
   const [draftTools, setDraftTools] = useState<ToolSelection | null>(null);
+  // `null` follows the workspace default; a value is stored only when it differs from it.
+  const [draftResponseFormat, setDraftResponseFormat] = useState<ResponseFormat | null>(null);
   const [agentId, setAgentId] = useState<string>(builtInAgent.id);
   const [acpDraft, setAcpDraft] = useState<AcpDraftConfig>({ config: [] });
   const [isTabStateRestored, setIsTabStateRestored] = useState(false);
@@ -484,6 +497,7 @@ export const SessionScreen = memo(function SessionScreen({
   const [pendingRevert, setPendingRevert] = useState<PendingRevert | null>(null);
   const [isScopeSaving, setIsScopeSaving] = useState(false);
   const [isWorkerSaving, setIsWorkerSaving] = useState(false);
+  const [isResponseFormatSaving, setIsResponseFormatSaving] = useState(false);
   const [isModelPickerOpen, setIsModelPickerOpen] = useState(false);
   // Approval signatures by tool call ID; the continuation request carries those it answers.
   const approvalSignatures = useRef(new Map<string, WorkerApprovalSignature>());
@@ -507,6 +521,7 @@ export const SessionScreen = memo(function SessionScreen({
   );
   const chainOfThoughtEnabled = workspaceDefaults?.enableChainOfThought ?? true;
   const workerToolDefaults = workspaceDefaults?.workerTools;
+  const workspaceResponseFormat = workspaceDefaults?.responseFormat ?? DEFAULT_RESPONSE_FORMAT;
   // Owner-only; the same query the Session context uses, so it is fetched once.
   const { data: workers } = useQuery(
     trpc.workers.list.queryOptions(settingsInput, {
@@ -628,6 +643,7 @@ export const SessionScreen = memo(function SessionScreen({
       setDraftWorker(draft.worker);
       setDraftProject(draft.project);
       setDraftTools(draft.tools);
+      setDraftResponseFormat(draft.responseFormat ?? null);
     }
     setIsTabStateRestored(true);
   }, [chatId, tabId]);
@@ -648,6 +664,7 @@ export const SessionScreen = memo(function SessionScreen({
     setDraftWorker(null);
     setDraftProject(null);
     setDraftTools(null);
+    setDraftResponseFormat(null);
     setSharedMembers([]);
     setAgentId(builtInAgent.id);
     setAcpDraft({ config: [] });
@@ -666,6 +683,7 @@ export const SessionScreen = memo(function SessionScreen({
         members: sharedMembers,
         project: draftProject,
         tools: draftTools,
+        ...(draftResponseFormat ? { responseFormat: draftResponseFormat } : {}),
       };
     }
     patchTabState(tabId, {
@@ -689,6 +707,7 @@ export const SessionScreen = memo(function SessionScreen({
     draftScope,
     sharedMembers,
     draftTools,
+    draftResponseFormat,
     draftWorker,
     isTabStateRestored,
     modelOverride,
@@ -839,6 +858,7 @@ export const SessionScreen = memo(function SessionScreen({
     () =>
       new SessionTransport({
         api: "/api/chat",
+        fetch: fetchChat,
         credentials: "include",
         body: {
           model: selectedModel,
@@ -1104,10 +1124,7 @@ export const SessionScreen = memo(function SessionScreen({
     }
     toast("Allow Worker reads in this chat?", {
       id: `worker-grant:${chatId}`,
-      description:
-        selection.executionTarget === "sandbox"
-          ? `The agent may read files in ${target.directory} through its Docker Sandbox on this chat's Worker without asking.`
-          : `The agent may read files in ${target.directory} on this chat's Worker without asking.`,
+      description: `The agent may read files and project skills in ${target.directory}${selection.executionTarget === "sandbox" ? " through Docker Sandbox" : ""} without asking. This includes skills and AGENTS.md from the Worker account’s home, outside the sandbox.`,
       duration: Infinity,
       action: {
         label: "Allow",
@@ -1405,6 +1422,7 @@ export const SessionScreen = memo(function SessionScreen({
 
     const workerSelection = isOwner && !choicesAreStale ? draftWorker : null;
     const toolOverride = choicesAreStale ? null : draftTools;
+    const responseFormat = choicesAreStale ? null : draftResponseFormat;
     setCreateError(null);
     setIsCreating(true);
     setPendingPrompt(text);
@@ -1428,6 +1446,7 @@ export const SessionScreen = memo(function SessionScreen({
         keys: keys.keys,
         ...(selectedProject ? { project: selectedProject.id } : {}),
         ...(workerSelection ? { worker: workerSelection } : {}),
+        ...(responseFormat ? { responseFormat } : {}),
         files: fileIds(files),
         sealedQueue: await sealQueue(queued, keys),
       });
@@ -1595,6 +1614,7 @@ export const SessionScreen = memo(function SessionScreen({
       ...(members ? { members } : {}),
       keys: keys.keys,
       ...(chat?.project ? { project: chat.project } : {}),
+      ...(chat?.responseFormat ? { responseFormat: chat.responseFormat } : {}),
       files: fileIds([...history.flatMap(getMessageFiles), ...(forkQueue?.files ?? [])]),
       capsules: sealed.capsules,
       messages: sealed.messages,
@@ -1648,6 +1668,32 @@ export const SessionScreen = memo(function SessionScreen({
       toast.error(caughtError instanceof Error ? caughtError.message : "Failed to update Worker.");
     } finally {
       setIsWorkerSaving(false);
+    }
+  }
+
+  /**
+   * Draft: local state. Saved chat: `chats.setResponseFormat`, shown at once and rolled back when
+   * the server refuses. The workspace default is stored as `null` so the chat keeps following it.
+   */
+  async function changeResponseFormat(format: ResponseFormat | null) {
+    const stored = format === workspaceResponseFormat ? null : format;
+    if (!chatId) {
+      setDraftResponseFormat(stored);
+      return;
+    }
+    if (!chat?.canManage || isResponseFormatSaving) return;
+    const queryKey = trpc.chats.get.queryKey({ chatId });
+    setIsResponseFormatSaving(true);
+    queryClient.setQueryData(queryKey, { ...chat, responseFormat: stored });
+    try {
+      await client.chats.setResponseFormat.mutate({ chatId, responseFormat: stored });
+    } catch (caughtError) {
+      queryClient.setQueryData(queryKey, chat);
+      toast.error(
+        caughtError instanceof Error ? caughtError.message : "Failed to update the reply format.",
+      );
+    } finally {
+      setIsResponseFormatSaving(false);
     }
   }
 
@@ -1726,6 +1772,12 @@ export const SessionScreen = memo(function SessionScreen({
     (provider) => provider.id === selectedProvider,
   )?.context;
   const canManageChat = usesDraftChoices || chat?.canManage === true;
+  // ACP agents format their own replies; Rich UI applies to the built-in agent only.
+  const hasResponseFormat = !isAcpDraft && !chat?.agent;
+  let chosenResponseFormat: ResponseFormat | null = chat?.responseFormat ?? null;
+  if (usesDraftChoices) chosenResponseFormat = choicesAreStale ? null : draftResponseFormat;
+  const responseFormat = chosenResponseFormat ?? workspaceResponseFormat;
+  const canChangeResponseFormat = canManageChat && !isResponseFormatSaving;
   let workerSelection: ChatWorkerSelection | null = chat?.worker ?? null;
   if (usesDraftChoices) workerSelection = choicesAreStale ? null : draftWorker;
   const isWorkerBusy = isWorkerSaving || (chatId !== undefined && status !== "ready");
@@ -1807,24 +1859,34 @@ export const SessionScreen = memo(function SessionScreen({
 
       {isEmpty ? null : (
         <>
-          {isWaitingForChat && visiblePendingPrompt === undefined ? (
-            <div className="flex min-h-0 flex-1 items-center justify-center">
-              <Spinner className="text-muted-foreground" />
-            </div>
+          {/* Opened history reaches `useChat` one render later; until then the thread is empty. */}
+          {(isWaitingForChat || (persisted && seededChatId !== chatId)) &&
+          visiblePendingPrompt === undefined ? (
+            <SessionLoading />
           ) : (
-            <SessionThread
-              messages={messages}
-              status={status}
-              pendingPrompt={visiblePendingPrompt || undefined}
-              showChainOfThought={chainOfThoughtEnabled}
-              forkModels={models}
-              agentName={builtInAgent.name}
-              canRevert={!isRunning && !isRemoteRun && chat !== undefined}
-              onCopy={threadActions.onCopy}
-              onRevert={threadActions.onRevert}
-              onRegenerate={threadActions.onRegenerate}
-              onFork={threadActions.onFork}
-            />
+            <SendFromUi.Provider
+              value={
+                canSend && !isComposerReplaced
+                  ? (text) => submitTurn({ text, files: [] })
+                  : undefined
+              }
+            >
+              <HtmlViewsAllowed.Provider value={workspaceDefaults?.openUiHtmlView === true}>
+                <SessionThread
+                  messages={messages}
+                  status={status}
+                  pendingPrompt={visiblePendingPrompt || undefined}
+                  showChainOfThought={chainOfThoughtEnabled}
+                  forkModels={models}
+                  agentName={builtInAgent.name}
+                  canRevert={!isRunning && !isRemoteRun && chat !== undefined}
+                  onCopy={threadActions.onCopy}
+                  onRevert={threadActions.onRevert}
+                  onRegenerate={threadActions.onRegenerate}
+                  onFork={threadActions.onFork}
+                />
+              </HtmlViewsAllowed.Provider>
+            </SendFromUi.Provider>
           )}
         </>
       )}
@@ -2067,46 +2129,67 @@ export const SessionScreen = memo(function SessionScreen({
                   )
                 }
                 menuItems={
-                  <ConversationVisibilityMenu
-                    scope={chat?.scope ?? draftScope}
-                    isDraft={chatId === undefined}
-                    allowShared
-                    members={chatId ? (keyState?.members ?? []) : sharedMembers}
-                    availableMembers={(workspaceKeyState?.members ?? [])
-                      .filter((member) => member.userId !== authSession?.user.id)
-                      .map((member) => ({
-                        id: member.userId,
-                        name:
-                          memberNames?.find((entry) => entry.userId === member.userId)?.name ??
-                          "Unknown member",
-                      }))}
-                    onMembersChange={(members) => void changeScope("shared", members)}
-                    canChange={
-                      chatId === undefined || (chat?.canManageScope === true && !isScopeSaving)
-                    }
-                    onChange={(scope) => void changeScope(scope)}
-                  />
+                  <>
+                    <ConversationVisibilityMenu
+                      scope={chat?.scope ?? draftScope}
+                      isDraft={chatId === undefined}
+                      allowShared
+                      members={chatId ? (keyState?.members ?? []) : sharedMembers}
+                      availableMembers={(workspaceKeyState?.members ?? [])
+                        .filter((member) => member.userId !== authSession?.user.id)
+                        .map((member) => ({
+                          id: member.userId,
+                          name:
+                            memberNames?.find((entry) => entry.userId === member.userId)?.name ??
+                            "Unknown member",
+                        }))}
+                      onMembersChange={(members) => void changeScope("shared", members)}
+                      canChange={
+                        chatId === undefined || (chat?.canManageScope === true && !isScopeSaving)
+                      }
+                      onChange={(scope) => void changeScope(scope)}
+                    />
+                    {hasResponseFormat ? (
+                      <ResponseFormatMenuItem
+                        format={responseFormat}
+                        canChange={canChangeResponseFormat}
+                        onChange={(format) => void changeResponseFormat(format)}
+                      />
+                    ) : null}
+                  </>
                 }
                 toolbarControls={
-                  isAcpDraft ? (
-                    <ToolsDialog disabledReason="The agent brings its own tools" />
-                  ) : canManageChat ? (
-                    <ToolsDialog
-                      workspace={settingsWorkspaceId}
-                      chatId={chatId}
-                      draftTools={choicesAreStale ? null : draftTools}
-                      onDraftToolsChange={setDraftTools}
-                      worker={
-                        isOwner
-                          ? {
-                              selection: workerSelection,
-                              isLocked: isWorkerBusy,
-                              onChange: (selection) => void changeWorker(selection),
-                            }
-                          : undefined
-                      }
-                    />
-                  ) : null
+                  <>
+                    {isAcpDraft ? (
+                      <ToolsDialog disabledReason="The agent brings its own tools" />
+                    ) : canManageChat ? (
+                      <ToolsDialog
+                        workspace={settingsWorkspaceId}
+                        chatId={chatId}
+                        draftTools={choicesAreStale ? null : draftTools}
+                        onDraftToolsChange={setDraftTools}
+                        worker={
+                          isOwner
+                            ? {
+                                selection: workerSelection,
+                                isLocked: isWorkerBusy,
+                                onChange: (selection) => void changeWorker(selection),
+                              }
+                            : undefined
+                        }
+                      />
+                    ) : null}
+                    {hasResponseFormat && responseFormat !== workspaceResponseFormat ? (
+                      <ResponseFormatChip
+                        format={responseFormat}
+                        onReset={
+                          canChangeResponseFormat
+                            ? () => void changeResponseFormat(null)
+                            : undefined
+                        }
+                      />
+                    ) : null}
+                  </>
                 }
                 textStore={keyStatus.state === "no-keys" && !chatId ? composerTextStore : undefined}
               />

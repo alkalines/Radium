@@ -1,6 +1,8 @@
 import { acpRouter } from "agent-runtime/acp/router";
 import { adminRouter } from "../admin/router";
 import { chatsRouter } from "chatroom/chats/router";
+import { createSkillRouter } from "chatroom/chats/skill-settings";
+import { dispatchSkillSettings } from "agent-runtime/workers/skill-settings";
 import { e2eeRouter } from "../e2ee/router";
 import { filesRouter } from "../files/router";
 import { gatewayRouter } from "gateway/gateway/router";
@@ -26,6 +28,7 @@ export const appRouter = router({
   /** Instance-admin surface (grant-checked per call; see `admin/README.md`). */
   admin: adminRouter,
   chats: chatsRouter,
+  skills: createSkillRouter(dispatchSkillSettings),
   e2ee: e2eeRouter,
   files: filesRouter,
   gateway: gatewayRouter,

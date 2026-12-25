@@ -1,11 +1,13 @@
 import { createMCPClient } from "@ai-sdk/mcp";
 import { webSearch } from "@exalabs/ai-sdk";
-import type { ToolSet } from "ai";
+import { tool, type ToolSet } from "ai";
+import { z } from "zod";
 import {
   CODE_MODE_TOOL_NAME,
   CODE_MODE_TOOL_SET_ID,
   type CodeModeInteractionKind,
   QUESTION_TOOL_ID,
+  SKILLS_TOOL_SET_ID,
   toolNamePrefix,
   uniqueToolName,
 } from "contracts/chatroom/tools";
@@ -13,6 +15,15 @@ import type { WorkerApprovalSignature } from "contracts/worker/tasks";
 import { sql } from "drizzle-orm";
 
 import { authorizeChat, type ChatWorkspace } from "../chats/access";
+import { TurnInstructions } from "../chats/instructions";
+import {
+  discoverSkills,
+  skillStates,
+  loadSkill,
+  skillDisabled,
+  type SkillCatalog,
+} from "../chats/skills";
+import { loadEffectiveSelection } from "./selection";
 import { loadWorkspaceAccess } from "platform/workspaces/access";
 import { chatCaptureContext } from "../chats/titles";
 import { radiumTools, scopedConnectors } from "./radium";
@@ -38,6 +49,8 @@ const MOCK_USER_COUNTRY = "US";
 
 /** The tools of one chat turn and the teardown of the connections behind them. */
 export type ChatTools = {
+  instructions: TurnInstructions;
+  catalog?: SkillCatalog;
   tools: ToolSet;
   /** Idempotent: closes every MCP connection. Call once the stream finishes or errors. */
   close: () => Promise<void>;
@@ -180,9 +193,49 @@ export async function buildChatTools(
       workspace,
       userId,
       approvals: input.approvals,
+      onInstructions: (entries) => instructions.collect(entries),
     },
   );
   Object.assign(tools, worker.tools);
+  const instructions = new TurnInstructions(
+    workspace.id,
+    chat.id,
+    workspace.ownerId === userId ? worker.instructionKey : undefined,
+  );
+  const skillsEnabled = enabled.includes(SKILLS_TOOL_SET_ID);
+  const assets = deps.chatTools.systemSkills ?? {};
+  const source = workspace.ownerId === userId ? worker.skills : undefined;
+  const catalog = await discoverSkills({
+    source,
+    assets,
+    enabled: skillsEnabled,
+    workerId: chat.workerId,
+    states: skillsEnabled ? await skillStates(db, workspace.id) : [],
+  });
+  if (skillsEnabled) {
+    tools.load_skill = tool({
+      description:
+        "Load an available skill by name. Pass resource only to read one listed file. Allowed tools are advisory and do not grant permission.",
+      inputSchema: z.strictObject({
+        name: z.string().max(64),
+        resource: z.string().max(4096).optional(),
+      }),
+      execute: (request) =>
+        loadSkill(request, {
+          catalog,
+          source,
+          assets,
+          async authorized(skill) {
+            const access = await authorizeChat(db, chat.id, userId);
+            if (access?.workspace.id !== workspace.id) return false;
+            if (skill.scope !== "system" && access.workspace.ownerId !== userId) return false;
+            const { selection } = await loadEffectiveSelection(db, access.chat, workspace.id);
+            if (!selection.builtinToolSets.includes(SKILLS_TOOL_SET_ID)) return false;
+            return !skillDisabled(skill, await skillStates(db, workspace.id), chat.workerId);
+          },
+        }),
+    });
+  }
 
   if (config.exaApiKey !== null) {
     tools.web_search = webSearch({
@@ -277,6 +330,8 @@ export async function buildChatTools(
   return {
     tools: tools as ToolSet,
     close,
+    catalog,
+    instructions,
     codeModeInstructions,
     toolApproval: worker.toolApproval,
     approvalSecret: worker.approvalSecret,

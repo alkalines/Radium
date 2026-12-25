@@ -91,7 +91,10 @@ Verified for this change: both Nitro builds above, the ports adapter test suite 
 
 ## Local development
 
+Set the telemetry opt-outs before installing dependencies so OpenUI skips its installation report. Keep them set for local builds.
+
 ```sh
+$ export OPENUI_TELEMETRY_DISABLED=1 DO_NOT_TRACK=1
 $ bun install
 $ bun run dev:services                            # Postgres, Valkey, RustFS on loopback
 $ cp packages/server/.env.example packages/server/.env   # then fill in the secrets

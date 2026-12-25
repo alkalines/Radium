@@ -4,6 +4,7 @@
 #   docker build -f docker/Dockerfile.all-in-one .
 
 FROM oven/bun:1 AS builder
+ENV OPENUI_TELEMETRY_DISABLED=1 DO_NOT_TRACK=1
 WORKDIR /app
 COPY . .
 RUN bun install --frozen-lockfile \
@@ -23,6 +24,7 @@ COPY --from=rustfs /usr/bin/rustfs /usr/bin/rc /usr/local/bin/
 
 WORKDIR /app
 ENV NODE_ENV=production
+ENV OPENUI_TELEMETRY_DISABLED=1 DO_NOT_TRACK=1
 ENV PGDATA=/data/postgres
 ENV VALKEY_URL=redis://127.0.0.1:6379
 ENV XDG_DATA_HOME=/data/caddy

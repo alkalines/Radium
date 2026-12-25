@@ -237,3 +237,22 @@ Radium SHALL provide an operator-invoked cutover that identifies a configured le
 
 - **WHEN** the operator explicitly applies cutover to a verified legacy source and a stopped, fresh destination
 - **THEN** the cutover preserves a pre-mutation backup, waits for applicable source migrations, exports stored files with the data, runs the existing importer, and leaves the destination application stopped for review
+
+### Requirement: Local development service startup
+
+Development startup SHALL use the caller's Docker access by default and request sudo only for permission denial on the local Linux system Docker socket.
+
+#### Scenario: Docker is accessible
+
+- **WHEN** the developer can reach the selected daemon
+- **THEN** `bun run dev:services` starts services without sudo
+
+#### Scenario: System socket denies access
+
+- **WHEN** Docker reports permission denied connecting to the Linux system socket
+- **THEN** startup uses sudo for that socket and retains configured development ports
+
+#### Scenario: Other failures stop startup
+
+- **WHEN** another endpoint denies access, the daemon is unavailable or Compose fails
+- **THEN** `bun run dev` reports the failure without a privileged retry and stops before migrations
