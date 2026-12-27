@@ -15,13 +15,10 @@ import {
 import { positiveIntSchema, userIdSchema } from "contracts/e2ee/keys";
 import { and, asc, desc, eq, gt, inArray, lt, or, sql } from "drizzle-orm";
 import {
-  chatKeyBindingStatement,
-  chatKeyStatement,
   ENCRYPTION_PUBLIC_KEY_BYTES,
   equalBytes,
   SIGNATURE_BYTES,
   toBase64Url,
-  verify,
 } from "radium-crypto";
 import { z } from "zod";
 
@@ -35,18 +32,21 @@ import {
   e2eeChatKeyWraps,
   type E2eeChatKeyWrapRow,
 } from "platform/db/schema/chats";
-import { e2eeIdentities, e2eeWorkspaceEpochs, e2eeWorkspaceGrants } from "platform/db/schema/e2ee";
-import { workspaceMembers } from "platform/db/schema/workspaces";
+import { e2eeWorkspaceEpochs } from "platform/db/schema/e2ee";
 import type { SecretStore } from "platform/secrets/store";
 
-import { releaseChatCustody } from "./custody";
 import {
-  activeIdentities,
-  activeIdentity,
-  invalidKeys,
-  lockWorkspace,
-  workspaceUsers,
-} from "platform/e2ee/policy";
+  type AudienceChangeKeys,
+  chatStatements,
+  epochIsBound,
+  type KeyAudience,
+  validateAudienceChange,
+  validateEpoch,
+  validateWraps,
+  workspaceMemberKeyAvailable,
+} from "../e2ee/epochs";
+import { releaseChatCustody } from "./custody";
+import { activeIdentity, invalidKeys, lockWorkspace } from "platform/e2ee/policy";
 import type { Database } from "platform/ports/types";
 import { ownedWorkspaceProcedure } from "platform/workspaces/procedures";
 import {
@@ -60,64 +60,16 @@ import {
 /*
  * Chat key epochs, wraps and their authority (docs/deprecated/E2EE/Keys.md "Chats"). The server never holds
  * a chat seed: it checks that epochs are signed and bound by the right identity, that wraps target
- * exactly the chat's audience, and decides which epoch new content may be sealed to.
+ * exactly the chat's audience, and decides which epoch new content may be sealed to. The rules
+ * themselves are shared with dashboards (`../e2ee/epochs.ts`).
  */
 
-/**
- * The raw audience a `bindingSignature` covers: chat id, scope, creator and the declared picked
- * members (not filtered by current workspace membership). Members only matter for `shared`.
- */
-export type ChatBindingPolicy = {
-  chat: string;
-  scope: ChatScope;
-  creatorId: string;
-  members: string[];
-};
-
-/** Whether `supplied` is exactly the canonical member list a binding for `policy` signed. */
-function bindingMembersMatch(policy: ChatBindingPolicy, supplied: string[] | null | undefined) {
-  if (policy.scope !== "shared") return !supplied || supplied.length === 0;
-  const expected = [...new Set(policy.members)].sort();
-  return (
-    !!supplied &&
-    supplied.length === expected.length &&
-    supplied.every((member, index) => member === expected[index])
-  );
+function audienceOf(chat: Pick<ChatRow, "scope" | "userId">, members: string[]): KeyAudience {
+  return { scope: chat.scope, creatorId: chat.userId, members };
 }
 
-async function currentBindingPolicy(db: Database, chat: ChatRow): Promise<ChatBindingPolicy> {
-  return {
-    chat: chat.id,
-    scope: chat.scope,
-    creatorId: chat.userId,
-    members: await chatMemberIds(db, chat.id),
-  };
-}
-
-function verifyChatBinding(
-  signingPublicKey: Uint8Array,
-  workspaceId: string,
-  e2eeId: string,
-  key: { epoch: number; keyId: string; suite: number; publicKey: Uint8Array },
-  bindingSignature: Uint8Array,
-  policy: ChatBindingPolicy,
-): Promise<boolean> {
-  return verify(
-    signingPublicKey,
-    chatKeyBindingStatement({
-      chatId: policy.chat,
-      workspaceId,
-      chatE2eeId: e2eeId,
-      epoch: key.epoch,
-      keyId: key.keyId,
-      suite: key.suite,
-      publicKey: key.publicKey,
-      scope: policy.scope,
-      creatorId: policy.creatorId,
-      members: policy.members,
-    }),
-    bindingSignature,
-  );
+async function currentAudience(db: Database, chat: ChatRow): Promise<KeyAudience> {
+  return audienceOf(chat, await chatMemberIds(db, chat.id));
 }
 
 async function chatKeyRow(db: Database, chatId: string, epoch: number) {
@@ -162,93 +114,20 @@ export async function chatKeyIsStale(
   return chat.rekey || (await chatPredatesWorkspaceKey(db, chat, workspace));
 }
 
-/**
- * Whether a stored epoch may receive new content: suite 1, an original signature by the recorded
- * signer's ACTIVE identity, a signer who can still read the chat, and a binding over the chat id
- * and its CURRENT audience whose stored member list matches. Anything else is read-only history
- * that a rotation must replace.
- */
-export async function chatEpochIsBound(
+/** {@link epochIsBound} for a stored chat epoch and the chat's current audience. */
+async function chatEpochIsBound(
   db: Database,
   chat: ChatRow,
-  workspace: ChatWorkspace,
   key: E2eeChatKeyRow,
 ): Promise<boolean> {
-  if (
-    key.chatId !== chat.id ||
-    key.suite !== 1 ||
-    key.publicKey.byteLength !== ENCRYPTION_PUBLIC_KEY_BYTES ||
-    !key.signature ||
-    !key.signerKeyId ||
-    !key.signerUserId ||
-    !key.bindingSignature
-  ) {
-    return false;
-  }
-  const [signer] = await db
-    .select()
-    .from(e2eeIdentities)
-    .where(eq(e2eeIdentities.keyId, key.signerKeyId));
-  if (!signer || signer.userId !== key.signerUserId || signer.status !== "active") return false;
-  const original = await verify(
-    signer.signingPublicKey,
-    chatKeyStatement({
-      workspaceId: workspace.id,
-      chatE2eeId: chat.e2eeId,
-      epoch: key.epoch,
-      keyId: key.keyId,
-      suite: key.suite,
-      publicKey: key.publicKey,
-    }),
-    key.signature,
+  return epochIsBound(
+    db,
+    chatStatements,
+    chat,
+    await currentAudience(db, chat),
+    key,
+    async (userId) => (await authorizeChat(db, chat.id, userId)) !== null,
   );
-  if (!original || !(await authorizeChat(db, chat.id, key.signerUserId))) return false;
-  const policy = await currentBindingPolicy(db, chat);
-  return (
-    bindingMembersMatch(policy, key.bindingMembers) &&
-    (await verifyChatBinding(
-      signer.signingPublicKey,
-      workspace.id,
-      chat.e2eeId,
-      key,
-      key.bindingSignature,
-      policy,
-    ))
-  );
-}
-
-/**
- * Whether some current workspace user's active identity holds an owner-granted member key of the
- * current epoch. A no-recovery reset retires identities without rotating workspace keys, so the
- * existence of the epoch alone does not mean anyone can open what is sealed to it.
- */
-async function workspaceMemberKeyAvailable(db: Database, workspace: ChatWorkspace) {
-  if (workspace.keyEpoch === null) return false;
-  const [row] = await db
-    .select({ one: sql`1` })
-    .from(e2eeWorkspaceGrants)
-    .innerJoin(
-      e2eeIdentities,
-      and(
-        eq(e2eeIdentities.userId, e2eeWorkspaceGrants.userId),
-        eq(e2eeIdentities.status, "active"),
-        eq(e2eeIdentities.keyId, e2eeWorkspaceGrants.recipientKeyId),
-      ),
-    )
-    .where(
-      and(
-        eq(e2eeWorkspaceGrants.workspaceId, workspace.id),
-        eq(e2eeWorkspaceGrants.epoch, workspace.keyEpoch),
-        eq(e2eeWorkspaceGrants.purpose, "member"),
-        eq(e2eeWorkspaceGrants.granterUserId, workspace.ownerId),
-        or(
-          eq(e2eeWorkspaceGrants.userId, workspace.ownerId),
-          sql`exists (select 1 from ${workspaceMembers} where ${workspaceMembers.workspaceId} = ${workspace.id} and ${workspaceMembers.userId} = ${e2eeWorkspaceGrants.userId})`,
-        ),
-      ),
-    )
-    .limit(1);
-  return row !== undefined;
 }
 
 /** The newest workspace wrap of one chat epoch. */
@@ -350,148 +229,12 @@ export async function currentChatPublicKey(
     return null;
   }
   if (
-    !(await chatEpochIsBound(db, chat, workspace, key)) &&
+    !(await chatEpochIsBound(db, chat, key)) &&
     !(pinned && (await ownUnsignedRootRecoverable(db, chat, workspace, key, pinned.userId)))
   ) {
     return null;
   }
   return { epoch: key.epoch, keyId: key.keyId, publicKey: key.publicKey };
-}
-
-/**
- * Validates a public epoch and its signatures against the signer `userId`'s active identity. A
- * `bindingSignature` must verify over `binding.policy` (the audience the epoch serves: the NEXT
- * scope and members when it comes with a scope change); `binding.required` demands one.
- */
-export async function validateChatEpoch(
-  db: Database,
-  workspace: { id: string },
-  e2eeId: string,
-  epoch: ChatKeyInput,
-  userId: string,
-  binding?: { policy: ChatBindingPolicy; required: boolean },
-): Promise<void> {
-  if (
-    !!epoch.signerKeyId !== !!epoch.signature ||
-    (epoch.bindingSignature && !epoch.signature) ||
-    (epoch.bindingMembers && !epoch.bindingSignature) ||
-    (binding?.required && !epoch.bindingSignature)
-  ) {
-    invalidKeys();
-  }
-  if (!epoch.signerKeyId || !epoch.signature) return;
-  const signer = await activeIdentity(db, userId);
-  if (
-    !signer ||
-    signer.keyId !== epoch.signerKeyId ||
-    !(await verify(
-      signer.signingPublicKey,
-      chatKeyStatement({
-        workspaceId: workspace.id,
-        chatE2eeId: e2eeId,
-        epoch: epoch.epoch,
-        keyId: epoch.keyId,
-        suite: epoch.suite,
-        publicKey: epoch.publicKey,
-      }),
-      epoch.signature,
-    ))
-  ) {
-    invalidKeys();
-  }
-  if (
-    epoch.bindingSignature &&
-    !(
-      binding &&
-      bindingMembersMatch(binding.policy, epoch.bindingMembers) &&
-      (await verifyChatBinding(
-        signer.signingPublicKey,
-        workspace.id,
-        e2eeId,
-        epoch,
-        epoch.bindingSignature,
-        binding.policy,
-      ))
-    )
-  ) {
-    invalidKeys();
-  }
-}
-
-/**
- * Validates wrap recipients against the chat's audience: workspace wraps only for workspace
- * chats, sealed to the current workspace epoch's member key; identity wraps only to active
- * identities of current workspace users who are in the audience (creator and picked members still
- * in the workspace; anyone in the workspace for workspace chats). With `coverage`, every epoch in
- * `epochs` must reach the whole audience.
- */
-export async function validateChatWraps(
-  db: Database,
-  chat: Pick<ChatRow, "id" | "userId" | "scope">,
-  workspace: ChatWorkspace,
-  members: string[],
-  wraps: WrapInput[],
-  epochs: number[],
-  coverage = true,
-): Promise<void> {
-  if (wraps.length > MAX_CHAT_WRAPS) invalidKeys();
-  const users = await workspaceUsers(db, workspace);
-  const recipients = new Set([chat.userId, ...members].filter((id) => users.has(id)));
-  const identities = await activeIdentities(
-    db,
-    wraps.flatMap((wrap) => (wrap.recipient === "identity" ? [wrap.userId] : [])),
-  );
-  let memberKeyId: string | undefined;
-  if (workspace.keyEpoch !== null && wraps.some((wrap) => wrap.recipient === "workspace")) {
-    const [row] = await db
-      .select({ memberKeyId: e2eeWorkspaceEpochs.memberKeyId })
-      .from(e2eeWorkspaceEpochs)
-      .where(
-        and(
-          eq(e2eeWorkspaceEpochs.workspaceId, workspace.id),
-          eq(e2eeWorkspaceEpochs.epoch, workspace.keyEpoch),
-        ),
-      );
-    memberKeyId = row?.memberKeyId;
-  }
-
-  for (const wrap of wraps) {
-    if (!epochs.includes(wrap.chatEpoch)) invalidKeys();
-    if (wrap.recipient === "workspace") {
-      if (
-        chat.scope !== "workspace" ||
-        wrap.workspaceEpoch !== workspace.keyEpoch ||
-        memberKeyId === undefined ||
-        wrap.recipientKeyId !== memberKeyId
-      ) {
-        invalidKeys();
-      }
-    } else if (
-      (chat.scope !== "workspace" && !recipients.has(wrap.userId)) ||
-      !users.has(wrap.userId) ||
-      identities.get(wrap.userId)?.keyId !== wrap.recipientKeyId
-    ) {
-      invalidKeys();
-    }
-  }
-  if (!coverage) return;
-  for (const epoch of epochs) {
-    const covered =
-      chat.scope === "workspace"
-        ? wraps.some(
-            (wrap) =>
-              wrap.chatEpoch === epoch &&
-              wrap.recipient === "workspace" &&
-              wrap.workspaceEpoch === workspace.keyEpoch,
-          )
-        : [...recipients].every((userId) =>
-            wraps.some(
-              (wrap) =>
-                wrap.chatEpoch === epoch && wrap.recipient === "identity" && wrap.userId === userId,
-            ),
-          );
-    if (!covered) invalidKeys();
-  }
 }
 
 /**
@@ -580,11 +323,13 @@ export async function insertChatKeysSetup(
 ): Promise<void> {
   const { chat, workspace, members, keys } = input;
   if (keys.epoch.epoch !== 1) invalidKeys();
-  await validateChatEpoch(tx, workspace, keys.e2eeId, keys.epoch, chat.userId, {
-    policy: { chat: chat.id, scope: chat.scope, creatorId: chat.userId, members },
+  const audience = audienceOf(chat, members);
+  const object = { id: chat.id, workspaceId: workspace.id, e2eeId: keys.e2eeId };
+  await validateEpoch(tx, chatStatements, object, keys.epoch, chat.userId, {
+    audience,
     required: false,
   });
-  await validateChatWraps(tx, chat, workspace, members, keys.wraps, [1]);
+  await validateWraps(tx, audience, workspace, keys.wraps, [1]);
   await insertChatEpoch(tx, chat.id, keys.epoch, chat.userId);
   await insertChatWraps(tx, chat, workspace, keys.wraps, chat.userId);
 }
@@ -603,7 +348,7 @@ async function canRotateChatKey(
   if (chat.userId === userId || (await chatKeyIsStale(db, chat, workspace))) return true;
   const current = await chatKeyRow(db, chat.id, chat.keyEpoch);
   if (!current) return false;
-  const bound = await chatEpochIsBound(db, chat, workspace, current);
+  const bound = await chatEpochIsBound(db, chat, current);
   if (userId === workspace.ownerId) {
     return !(
       bound &&
@@ -637,7 +382,7 @@ export async function changeChatScope(
   input: {
     scope: ChatScope;
     members?: string[];
-    keys?: { rotate?: ChatKeyInput; wraps: WrapInput[] };
+    keys?: AudienceChangeKeys;
   },
   secrets?: SecretStore,
 ): Promise<void> {
@@ -654,77 +399,15 @@ export async function changeChatScope(
     input.scope === "shared" ? (input.members ?? (oldScope === "shared" ? oldMembers : [])) : [];
   await setChatMembers(tx, chat, workspace, members);
 
-  const next = { ...chat, scope: input.scope };
-  const added =
-    input.scope === "shared"
-      ? members.filter(
-          (id) => oldScope === "personal" || (oldScope === "shared" && !oldMembers.includes(id)),
-        )
-      : [];
-  const widening = (input.scope === "workspace" && oldScope !== "workspace") || added.length > 0;
-  const audienceChanged =
-    input.scope !== oldScope ||
-    (input.scope === "shared" &&
-      (oldMembers.length !== members.length || oldMembers.some((id) => !members.includes(id))));
-  if (audienceChanged && !input.keys?.rotate) invalidKeys();
+  await validateAudienceChange(tx, chatStatements, chat, workspace, userId, {
+    keyEpoch: chat.keyEpoch,
+    previous: audienceOf(chat, oldMembers),
+    next: { scope: input.scope, creatorId: chat.userId, members },
+    keys: input.keys,
+  });
 
   if (input.keys) {
-    const epochs = Array.from({ length: chat.keyEpoch }, (_, index) => index + 1);
-    const rotate = input.keys.rotate;
-    if (rotate) {
-      if (rotate.epoch !== chat.keyEpoch + 1 || !rotate.signature) invalidKeys();
-      await validateChatEpoch(tx, workspace, chat.e2eeId, rotate, userId, {
-        policy: { chat: chat.id, scope: input.scope, creatorId: chat.userId, members },
-        required: true,
-      });
-    }
-    const wraps = input.keys.wraps;
-    await validateChatWraps(
-      tx,
-      next,
-      workspace,
-      members,
-      wraps,
-      rotate ? [...epochs, rotate.epoch] : epochs,
-      false,
-    );
-    if (rotate) {
-      await validateChatWraps(
-        tx,
-        next,
-        workspace,
-        members,
-        wraps.filter((wrap) => wrap.chatEpoch === rotate.epoch),
-        [rotate.epoch],
-      );
-    }
-    if (widening) {
-      if (input.scope === "workspace") {
-        await validateChatWraps(
-          tx,
-          next,
-          workspace,
-          members,
-          wraps.filter((wrap) => epochs.includes(wrap.chatEpoch)),
-          epochs,
-        );
-      } else {
-        for (const epoch of epochs) {
-          for (const member of added) {
-            if (
-              !wraps.some(
-                (wrap) =>
-                  wrap.chatEpoch === epoch &&
-                  wrap.recipient === "identity" &&
-                  wrap.userId === member,
-              )
-            ) {
-              invalidKeys();
-            }
-          }
-        }
-      }
-    }
+    const { rotate, wraps } = input.keys;
     if (rotate) await insertChatEpoch(tx, chat.id, rotate, userId);
     await insertChatWraps(tx, chat, workspace, wraps, userId);
     // Narrowing away from workspace scope must leave no wrap every member can open.
@@ -869,14 +552,12 @@ export const chatKeyProcedures = {
         const chat = await lockChat(tx, ctx.chat.id);
         if (input.epoch.epoch !== chat.keyEpoch + 1 || !input.epoch.signature) invalidKeys();
         if (!(await canRotateChatKey(tx, chat, workspace, ctx.identity.id))) invalidKeys();
-        const policy = await currentBindingPolicy(tx, chat);
-        await validateChatEpoch(tx, workspace, chat.e2eeId, input.epoch, ctx.identity.id, {
-          policy,
+        const audience = await currentAudience(tx, chat);
+        await validateEpoch(tx, chatStatements, chat, input.epoch, ctx.identity.id, {
+          audience,
           required: true,
         });
-        await validateChatWraps(tx, chat, workspace, policy.members, input.wraps, [
-          input.epoch.epoch,
-        ]);
+        await validateWraps(tx, audience, workspace, input.wraps, [input.epoch.epoch]);
         await insertChatEpoch(tx, chat.id, input.epoch, ctx.identity.id);
         await insertChatWraps(tx, chat, workspace, input.wraps, ctx.identity.id);
         await tx
@@ -899,11 +580,10 @@ export const chatKeyProcedures = {
       await ctx.db.transaction(async (tx) => {
         const workspace = await lockWorkspace(tx, ctx.workspace.id);
         const chat = await lockChat(tx, ctx.chat.id);
-        await validateChatWraps(
+        await validateWraps(
           tx,
-          chat,
+          await currentAudience(tx, chat),
           workspace,
-          await chatMemberIds(tx, chat.id),
           input.wraps,
           Array.from({ length: chat.keyEpoch }, (_, index) => index + 1),
           false,
@@ -939,10 +619,10 @@ export const chatKeyProcedures = {
         ) {
           invalidKeys();
         }
-        await validateChatEpoch(
+        await validateEpoch(
           tx,
-          ctx.workspace,
-          chat.e2eeId,
+          chatStatements,
+          chat,
           {
             epoch: row.epoch,
             keyId: row.keyId,
@@ -954,7 +634,7 @@ export const chatKeyProcedures = {
             bindingMembers: input.bindingMembers,
           },
           ctx.identity.id,
-          { policy: await currentBindingPolicy(tx, chat), required: false },
+          { audience: await currentAudience(tx, chat), required: false },
         );
         await tx
           .update(e2eeChatKeys)
@@ -1037,7 +717,7 @@ export const chatKeyProcedures = {
           }
           const [chat] = await tx.select().from(chats).where(eq(chats.id, old.chatId));
           if (chat?.scope === "workspace") {
-            await validateChatWraps(tx, chat, workspace, [], [wrap], [old.chatEpoch]);
+            await validateWraps(tx, audienceOf(chat, []), workspace, [wrap], [old.chatEpoch]);
             await insertChatWraps(tx, chat, workspace, [wrap], workspace.ownerId);
           }
           await tx.delete(e2eeChatKeyWraps).where(eq(e2eeChatKeyWraps.id, old.id));

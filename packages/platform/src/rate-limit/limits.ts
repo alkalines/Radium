@@ -26,6 +26,8 @@ export const RATE_LIMITS = {
   workerMachineMetrics: { kind: "token bucket", rate: 6, periodMs: 60_000, capacity: 6 },
   /** Rich UI image-proxy fetches per user: a page of images at once, then two per second. */
   openUiImage: { kind: "token bucket", rate: 120, periodMs: 60_000, capacity: 120 },
+  /** Dashboard queries and mutations per viewer: each opens an MCP connection for the workspace. */
+  dashboardRun: { kind: "token bucket", rate: 120, periodMs: 60_000, capacity: 120 },
   /** Log envelopes per user. */
   logIngest: {
     kind: "fixed window",

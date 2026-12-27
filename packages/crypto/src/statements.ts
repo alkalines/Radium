@@ -129,6 +129,64 @@ export function chatKeyBindingStatement(input: {
 }
 
 /**
+ * One dashboard key epoch, the dashboard counterpart of {@link chatKeyStatement}. Its own label
+ * keeps a chat key from ever being presented as a dashboard key, and the reverse.
+ */
+export function dashboardKeyStatement(input: {
+  workspaceId: string;
+  dashboardE2eeId: string;
+  epoch: number;
+  keyId: string;
+  suite: number;
+  publicKey: Uint8Array;
+}): Uint8Array {
+  return signingMessage(
+    "radium/v1/dashboard-key",
+    utf8(input.workspaceId),
+    utf8(input.dashboardE2eeId),
+    decimal(input.epoch),
+    utf8(input.keyId),
+    decimal(input.suite),
+    input.publicKey,
+  );
+}
+
+/**
+ * Binds a dashboard epoch to the dashboard's ID and audience, like {@link chatKeyBindingStatement}.
+ * The browser picks the dashboard's ID, so every epoch is bound from the first one on.
+ */
+export function dashboardKeyBindingStatement(input: {
+  dashboardId: string;
+  workspaceId: string;
+  dashboardE2eeId: string;
+  epoch: number;
+  keyId: string;
+  suite: number;
+  publicKey: Uint8Array;
+  scope: ChatScopeName;
+  creatorId: string;
+  members: readonly string[];
+}): Uint8Array {
+  if (input.scope === "shared" && input.members.length > 1000) {
+    throw new CryptoError("BAD_INPUT", "Too many dashboard members");
+  }
+  const members = input.scope === "shared" ? [...new Set(input.members)].sort() : [];
+  return signingMessage(
+    "radium/v1/dashboard-key-binding",
+    utf8(input.dashboardId),
+    utf8(input.workspaceId),
+    utf8(input.dashboardE2eeId),
+    decimal(input.epoch),
+    utf8(input.keyId),
+    decimal(input.suite),
+    input.publicKey,
+    utf8(input.scope),
+    utf8(input.creatorId),
+    ...members.map(utf8),
+  );
+}
+
+/**
  * A Worker's encryption and signing public keys (Keys.md "Workers"). The Worker signs it with its own
  * signing key (proof of possession) and MACs it with `workerPairingMac`, which binds the keys to whoever
  * holds the pairing secret from the setup or pairing code.

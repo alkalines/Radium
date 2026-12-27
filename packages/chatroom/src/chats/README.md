@@ -11,7 +11,7 @@ Chatroom conversations: chats, sealed messages, visibility, chat-key binding, au
 
 ## Allowed upstream imports
 
-- **Allowed:** `platform/*` (db/schema, ports, trpc, live, jobs, workspaces, `e2ee/policy`, `auth/session`, `rate-limit/limits`), `contracts/*`, `files/chat-files`, `tools/runtime`, and downward gateway reads (`gateway/db/schema/gateway` catalogue tables, `gateway/routable`, `gateway/routing/failures` error formatting, `gateway/gateway/media` address classification).
+- **Allowed:** `platform/*` (db/schema, ports, trpc, live, jobs, workspaces, `e2ee/policy`, `auth/session`, `rate-limit/limits`), `contracts/*`, `files/chat-files`, `tools/runtime`, `../e2ee/epochs` (the key rules shared with dashboards), `../dashboards/member-removal`, and downward gateway reads (`gateway/db/schema/gateway` catalogue tables, `gateway/routable`, `gateway/routing/failures` error formatting, `gateway/gateway/media` address classification).
 - **Ports, never imports:** completions (`CompletionPort` — platform context `completionModel`, deps `completion`), title extraction models (`DecisionsExtractionPort` — platform context `decisionsExtraction`, deps `decisionsExtraction`), Worker selection (`WorkerSelectionPort`), ACP session/binding surface (`AcpChatPort`), Worker downlink notices (`ChatWorkerNotifier`), Worker chat tools (`ChatToolsPort`, HTTP only) and session notifications (`NotifyPort`, HTTP only) — all wired by the host composition root. Deletion reactions are outbox jobs (`chat.deleted`, `telemetry:gc` in `deletion.ts`), so this folder imports no acp/workers/telemetry/notifications code.
 
 ## Spec

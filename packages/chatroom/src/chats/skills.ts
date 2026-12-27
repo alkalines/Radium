@@ -1,4 +1,5 @@
 import { parse } from "yaml";
+import { DASHBOARDS_TOOL_SET_ID } from "contracts/chatroom/tools";
 import { skillDocumentSchema, type SkillCatalogEntry } from "contracts/worker/skills";
 import { eq } from "drizzle-orm";
 import { workspaceSkillStates } from "platform/db/schema/skills";
@@ -133,6 +134,24 @@ export function systemCatalog(assets: Readonly<Record<string, string>>): Catalog
       entries.push({ name, scope: "system", description: document.description, resources: [] });
   }
   return entries;
+}
+
+/** Bundled skills about a tool set that is off by default; offered only while it is on. */
+const SKILL_TOOL_SETS: Readonly<Record<string, string>> = {
+  "radium-dashboards": DASHBOARDS_TOOL_SET_ID,
+};
+
+/** The bundled skills a chat with these enabled tool sets offers. */
+export function offeredSystemSkills(
+  assets: Readonly<Record<string, string>>,
+  enabledToolSets: readonly string[],
+): Readonly<Record<string, string>> {
+  return Object.fromEntries(
+    Object.entries(assets).filter(([name]) => {
+      const toolSet = SKILL_TOOL_SETS[name];
+      return toolSet === undefined || enabledToolSets.includes(toolSet);
+    }),
+  );
 }
 
 /** Each Worker scope can fail independently. A member never receives a Worker source. */

@@ -18,7 +18,7 @@ import {
   openInteraction,
 } from "chatroom/tools/interactions";
 import { resolveChatTools } from "chatroom/tools/resolve";
-import { discoverSkills, skillStates } from "chatroom/chats/skills";
+import { discoverSkills, offeredSystemSkills, skillStates } from "chatroom/chats/skills";
 import { systemSkills } from "chatroom";
 
 type Caller = ReturnType<typeof appRouter.createCaller>;
@@ -56,7 +56,8 @@ test("only owners change skill availability; member turns see current system ski
   const input = { workspace, name: "radium-playground", scope: "system" as const, enabled: false };
   const turn = async () =>
     discoverSkills({
-      assets: systemSkills,
+      // As in a default turn: the Dashboards set, and so its skill, is off.
+      assets: offeredSystemSkills(systemSkills, []),
       states: await skillStates(db, workspace),
       workerId: null,
       enabled: true,

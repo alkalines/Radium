@@ -20,7 +20,8 @@ const MAX_ATTEMPTS = 2;
 /** The reply stays open while its last repair runs, so one program cannot hold it for longer. */
 const REPAIR_TIMEOUT_MS = 60_000;
 
-const parser = createParser(schema as unknown as LibraryJSONSchema);
+/** The version {@link OPENUI_VERSION} library's parser, with the argument types the client checks. */
+export const openUiParser = createParser(schema as unknown as LibraryJSONSchema);
 
 /**
  * Why the client would show a finished version {@link OPENUI_VERSION} program as source; empty
@@ -31,7 +32,7 @@ export function programErrors(code: string, options: { htmlView: boolean }): str
   const safe = validateOpenUi(code, { version: OPENUI_VERSION, htmlView: options.htmlView });
   if (!safe.ok) return safe.errors;
   if (code.includes("]]>openui:")) return ["Write plain statements without section markers."];
-  const { root, meta } = parser.parse(code);
+  const { root, meta } = openUiParser.parse(code);
   const errors = meta.errors.map(
     ({ component, message, statementId }) =>
       `${statementId ? `${statementId}: ` : ""}${component}: ${message}`,

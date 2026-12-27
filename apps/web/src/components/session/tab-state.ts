@@ -1,3 +1,4 @@
+import type { ChatScope } from "contracts/chatroom/chat";
 import { type ResponseFormat, responseFormatSchema } from "contracts/chatroom/response-format";
 import type { ToolSelection } from "contracts/chatroom/tools";
 import {
@@ -7,7 +8,6 @@ import {
   type ChatWorkerTool,
   type WorkerExecutionTarget,
 } from "contracts/worker/chat-tools";
-import type { ChatScope } from "./composer";
 import { restoreAgentId } from "./agents";
 
 /** Choices of an unsent draft. Saved chats read these from the server instead. */

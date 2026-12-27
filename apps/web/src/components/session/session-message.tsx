@@ -6,6 +6,7 @@ import * as m from "motion/react-m";
 import { BrainIcon } from "lucide-react";
 
 import type { RunState } from "@/components/agentic/agent-status";
+import { DashboardCards } from "@/components/dashboards/dashboard-cards";
 import { Markdown } from "@/components/markdown";
 import { AssistantText } from "./openui";
 import type { ModelOption } from "@/components/models/model-options";
@@ -145,6 +146,7 @@ export const SessionMessage = memo(function SessionMessage(props: SessionMessage
       <MessageContent className="gap-4">
         <InstructionTrace metadata={message.metadata} />
         <AssistantParts {...props} />
+        {isLive ? null : <DashboardCards metadata={message.metadata} />}
         {showActions ? (
           <MessageActions
             role="assistant"

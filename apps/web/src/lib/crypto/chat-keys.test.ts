@@ -1,28 +1,25 @@
 import { afterEach, describe, expect, mock, spyOn, test } from "bun:test";
+import type { ChatScope } from "contracts/chatroom/chat";
 import {
   chatKeyBindingStatement,
   chatKeyStatement,
-  createAccountKeys,
   CryptoError,
   encryptionPublicKeyFromSeed,
   equalBytes,
-  fingerprint,
   fromBase64Url,
   generateEncryptionKeyPair,
-  identitySelfSignature,
   openBox,
   randomBytes,
   sealBox,
   sign,
   toBase64Url,
   verify,
-  type IdentityKeys,
 } from "radium-crypto";
 import { keyManager, KeysLockedError } from "./key-manager";
 import * as workspaceKeys from "./workspace-keys";
 import { configureCryptoClient } from "./runtime";
-import { fakeServerClient } from "./test-server";
-import { trust, type PublicIdentity } from "./trust-store";
+import { type Account, account, fakeServerClient } from "./test-server";
+import { trust } from "./trust-store";
 import {
   changeChatScope,
   createChatKeys,
@@ -31,38 +28,13 @@ import {
   signUnsignedChatKeys,
   writableChatKey,
   type ChatKeysSetupWire,
-  type ChatScope,
-  type WrapWire,
 } from "./chat-keys";
+import type { WrapWire } from "./epoch-keys";
 
 const workspaceId = "workspace";
 
 type EpochWire = ChatKeysSetupWire["epoch"];
 type Mutation = { name: string; args: Record<string, unknown> };
-
-/** A test account's private keys and the public identity the server would publish for it. */
-type Account = {
-  amk: Uint8Array;
-  identity: IdentityKeys;
-  public: PublicIdentity;
-  selfSignature: Uint8Array;
-};
-
-async function account(userId: string): Promise<Account> {
-  const keys = await createAccountKeys();
-  const identity: PublicIdentity = {
-    userId,
-    keyId: toBase64Url(keys.identity.keyId),
-    suite: keys.identity.suite,
-    encryptionPublicKey: keys.identity.encryption.publicKey,
-    signingPublicKey: keys.identity.signing.publicKey,
-    fingerprint: await fingerprint({
-      encryptionPublicKey: keys.identity.encryption.publicKey,
-      signingPublicKey: keys.identity.signing.publicKey,
-    }),
-  };
-  return { ...keys, public: identity, selfSignature: await identitySelfSignature(keys.identity) };
-}
 
 /**
  * Fake server for chats. `roster` stands in for the owner-signed roster's endorsements

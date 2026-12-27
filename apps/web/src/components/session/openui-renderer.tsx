@@ -94,9 +94,7 @@ export function actionMessage(event: ActionEvent, version: Program["version"]) {
 
 export default function OpenUiRenderer({ program }: { program: Program }) {
   const { code, streaming, repairing, replyWritten, version, htmlView } = program;
-  const { resolvedTheme } = useTheme();
   const send = useContext(SendFromUi);
-  const [link, setLink] = useState<string | null>(null);
   const source = useMemo(
     () => renderableSource({ code, streaming, version, htmlView }),
     [code, streaming, version, htmlView],
@@ -113,8 +111,50 @@ export default function OpenUiRenderer({ program }: { program: Program }) {
     return <ProgramSource code={code} />;
   }
 
+  return (
+    <div className="min-w-0">
+      <ProgramFrame version={version} disabled={!final}>
+        {(openLink) => (
+          <Renderer
+            library={libraries[version]}
+            response={shown}
+            isStreaming={!final}
+            publishObservability={false}
+            onAction={(event) => {
+              if (!final) return;
+              if (event.type === "open_url") return openLink(event.params.url);
+              const message =
+                event.type === "continue_conversation" && actionMessage(event, version);
+              if (message) send?.(message);
+            }}
+          />
+        )}
+      </ProgramFrame>
+      {repairing && !final ? (
+        <div className="mt-2">
+          <RepairStatus replyWritten={replyWritten} />
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
+/**
+ * The app's theme around a rendered program. Links inside it (Link, inline Markdown, an action's
+ * `openLink`) confirm before leaving, like links in Markdown replies.
+ */
+export function ProgramFrame({
+  version,
+  disabled = false,
+  children,
+}: {
+  version: Program["version"];
+  disabled?: boolean;
+  children: (openLink: (url: unknown) => void) => ReactNode;
+}) {
+  const { resolvedTheme } = useTheme();
+  const [link, setLink] = useState<string | null>(null);
   const mode = resolvedTheme === "dark" ? "dark" : "light";
-  // Links inside a program (Link, inline Markdown) confirm before leaving, like Markdown replies.
   const confirmLink = (event: MouseEvent) => {
     const anchor = event.target instanceof Element ? event.target.closest("a[href]") : null;
     if (!anchor) return;
@@ -124,49 +164,26 @@ export default function OpenUiRenderer({ program }: { program: Program }) {
   };
   const content = (
     <fieldset
-      disabled={!final}
+      disabled={disabled}
       className="radium-openui min-w-0 text-sm wrap-anywhere"
       onClickCapture={confirmLink}
       onAuxClickCapture={confirmLink}
     >
-      <Renderer
-        library={libraries[version]}
-        response={shown}
-        isStreaming={!final}
-        publishObservability={false}
-        onAction={(event) => {
-          if (!final) return;
-          if (event.type === "open_url") return setLink(externalUrl(event.params.url));
-          const message = event.type === "continue_conversation" && actionMessage(event, version);
-          if (message) send?.(message);
-        }}
-      />
+      {children((url) => setLink(externalUrl(url)))}
     </fieldset>
   );
-
-  let themed: ReactNode;
-  if (version === 3) {
-    themed = (
-      <IntelligentThemeProvider mode={mode} lightTheme={{ intelligentFont: "var(--font-sans)" }}>
-        {content}
-      </IntelligentThemeProvider>
-    );
-  } else {
-    themed = (
-      <ThemeProvider mode={mode} lightTheme={theme} cssSelector=".radium-openui">
-        {content}
-      </ThemeProvider>
-    );
-  }
   return (
-    <div className="min-w-0">
-      {themed}
-      {repairing && !final ? (
-        <div className="mt-2">
-          <RepairStatus replyWritten={replyWritten} />
-        </div>
-      ) : null}
+    <>
+      {version === 3 ? (
+        <IntelligentThemeProvider mode={mode} lightTheme={{ intelligentFont: "var(--font-sans)" }}>
+          {content}
+        </IntelligentThemeProvider>
+      ) : (
+        <ThemeProvider mode={mode} lightTheme={theme} cssSelector=".radium-openui">
+          {content}
+        </ThemeProvider>
+      )}
       <ExternalLinkDialog url={link} onClose={() => setLink(null)} />
-    </div>
+    </>
   );
 }

@@ -1,12 +1,13 @@
 import { Component, useEffect, useMemo, useState, type ReactNode } from "react";
 import { useInfiniteQuery, useQuery } from "@tanstack/react-query";
-import { Link, useNavigate } from "@tanstack/react-router";
+import { Link, useMatch, useNavigate } from "@tanstack/react-router";
 import {
   FolderMinusIcon,
   FolderPlusIcon,
   LockKeyholeIcon,
   MessageSquareDashedIcon,
   MessageSquareTextIcon,
+  LayoutDashboardIcon,
   MessagesSquareIcon,
   RotateCcwIcon,
   SquarePenIcon,
@@ -49,6 +50,7 @@ import { useDecryptedNames } from "@/lib/crypto/use-decrypted-names";
 import type { RouterOutputs } from "@/lib/trpc";
 import { useTRPC } from "@/lib/use-trpc";
 import { SessionActionsMenu } from "./session-actions-menu";
+import { DashboardSessions } from "./dashboard-sessions";
 import { PlaygroundSessions } from "./playground-sessions";
 import {
   AgentSessions,
@@ -101,6 +103,13 @@ type ProjectSelection = { workspace: string; project: string | null };
 
 const NO_PROJECTS: ProjectRow[] = [];
 
+/** The Playground or one agent's sessions, for the owner, remembered like a Project filter. */
+type OwnerSelection =
+  | { workspace: string; kind: "playground" }
+  | { workspace: string; kind: "agent"; agentId: string };
+
+const ALL_SESSIONS = { project: null, owner: null };
+
 /**
  * Home (`docs/Interface_Design.md` §5.1): a side column with `New session`, a small search, and
  * the workspace's Projects, plus its sessions grouped by recency as plain Rows on the Panel.
@@ -115,11 +124,7 @@ export function HomeScreen() {
   const trpc = useTRPC();
   const [query, setQuery] = useState("");
   const [projectSelection, setProjectSelection] = useState<ProjectSelection | null>(null);
-  const [ownerSelection, setOwnerSelection] = useState<
-    | { workspace: string; kind: "playground" }
-    | { workspace: string; kind: "agent"; agentId: string }
-    | null
-  >(null);
+  const [ownerSelection, setOwnerSelection] = useState<OwnerSelection | null>(null);
   const [isCreateProjectOpen, setIsCreateProjectOpen] = useState(false);
   const now = useMinuteClock();
   const presenceNow = useWorkerPresenceClock();
@@ -147,11 +152,13 @@ export function HomeScreen() {
           activeWorkerIds.has(row.workerId),
       ),
   );
-  const showPlayground =
-    isOwner && ownerSelection?.workspace === workspaceId && ownerSelection?.kind === "playground";
+  const showDashboards = useMatch({ from: "/_home/dashboards", shouldThrow: false }) !== undefined;
+  const ownerFilter =
+    !showDashboards && ownerSelection?.workspace === workspaceId ? ownerSelection : null;
+  const showPlayground = isOwner && ownerFilter?.kind === "playground";
   const selectedAgent =
-    ownerSelection?.kind === "agent" && ownerSelection.workspace === workspaceId
-      ? agents.find((agent) => agent.agentId === ownerSelection.agentId)
+    ownerFilter?.kind === "agent"
+      ? agents.find((agent) => agent.agentId === ownerFilter.agentId)
       : undefined;
 
   const { data: projectsData, error: projectsError } = useQuery(
@@ -163,7 +170,7 @@ export function HomeScreen() {
   const projects = useDecryptedNames(projectsData ?? NO_PROJECTS, "projects", workspaceId);
   // A selection made in another workspace, or of a Project deleted since, shows all sessions.
   const isSelectionCurrent =
-    projectSelection !== null && projectSelection.workspace === workspaceId;
+    !showDashboards && projectSelection !== null && projectSelection.workspace === workspaceId;
   const isNoProjectSelected = isSelectionCurrent && projectSelection.project === null;
   let selectedProject: ProjectSummary | undefined;
   if (isSelectionCurrent) {
@@ -180,7 +187,7 @@ export function HomeScreen() {
   // minute. Each Worker that reports the agent gets its own signed sync.
   const syncAgentSessions = useSyncAgentSessions();
   const syncTargets = JSON.stringify(
-    isOwner && !selectedAgent && !showPlayground
+    isOwner && !selectedAgent && !showPlayground && !showDashboards
       ? agents.map((agent) => [
           agent.agentId,
           (agentRows ?? [])
@@ -202,14 +209,20 @@ export function HomeScreen() {
     void navigate({ to: "/chat", search: { draft: newTabId(), project } });
   }
 
+  /** Shows one filter's sessions; picking one leaves the Dashboards section, which has its own URL. */
+  function select(next: { project: ProjectSelection | null; owner: OwnerSelection | null }) {
+    setProjectSelection(next.project);
+    setOwnerSelection(next.owner);
+    if (showDashboards) void navigate({ to: "/" });
+  }
+
   /** Selects a Project (or `null`, No project); selecting the current filter again clears it. */
   function toggleProject(project: string | null) {
-    setOwnerSelection(null);
-    if (!workspaceId || (projectFilter !== undefined && projectFilter === project)) {
-      setProjectSelection(null);
-      return;
-    }
-    setProjectSelection({ workspace: workspaceId, project });
+    const isCurrent = projectFilter !== undefined && projectFilter === project;
+    select({
+      project: !workspaceId || isCurrent ? null : { workspace: workspaceId, project },
+      owner: null,
+    });
   }
 
   let empty;
@@ -260,6 +273,15 @@ export function HomeScreen() {
   let content;
   if (isWorkspaceLoading || !workspaceId) {
     content = <SessionListSkeleton />;
+  } else if (showDashboards) {
+    content = (
+      <DashboardSessions
+        workspace={workspaceId}
+        query={query}
+        now={now}
+        onNewSession={() => openNewSession()}
+      />
+    );
   } else if (showPlayground) {
     content = <PlaygroundSessions workspace={workspaceId} query={query} now={now} />;
   } else {
@@ -299,11 +321,8 @@ export function HomeScreen() {
       <>
         {isOwner ? (
           <SideColumnItem
-            isActive={!selectedAgent && !showPlayground}
-            onClick={() => {
-              setProjectSelection(null);
-              setOwnerSelection(null);
-            }}
+            isActive={!selectedAgent && !showPlayground && !showDashboards}
+            onClick={() => select(ALL_SESSIONS)}
           >
             <MessagesSquareIcon />
             All sessions
@@ -316,11 +335,10 @@ export function HomeScreen() {
     projectList = (
       <>
         <SideColumnItem
-          isActive={projectFilter === undefined && !selectedAgent && !showPlayground}
-          onClick={() => {
-            setProjectSelection(null);
-            setOwnerSelection(null);
-          }}
+          isActive={
+            projectFilter === undefined && !selectedAgent && !showPlayground && !showDashboards
+          }
+          onClick={() => select(ALL_SESSIONS)}
         >
           <MessagesSquareIcon />
           All sessions
@@ -356,17 +374,29 @@ export function HomeScreen() {
             {isOwner && workspaceId && (
               <SideColumnItem
                 isActive={showPlayground}
-                onClick={() => {
-                  setProjectSelection(null);
-                  setOwnerSelection(
-                    showPlayground ? null : { workspace: workspaceId, kind: "playground" },
-                  );
-                }}
+                onClick={() =>
+                  select({
+                    project: null,
+                    owner: showPlayground ? null : { workspace: workspaceId, kind: "playground" },
+                  })
+                }
               >
                 <TerminalIcon />
                 Playground
               </SideColumnItem>
             )}
+            <SideColumnItem
+              isActive={showDashboards}
+              onClick={() => {
+                if (showDashboards) return select(ALL_SESSIONS);
+                setProjectSelection(null);
+                setOwnerSelection(null);
+                void navigate({ to: "/dashboards" });
+              }}
+            >
+              <LayoutDashboardIcon />
+              Dashboards
+            </SideColumnItem>
             <SideColumnSearch
               value={query}
               onChange={(event) => setQuery(event.target.value)}
@@ -403,14 +433,15 @@ export function HomeScreen() {
                   key={agent.agentId}
                   isActive={selectedAgent?.agentId === agent.agentId}
                   title={agent.name}
-                  onClick={() => {
-                    setProjectSelection(null);
-                    setOwnerSelection(
-                      selectedAgent?.agentId === agent.agentId || !workspaceId
-                        ? null
-                        : { workspace: workspaceId, kind: "agent", agentId: agent.agentId },
-                    );
-                  }}
+                  onClick={() =>
+                    select({
+                      project: null,
+                      owner:
+                        selectedAgent?.agentId === agent.agentId || !workspaceId
+                          ? null
+                          : { workspace: workspaceId, kind: "agent", agentId: agent.agentId },
+                    })
+                  }
                 >
                   <AcpAgentIcon icon={agent.icon} name={agent.name} className="size-4" />
                   <span className="truncate">{agent.name}</span>
@@ -423,10 +454,9 @@ export function HomeScreen() {
               open={isCreateProjectOpen}
               onOpenChange={setIsCreateProjectOpen}
               workspaceId={workspaceId}
-              onCreated={(project) => {
-                setOwnerSelection(null);
-                setProjectSelection({ workspace: workspaceId, project });
-              }}
+              onCreated={(project) =>
+                select({ project: { workspace: workspaceId, project }, owner: null })
+              }
             />
           ) : null}
         </>

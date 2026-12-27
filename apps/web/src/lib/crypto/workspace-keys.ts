@@ -927,7 +927,7 @@ export async function approveKeyRequest(workspaceId: string, requestId: string):
     });
   }
 }
-/** Processes MAC-proven joins, requests missing keys and rewraps stale historical workspace wraps. */
+/** Processes MAC-proven joins and requests missing keys. */
 export async function syncWorkspaceKeys(workspaceId: string): Promise<void> {
   const raw = await cryptoClient().e2ee.workspaceKeyState.query({ workspace: workspaceId });
   if (!raw.keyEpoch) {
@@ -1010,67 +1010,5 @@ export async function syncWorkspaceKeys(workspaceId: string): Promise<void> {
     } finally {
       secret.fill(0);
     }
-  }
-  if (state.role === "owner") await rewrapWorkspaceChats(workspaceId);
-}
-async function rewrapWorkspaceChats(workspaceId: string) {
-  const current = await getCurrentMemberPublicKey(workspaceId);
-  if (!current) return;
-  let cursor: string | null = null;
-  let done = false;
-  while (!done) {
-    const page = await cryptoClient().e2ee.staleWorkspaceWraps.query({
-      workspace: workspaceId,
-      cursor,
-    });
-    const replacements = [];
-    for (const wrap of page.page) {
-      if (wrap.recipient !== "workspace" || wrap.workspaceEpoch === null)
-        throw new CryptoError("BAD_ENVELOPE", "Invalid workspace wrap");
-      const chat = await cryptoClient().e2ee.chatKeys.query({
-        chatId: wrap.chatId,
-        epoch: wrap.chatEpoch,
-      });
-      if (!chat.e2eeId) throw new CryptoError("BAD_ENVELOPE", "Missing chat identity");
-      const old = await getMemberKey(workspaceId, wrap.workspaceEpoch);
-      const aad = {
-        table: "e2ee_chat_key_wraps",
-        workspace: workspaceId,
-        parent: chat.e2eeId,
-        record: String(wrap.chatEpoch),
-        field: wrap.recipientKeyId,
-      };
-      const seed = await openBox({ seed: old.seed, box: bytes(wrap.sealed), aad, pad: "none" });
-      try {
-        const row = chat.epochs.find((epoch) => epoch.epoch === wrap.chatEpoch);
-        if (!row || !equalBytes(await encryptionPublicKeyFromSeed(seed), bytes(row.publicKey)))
-          throw new CryptoError("DECRYPT_FAILED", "Stale chat wrap mismatch");
-        const sealed = await sealBox({
-          recipientPublicKey: current.publicKey,
-          plaintext: seed,
-          aad: { ...aad, field: current.keyId },
-          pad: "none",
-        });
-        replacements.push({
-          oldWrap: wrap.id,
-          wrap: {
-            chatEpoch: wrap.chatEpoch,
-            recipient: "workspace" as const,
-            workspaceEpoch: current.epoch,
-            recipientKeyId: current.keyId,
-            sealed: wire(sealed),
-          },
-        });
-      } finally {
-        seed.fill(0);
-      }
-    }
-    if (replacements.length)
-      await cryptoClient().e2ee.replaceWorkspaceWraps.mutate({
-        workspace: workspaceId,
-        replacements,
-      });
-    cursor = page.continueCursor;
-    done = page.isDone;
   }
 }

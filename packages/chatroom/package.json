@@ -6,6 +6,7 @@
     ".": "./src/index.ts",
     "./deps": "./src/deps.ts",
     "./chats/*": "./src/chats/*.ts",
+    "./dashboards/*": "./src/dashboards/*.ts",
     "./tools/*": "./src/tools/*.ts",
     "./files/*": "./src/files/*.ts"
   },

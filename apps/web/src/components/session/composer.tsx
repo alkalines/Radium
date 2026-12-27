@@ -11,6 +11,7 @@ import {
   useState,
 } from "react";
 import type { FileUIPart } from "ai";
+import type { ChatScope } from "contracts/chatroom/chat";
 import * as m from "motion/react-m";
 import {
   ArrowUpIcon,
@@ -40,8 +41,6 @@ import {
   DropdownMenuCheckboxItem,
   DropdownMenuItem,
   DropdownMenuLabel,
-  DropdownMenuRadioGroup,
-  DropdownMenuRadioItem,
   DropdownMenuSeparator,
   DropdownMenuSub,
   DropdownMenuSubContent,
@@ -54,6 +53,7 @@ import {
   InputGroupButton,
   InputGroupTextarea,
 } from "@/components/ui/input-group";
+import { AudienceMenuItems, audienceLabels } from "@/components/harness/audience-menu";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { transitions } from "@/lib/motion";
 import { cn } from "@/lib/utils";
@@ -598,9 +598,6 @@ function useAttachmentUpload(workspace: string | undefined) {
   };
 }
 
-/** Conversation authorization scopes; shared grants only the explicitly picked members access. */
-export type ChatScope = "personal" | "shared" | "workspace";
-
 /**
  * `+` menu submenu for who can access the conversation. Drafts edit the scope the chat will be
  * created with; existing chats change it through the caller (only the creator may, so
@@ -634,72 +631,21 @@ export function ConversationVisibilityMenu({
         <DropdownMenuSubTrigger>
           {isPersonal ? <LockKeyholeIcon /> : <UsersIcon />}
           Conversation visibility
-          <span className="ml-auto text-xs text-muted-foreground">
-            {isPersonal ? "Personal" : scope === "shared" ? "Shared" : "Workspace"}
-          </span>
+          <span className="ml-auto text-xs text-muted-foreground">{audienceLabels[scope]}</span>
         </DropdownMenuSubTrigger>
         <DropdownMenuSubContent className="w-72">
           <DropdownMenuLabel>
             {isDraft ? "New chat visibility" : "Conversation visibility"}
           </DropdownMenuLabel>
-          <DropdownMenuRadioGroup
-            value={scope}
-            onValueChange={(value) => {
-              if (value === "personal" || value === "shared" || value === "workspace")
-                onChange(value);
-            }}
-          >
-            <DropdownMenuRadioItem value="personal" disabled={!canChange}>
-              <span className="flex flex-col gap-0.5">
-                <span>Personal</span>
-                <span className="text-xs text-muted-foreground">
-                  Private to the person who creates it.
-                </span>
-              </span>
-            </DropdownMenuRadioItem>
-            {allowShared ? (
-              <DropdownMenuRadioItem value="shared" disabled={!canChange}>
-                <span className="flex flex-col gap-0.5">
-                  <span>Shared</span>
-                  <span className="text-xs text-muted-foreground">
-                    Only you and selected members.
-                  </span>
-                </span>
-              </DropdownMenuRadioItem>
-            ) : null}
-            <DropdownMenuRadioItem value="workspace" disabled={!canChange}>
-              <span className="flex flex-col gap-0.5">
-                <span>Workspace</span>
-                <span className="text-xs text-muted-foreground">
-                  Visible to members of this workspace.
-                </span>
-              </span>
-            </DropdownMenuRadioItem>
-          </DropdownMenuRadioGroup>
-          {scope === "shared" ? (
-            <>
-              <DropdownMenuSeparator />
-              <DropdownMenuLabel>Members</DropdownMenuLabel>
-              {availableMembers.map((member) => (
-                <DropdownMenuCheckboxItem
-                  key={member.id}
-                  checked={members.includes(member.id)}
-                  disabled={!canChange}
-                  onSelect={(event) => event.preventDefault()}
-                  onCheckedChange={(checked) =>
-                    onMembersChange?.(
-                      checked ? [...members, member.id] : members.filter((id) => id !== member.id),
-                    )
-                  }
-                >
-                  {member.name}
-                </DropdownMenuCheckboxItem>
-              ))}
-              {availableMembers.length === 0 ? (
-                <DropdownMenuLabel>No other members</DropdownMenuLabel>
-              ) : null}
-            </>
-          ) : null}
+          <AudienceMenuItems
+            scope={scope}
+            members={members}
+            people={availableMembers}
+            disabled={!canChange}
+            allowShared={allowShared}
+            onScopeChange={onChange}
+            onMembersChange={onMembersChange}
+          />
           <DropdownMenuSeparator />
           <DropdownMenuLabel className="font-normal whitespace-normal text-muted-foreground">
             {canChange

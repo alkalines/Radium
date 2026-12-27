@@ -1,0 +1,2598 @@
+{
+  "type": "diff",
+  "version": "10",
+  "dialect": "postgres",
+  "id": "f0d155bb-5e3d-442f-8325-19751b3f6beb",
+  "prevIds": [
+    "11d374b5-fe47-4f3c-a359-274aab25e411"
+  ],
+  "footprints": [
+    {
+      "statementType": "create_table",
+      "statementTarget": [
+        "table",
+        "public",
+        "dashboard_chat_permissions"
+      ],
+      "writes": [
+        "s|tbl|public.dashboard_chat_permissions",
+        "n|tbl|public.dashboard_chat_permissions",
+        "e|tbl|public.dashboard_chat_permissions",
+        "n|rel|public.dashboard_chat_permissions",
+        "n|type|public.dashboard_chat_permissions",
+        "n|rel|public.dashboard_chat_permissions_pkey"
+      ],
+      "reads": [
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "create_table",
+      "statementTarget": [
+        "table",
+        "public",
+        "dashboard_members"
+      ],
+      "writes": [
+        "s|tbl|public.dashboard_members",
+        "n|tbl|public.dashboard_members",
+        "e|tbl|public.dashboard_members",
+        "n|rel|public.dashboard_members",
+        "n|type|public.dashboard_members",
+        "n|rel|public.dashboard_members_pkey"
+      ],
+      "reads": [
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "create_table",
+      "statementTarget": [
+        "table",
+        "public",
+        "dashboard_revisions"
+      ],
+      "writes": [
+        "s|tbl|public.dashboard_revisions",
+        "n|tbl|public.dashboard_revisions",
+        "e|tbl|public.dashboard_revisions",
+        "n|rel|public.dashboard_revisions",
+        "n|type|public.dashboard_revisions",
+        "n|rel|public.dashboard_revisions_pkey"
+      ],
+      "reads": [
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "create_table",
+      "statementTarget": [
+        "table",
+        "public",
+        "dashboards"
+      ],
+      "writes": [
+        "s|tbl|public.dashboards",
+        "n|tbl|public.dashboards",
+        "e|tbl|public.dashboards",
+        "n|rel|public.dashboards",
+        "n|type|public.dashboards",
+        "n|rel|public.dashboards_pkey"
+      ],
+      "reads": [
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "create_table",
+      "statementTarget": [
+        "table",
+        "public",
+        "e2ee_dashboard_key_wraps"
+      ],
+      "writes": [
+        "s|tbl|public.e2ee_dashboard_key_wraps",
+        "n|tbl|public.e2ee_dashboard_key_wraps",
+        "e|tbl|public.e2ee_dashboard_key_wraps",
+        "n|rel|public.e2ee_dashboard_key_wraps",
+        "n|type|public.e2ee_dashboard_key_wraps",
+        "n|rel|public.e2ee_dashboard_key_wraps_pkey"
+      ],
+      "reads": [
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "create_table",
+      "statementTarget": [
+        "table",
+        "public",
+        "e2ee_dashboard_keys"
+      ],
+      "writes": [
+        "s|tbl|public.e2ee_dashboard_keys",
+        "n|tbl|public.e2ee_dashboard_keys",
+        "e|tbl|public.e2ee_dashboard_keys",
+        "n|rel|public.e2ee_dashboard_keys",
+        "n|type|public.e2ee_dashboard_keys",
+        "n|rel|public.e2ee_dashboard_keys_pkey"
+      ],
+      "reads": [
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "create_table",
+      "statementTarget": [
+        "table",
+        "public",
+        "permission_policies"
+      ],
+      "writes": [
+        "s|tbl|public.permission_policies",
+        "n|tbl|public.permission_policies",
+        "e|tbl|public.permission_policies",
+        "n|rel|public.permission_policies",
+        "n|type|public.permission_policies",
+        "n|rel|public.permission_policies_pkey"
+      ],
+      "reads": [
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "dashboard_chat_permissions",
+        "dashboard_chat_permissions_chat_id_user_id_idx"
+      ],
+      "writes": [
+        "s|idx|public.dashboard_chat_permissions_chat_id_user_id_idx",
+        "n|idx|public.dashboard_chat_permissions_chat_id_user_id_idx",
+        "e|idx|public.dashboard_chat_permissions_chat_id_user_id_idx",
+        "n|rel|public.dashboard_chat_permissions_chat_id_user_id_idx"
+      ],
+      "reads": [
+        "n|tbl|public.dashboard_chat_permissions",
+        "n|sch|public",
+        "n|col|public.dashboard_chat_permissions.chat_id",
+        "n|col|public.dashboard_chat_permissions.user_id"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "dashboard_chat_permissions",
+        "dashboard_chat_permissions_user_id_idx"
+      ],
+      "writes": [
+        "s|idx|public.dashboard_chat_permissions_user_id_idx",
+        "n|idx|public.dashboard_chat_permissions_user_id_idx",
+        "e|idx|public.dashboard_chat_permissions_user_id_idx",
+        "n|rel|public.dashboard_chat_permissions_user_id_idx"
+      ],
+      "reads": [
+        "n|tbl|public.dashboard_chat_permissions",
+        "n|sch|public",
+        "n|col|public.dashboard_chat_permissions.user_id"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "dashboard_members",
+        "dashboard_members_workspace_id_user_id_idx"
+      ],
+      "writes": [
+        "s|idx|public.dashboard_members_workspace_id_user_id_idx",
+        "n|idx|public.dashboard_members_workspace_id_user_id_idx",
+        "e|idx|public.dashboard_members_workspace_id_user_id_idx",
+        "n|rel|public.dashboard_members_workspace_id_user_id_idx"
+      ],
+      "reads": [
+        "n|tbl|public.dashboard_members",
+        "n|sch|public",
+        "n|col|public.dashboard_members.workspace_id",
+        "n|col|public.dashboard_members.user_id"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "dashboard_revisions",
+        "dashboard_revisions_user_id_idx"
+      ],
+      "writes": [
+        "s|idx|public.dashboard_revisions_user_id_idx",
+        "n|idx|public.dashboard_revisions_user_id_idx",
+        "e|idx|public.dashboard_revisions_user_id_idx",
+        "n|rel|public.dashboard_revisions_user_id_idx"
+      ],
+      "reads": [
+        "n|tbl|public.dashboard_revisions",
+        "n|sch|public",
+        "n|col|public.dashboard_revisions.user_id"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "dashboards",
+        "dashboards_draft_id_user_id_key"
+      ],
+      "writes": [
+        "s|idx|public.dashboards_draft_id_user_id_key",
+        "n|idx|public.dashboards_draft_id_user_id_key",
+        "e|idx|public.dashboards_draft_id_user_id_key",
+        "n|rel|public.dashboards_draft_id_user_id_key"
+      ],
+      "reads": [
+        "n|tbl|public.dashboards",
+        "n|sch|public",
+        "n|col|public.dashboards.draft_id",
+        "n|col|public.dashboards.user_id"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "dashboards",
+        "dashboards_workspace_id_updated_at_idx"
+      ],
+      "writes": [
+        "s|idx|public.dashboards_workspace_id_updated_at_idx",
+        "n|idx|public.dashboards_workspace_id_updated_at_idx",
+        "e|idx|public.dashboards_workspace_id_updated_at_idx",
+        "n|rel|public.dashboards_workspace_id_updated_at_idx"
+      ],
+      "reads": [
+        "n|tbl|public.dashboards",
+        "n|sch|public",
+        "n|col|public.dashboards.workspace_id",
+        "n|col|public.dashboards.updated_at",
+        "n|col|public.dashboards.id"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "dashboards",
+        "dashboards_user_id_idx"
+      ],
+      "writes": [
+        "s|idx|public.dashboards_user_id_idx",
+        "n|idx|public.dashboards_user_id_idx",
+        "e|idx|public.dashboards_user_id_idx",
+        "n|rel|public.dashboards_user_id_idx"
+      ],
+      "reads": [
+        "n|tbl|public.dashboards",
+        "n|sch|public",
+        "n|col|public.dashboards.user_id"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "e2ee_dashboard_key_wraps",
+        "e2ee_dashboard_key_wraps_recipient_key"
+      ],
+      "writes": [
+        "s|idx|public.e2ee_dashboard_key_wraps_recipient_key",
+        "n|idx|public.e2ee_dashboard_key_wraps_recipient_key",
+        "e|idx|public.e2ee_dashboard_key_wraps_recipient_key",
+        "n|rel|public.e2ee_dashboard_key_wraps_recipient_key"
+      ],
+      "reads": [
+        "n|tbl|public.e2ee_dashboard_key_wraps",
+        "n|sch|public",
+        "n|col|public.e2ee_dashboard_key_wraps.dashboard_id",
+        "n|col|public.e2ee_dashboard_key_wraps.dashboard_epoch",
+        "n|col|public.e2ee_dashboard_key_wraps.recipient_key_id"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "e2ee_dashboard_key_wraps",
+        "e2ee_dashboard_key_wraps_workspace_epoch_idx"
+      ],
+      "writes": [
+        "s|idx|public.e2ee_dashboard_key_wraps_workspace_epoch_idx",
+        "n|idx|public.e2ee_dashboard_key_wraps_workspace_epoch_idx",
+        "e|idx|public.e2ee_dashboard_key_wraps_workspace_epoch_idx",
+        "n|rel|public.e2ee_dashboard_key_wraps_workspace_epoch_idx"
+      ],
+      "reads": [
+        "n|tbl|public.e2ee_dashboard_key_wraps",
+        "n|sch|public",
+        "n|col|public.e2ee_dashboard_key_wraps.workspace_id",
+        "n|col|public.e2ee_dashboard_key_wraps.workspace_epoch"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "e2ee_dashboard_key_wraps",
+        "e2ee_dashboard_key_wraps_user_id_idx"
+      ],
+      "writes": [
+        "s|idx|public.e2ee_dashboard_key_wraps_user_id_idx",
+        "n|idx|public.e2ee_dashboard_key_wraps_user_id_idx",
+        "e|idx|public.e2ee_dashboard_key_wraps_user_id_idx",
+        "n|rel|public.e2ee_dashboard_key_wraps_user_id_idx"
+      ],
+      "reads": [
+        "n|tbl|public.e2ee_dashboard_key_wraps",
+        "n|sch|public",
+        "n|col|public.e2ee_dashboard_key_wraps.user_id"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "e2ee_dashboard_keys",
+        "e2ee_dashboard_keys_dashboard_id_epoch_key"
+      ],
+      "writes": [
+        "s|idx|public.e2ee_dashboard_keys_dashboard_id_epoch_key",
+        "n|idx|public.e2ee_dashboard_keys_dashboard_id_epoch_key",
+        "e|idx|public.e2ee_dashboard_keys_dashboard_id_epoch_key",
+        "n|rel|public.e2ee_dashboard_keys_dashboard_id_epoch_key"
+      ],
+      "reads": [
+        "n|tbl|public.e2ee_dashboard_keys",
+        "n|sch|public",
+        "n|col|public.e2ee_dashboard_keys.dashboard_id",
+        "n|col|public.e2ee_dashboard_keys.epoch"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "permission_policies",
+        "permission_policies_user_id_idx"
+      ],
+      "writes": [
+        "s|idx|public.permission_policies_user_id_idx",
+        "n|idx|public.permission_policies_user_id_idx",
+        "e|idx|public.permission_policies_user_id_idx",
+        "n|rel|public.permission_policies_user_id_idx"
+      ],
+      "reads": [
+        "n|tbl|public.permission_policies",
+        "n|sch|public",
+        "n|col|public.permission_policies.user_id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "dashboard_chat_permissions"
+      ],
+      "writes": [
+        "s|fk|public.dashboard_chat_permissions.dashboard_chat_permissions_dashboard_id_dashboards_id_fkey",
+        "n|fk|public.dashboard_chat_permissions.dashboard_chat_permissions_dashboard_id_dashboards_id_fkey",
+        "e|fk|public.dashboard_chat_permissions.dashboard_chat_permissions_dashboard_id_dashboards_id_fkey",
+        "n|con|public.dashboard_chat_permissions.dashboard_chat_permissions_dashboard_id_dashboards_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.dashboard_chat_permissions",
+        "n|sch|public",
+        "n|tbl|public.dashboards",
+        "n|sch|public",
+        "n|col|public.dashboard_chat_permissions.dashboard_id",
+        "n|col|public.dashboards.id",
+        "e|uniqueness|public.dashboards.id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "dashboard_chat_permissions"
+      ],
+      "writes": [
+        "s|fk|public.dashboard_chat_permissions.dashboard_chat_permissions_chat_id_chats_id_fkey",
+        "n|fk|public.dashboard_chat_permissions.dashboard_chat_permissions_chat_id_chats_id_fkey",
+        "e|fk|public.dashboard_chat_permissions.dashboard_chat_permissions_chat_id_chats_id_fkey",
+        "n|con|public.dashboard_chat_permissions.dashboard_chat_permissions_chat_id_chats_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.dashboard_chat_permissions",
+        "n|sch|public",
+        "n|tbl|public.chats",
+        "n|sch|public",
+        "n|col|public.dashboard_chat_permissions.chat_id",
+        "n|col|public.chats.id",
+        "e|uniqueness|public.chats.id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "dashboard_chat_permissions"
+      ],
+      "writes": [
+        "s|fk|public.dashboard_chat_permissions.dashboard_chat_permissions_user_id_user_id_fkey",
+        "n|fk|public.dashboard_chat_permissions.dashboard_chat_permissions_user_id_user_id_fkey",
+        "e|fk|public.dashboard_chat_permissions.dashboard_chat_permissions_user_id_user_id_fkey",
+        "n|con|public.dashboard_chat_permissions.dashboard_chat_permissions_user_id_user_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.dashboard_chat_permissions",
+        "n|sch|public",
+        "n|tbl|public.user",
+        "n|sch|public",
+        "n|col|public.dashboard_chat_permissions.user_id",
+        "n|col|public.user.id",
+        "e|uniqueness|public.user.id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "dashboard_members"
+      ],
+      "writes": [
+        "s|fk|public.dashboard_members.dashboard_members_dashboard_id_dashboards_id_fkey",
+        "n|fk|public.dashboard_members.dashboard_members_dashboard_id_dashboards_id_fkey",
+        "e|fk|public.dashboard_members.dashboard_members_dashboard_id_dashboards_id_fkey",
+        "n|con|public.dashboard_members.dashboard_members_dashboard_id_dashboards_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.dashboard_members",
+        "n|sch|public",
+        "n|tbl|public.dashboards",
+        "n|sch|public",
+        "n|col|public.dashboard_members.dashboard_id",
+        "n|col|public.dashboards.id",
+        "e|uniqueness|public.dashboards.id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "dashboard_members"
+      ],
+      "writes": [
+        "s|fk|public.dashboard_members.dashboard_members_user_id_user_id_fkey",
+        "n|fk|public.dashboard_members.dashboard_members_user_id_user_id_fkey",
+        "e|fk|public.dashboard_members.dashboard_members_user_id_user_id_fkey",
+        "n|con|public.dashboard_members.dashboard_members_user_id_user_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.dashboard_members",
+        "n|sch|public",
+        "n|tbl|public.user",
+        "n|sch|public",
+        "n|col|public.dashboard_members.user_id",
+        "n|col|public.user.id",
+        "e|uniqueness|public.user.id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "dashboard_members"
+      ],
+      "writes": [
+        "s|fk|public.dashboard_members.dashboard_members_workspace_id_workspaces_id_fkey",
+        "n|fk|public.dashboard_members.dashboard_members_workspace_id_workspaces_id_fkey",
+        "e|fk|public.dashboard_members.dashboard_members_workspace_id_workspaces_id_fkey",
+        "n|con|public.dashboard_members.dashboard_members_workspace_id_workspaces_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.dashboard_members",
+        "n|sch|public",
+        "n|tbl|public.workspaces",
+        "n|sch|public",
+        "n|col|public.dashboard_members.workspace_id",
+        "n|col|public.workspaces.id",
+        "e|uniqueness|public.workspaces.id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "dashboard_revisions"
+      ],
+      "writes": [
+        "s|fk|public.dashboard_revisions.dashboard_revisions_dashboard_id_dashboards_id_fkey",
+        "n|fk|public.dashboard_revisions.dashboard_revisions_dashboard_id_dashboards_id_fkey",
+        "e|fk|public.dashboard_revisions.dashboard_revisions_dashboard_id_dashboards_id_fkey",
+        "n|con|public.dashboard_revisions.dashboard_revisions_dashboard_id_dashboards_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.dashboard_revisions",
+        "n|sch|public",
+        "n|tbl|public.dashboards",
+        "n|sch|public",
+        "n|col|public.dashboard_revisions.dashboard_id",
+        "n|col|public.dashboards.id",
+        "e|uniqueness|public.dashboards.id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "dashboard_revisions"
+      ],
+      "writes": [
+        "s|fk|public.dashboard_revisions.dashboard_revisions_user_id_user_id_fkey",
+        "n|fk|public.dashboard_revisions.dashboard_revisions_user_id_user_id_fkey",
+        "e|fk|public.dashboard_revisions.dashboard_revisions_user_id_user_id_fkey",
+        "n|con|public.dashboard_revisions.dashboard_revisions_user_id_user_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.dashboard_revisions",
+        "n|sch|public",
+        "n|tbl|public.user",
+        "n|sch|public",
+        "n|col|public.dashboard_revisions.user_id",
+        "n|col|public.user.id",
+        "e|uniqueness|public.user.id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "dashboard_revisions"
+      ],
+      "writes": [
+        "s|fk|public.dashboard_revisions.dashboard_revisions_epoch_fk",
+        "n|fk|public.dashboard_revisions.dashboard_revisions_epoch_fk",
+        "e|fk|public.dashboard_revisions.dashboard_revisions_epoch_fk",
+        "n|con|public.dashboard_revisions.dashboard_revisions_epoch_fk"
+      ],
+      "reads": [
+        "n|tbl|public.dashboard_revisions",
+        "n|sch|public",
+        "n|tbl|public.e2ee_dashboard_keys",
+        "n|sch|public",
+        "n|col|public.dashboard_revisions.dashboard_id",
+        "n|col|public.dashboard_revisions.key_epoch",
+        "n|col|public.e2ee_dashboard_keys.dashboard_id",
+        "n|col|public.e2ee_dashboard_keys.epoch",
+        "e|uniqueness|public.e2ee_dashboard_keys.dashboard_id.epoch"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "dashboards"
+      ],
+      "writes": [
+        "s|fk|public.dashboards.dashboards_workspace_id_workspaces_id_fkey",
+        "n|fk|public.dashboards.dashboards_workspace_id_workspaces_id_fkey",
+        "e|fk|public.dashboards.dashboards_workspace_id_workspaces_id_fkey",
+        "n|con|public.dashboards.dashboards_workspace_id_workspaces_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.dashboards",
+        "n|sch|public",
+        "n|tbl|public.workspaces",
+        "n|sch|public",
+        "n|col|public.dashboards.workspace_id",
+        "n|col|public.workspaces.id",
+        "e|uniqueness|public.workspaces.id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "dashboards"
+      ],
+      "writes": [
+        "s|fk|public.dashboards.dashboards_user_id_user_id_fkey",
+        "n|fk|public.dashboards.dashboards_user_id_user_id_fkey",
+        "e|fk|public.dashboards.dashboards_user_id_user_id_fkey",
+        "n|con|public.dashboards.dashboards_user_id_user_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.dashboards",
+        "n|sch|public",
+        "n|tbl|public.user",
+        "n|sch|public",
+        "n|col|public.dashboards.user_id",
+        "n|col|public.user.id",
+        "e|uniqueness|public.user.id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "e2ee_dashboard_key_wraps"
+      ],
+      "writes": [
+        "s|fk|public.e2ee_dashboard_key_wraps.e2ee_dashboard_key_wraps_workspace_id_workspaces_id_fkey",
+        "n|fk|public.e2ee_dashboard_key_wraps.e2ee_dashboard_key_wraps_workspace_id_workspaces_id_fkey",
+        "e|fk|public.e2ee_dashboard_key_wraps.e2ee_dashboard_key_wraps_workspace_id_workspaces_id_fkey",
+        "n|con|public.e2ee_dashboard_key_wraps.e2ee_dashboard_key_wraps_workspace_id_workspaces_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.e2ee_dashboard_key_wraps",
+        "n|sch|public",
+        "n|tbl|public.workspaces",
+        "n|sch|public",
+        "n|col|public.e2ee_dashboard_key_wraps.workspace_id",
+        "n|col|public.workspaces.id",
+        "e|uniqueness|public.workspaces.id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "e2ee_dashboard_key_wraps"
+      ],
+      "writes": [
+        "s|fk|public.e2ee_dashboard_key_wraps.e2ee_dashboard_key_wraps_user_id_user_id_fkey",
+        "n|fk|public.e2ee_dashboard_key_wraps.e2ee_dashboard_key_wraps_user_id_user_id_fkey",
+        "e|fk|public.e2ee_dashboard_key_wraps.e2ee_dashboard_key_wraps_user_id_user_id_fkey",
+        "n|con|public.e2ee_dashboard_key_wraps.e2ee_dashboard_key_wraps_user_id_user_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.e2ee_dashboard_key_wraps",
+        "n|sch|public",
+        "n|tbl|public.user",
+        "n|sch|public",
+        "n|col|public.e2ee_dashboard_key_wraps.user_id",
+        "n|col|public.user.id",
+        "e|uniqueness|public.user.id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "e2ee_dashboard_key_wraps"
+      ],
+      "writes": [
+        "s|fk|public.e2ee_dashboard_key_wraps.e2ee_dashboard_key_wraps_epoch_fk",
+        "n|fk|public.e2ee_dashboard_key_wraps.e2ee_dashboard_key_wraps_epoch_fk",
+        "e|fk|public.e2ee_dashboard_key_wraps.e2ee_dashboard_key_wraps_epoch_fk",
+        "n|con|public.e2ee_dashboard_key_wraps.e2ee_dashboard_key_wraps_epoch_fk"
+      ],
+      "reads": [
+        "n|tbl|public.e2ee_dashboard_key_wraps",
+        "n|sch|public",
+        "n|tbl|public.e2ee_dashboard_keys",
+        "n|sch|public",
+        "n|col|public.e2ee_dashboard_key_wraps.dashboard_id",
+        "n|col|public.e2ee_dashboard_key_wraps.dashboard_epoch",
+        "n|col|public.e2ee_dashboard_keys.dashboard_id",
+        "n|col|public.e2ee_dashboard_keys.epoch",
+        "e|uniqueness|public.e2ee_dashboard_keys.dashboard_id.epoch"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "e2ee_dashboard_keys"
+      ],
+      "writes": [
+        "s|fk|public.e2ee_dashboard_keys.e2ee_dashboard_keys_dashboard_id_dashboards_id_fkey",
+        "n|fk|public.e2ee_dashboard_keys.e2ee_dashboard_keys_dashboard_id_dashboards_id_fkey",
+        "e|fk|public.e2ee_dashboard_keys.e2ee_dashboard_keys_dashboard_id_dashboards_id_fkey",
+        "n|con|public.e2ee_dashboard_keys.e2ee_dashboard_keys_dashboard_id_dashboards_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.e2ee_dashboard_keys",
+        "n|sch|public",
+        "n|tbl|public.dashboards",
+        "n|sch|public",
+        "n|col|public.e2ee_dashboard_keys.dashboard_id",
+        "n|col|public.dashboards.id",
+        "e|uniqueness|public.dashboards.id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "permission_policies"
+      ],
+      "writes": [
+        "s|fk|public.permission_policies.permission_policies_workspace_id_workspaces_id_fkey",
+        "n|fk|public.permission_policies.permission_policies_workspace_id_workspaces_id_fkey",
+        "e|fk|public.permission_policies.permission_policies_workspace_id_workspaces_id_fkey",
+        "n|con|public.permission_policies.permission_policies_workspace_id_workspaces_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.permission_policies",
+        "n|sch|public",
+        "n|tbl|public.workspaces",
+        "n|sch|public",
+        "n|col|public.permission_policies.workspace_id",
+        "n|col|public.workspaces.id",
+        "e|uniqueness|public.workspaces.id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "permission_policies"
+      ],
+      "writes": [
+        "s|fk|public.permission_policies.permission_policies_user_id_user_id_fkey",
+        "n|fk|public.permission_policies.permission_policies_user_id_user_id_fkey",
+        "e|fk|public.permission_policies.permission_policies_user_id_user_id_fkey",
+        "n|con|public.permission_policies.permission_policies_user_id_user_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.permission_policies",
+        "n|sch|public",
+        "n|tbl|public.user",
+        "n|sch|public",
+        "n|col|public.permission_policies.user_id",
+        "n|col|public.user.id",
+        "e|uniqueness|public.user.id"
+      ]
+    }
+  ],
+  "deltas": [
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "name": "dashboard_chat_permissions",
+        "isRlsEnabled": false,
+        "entityType": "tables"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "name": "dashboard_members",
+        "isRlsEnabled": false,
+        "entityType": "tables"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "name": "dashboard_revisions",
+        "isRlsEnabled": false,
+        "entityType": "tables"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "name": "dashboards",
+        "isRlsEnabled": false,
+        "entityType": "tables"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "name": "e2ee_dashboard_key_wraps",
+        "isRlsEnabled": false,
+        "entityType": "tables"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "name": "e2ee_dashboard_keys",
+        "isRlsEnabled": false,
+        "entityType": "tables"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "name": "permission_policies",
+        "isRlsEnabled": false,
+        "entityType": "tables"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "dashboard_chat_permissions",
+        "name": "dashboard_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "dashboard_chat_permissions",
+        "name": "chat_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "dashboard_chat_permissions",
+        "name": "user_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "dashboard_chat_permissions",
+        "name": "allowed",
+        "type": "boolean",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "dashboard_chat_permissions",
+        "name": "reply_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "dashboard_chat_permissions",
+        "name": "created_at",
+        "type": "timestamp with time zone",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "now()",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "dashboard_members",
+        "name": "dashboard_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "dashboard_members",
+        "name": "user_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "dashboard_members",
+        "name": "workspace_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "dashboard_revisions",
+        "name": "dashboard_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "dashboard_revisions",
+        "name": "revision",
+        "type": "integer",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "dashboard_revisions",
+        "name": "key_epoch",
+        "type": "integer",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "dashboard_revisions",
+        "name": "sealed_title",
+        "type": "bytea",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "dashboard_revisions",
+        "name": "sealed_program",
+        "type": "bytea",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "dashboard_revisions",
+        "name": "action",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "dashboard_revisions",
+        "name": "user_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "dashboard_revisions",
+        "name": "chat_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "dashboard_revisions",
+        "name": "created_at",
+        "type": "timestamp with time zone",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "now()",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "dashboards",
+        "name": "id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "dashboards",
+        "name": "workspace_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "dashboards",
+        "name": "user_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "dashboards",
+        "name": "scope",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "dashboards",
+        "name": "draft_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "dashboards",
+        "name": "enabled",
+        "type": "boolean",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "true",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "dashboards",
+        "name": "agents_locked",
+        "type": "boolean",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "false",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "dashboards",
+        "name": "e2ee_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "dashboards",
+        "name": "key_epoch",
+        "type": "integer",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "dashboards",
+        "name": "rekey",
+        "type": "boolean",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "false",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "dashboards",
+        "name": "latest_revision",
+        "type": "integer",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "dashboards",
+        "name": "created_at",
+        "type": "timestamp with time zone",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "now()",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "dashboards",
+        "name": "updated_at",
+        "type": "timestamp with time zone",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "now()",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "e2ee_dashboard_key_wraps",
+        "name": "id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "e2ee_dashboard_key_wraps",
+        "name": "dashboard_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "e2ee_dashboard_key_wraps",
+        "name": "workspace_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "e2ee_dashboard_key_wraps",
+        "name": "dashboard_epoch",
+        "type": "integer",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "e2ee_dashboard_key_wraps",
+        "name": "recipient",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "e2ee_dashboard_key_wraps",
+        "name": "user_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "e2ee_dashboard_key_wraps",
+        "name": "workspace_epoch",
+        "type": "integer",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "e2ee_dashboard_key_wraps",
+        "name": "recipient_key_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "e2ee_dashboard_key_wraps",
+        "name": "sealed",
+        "type": "bytea",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "e2ee_dashboard_keys",
+        "name": "id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "e2ee_dashboard_keys",
+        "name": "dashboard_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "e2ee_dashboard_keys",
+        "name": "epoch",
+        "type": "integer",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "e2ee_dashboard_keys",
+        "name": "key_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "e2ee_dashboard_keys",
+        "name": "suite",
+        "type": "integer",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "e2ee_dashboard_keys",
+        "name": "public_key",
+        "type": "bytea",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "e2ee_dashboard_keys",
+        "name": "signer_user_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "e2ee_dashboard_keys",
+        "name": "signer_key_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "e2ee_dashboard_keys",
+        "name": "signature",
+        "type": "bytea",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "e2ee_dashboard_keys",
+        "name": "binding_signature",
+        "type": "bytea",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "e2ee_dashboard_keys",
+        "name": "binding_members",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 1,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "e2ee_dashboard_keys",
+        "name": "created_at",
+        "type": "timestamp with time zone",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "now()",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "permission_policies",
+        "name": "workspace_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "permission_policies",
+        "name": "user_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "permission_policies",
+        "name": "create_dashboards",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "'ask'",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "permission_policies",
+        "name": "edit_dashboards",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "'ask'",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "dashboard_chat_permissions",
+        "name": "dashboard_chat_permissions_chat_id_user_id_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "chat_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "user_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "dashboard_chat_permissions",
+        "name": "dashboard_chat_permissions_user_id_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "user_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "dashboard_members",
+        "name": "dashboard_members_workspace_id_user_id_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "workspace_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "user_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "dashboard_revisions",
+        "name": "dashboard_revisions_user_id_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "user_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "dashboards",
+        "name": "dashboards_draft_id_user_id_key",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "draft_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "user_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": true,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "dashboards",
+        "name": "dashboards_workspace_id_updated_at_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "workspace_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "updated_at",
+            "isExpression": false,
+            "asc": false,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "id",
+            "isExpression": false,
+            "asc": false,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "dashboards",
+        "name": "dashboards_user_id_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "user_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "e2ee_dashboard_key_wraps",
+        "name": "e2ee_dashboard_key_wraps_recipient_key",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "dashboard_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "dashboard_epoch",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "recipient_key_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": true,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "e2ee_dashboard_key_wraps",
+        "name": "e2ee_dashboard_key_wraps_workspace_epoch_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "workspace_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "workspace_epoch",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": "\"recipient\" = 'workspace'",
+        "with": "",
+        "method": "btree",
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "e2ee_dashboard_key_wraps",
+        "name": "e2ee_dashboard_key_wraps_user_id_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "user_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "e2ee_dashboard_keys",
+        "name": "e2ee_dashboard_keys_dashboard_id_epoch_key",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "dashboard_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "epoch",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": true,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "permission_policies",
+        "name": "permission_policies_user_id_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "user_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "dashboard_chat_permissions",
+        "name": "dashboard_chat_permissions_dashboard_id_dashboards_id_fkey",
+        "nameExplicit": false,
+        "columns": [
+          "dashboard_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "dashboards",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "CASCADE",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "dashboard_chat_permissions",
+        "name": "dashboard_chat_permissions_chat_id_chats_id_fkey",
+        "nameExplicit": false,
+        "columns": [
+          "chat_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "chats",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "CASCADE",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "dashboard_chat_permissions",
+        "name": "dashboard_chat_permissions_user_id_user_id_fkey",
+        "nameExplicit": false,
+        "columns": [
+          "user_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "user",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "CASCADE",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "dashboard_members",
+        "name": "dashboard_members_dashboard_id_dashboards_id_fkey",
+        "nameExplicit": false,
+        "columns": [
+          "dashboard_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "dashboards",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "CASCADE",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "dashboard_members",
+        "name": "dashboard_members_user_id_user_id_fkey",
+        "nameExplicit": false,
+        "columns": [
+          "user_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "user",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "CASCADE",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "dashboard_members",
+        "name": "dashboard_members_workspace_id_workspaces_id_fkey",
+        "nameExplicit": false,
+        "columns": [
+          "workspace_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "workspaces",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "CASCADE",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "dashboard_revisions",
+        "name": "dashboard_revisions_dashboard_id_dashboards_id_fkey",
+        "nameExplicit": false,
+        "columns": [
+          "dashboard_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "dashboards",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "CASCADE",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "dashboard_revisions",
+        "name": "dashboard_revisions_user_id_user_id_fkey",
+        "nameExplicit": false,
+        "columns": [
+          "user_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "user",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "SET NULL",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "dashboard_revisions",
+        "name": "dashboard_revisions_epoch_fk",
+        "nameExplicit": true,
+        "columns": [
+          "dashboard_id",
+          "key_epoch"
+        ],
+        "schemaTo": "public",
+        "tableTo": "e2ee_dashboard_keys",
+        "columnsTo": [
+          "dashboard_id",
+          "epoch"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "CASCADE",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "dashboards",
+        "name": "dashboards_workspace_id_workspaces_id_fkey",
+        "nameExplicit": false,
+        "columns": [
+          "workspace_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "workspaces",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "CASCADE",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "dashboards",
+        "name": "dashboards_user_id_user_id_fkey",
+        "nameExplicit": false,
+        "columns": [
+          "user_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "user",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "CASCADE",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "e2ee_dashboard_key_wraps",
+        "name": "e2ee_dashboard_key_wraps_workspace_id_workspaces_id_fkey",
+        "nameExplicit": false,
+        "columns": [
+          "workspace_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "workspaces",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "CASCADE",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "e2ee_dashboard_key_wraps",
+        "name": "e2ee_dashboard_key_wraps_user_id_user_id_fkey",
+        "nameExplicit": false,
+        "columns": [
+          "user_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "user",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "CASCADE",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "e2ee_dashboard_key_wraps",
+        "name": "e2ee_dashboard_key_wraps_epoch_fk",
+        "nameExplicit": true,
+        "columns": [
+          "dashboard_id",
+          "dashboard_epoch"
+        ],
+        "schemaTo": "public",
+        "tableTo": "e2ee_dashboard_keys",
+        "columnsTo": [
+          "dashboard_id",
+          "epoch"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "CASCADE",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "e2ee_dashboard_keys",
+        "name": "e2ee_dashboard_keys_dashboard_id_dashboards_id_fkey",
+        "nameExplicit": false,
+        "columns": [
+          "dashboard_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "dashboards",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "CASCADE",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "permission_policies",
+        "name": "permission_policies_workspace_id_workspaces_id_fkey",
+        "nameExplicit": false,
+        "columns": [
+          "workspace_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "workspaces",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "CASCADE",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "permission_policies",
+        "name": "permission_policies_user_id_user_id_fkey",
+        "nameExplicit": false,
+        "columns": [
+          "user_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "user",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "CASCADE",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "dashboard_chat_permissions",
+        "name": "dashboard_chat_permissions_pkey",
+        "columns": [
+          "dashboard_id",
+          "chat_id",
+          "user_id"
+        ],
+        "nameExplicit": true,
+        "entityType": "pks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "dashboard_members",
+        "name": "dashboard_members_pkey",
+        "columns": [
+          "dashboard_id",
+          "user_id"
+        ],
+        "nameExplicit": true,
+        "entityType": "pks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "dashboard_revisions",
+        "name": "dashboard_revisions_pkey",
+        "columns": [
+          "dashboard_id",
+          "revision"
+        ],
+        "nameExplicit": true,
+        "entityType": "pks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "permission_policies",
+        "name": "permission_policies_pkey",
+        "columns": [
+          "workspace_id",
+          "user_id"
+        ],
+        "nameExplicit": true,
+        "entityType": "pks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "dashboards",
+        "name": "dashboards_pkey",
+        "columns": [
+          "id"
+        ],
+        "nameExplicit": false,
+        "entityType": "pks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "e2ee_dashboard_key_wraps",
+        "name": "e2ee_dashboard_key_wraps_pkey",
+        "columns": [
+          "id"
+        ],
+        "nameExplicit": false,
+        "entityType": "pks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "e2ee_dashboard_keys",
+        "name": "e2ee_dashboard_keys_pkey",
+        "columns": [
+          "id"
+        ],
+        "nameExplicit": false,
+        "entityType": "pks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "dashboard_chat_permissions",
+        "name": "dashboard_chat_permissions_deny_check",
+        "value": "\"allowed\" or \"reply_id\" is not null",
+        "entityType": "checks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "dashboard_revisions",
+        "name": "dashboard_revisions_action_check",
+        "value": "\"action\" in ('create', 'edit', 'rename', 'restore')",
+        "entityType": "checks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "dashboards",
+        "name": "dashboards_scope_check",
+        "value": "\"scope\" in ('personal', 'shared', 'workspace')",
+        "entityType": "checks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "dashboards",
+        "name": "dashboards_key_epoch_check",
+        "value": "\"key_epoch\" >= 1",
+        "entityType": "checks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "dashboards",
+        "name": "dashboards_latest_revision_check",
+        "value": "\"latest_revision\" >= 1",
+        "entityType": "checks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "e2ee_dashboard_key_wraps",
+        "name": "e2ee_dashboard_key_wraps_recipient_check",
+        "value": "(\"recipient\" = 'identity' and \"user_id\" is not null and \"workspace_epoch\" is null) or (\"recipient\" = 'workspace' and \"user_id\" is null and \"workspace_epoch\" is not null)",
+        "entityType": "checks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "permission_policies",
+        "name": "permission_policies_choice_check",
+        "value": "\"create_dashboards\" in ('ask', 'allow') and \"edit_dashboards\" in ('ask', 'allow')",
+        "entityType": "checks"
+      }
+    }
+  ]
+}

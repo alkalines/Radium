@@ -6,6 +6,7 @@ import { AnimatePresence } from "motion/react";
 import { ArchiveXIcon, KeyRoundIcon, ServerOffIcon } from "lucide-react";
 import { toast } from "sonner";
 import type { AcpInteractionAnswer } from "contracts/acp/contract";
+import type { ChatScope } from "contracts/chatroom/chat";
 import type { ProjectSummary } from "contracts/projects/project";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
@@ -20,12 +21,7 @@ import {
 import { Spinner } from "@/components/ui/spinner";
 import type { TabProjectHint } from "@/components/window/window-tabs";
 import { useWorkspace } from "@/components/workspaces/workspace-provider";
-import {
-  Composer,
-  ConversationVisibilityMenu,
-  type ChatScope,
-  type ComposerTextStore,
-} from "../composer";
+import { Composer, ConversationVisibilityMenu, type ComposerTextStore } from "../composer";
 import { getMessageText } from "../message-parts";
 import { RunInterruptionCard } from "../run-interruption";
 import type { SessionTabHint } from "../session-screen";
@@ -46,7 +42,7 @@ import { openTitle } from "@/lib/crypto/chat-content";
 import { changeChatScope } from "@/lib/crypto/chat-keys";
 import { useDecryptedNames } from "@/lib/crypto/use-decrypted-names";
 import { useKeyStatus } from "@/lib/crypto/use-key-status";
-import { authClient } from "@/lib/auth-client";
+import { useWorkspacePeople } from "@/components/workspaces/use-workspace-people";
 import { usePageVisible } from "@/lib/use-page-visible";
 import { useTRPC } from "@/lib/use-trpc";
 
@@ -120,19 +116,7 @@ export const AcpSessionScreen = memo(function AcpSessionScreen({
   );
   const chainOfThoughtEnabled = workspaceDefaults?.enableChainOfThought ?? true;
   const { data: keyState } = useQuery(trpc.e2ee.chatKeys.queryOptions({ chatId }));
-  const { data: workspaceKeyState } = useQuery(
-    trpc.e2ee.workspaceKeyState.queryOptions(
-      { workspace: chat?.workspace ?? "" },
-      { enabled: chat !== undefined },
-    ),
-  );
-  const { data: memberNames } = useQuery(
-    trpc.e2ee.identityNames.queryOptions(
-      { userIds: workspaceKeyState?.members.map((member) => member.userId) ?? [] },
-      { enabled: workspaceKeyState !== undefined },
-    ),
-  );
-  const { data: authSession } = authClient.useSession();
+  const people = useWorkspacePeople(chat?.workspace);
   const [scopeSaving, setScopeSaving] = useState(false);
   const [authorizing, setAuthorizing] = useState(false);
   const [modelOpen, setModelOpen] = useState(false);
@@ -616,14 +600,7 @@ export const AcpSessionScreen = memo(function AcpSessionScreen({
                     scope={chat?.scope ?? "personal"}
                     isDraft={false}
                     members={keyState?.members ?? []}
-                    availableMembers={(workspaceKeyState?.members ?? [])
-                      .filter((member) => member.userId !== authSession?.user.id)
-                      .map((member) => ({
-                        id: member.userId,
-                        name:
-                          memberNames?.find((entry) => entry.userId === member.userId)?.name ??
-                          "Unknown member",
-                      }))}
+                    availableMembers={people}
                     onMembersChange={(members) => void changeScope("shared", members)}
                     canChange={chat?.canManageScope === true && !scopeSaving}
                     onChange={(scope) => void changeScope(scope)}

@@ -6,6 +6,7 @@ import {
   walkAST,
   type ASTNode,
 } from "@openuidev/lang-core";
+import { MAX_DASHBOARD_PROGRAM_BYTES } from "contracts/chatroom/dashboards";
 import { openUiComponents } from "./openui-components";
 import intelligentSpec from "./openui-intelligent-spec.json";
 import richSpec from "./openui-spec.json";
@@ -18,12 +19,21 @@ export const OPENUI_VERSION = 3 satisfies OpenUiVersion;
 
 export type OpenUiValidation = { ok: true } | { ok: false; errors: string[] };
 
+/** The tools a dashboard may call, by the `server.tool` name programs use. */
+export type DashboardToolAccess = ReadonlyMap<string, { readOnly: boolean }>;
+
 export type OpenUiValidationOptions = {
   version: OpenUiVersion;
   /** A live preview may still miss statements that stream in later. */
   streaming?: boolean;
   /** Whether the turn allowed `HtmlView` (version 3 only). */
   htmlView?: boolean;
+  /**
+   * Validates a dashboard (version 3 only) instead of a chat reply: `Query`, `Mutation` and `@Run`
+   * are admitted for these tools, and every problem is reported instead of the first. `"any"`
+   * skips the tool list, for a browser that renders a saved dashboard: the server checks each call.
+   */
+  dashboard?: DashboardToolAccess | "any";
 };
 
 type Signatures = Record<string, { fields: string[]; required: string[] }>;
@@ -40,8 +50,11 @@ type Dialect = {
   strict: boolean;
 };
 
+/** Records one problem: chat replies stop at the first, dashboards collect them all. */
+type Report = (problem: string) => void;
+
 // Shared by the server and the browser, including replay. Version 3 adds links behind Radium's
-// confirmation; `@Run`, `Query` and `Mutation` stay out of every version, so programs never fetch.
+// confirmation; `@Run`, `Query` and `Mutation` stay out of every version, so replies never fetch.
 const legacyActions = ["ToAssistant", "Set", "Reset"];
 const legacyCalls = new Set([...legacyActions, "Count", "Sum", "Round", "Min", "Max", "Avg"]);
 const none: ReadonlySet<string> = new Set();
@@ -73,6 +86,24 @@ const dialects: Record<OpenUiVersion, Dialect> = {
   },
 };
 
+/** Version 3 plus live data. A dashboard page has no assistant to talk to. */
+const dashboardDialect: Dialect = {
+  ...dialects[3],
+  calls: new Set([...[...dialects[3].calls].filter((name) => name !== "ToAssistant"), "Run"]),
+  reserved: new Set(["Action", "Query", "Mutation"]),
+};
+
+function dialectFor(options: OpenUiValidationOptions): Dialect {
+  const base = options.dashboard ? dashboardDialect : dialects[options.version];
+  if (options.version !== 3 || options.htmlView) return base;
+  return {
+    ...base,
+    components: Object.fromEntries(
+      Object.entries(base.components).filter(([name]) => name !== "HtmlView"),
+    ),
+  };
+}
+
 function checkArgument(name: string, key: string, arg: ASTNode) {
   if (key === "rules" && arg.k !== "Null")
     throw new Error("Custom validation rules are unavailable.");
@@ -90,29 +121,27 @@ function checkArgument(name: string, key: string, arg: ASTNode) {
   }
 }
 
-function checkCall(node: Extract<ASTNode, { k: "Comp" }>, dialect: Dialect) {
+function checkCall(node: Extract<ASTNode, { k: "Comp" }>, dialect: Dialect, report: Report) {
   if (dialect.calls.has(node.name) || dialect.reserved.has(node.name)) {
-    if (node.fn && dialect.strict) throw new Error(`Unsupported function @${node.name}.`);
+    if (node.fn && dialect.strict) report(`Unsupported function or action: @${node.name}.`);
     return;
   }
-  if (node.fn) throw new Error(`Unsupported function @${node.name}.`);
+  if (node.fn) return report(`Unsupported function or action: @${node.name}.`);
   const spec = dialect.components[node.name];
   if (!spec || !Object.hasOwn(dialect.components, node.name)) {
-    throw new Error(`Unsupported component or action: ${node.name}.`);
+    return report(`Unsupported component: ${node.name}.`);
   }
   const { fields, required } = spec;
-  if (node.args.length > fields.length) throw new Error(`Too many arguments for ${node.name}.`);
+  if (node.args.length > fields.length) report(`Too many arguments for ${node.name}.`);
   for (const [index, key] of fields.entries()) {
     const arg = node.args[index];
-    if (!arg && required.includes(key)) {
-      throw new Error(`${node.name} requires ${key}.`);
-    }
+    if (!arg && required.includes(key)) report(`${node.name} requires ${key}.`);
     if (arg && dialect.strict) checkArgument(node.name, key, arg);
   }
 }
 
 /** Check every statement, including unused definitions. The higher-level parser evaluates state defaults. */
-function parseStatements(code: string, dialect: Dialect) {
+function parseStatements(code: string, dialect: Dialect, report: Report) {
   if (autoClose(code).wasIncomplete) throw new Error("Finish all strings and brackets.");
   const statements = new Map<string, ASTNode>();
   const tokens = tokenize(code);
@@ -128,9 +157,9 @@ function parseStatements(code: string, dialect: Dialect) {
       !Object.hasOwn(dialect.components, name) &&
       !dialect.reserved.has(name)
     )
-      throw new Error(`Unsupported component: ${name}.`);
+      report(`Unsupported component: ${name}.`);
     if (t === functionToken && !dialect.calls.has(name)) {
-      throw new Error(`Unsupported function or action: @${name}.`);
+      report(`Unsupported function or action: @${name}.`);
     }
   }
   let end = 0;
@@ -138,16 +167,58 @@ function parseStatements(code: string, dialect: Dialect) {
     const { id, tokens: expression, start } = statement;
     if (code.slice(end, start).trim() || !expression.length)
       throw new Error("Expected name = expression.");
-    if (statements.has(id)) throw new Error(`Duplicate statement: ${id}.`);
+    if (statements.has(id)) report(`Duplicate statement: ${id}.`);
     const node = parseExpression(expression);
     walkAST(node, (child) => {
-      if (child.k === "Comp") checkCall(child, dialect);
+      if (child.k === "Comp") checkCall(child, dialect, report);
     });
     statements.set(id, node);
     end = statement.end ?? code.length;
   }
   if (code.slice(end).trim()) throw new Error("Unexpected text after the program.");
   return statements;
+}
+
+const isDataSource = (node: ASTNode): node is Extract<ASTNode, { k: "Comp" }> =>
+  node.k === "Comp" && (node.name === "Query" || node.name === "Mutation");
+
+/**
+ * Queries and mutations must be whole statements that name an allowed tool literally, so what a
+ * dashboard can call is readable from its source. Queries only read, and only when asked: an
+ * automatic refresh interval is refused.
+ */
+function checkDataSources(
+  statements: Map<string, ASTNode>,
+  tools: DashboardToolAccess | "any",
+  report: Report,
+) {
+  for (const [id, node] of statements) {
+    walkAST(node, (child) => {
+      if (child !== node && isDataSource(child)) {
+        report(`${id}: declare ${child.name}(...) as its own statement and use its name here.`);
+      }
+    });
+    if (!isDataSource(node)) continue;
+    if (id.startsWith("$")) report(`${id}: name a ${node.name} without $.`);
+    const [tool, args] = node.args;
+    if (node.name === "Query" && node.args.length > 3) {
+      report(`${id}: automatic refresh is unavailable. Remove the fourth Query argument.`);
+    }
+    if (args && args.k !== "Obj" && args.k !== "Null") {
+      report(`${id}: write the ${node.name} arguments as an object.`);
+    }
+    if (tool?.k !== "Str") {
+      report(`${id}: ${node.name} needs a tool name in quotes.`);
+      continue;
+    }
+    if (tools === "any") continue;
+    const access = tools.get(tool.v);
+    if (!access) {
+      report(`${id}: "${tool.v}" is not an available tool. Call guide for the allowed tools.`);
+    } else if (node.name === "Query" && !access.readOnly) {
+      report(`${id}: "${tool.v}" is not marked read-only, so it cannot be used in a Query.`);
+    }
+  }
 }
 
 /** Bound reference expansion before a renderer materializes repeated subtrees. */
@@ -179,30 +250,25 @@ function checkReferences(statements: Map<string, ASTNode>, streaming: boolean) {
 
 /** Never evaluate expressions or run actions. Only live previews may have unresolved references. */
 export function validateOpenUi(code: string, options: OpenUiValidationOptions): OpenUiValidation {
-  if (code.length > 32768 || new TextEncoder().encode(code).length > 32768) {
-    return { ok: false, errors: ["OpenUI programs must fit in 32 KiB."] };
+  const maxBytes = options.dashboard ? MAX_DASHBOARD_PROGRAM_BYTES : 32768;
+  if (code.length > maxBytes || new TextEncoder().encode(code).length > maxBytes) {
+    return { ok: false, errors: [`OpenUI programs must fit in ${maxBytes / 1024} KiB.`] };
   }
+  const problems = new Set<string>();
+  const report: Report = (problem) => {
+    if (!options.dashboard) throw new Error(problem);
+    problems.add(problem);
+  };
   try {
-    const base = dialects[options.version];
-    const dialect =
-      options.version === 3 && !options.htmlView
-        ? {
-            ...base,
-            components: Object.fromEntries(
-              Object.entries(base.components).filter(([name]) => name !== "HtmlView"),
-            ),
-          }
-        : base;
-    const statements = parseStatements(code, dialect);
+    const dialect = dialectFor(options);
+    const statements = parseStatements(code, dialect, report);
+    if (options.dashboard) checkDataSources(statements, options.dashboard, report);
     const root = statements.get("root");
     if (root?.k !== "Comp" || !Object.hasOwn(dialect.components, root.name))
       throw new Error("Declare root = Component(...).");
     checkReferences(statements, options.streaming ?? false);
-    return { ok: true };
   } catch (error) {
-    return {
-      ok: false,
-      errors: [error instanceof Error ? error.message : "Invalid OpenUI program."],
-    };
+    problems.add(error instanceof Error ? error.message : "Invalid OpenUI program.");
   }
+  return problems.size ? { ok: false, errors: [...problems] } : { ok: true };
 }

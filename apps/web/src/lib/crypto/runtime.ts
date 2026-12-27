@@ -4,14 +4,14 @@ import { keyManager, KeysLockedError } from "./key-manager";
 let client: ServerClient | null = null;
 const clearers = new Set<() => void>();
 let previousUser: string | null = null;
-let subscribed = false;
+let unsubscribe: (() => void) | undefined;
 let generation = 0;
 /** Binds the router's packages/server client; no second transport or query cache is created. */
 export function configureCryptoClient(value: ServerClient): void {
+  if (client === value) return;
   client = value;
-  if (subscribed) return;
-  subscribed = true;
-  keyManager.subscribe(() => {
+  unsubscribe?.();
+  unsubscribe = keyManager.subscribe(() => {
     const status = keyManager.getSnapshot();
     const userId = "userId" in status ? status.userId : null;
     if (status.state !== "unlocked" || userId !== previousUser) {

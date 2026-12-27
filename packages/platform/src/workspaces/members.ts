@@ -174,9 +174,10 @@ export const memberProcedures = {
           input.rotation !== undefined,
           ctx.notifyWorkspaceWorkers ?? undefined,
         ),
-        // Shared chats they were in now ask for a rekey.
+        // Shared chats and dashboards they were in now ask for a rekey.
         invalidate(ctx.kv, await workspaceAudience(ctx.db, ctx.workspace), [
           { path: ["chats"] },
+          { path: ["dashboards"] },
           { path: ["e2ee", "chatKeys"] },
         ]),
       ]);

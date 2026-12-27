@@ -5,8 +5,10 @@ import { z } from "zod";
 import {
   CODE_MODE_TOOL_NAME,
   CODE_MODE_TOOL_SET_ID,
-  type CodeModeInteractionKind,
+  DASHBOARDS_TOOL_SET_ID,
   QUESTION_TOOL_ID,
+  RADIUM_COMMAND_TOOL_ID,
+  RADIUM_TOOL_SET_ID,
   SKILLS_TOOL_SET_ID,
   toolNamePrefix,
   uniqueToolName,
@@ -18,6 +20,7 @@ import { authorizeChat, type ChatWorkspace } from "../chats/access";
 import { TurnInstructions } from "../chats/instructions";
 import {
   discoverSkills,
+  offeredSystemSkills,
   skillStates,
   loadSkill,
   skillDisabled,
@@ -36,7 +39,11 @@ import type { Database } from "platform/ports/types";
 import type { SecretStore } from "platform/secrets/store";
 
 import type { ChatToolsPort, WorkerChatToolsResult } from "../deps";
-import { type CodeModeInventory, createCodeMode } from "./code-mode-runtime";
+import { dashboardServerNames, dashboardServerTools } from "../dashboards/servers";
+import type { DashboardTool } from "../dashboards/program";
+import { type DashboardRequest, parseDashboardCommand } from "../dashboards/requests";
+import { type DashboardTurn, dashboardTurn, type DashboardTurnInput } from "../dashboards/turn";
+import { type CodeModeInventory, type CodeModeTool, createCodeMode } from "./code-mode-runtime";
 import { closeInteraction, interactionResponse, openInteraction } from "./interactions";
 import { resolveChatTools } from "./resolve";
 import { buildSessionTools } from "./session-tools";
@@ -60,6 +67,8 @@ export type ChatTools = {
   toolApproval: WorkerChatToolsResult["toolApproval"];
   /** `experimental_toolApprovalSecret` while some tool needs approval. */
   approvalSecret?: Uint8Array;
+  /** The Dashboards tool set while it is on, for the reply's metadata. */
+  dashboards?: DashboardTurn;
 };
 
 /**
@@ -97,21 +106,41 @@ function turnConnectors(
   enabled: readonly string[],
   input: { chat: ChatRow; workspace: ChatWorkspace; userId: string },
 ) {
-  if (!connectors || !enabled.includes("radium")) return;
+  if (!connectors || !enabled.includes(RADIUM_TOOL_SET_ID)) return;
   const { chat, workspace, userId } = input;
-  return radiumTools(
-    scopedConnectors(connectors, async () => {
-      const access = await authorizeChat(db, chat.id, userId);
-      if (access?.workspace.id !== workspace.id) throw new Error("Chat unavailable.");
-      const current = await loadWorkspaceAccess(db, { workspace: workspace.id, userId });
-      if (!current) throw new Error("Workspace unavailable.");
-      return {
-        workspaceId: current.id,
-        chat: { chatId: chat.id, userId },
-        capture: chatCaptureContext(current, userId),
-      };
-    }),
-  );
+  return scopedConnectors(connectors, async () => {
+    const access = await authorizeChat(db, chat.id, userId);
+    if (access?.workspace.id !== workspace.id) throw new Error("Chat unavailable.");
+    const current = await loadWorkspaceAccess(db, { workspace: workspace.id, userId });
+    if (!current) throw new Error("Workspace unavailable.");
+    return {
+      workspaceId: current.id,
+      chat: { chatId: chat.id, userId },
+      capture: chatCaptureContext(current, userId),
+    };
+  });
+}
+
+/**
+ * Pauses the reply only for a dashboard command that needs the user's answer. The request's reason
+ * names the dashboard as the server resolved it. The answer itself grants nothing: the command
+ * checks the stored permission again when it runs.
+ */
+function radiumApproval(dashboards: DashboardTurn | undefined): ChatTools["toolApproval"] {
+  if (!dashboards) return {};
+  return {
+    async [RADIUM_COMMAND_TOOL_ID](input: unknown) {
+      let request: DashboardRequest | null;
+      try {
+        request = parseDashboardCommand(z.object({ command: z.string() }).parse(input).command);
+      } catch {
+        // The command itself reports what is wrong with it.
+        return undefined;
+      }
+      const prompt = request && (await dashboards.approval(request));
+      return prompt ? { type: "user-approval", reason: JSON.stringify(prompt) } : undefined;
+    },
+  };
 }
 
 /**
@@ -135,6 +164,10 @@ function turnConnectors(
  * returned as `codeModeInstructions`, or folded into the tool description when the request sends
  * no system prompt. If Code Mode cannot be built, its MCP servers contribute direct tools instead.
  *
+ * The Radium and Dashboards sets share the virtual `radium_bash` command and add one Code Mode
+ * namespace each (`tools.radium`, `tools.dashboards`). Dashboard programs may call the tools of
+ * this turn's MCP servers, never Worker tools.
+ *
  * @todo OAuth / OAuth 2.1 servers: supply an `OAuthClientProvider` via the transport's
  *   `authProvider` instead of a static bearer header.
  */
@@ -156,6 +189,8 @@ export async function buildChatTools(
     systemPrompt: boolean;
     /** The request's Worker approval signatures by tool call id (`workerApprovalsSchema`). */
     approvals: Map<string, WorkerApprovalSignature>;
+    /** What the Dashboards tool set works on, used only while it is enabled. */
+    dashboards: DashboardTurnInput;
   },
 ): Promise<ChatTools> {
   const { db, kv, secrets } = deps;
@@ -173,8 +208,14 @@ export async function buildChatTools(
   const tools: Record<string, ToolSet[string]> = { ...buildSessionTools(enabled) };
   const codeModeEnabled = enabled.includes(CODE_MODE_TOOL_SET_ID);
   const directMcpTools = new Set<string>();
-  const radium = turnConnectors(db, deps.chatTools.connectors, enabled, input);
-  if (radium) tools.radium_bash = radium.command;
+  /** Filled as the MCP servers connect below; the executor reads it when a call runs. */
+  const dashboardTools: DashboardTool[] = [];
+  const dashboards = enabled.includes(DASHBOARDS_TOOL_SET_ID)
+    ? dashboardTurn({ db, kv }, { chat, workspace, userId }, input.dashboards, () => dashboardTools)
+    : undefined;
+  const connectors = turnConnectors(db, deps.chatTools.connectors, enabled, input);
+  const radium = connectors || dashboards ? radiumTools({ connectors, dashboards }) : undefined;
+  if (radium) tools[RADIUM_COMMAND_TOOL_ID] = radium.command;
   const codeModeServers: Array<{ prefix: string; name: string; tools: Record<string, unknown> }> =
     [];
   const addDirectMcpTools = (prefix: string, serverTools: Record<string, unknown>) => {
@@ -203,7 +244,7 @@ export async function buildChatTools(
     workspace.ownerId === userId ? worker.instructionKey : undefined,
   );
   const skillsEnabled = enabled.includes(SKILLS_TOOL_SET_ID);
-  const assets = deps.chatTools.systemSkills ?? {};
+  const assets = offeredSystemSkills(deps.chatTools.systemSkills ?? {}, enabled);
   const source = workspace.ownerId === userId ? worker.skills : undefined;
   const catalog = await discoverSkills({
     source,
@@ -231,6 +272,10 @@ export async function buildChatTools(
             if (skill.scope !== "system" && access.workspace.ownerId !== userId) return false;
             const { selection } = await loadEffectiveSelection(db, access.chat, workspace.id);
             if (!selection.builtinToolSets.includes(SKILLS_TOOL_SET_ID)) return false;
+            if (skill.scope === "system") {
+              const offered = offeredSystemSkills(assets, selection.builtinToolSets);
+              if (!Object.hasOwn(offered, skill.name)) return false;
+            }
             return !skillDisabled(skill, await skillStates(db, workspace.id), chat.workerId);
           },
         }),
@@ -244,6 +289,9 @@ export async function buildChatTools(
     }) as ToolSet[string];
   }
 
+  const serverNames = dashboards
+    ? await dashboardServerNames(db, workspace.id)
+    : new Map<string, string>();
   for (const server of config.mcpServers) {
     try {
       const client = await createMCPClient({
@@ -253,6 +301,10 @@ export async function buildChatTools(
       clients.push(client);
 
       const serverTools = await client.tools();
+      const dashboardServer = dashboards && serverNames.get(server.id);
+      if (dashboardServer) {
+        dashboardTools.push(...(await dashboardServerTools(client, dashboardServer, serverTools)));
+      }
       const prefix = toolNamePrefix(server.name);
       if (server.codeMode && codeModeEnabled) {
         codeModeServers.push({ prefix, name: server.name, tools: serverTools });
@@ -281,14 +333,15 @@ export async function buildChatTools(
     const directTools: CodeModeInventory["tools"] = {};
     for (const [name, definition] of Object.entries(tools)) {
       if (directMcpTools.has(name)) continue;
-      let interaction: CodeModeInteractionKind | undefined;
+      let interaction: CodeModeTool["interaction"];
       if (name === QUESTION_TOOL_ID) interaction = "question";
       else if (approvalTools.has(name)) interaction = "approval";
+      else if (name === RADIUM_COMMAND_TOOL_ID) interaction = radium?.commandPrompt;
       directTools[name] = { tool: definition, ...(interaction ? { interaction } : {}) };
     }
     // Namespaces share the `tools.*` root with the final direct tool names.
     const namespaces: CodeModeInventory["namespaces"] = {};
-    if (radium) namespaces.radium = radium.namespace;
+    Object.assign(namespaces, radium?.namespaces);
     for (const server of codeModeServers) {
       namespaces[uniqueToolName({ ...directTools, ...namespaces }, server.prefix)] = {
         description: `Tools of the "${server.name}" MCP server.`,
@@ -333,7 +386,8 @@ export async function buildChatTools(
     catalog,
     instructions,
     codeModeInstructions,
-    toolApproval: worker.toolApproval,
+    toolApproval: { ...worker.toolApproval, ...radiumApproval(dashboards) },
+    dashboards,
     approvalSecret: worker.approvalSecret,
   };
 }

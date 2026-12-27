@@ -1,6 +1,8 @@
 import { acpRouter } from "agent-runtime/acp/router";
 import { adminRouter } from "../admin/router";
 import { chatsRouter } from "chatroom/chats/router";
+import { permissionsRouter } from "chatroom/dashboards/permissions";
+import { dashboardsRouter } from "chatroom/dashboards/router";
 import { createSkillRouter } from "chatroom/chats/skill-settings";
 import { dispatchSkillSettings } from "agent-runtime/workers/skill-settings";
 import { e2eeRouter } from "../e2ee/router";
@@ -28,6 +30,7 @@ export const appRouter = router({
   /** Instance-admin surface (grant-checked per call; see `admin/README.md`). */
   admin: adminRouter,
   chats: chatsRouter,
+  dashboards: dashboardsRouter,
   skills: createSkillRouter(dispatchSkillSettings),
   e2ee: e2eeRouter,
   files: filesRouter,
@@ -36,6 +39,8 @@ export const appRouter = router({
   logging: loggingRouter,
   notifications: notificationsRouter,
   preferences: preferencesRouter,
+  /** Each person's own answers to agents' permission prompts, per workspace. */
+  permissions: permissionsRouter,
   projects: projectsRouter,
   system: systemRouter,
   telemetry: telemetryRouter,

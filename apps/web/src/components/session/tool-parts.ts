@@ -69,7 +69,7 @@ export function codeModeCallPart(call: CodeModeCall): CodeModeToolPart {
     case "running":
       return { ...base, state: "input-available" };
     case "awaiting":
-      if (call.interaction?.kind === "approval") {
+      if (call.interaction && call.interaction.kind !== "question") {
         return { ...base, state: "approval-requested", approval: { id: call.interaction.id } };
       }
       return { ...base, state: "input-available" };

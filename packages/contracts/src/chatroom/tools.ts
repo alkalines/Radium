@@ -1,5 +1,7 @@
 import { z } from "zod";
 
+import type { DashboardPrompt } from "./dashboards";
+
 /**
  * Chatroom tools: the contract for built-in tool sets, MCP (Model Context Protocol) servers,
  * tool selections and Code Mode, shared by the server and the web client. Pure data and schemas:
@@ -101,6 +103,13 @@ export const BUILTIN_TOOL_SETS = [
     defaultEnabled: true,
   },
   {
+    id: "dashboards",
+    name: "Dashboards",
+    description:
+      "Let the model draft dashboards of live MCP data for you to save, and edit saved ones when you allow it.",
+    available: true,
+  },
+  {
     id: "skills",
     name: "Skills",
     description: "Let the model load instructions and resources from available skills.",
@@ -123,6 +132,10 @@ export const TODO_TOOL_ID = "todo_write" satisfies BuiltinToolSetId;
 /** The Code Mode tool set, which contributes the `execute` tool. */
 export const CODE_MODE_TOOL_SET_ID = "code_interpreter" satisfies BuiltinToolSetId;
 export const SKILLS_TOOL_SET_ID = "skills" satisfies BuiltinToolSetId;
+export const RADIUM_TOOL_SET_ID = "radium" satisfies BuiltinToolSetId;
+export const DASHBOARDS_TOOL_SET_ID = "dashboards" satisfies BuiltinToolSetId;
+/** The virtual command tool the Radium and Dashboards sets share. */
+export const RADIUM_COMMAND_TOOL_ID = "radium_bash";
 
 export function getBuiltinToolSet(id: string): BuiltinToolSet | undefined {
   return BUILTIN_TOOL_SETS.find((toolSet) => toolSet.id === id);
@@ -325,13 +338,22 @@ export const CODE_MODE_TOOL_NAME = "execute";
  */
 export type CodeModeCallStatus = "running" | "awaiting" | "completed" | "error" | "denied";
 
-export const CODE_MODE_INTERACTION_KINDS = ["approval", "question"] as const;
+export const CODE_MODE_INTERACTION_KINDS = ["approval", "question", "dashboard"] as const;
 
-/** What an awaiting call needs from the user: an execution approval or a `question` answer. */
+/**
+ * What an awaiting call needs from the user: an execution approval, a `question` answer, or
+ * permission to touch a saved dashboard.
+ */
 export type CodeModeInteractionKind = (typeof CODE_MODE_INTERACTION_KINDS)[number];
 
 /** A user prompt an inner call waits on. Unanswered at `expiresAt` (epoch ms) it counts as denied. */
-export type CodeModeInteraction = { id: string; kind: CodeModeInteractionKind; expiresAt: number };
+export type CodeModeInteraction = {
+  id: string;
+  kind: CodeModeInteractionKind;
+  expiresAt: number;
+  /** For `dashboard` prompts: what is asked, and the one-time key an allowing answer seals to. */
+  dashboard?: DashboardPrompt & { publicKey: string };
+};
 
 /** How long an inner call waits for the user before it is refused. */
 export const CODE_MODE_INTERACTION_TIMEOUT_MS = 180_000;
@@ -363,7 +385,8 @@ export type CodeModeOutput = {
 /**
  * The browser's answer to an awaiting inner call: approve or deny (with an optional reason) an
  * approval, or answer or dismiss a `question` (one answer list per question). An approval of a
- * Worker tool call on a paired Worker carries the user's `signature` over the call input.
+ * Worker tool call on a paired Worker carries the user's `signature` over the call input. A
+ * `dashboard` answer only lets the call continue; the stored permission decides what it may do.
  */
 export const codeModeInteractionResponseSchema = z.union([
   z.object({
@@ -383,6 +406,16 @@ export const codeModeInteractionResponseSchema = z.union([
     answers: z.array(z.array(z.string().max(16_384)).max(64)).max(64),
   }),
   z.object({ kind: z.literal("question"), dismissed: z.literal(true) }),
+  /** `sealed`: the opened dashboard, for the prompt's one-time key; Valkey only relays the box. */
+  z.object({
+    kind: z.literal("dashboard"),
+    allowed: z.literal(true),
+    sealed: z
+      .string()
+      .regex(/^[A-Za-z0-9_-]+$/)
+      .max(256 * 1024),
+  }),
+  z.object({ kind: z.literal("dashboard"), allowed: z.literal(false) }),
 ]);
 
 export type CodeModeInteractionResponse = z.infer<typeof codeModeInteractionResponseSchema>;

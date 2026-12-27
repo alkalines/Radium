@@ -85,9 +85,10 @@ function createLinks(): TRPCLink<AppRouter>[] {
     splitLink({
       condition: (op) => op.type === "subscription",
       true: subscriptionLink(),
-      // `FormData` (file uploads) cannot be batched as JSON; it goes as its own request.
+      // `FormData` (file uploads) cannot be batched as JSON; it goes as its own request. So does
+      // each call of a dashboard, or its slowest source would hold back all the others.
       false: splitLink({
-        condition: (op) => isNonJsonSerializable(op.input),
+        condition: (op) => op.path === "dashboards.run" || isNonJsonSerializable(op.input),
         true: httpLink({ url: "/api/trpc" }),
         false: httpBatchLink({ url: "/api/trpc" }),
       }),

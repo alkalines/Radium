@@ -37,7 +37,7 @@ const prompts = new Map<boolean, string>();
 const repairPrompts = new Map<boolean, string>();
 
 /** The library as a prompt lists it: `HtmlView` appears only when the workspace allows it. */
-function promptLibrary(htmlView: boolean): PromptSpec {
+export function promptLibrary(htmlView: boolean): PromptSpec {
   const spec = intelligent.spec as PromptSpec;
   if (htmlView) return spec;
   return {

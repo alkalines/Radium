@@ -14,6 +14,7 @@ export * from "./files";
 export * from "./logging";
 export * from "./gateway-keys";
 export * from "./chats";
+export * from "./dashboards";
 export * from "./tools";
 export * from "./skills";
 export * from "./workers";

@@ -8,12 +8,27 @@ import {
   useState,
 } from "react";
 import { useQuery } from "@tanstack/react-query";
-import { useNavigate, useParams, useRouterState, useSearch } from "@tanstack/react-router";
+import {
+  type StaticDataRouteOption,
+  useNavigate,
+  useParams,
+  useRouterState,
+  useSearch,
+} from "@tanstack/react-router";
 import { AnimatePresence, Reorder } from "motion/react";
-import { HouseIcon, PlusIcon, ServerIcon, SquarePenIcon, TerminalIcon, XIcon } from "lucide-react";
+import {
+  HouseIcon,
+  LayoutDashboardIcon,
+  PlusIcon,
+  ServerIcon,
+  SquarePenIcon,
+  TerminalIcon,
+  XIcon,
+} from "lucide-react";
 
 import { AgentStatus, type RunState } from "@/components/agentic/agent-status";
 import { UserButton, type UserButtonLink } from "@/components/auth/user/user-button";
+import { DashboardScreen } from "@/components/dashboards/dashboard-screen";
 import { PlaygroundScreen } from "@/components/gateway/playground/playground-screen";
 import { StripTab, TabEars, stripTabClassName } from "@/components/harness/strip-tab";
 import { NotificationCenter } from "@/components/notifications/notification-center";
@@ -73,7 +88,7 @@ function ScreenPanel({
   backHref,
   children,
 }: {
-  screen: "home" | "session" | "settings" | "admin" | "playground" | undefined;
+  screen: StaticDataRouteOption["screen"];
   wide: boolean;
   backHref: string;
   children: ReactNode;
@@ -127,6 +142,7 @@ export function HarnessWindow({ children }: { children: ReactNode }) {
   const search: {
     draft?: string;
     project?: string;
+    dashboard?: string;
     model?: string;
     provider?: string;
     generation?: string;
@@ -168,6 +184,13 @@ export function HarnessWindow({ children }: { children: ReactNode }) {
     activeTab = tabs.find((tab) => tab.kind === "playground") ?? {
       id: playgroundTabId,
       kind: "playground",
+    };
+  } else if (screen === "dashboard" && params.id) {
+    const dashboard = params.id;
+    activeTab = tabs.find((tab) => tab.dashboard === dashboard) ?? {
+      id: `dashboard-${dashboard}`,
+      kind: "dashboard",
+      dashboard,
     };
   } else if (routeChatId) {
     activeTab = tabs.find((tab) => tab.chatId === routeChatId) ?? {
@@ -243,7 +266,9 @@ export function HarnessWindow({ children }: { children: ReactNode }) {
 
   // `Back to app` in Settings returns to the previously focused Tab or Home (spec §4).
   useEffect(() => {
-    if (settledHref && (screen === "home" || isSessionScreen)) setLastAppHref(settledHref);
+    if (settledHref && (screen === "home" || screen === "dashboard" || isSessionScreen)) {
+      setLastAppHref(settledHref);
+    }
   }, [settledHref, isSessionScreen, screen]);
 
   const activeTitle = plainTitle(
@@ -350,8 +375,8 @@ export function HarnessWindow({ children }: { children: ReactNode }) {
 
   if (shell === "bare") return children;
 
-  // Both screens are owned by a Tab, so both take the Tab id (the Playground is a Tab too).
-  const isTabScreen = isSessionScreen || screen === "playground";
+  // These screens are owned by a Tab, so they take the Tab id.
+  const isTabScreen = isSessionScreen || screen === "playground" || screen === "dashboard";
   const activeTabId = isTabScreen ? activeTab?.id : undefined;
   const requestedSearch: typeof search = isSessionScreen ? search : {};
 
@@ -504,7 +529,17 @@ export function HarnessWindow({ children }: { children: ReactNode }) {
                   startIntent={tab.playgroundStart}
                   onStartIntent={handlePlaygroundStart}
                 />
-              ) : (
+              ) : null}
+              {tab.kind === "dashboard" && tab.dashboard ? (
+                <DashboardScreen
+                  tabId={tab.id}
+                  dashboardId={tab.dashboard}
+                  isActive={isActive}
+                  onTabHint={handleTabHint}
+                  onUnavailable={handleUnavailable}
+                />
+              ) : null}
+              {tab.kind === undefined ? (
                 <SessionTabScreen
                   tabId={tab.id}
                   chatId={tab.chatId}
@@ -512,11 +547,12 @@ export function HarnessWindow({ children }: { children: ReactNode }) {
                   requestedModel={isActive ? requestedSearch.model : undefined}
                   requestedProvider={isActive ? requestedSearch.provider : undefined}
                   requestedProject={isActive ? requestedSearch.project : undefined}
+                  requestedDashboard={isActive ? requestedSearch.dashboard : undefined}
                   onTabHint={handleTabHint}
                   onCreated={handleCreated}
                   onUnavailable={handleUnavailable}
                 />
-              )}
+              ) : null}
             </div>
           );
         })}
@@ -540,6 +576,7 @@ const SessionTabScreen = memo(function SessionTabScreen(props: {
   requestedModel?: string;
   requestedProvider?: string;
   requestedProject?: string;
+  requestedDashboard?: string;
   onTabHint: (tabId: string, hint: SessionTabHint) => void;
   onCreated: (tabId: string, chatId: string) => void;
   onUnavailable: (tabId: string) => void;
@@ -588,6 +625,9 @@ const SessionTabScreen = memo(function SessionTabScreen(props: {
  * resets the workbench it holds.
  */
 function tabHref(tab: SessionTab) {
+  if (tab.kind === "dashboard" && tab.dashboard) {
+    return { to: "/dashboards/$id", params: { id: tab.dashboard } } as const;
+  }
   if (tab.kind === "playground") {
     return { to: "/playground", search: { generation: tab.generation } } as const;
   }
@@ -597,6 +637,7 @@ function tabHref(tab: SessionTab) {
 
 function tabTitle(tab: SessionTab) {
   if (tab.kind === "playground") return "Playground";
+  if (tab.kind === "dashboard") return tab.title ?? "Dashboard";
   if (tab.title) return tab.title;
   return tab.chatId ? "Untitled session" : "New session";
 }
@@ -618,6 +659,7 @@ function plainTitle(title: string | undefined) {
  */
 function TabIcon({ tab, runState }: { tab: SessionTab; runState: RunState }) {
   if (tab.kind === "playground") return <TerminalIcon className="size-3.5 shrink-0" />;
+  if (tab.kind === "dashboard") return <LayoutDashboardIcon className="size-3.5 shrink-0" />;
   if (isWorkingRunState[runState]) {
     return <AgentStatus state={runState} hideLabel className="w-4 justify-center" />;
   }

@@ -2,8 +2,9 @@ import { expect, test } from "bun:test";
 import type { SkillSourcePort } from "../deps";
 import { chatSystemPrompt, skillInstructions } from "./system-prompt";
 import { systemSkills } from "../skills/built-in";
+import { parseDashboardCommand } from "../dashboards/requests";
 import { parseCommand } from "../tools/radium";
-import { discoverSkills, loadSkill, parseSkillDocument } from "./skills";
+import { discoverSkills, loadSkill, offeredSystemSkills, parseSkillDocument } from "./skills";
 
 test("parses folded metadata and preserves body text without interpreting allowed-tools", () => {
   const source =
@@ -39,6 +40,34 @@ test("the bundled playground loads without a Worker and its examples are executa
     "extractions",
     "embeddings",
   ]);
+});
+
+test("the dashboards skill is offered only while its tool set is on, and its commands parse", async () => {
+  expect(Object.keys(offeredSystemSkills(systemSkills, ["radium", "skills"]))).toEqual([
+    "radium-playground",
+  ]);
+  const assets = offeredSystemSkills(systemSkills, ["skills", "dashboards"]);
+  const catalog = await discoverSkills({ assets, workerId: null, states: [], enabled: true });
+  const loaded = await loadSkill(
+    { name: "radium-dashboards" },
+    { catalog, assets, authorized: async () => true },
+  );
+  if (!loaded.ok || !loaded.body) throw new Error("missing dashboards skill");
+  const operations = loaded.body
+    .split("\n")
+    .filter((line) => line.startsWith("    radium "))
+    .map((line) => parseDashboardCommand(line.trim())?.operation);
+  expect(operations).toEqual(["guide", "list", "create", "get", "edit"]);
+  // The component reference comes from `guide` only.
+  expect(loaded.body).not.toContain("## Component Signatures");
+
+  const disabled = await discoverSkills({
+    assets,
+    workerId: null,
+    states: [{ name: "radium-dashboards", scope: "system", enabled: false, workerId: null }],
+    enabled: true,
+  });
+  expect(disabled.skills.map((skill) => skill.name)).toEqual(["radium-playground"]);
 });
 
 test("loading addresses only the catalog winner, rechecks access and fails closed for stale resources", async () => {

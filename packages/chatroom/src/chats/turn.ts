@@ -1,4 +1,5 @@
 import type { ChatInterruption } from "contracts/chatroom/chat";
+import { turnDashboardsSchema } from "contracts/chatroom/dashboards";
 import { decodeExactBytes } from "contracts/e2ee/account";
 import { workerApprovalsSchema } from "contracts/worker/tasks";
 import {
@@ -83,6 +84,11 @@ const turnBodySchema = z.object({
   revisions: z.record(z.string(), z.number().int().min(0)).optional(),
   /** Worker approval signatures by tool call id; paired Workers verify them. */
   approvals: workerApprovalsSchema.optional(),
+  /**
+   * Saved dashboards the sender allowed here, opened by their browser: the server cannot. Each is
+   * used only while a stored permission covers it.
+   */
+  dashboards: turnDashboardsSchema.optional(),
   recipientKey: z.object({
     e2eeId: z.string().min(1).max(64),
     epoch: z.number().int().positive(),
@@ -309,6 +315,8 @@ export async function handleChatTurn(deps: ChatroomDeps, request: Request): Prom
   const responseFormat = chat.responseFormat ?? workspace.settings.responseFormat;
   const htmlView = workspace.settings.openUiHtmlView;
   const openUiInstructions = responseFormat === "openui" ? openUiPrompt({ htmlView }) : undefined;
+  const tail = messages.at(-1);
+  const responseId = tail?.role === "assistant" ? tail.id : generateId();
   let chatTools: ChatTools;
   try {
     chatTools = await buildChatTools(
@@ -320,14 +328,13 @@ export async function handleChatTurn(deps: ChatroomDeps, request: Request): Prom
         model: { slug: input.model, provider: input.provider },
         systemPrompt: systemPrompt !== null,
         approvals: new Map(Object.entries(input.approvals ?? {})),
+        dashboards: { replyId: responseId, messages, opened: input.dashboards ?? [], htmlView },
       },
     );
   } catch {
     return jsonError("The chat's tools could not be prepared.", 400);
   }
   const { tools, close: closeTools } = chatTools;
-  const tail = messages.at(-1);
-  const responseId = tail?.role === "assistant" ? tail.id : generateId();
 
   let modelMessages: ModelMessage[];
   try {
@@ -448,7 +455,7 @@ export async function handleChatTurn(deps: ChatroomDeps, request: Request): Prom
   };
 
   let inferenceError: GatewayErrorPayload | undefined;
-  let streamFailure: string | undefined;
+  let hasStreamError = false;
   let stepCount = 0;
   let stepLimitReached = false;
   const result = streamText({
@@ -521,10 +528,11 @@ export async function handleChatTurn(deps: ChatroomDeps, request: Request): Prom
     onError(error) {
       const details = inferenceError ?? gatewayErrorPayload(upstreamFailureFromError(error, false));
       // Streamed to readers only; the saved interruption never stores error text.
-      streamFailure = formatInferenceError(details);
-      return streamFailure;
+      return formatInferenceError(details);
     },
     messageMetadata({ part }) {
+      // A failed tool call is the model's to handle; only an error part ends the reply badly.
+      if (part.type === "error") hasStreamError = true;
       if (part.type === "reasoning-start") {
         reasoningStarts.set(part.id, { startedAt: Date.now(), index: reasoningDurations.length });
         reasoningDurations.push(0);
@@ -540,15 +548,17 @@ export async function handleChatTurn(deps: ChatroomDeps, request: Request): Prom
         return {
           ...selection,
           ...repairs,
+          ...chatTools.dashboards?.metadata(),
           gatewayExecutions,
           ...chatTools.instructions.metadata(),
           usage: part.totalUsage,
           ...(performance ? { performance } : {}),
         };
       }
+      const dashboards = chatTools.dashboards?.metadata();
       return part.type === "start-step"
-        ? { ...selection, ...repairs, ...chatTools.instructions.metadata() }
-        : { ...selection, ...repairs };
+        ? { ...selection, ...repairs, ...dashboards, ...chatTools.instructions.metadata() }
+        : { ...selection, ...repairs, ...dashboards };
     },
     onEnd: async ({ messages: ended, isAborted, isCancelled, outcome, responseMessage }) => {
       let reasoningIndex = 0;
@@ -563,7 +573,7 @@ export async function handleChatTurn(deps: ChatroomDeps, request: Request): Prom
         }),
       }));
       const interruption = chatInterruption(
-        { isAborted, isCancelled, outcome, failed: streamFailure !== undefined },
+        { isAborted, isCancelled, outcome, failed: hasStreamError },
         stepLimitReached,
       );
       let saved = false;

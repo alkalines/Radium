@@ -210,16 +210,16 @@ function pendingToolParts(messages: UIMessage[]): CodeModeToolPart[] {
   });
 }
 
+/** A call that waits for the user's permission. */
+export type PendingApproval = CodeModeToolPart & { state: "approval-requested" };
+
 /**
  * Direct and Code Mode approval requests of the latest assistant turn, in call order.
- * Inner requests carry `codeModeInteraction` and must be answered through its Convex mutation.
+ * Inner requests carry `codeModeInteraction` and must be answered through its own mutation.
  */
-export function getPendingApprovals(
-  messages: UIMessage[],
-): (CodeModeToolPart & { state: "approval-requested" })[] {
+export function getPendingApprovals(messages: UIMessage[]): PendingApproval[] {
   return pendingToolParts(messages).filter(
-    (part): part is CodeModeToolPart & { state: "approval-requested" } =>
-      part.state === "approval-requested",
+    (part): part is PendingApproval => part.state === "approval-requested",
   );
 }
 

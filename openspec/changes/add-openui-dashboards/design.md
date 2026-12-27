@@ -73,7 +73,7 @@ The model learns a dashboard's id from a link in the message, from an earlier ca
 
 `create` returns a validated draft. The turn writes it to the reply's metadata, the way Rich UI repairs are stored (`repairer.metadata()`), so it is sealed with the reply and costs no history tokens. The reply card's Save button does the rest in the browser: it generates the dashboard key, signs the first epoch, wraps the seed for the chosen audience, seals revision 1 and calls `dashboards.create`.
 
-This is needed for encryption as well as for control: only an unlocked browser can sign a key epoch. A dashboard row stores the draft's id, unique per `(draft_id, user_id)`, which makes Save idempotent and lets the card show **Open** afterwards. Different people in a shared chat may each save their own copy.
+This is needed for encryption as well as for control: only an unlocked browser can sign a key epoch. The browser also picks the dashboard's id, so the first key is already bound to it. A dashboard row stores the draft's id, unique per `(draft_id, user_id)`, which makes Save idempotent and lets the card show **Open** afterwards, also after a reload. Different people in a shared chat may each save their own copy.
 
 An edit to an allowed dashboard needs no Save, because the server can seal to the dashboard's existing public key. Revisions make it reversible.
 
@@ -87,7 +87,7 @@ The server's rules don't change. Calls still pause, and the person's browser ans
 
 Because the policy covers every chat in the workspace, it does not answer read and edit prompts in chats with other readers. The person set it once, possibly long before joining that chat, and a read would show a private dashboard to everyone there. **Always allow in this chat** covers those chats one at a time, after the warning. Creating is not affected, because the draft was written in that chat already and the saved dashboard is Personal.
 
-For drafts, the browser saves the last version when a reply finishes normally, not after each `create`, so a draft the model revises three times becomes one dashboard. A stopped or failed reply saves nothing. Only a reply the browser watched finishing is saved, never an older draft found in the history, so a dashboard the person deleted does not come back when they reopen the chat. Two open Tabs are safe because Save is idempotent per draft and person.
+For drafts, the browser saves the last version when a reply finishes normally, not after each `create`, so a draft the model revises three times becomes one dashboard. A stopped or failed reply saves nothing. Only a reply the browser watched finishing is saved, never an older draft found in the history, so a dashboard the person deleted does not come back when they reopen the chat. In a chat with other readers, only the browser of the person who sent the message saves. Two open Tabs are safe because Save is idempotent per draft and person, and a browser lock lets only one of them answer a prompt.
 
 Rejected alternatives:
 
@@ -143,13 +143,13 @@ Tables, in `packages/platform`:
 - `dashboard_chat_permissions`: `dashboard_id`, `chat_id`, `user_id` (all cascade), `allowed`, `reply_id` (null means always), `created_at`, unique per dashboard, chat and user. A new answer replaces the old one, so rows for finished replies never pile up. Locking deletes a dashboard's rows.
 - `permission_policies`: `workspace_id`, `user_id` (both cascade, primary key together), `create_dashboards` and `edit_dashboards` (`ask` or `allow`). No row means `ask` for both.
 - `e2ee_dashboard_keys` and `e2ee_dashboard_key_wraps`: the same shape as the chat key tables.
-- `dashboard_revisions`: `dashboard_id`, `revision`, `key_epoch`, sealed `{ title, program }`, `action` (`create`, `edit`, `rename`, `restore`), `user_id` (`ON DELETE SET NULL`), `chat_id`, `created_at`. `chat_id` is plain text without a foreign key, like `target_id` in `admin_audit_events`, so deleting a chat leaves it in place.
+- `dashboard_revisions`: `dashboard_id`, `revision`, `key_epoch`, sealed title, sealed program, `action` (`create`, `edit`, `rename`, `restore`), `user_id` (`ON DELETE SET NULL`), `chat_id`, `created_at`. Title and program are two boxes so lists can show titles without fetching programs. `chat_id` is plain text without a foreign key, like `target_id` in `admin_audit_events`, so deleting a chat leaves it in place.
 
 The rules are the chat rules: an audience change starts a new epoch bound to the next audience, widening also wraps earlier epochs for the added readers, narrowing from Workspace deletes the workspace wraps, and a removed workspace member flags `rekey`. Shared validation moves out of `chats/keys.ts` into a helper used by both, rather than being copied. Dashboard epochs get their own signed-statement labels and AAD table names in `packages/crypto`, so a chat key can never be presented as a dashboard key.
 
 A rotation reseals the latest revision under the new epoch in the same transaction, so every reader needs only the current key to open the page. Earlier revisions are served to managers only.
 
-The browser work that already runs for chats after a workspace key rotation (`rewrapWorkspaceChats`) also covers dashboard wraps.
+The browser work that already runs for chats after a workspace key rotation (`rewrapWorkspace`) also covers dashboard wraps.
 
 Rejected alternatives:
 
@@ -184,17 +184,17 @@ The validator gains a dashboard mode. It admits `Query`, `Mutation`, `@Run` and 
 
 ### Queries and mutations run through one procedure
 
-The web renderer's `toolProvider` maps each tool name to a call to `dashboards.run({ dashboard, server, tool, args, kind })`. For every call, the server:
+The web renderer's `toolProvider` maps each tool name to a call to `dashboards.run`. For every call, the server:
 
 1. Authorizes the viewer for the dashboard and checks that it is on.
-2. Resolves the MCP server among the workspace's servers.
+2. Resolves the MCP server among the workspace's servers. Their names are numbered over the whole workspace, not over a chat's selection, so a saved program means the same server for every viewer.
 3. Lists its tools.
 4. For `query`, requires the tool's `readOnlyHint` annotation.
 5. Treats `args` as untrusted input to that tool.
 
 Mutations need an approval token. The approval dialog asks the viewer to approve the call, which shows the tool and its arguments. The server issues a single-use token bound to the viewer, dashboard, tool and a hash of the arguments, stored in Valkey with a short TTL and taken with `GETDEL`.
 
-The server stores no query results. Each viewer has a concurrency cap and a rate limit in Valkey, so opening a dashboard cannot flood an MCP server.
+The server stores no query results. Each viewer may run 6 calls at once and 120 per minute, counted in Valkey, so opening a dashboard cannot flood an MCP server. The web client holds back calls over the first limit instead of failing them.
 
 The server cannot read sealed programs, so it does not check that a call appears in the program. Instead, every call is authorized as if the viewer ran that tool from a chat. That is the security boundary upstream recommends too: "The browser can call any of your data tools with any arguments" ([connect data](https://www.openui.com/docs/dashboards/create/connect-data)).
 
@@ -207,7 +207,8 @@ The server cannot read sealed programs, so it does not check that a call appears
 - **Permission prompt:** in the Session's existing approval area: the dashboard's title, what the agent wants (read or change), Allow once, Always allow in this chat, and Deny, plus the warning when the chat has other readers.
 - **Draft card:** title, data sources, audience choice (Personal by default) and Save. After saving it becomes title plus Open.
 - **Settings:** a `Dashboards` entry among the workspace's Chatroom sections, at `/chatroom/dashboards`, with the same actions per row.
-- **Errors:** a per-query error boundary replaces only the components that depend on the failed query.
+- **Errors:** a failed query's error replaces only the components that read it directly. A container that also holds other components keeps showing them.
+- **Refresh** runs every query again and keeps the filters.
 
 ## Dependency direction
 
@@ -237,6 +238,9 @@ The dashboards domain lives in `packages/chatroom/src/dashboards/` and depends o
 
 One additive migration creates the tables. Nothing existing changes. Rolling back means dropping the tables and the tool set id. Selections that still store `dashboards` ignore it, because unknown ids are already dropped when a selection resolves.
 
-## Open Questions
+## Decided during implementation
 
-- Which Intelligent UI inputs suit dashboard filters. `Select`, `SegmentedControl` and `DatePicker` exist; check that date-range filtering fits `@Between` and `@Bucket`. Decide in task 6.2.
+- **Filter components.** `Select`, `SegmentedControl` and `DatePicker`, each with a `$binding` as its first argument. Date ranges go through `@Between` and `@Bucket` in the program, so no dashboard-only component is needed.
+- **What a program may not use.** The automatic refresh interval of `Query` and `@ToAssistant` are refused: nothing polls in the background, and a dashboard has no chat to write to.
+- **A tool used both as `Query` and as `Mutation`** in one program is run as a query, so it must be read-only.
+- **Only `error` parts of the stream mark a reply as failed.** A refused draft or a locked dashboard is a failed tool call, which the model handles in the same reply. Before, a failed direct tool call marked the whole reply as failed.

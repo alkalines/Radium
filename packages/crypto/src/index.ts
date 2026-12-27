@@ -18,7 +18,7 @@ export {
 } from "./suite";
 export { equalBytes, fromBase64Url, randomBytes, toBase64Url, utf8 } from "./encoding";
 export { hkdf, LABELS } from "./kdf";
-export { buildAad, type AadParts } from "./aad";
+export { buildAad, DASHBOARD_AAD_TABLES, type AadParts } from "./aad";
 export { pad, unpad } from "./padding";
 export { decodeEnvelope, encodeEnvelope, openSym, sealSym, type Envelope } from "./envelope";
 export {
@@ -62,6 +62,8 @@ export {
   acpCommandStatement,
   chatKeyBindingStatement,
   chatKeyStatement,
+  dashboardKeyBindingStatement,
+  dashboardKeyStatement,
   grantStatement,
   localAiCommandStatement,
   recoveryWrapperStatement,

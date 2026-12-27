@@ -273,6 +273,7 @@ test("a member's private connector call stays private and Radium can be disabled
       model: { slug: chatSlug },
       systemPrompt: true,
       approvals: new Map(),
+      dashboards: { replyId: "reply", messages: [], opened: [], htmlView: false },
     });
   }
   const enabled = await turn();
