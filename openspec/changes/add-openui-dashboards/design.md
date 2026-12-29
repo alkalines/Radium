@@ -174,7 +174,7 @@ Code Mode is the preferred path. The model can look at real data, write the prog
 
 `tools.dashboards` is its own namespace next to `tools.radium`. `radium_bash` is registered when either tool set is on, and accepts only the commands of the sets that are on.
 
-`guide` returns `generateSystemPrompt({ toolCalls: true, bindings: true, editMode: true, tools })` for the turn's MCP servers, with the same `server.tool` names Code Mode uses. Keeping it behind a call means turns that don't touch dashboards don't pay for the component reference.
+The Rich UI instructions distinguish an explicitly inline view from a request for a dashboard. Both tool descriptions and the bundled skill route dashboard requests through `guide` and `create`. Only `guide` includes the component reference. It includes the live tool workflow only when the turn has MCP tools, using the same `server.tool` names as Code Mode. A self-contained program follows the same validation and draft path with no trial queries. Inferring drafts from chat fences would turn ordinary visual replies into unintended save prompts.
 
 We rejected separate `dashboard_create` and `dashboard_edit` direct tools. They would add three or more definitions to every turn and a third way to do the same thing.
 

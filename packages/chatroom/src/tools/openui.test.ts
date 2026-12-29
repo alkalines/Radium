@@ -16,6 +16,8 @@ test("the default prompt stays byte-identical and Rich UI guidance follows the o
   const prompt = chatSystemPrompt({ codeMode: "Code Mode", openUi });
   expect(prompt).toContain(`\n\n# Rich UI`);
   expect(prompt).toContain(`${openUi}\n\nCode Mode`);
+  expect(prompt).toContain("call guide, then create with the complete program");
+  expect(prompt).not.toContain("form, dashboard or anything visual, render it directly");
   for (const name of Object.keys(intelligent.spec.components)) {
     if (name !== "HtmlView") expect(openUi).toContain(`\n${name}(`);
   }

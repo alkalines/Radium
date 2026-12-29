@@ -7,6 +7,7 @@ import { takeRateLimit } from "platform/rate-limit/limits";
 import type { ChatroomDeps } from "../deps";
 import { fetchProxiedImage } from "../openui/image-proxy";
 import { authorizeChat } from "./access";
+import { keepChatAlive } from "./keepalive";
 import { handleChatTurn } from "./turn";
 
 /**
@@ -19,7 +20,11 @@ import { handleChatTurn } from "./turn";
 export function createChatRoutes(deps: () => Promise<ChatroomDeps>) {
   const app = new Hono();
 
-  app.post("/api/chat", async (c) => handleChatTurn(await deps(), c.req.raw));
+  app.post("/api/chat", async (c) => {
+    const response = await handleChatTurn(await deps(), c.req.raw);
+    if (!response.ok || !response.body) return response;
+    return new Response(keepChatAlive(response.body), response);
+  });
 
   /**
    * The full replay of the chat's running generation for a reader of the chat, or `204` when none
@@ -38,7 +43,7 @@ export function createChatRoutes(deps: () => Promise<ChatroomDeps>) {
 
     const stream = await chatStreams.resumeExistingStream(streamId);
     if (!stream) return c.body(null, 204);
-    return new Response(stream.pipeThrough(new TextEncoderStream()), {
+    return new Response(keepChatAlive(stream.pipeThrough(new TextEncoderStream())), {
       headers: UI_MESSAGE_STREAM_HEADERS,
     });
   });

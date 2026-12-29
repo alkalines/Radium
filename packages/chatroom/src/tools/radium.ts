@@ -42,7 +42,7 @@ export type DashboardCalls = {
 };
 
 const CONNECTOR_USAGE = `Run radium list for models, radium embeddings --model ID --input "text", or radium <${operations.join("|")}> --json '<request including model>'. Decisions need state and questions keyed by name with type noul, choice, score or box and instructions. Extractions need state text and fields keyed by name with a type such as text, number, date or list.`;
-const DASHBOARD_USAGE = `For dashboards of live data run radium dashboards guide first, then radium dashboards create --title 'Title' --program '<openui-lang>', radium dashboards list, radium dashboards get --id ID, or radium dashboards edit --id ID --patch '<changed statements>'. Put programs in single quotes and write an apostrophe inside them as '\\''.`;
+const DASHBOARD_USAGE = `For dashboard requests, including self-contained demos without MCP, use radium dashboards guide then radium dashboards create --title 'Title' --program '<openui-lang>' to show a Save card, not an inline reply. For existing dashboards use radium dashboards list, radium dashboards get --id ID, or radium dashboards edit --id ID --patch '<changed statements>'. Put programs in single quotes and write an apostrophe inside them as '\\''.`;
 
 /**
  * The virtual Bash command and the Code Mode namespaces over the enabled tool sets: Gateway
@@ -119,7 +119,8 @@ const DASHBOARD_DESCRIPTIONS = {
 
 function dashboardNamespace(calls: DashboardCalls): CodeModeInventory["namespaces"][string] {
   return {
-    description: "Dashboards of live data. Call guide first.",
+    description:
+      "Saveable dashboard pages, including demos without MCP. Call guide then create, not an inline reply.",
     tools: Object.fromEntries(
       Object.entries(dashboardInputs).map(([operation, inputSchema]) => [
         operation,

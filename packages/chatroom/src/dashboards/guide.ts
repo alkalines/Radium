@@ -6,16 +6,17 @@ import type { DashboardTool } from "./program";
 
 const GUIDANCE = `# Dashboards
 
-A dashboard is one openui-lang program that a person saves and opens again later. It reloads its data from the workspace's tools every time, without you.
+To make a dashboard, call create with a title and a complete openui-lang program, starting with root = Col(...). Do not put the program in a chat reply or include fences in the argument. Only a successful create shows a draft card. Tell the user to press Save to add the page to Dashboards.
 
 ## Rules
-- Data comes from Query statements, never from values you copied out of a tool result or the conversation. Call a tool first to learn the shape of its result, then write the query against that shape.
-- A Query may use only the read-only tools marked "Query" below. Anything that changes something is a Mutation, runs from a button, and asks the viewer to approve each click.
-- Every filter you show feeds every query it affects.
+- Self-contained dashboards need no MCP tools. Use local values, $bindings and calculations for calculators, simulations and supplied programs. Label illustrative data clearly. Saving keeps the program and initial values, not changes made while viewing it.
+- For live data, inspect the relevant read-only tool first, then use Query, never copied tool results. If the requested source is unavailable, explain what is missing; do not invent results or substitute a demo.
+- Only tools marked Query may be queried. External writes require a listed Mutation tool and the viewer's approval on each click. Local controls use @Set and @Reset.
+- Every filter changes the displayed data and feeds every query it affects.
 - Start with the key figures, then the charts, then the detail. Give every chart and table a title with its unit.
 - There is no assistant on the page: do not write buttons that send a message.
 - To edit, send only the statements that change. The same name replaces a statement, a new name adds one, and name = null deletes one. Whatever root no longer uses is removed.
-- A query's result is the tool's structured content, or its text parsed as JSON. Turn records into table rows with @Each: \`Table(["Issue", "State"], @Each(issues.items, "issue", [issue.title, issue.state]))\`.
+- If validation says "Simplify repeated references", avoid repeating long calculation chains. Bind a derived result once inside @Each([result], "item", ...) and use item in that template.
 
 create and edit check the whole program and run each query once. If they return errors, fix those statements and call again: nothing was saved.`;
 
@@ -32,7 +33,7 @@ const FILTERS = `## Interactive Filters
 `;
 const FORMS = `## Forms
 
-Bind each input to a $variable and use it in a Mutation's arguments. Run the mutation, then the queries it changes, then reset the inputs:
+Use @Set for local changes. For external writes, bind inputs to a Mutation's arguments. Run it, refresh any affected queries, then reset the inputs:
 \`\`\`
 $title = ""
 created = Mutation("server.create_tool", {title: $title})
@@ -52,29 +53,35 @@ const CORRECTIONS: ReadonlyArray<[string | RegExp, string]> = [
   [", refreshInterval?)", ")"],
   [/^- Fourth arg \(optional\): refresh interval.*\n/m, ""],
   [/^- @ToAssistant\(.*\n/m, ""],
-  ["@Run, @ToAssistant, @OpenUrl", "@Run, @OpenUrl"],
+  ["@ToAssistant, @OpenUrl", "@OpenUrl"],
   ["their values go with any @ToAssistant inside, once", "its Button runs once"],
   [
-    /or sits in a Form whose submit Button sends a short first-person @ToAssistant \([^)]*\); the form values go with it\./,
-    "or sits in a Form whose submit Button runs a Mutation with it.",
+    / or sits in a Form whose submit Button sends a short first-person @ToAssistant \([^)]*\); the form values go with it\./,
+    " or submits a Form with an explicit action.",
   ],
   [/^Buttons without an action automatically send.*\n/m, ""],
+  [" Without an action it sends its label to the assistant.", " Always supply an action."],
   [
     /^(An action wires a button click to operations\.).*$/m,
     "$1 Put several steps in Action([...]). Steps execute in order.",
   ],
   [
     / If the user asks for functionality that doesn't match any available tool, use realistic mock data[^\n]*/,
-    " If no listed tool provides what the user asks for, say so instead of inventing data.",
+    " Never invent a missing live source.",
   ],
   [
     /^Use these with Query\(\) for read operations or Mutation\(\) for write operations\..*$/m,
     "Tools marked Query are read-only and may be used in Query(). Tools marked Mutation may only be used in Mutation().",
   ],
   [
-    /^4\. Use the real data from step 1 as condensed Query defaults.*$/m,
-    "4. Use empty Query defaults of the same shape, e.g. {rows: []}, so the page never shows old numbers",
+    /## Data Workflow\n[\s\S]*?(?=## Available Tools|## Hoisting)/,
+    "## Live data only\nUse empty Query defaults that match the result shape, e.g. {rows: []}. A query returns structured content or text parsed as JSON. Derive figures from its result, not copied values.\n\n",
   ],
+  [
+    "Every visible filter $binding appears in at least one Query args object.",
+    "Every filter changes the displayed data.",
+  ],
+  ["## Edit Mode", "## Edit Mode (edit only; create needs the complete program)"],
   [/TextContent\(/g, "Text("],
   [/ → any$/gm, ""],
 ];
@@ -90,8 +97,8 @@ export function dashboardGuide(options: {
     promptOptions: {
       preamble: queryable
         ? GUIDANCE
-        : `${GUIDANCE}\n\nNo MCP server selected in this chat has a tool marked read-only, so no query can run. Tell the user instead of drafting a dashboard.`,
-      toolCalls: true,
+        : `${GUIDANCE}\n\nNo read-only tool is available. Do not use Query. For a self-contained dashboard, proceed directly to create.`,
+      toolCalls: options.tools.length > 0,
       bindings: true,
       editMode: true,
       tools: options.tools.map((tool) => ({

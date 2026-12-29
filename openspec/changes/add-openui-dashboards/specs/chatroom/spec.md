@@ -11,6 +11,17 @@ A built-in tool set `dashboards`, off by default, SHALL let the chat model draft
 - **WHEN** a person with the tool set enabled asks for a dashboard of data their MCP tools can read
 - **THEN** the reply shows a card with the draft's title, its data sources and a Save control with an audience choice
 
+#### Scenario: Self-contained dashboard with Rich UI enabled
+
+- **WHEN** a person with Dashboards enabled asks for a dashboard using local calculations or illustrative data and no MCP server is selected
+- **THEN** the model is instructed to create a saveable draft rather than an inline view, and a successful draft offers Save with no external sources
+- **AND** saving keeps the program and its initial values, not changes made while viewing it
+
+#### Scenario: Inline view requested
+
+- **WHEN** a person asks specifically for a view in the reply rather than a dashboard to save
+- **THEN** Rich UI can show it without creating a draft
+
 #### Scenario: Edit an allowed dashboard
 
 - **WHEN** a manager of a saved dashboard asks for a change in a chat they always allowed
@@ -97,7 +108,13 @@ The server SHALL bundle a system skill named `radium-dashboards` that describes 
 
 ### Requirement: The guide describes live data and allowed tools
 
-`guide` SHALL return the registered components, the read-only tools allowed in queries and the tools allowed in mutations. It SHALL say that data comes from queries and never from copied values, that every visible filter feeds the queries it affects, and that edits change only the statements that need to change.
+`guide` SHALL return the registered components, the read-only tools allowed in queries and the tools allowed in mutations. It SHALL distinguish self-contained dashboards from live data, which comes from queries and never from copied results. Every visible filter SHALL affect the displayed data and feed the queries it affects. Edits SHALL change only the statements that need to change.
+
+#### Scenario: No read-only source
+
+- **WHEN** the chat has no read-only tools
+- **THEN** the guide allows self-contained drafts and requires illustrative data to be labeled
+- **AND** for requested live data it directs the model to explain the missing source rather than invent results or substitute a demo
 
 #### Scenario: Guide lists the allowed tools
 

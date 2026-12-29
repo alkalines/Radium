@@ -106,7 +106,7 @@ export const BUILTIN_TOOL_SETS = [
     id: "dashboards",
     name: "Dashboards",
     description:
-      "Let the model draft dashboards of live MCP data for you to save, and edit saved ones when you allow it.",
+      "Draft dashboards you can save, with or without live MCP data, and edit saved ones with your permission.",
     available: true,
   },
   {

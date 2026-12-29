@@ -1,6 +1,6 @@
 # dashboards
 
-Dashboards of live MCP data: who may open them, which chats' agents may touch them, their sealed revisions and keys, the model's drafts and edits, and the calls an open dashboard makes. Titles and programs are sealed by the browser or to the dashboard's public key; the server cannot read a saved one.
+Self-contained dashboards and dashboards with live MCP data: who may open them, which chats' agents may touch them, their sealed revisions and keys, the model's drafts and edits, and the calls an open dashboard makes. Titles and programs are sealed by the browser or to the dashboard's public key; the server cannot read a saved one.
 
 ## Start here
 

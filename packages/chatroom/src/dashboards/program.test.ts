@@ -126,7 +126,19 @@ test("the guide separates query and mutation tools and drops upstream advice tha
   expect(guide).not.toMatch(
     /refresh interval|refreshInterval|@ToAssistant|mock data|TextContent|FormControl|SelectItem|HtmlView|No MCP server/,
   );
-  expect(dashboardGuide({ htmlView: false, tools: [] })).toContain("No MCP server selected");
+  expect(guide).not.toContain("Every visible filter $binding appears in at least one Query");
+});
+
+test("without a read-only source the guide still offers self-contained drafts", () => {
+  const { tools } = toolbox();
+  for (const available of [[], tools.filter((tool) => !tool.readOnly)]) {
+    const guide = dashboardGuide({ htmlView: false, tools: available });
+    expect(guide).toContain("proceed directly to create");
+    expect(guide).toContain("Do not use Query");
+    expect(guide).not.toMatch(/@ToAssistant|instead of drafting|use realistic mock data/);
+    if (available.length) expect(guide).toContain("Mutation. About github.close");
+    else expect(guide).not.toContain("## Query — Live Data Fetching");
+  }
 });
 
 test("single quotes keep $ bindings, double quotes and apostrophes intact", () => {

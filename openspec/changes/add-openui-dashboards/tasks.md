@@ -23,6 +23,7 @@
 - [x] 3.4 Add the `radium-dashboards` system skill, offered only while the tool set is on. Verify with the skills tests.
 - [x] 3.5 Pause virtual commands with an input-dependent `toolApproval` for `radium_bash`, and check the stored permission again when the command runs. Verify with turn tests for each answer, a forged approval without a stored permission, and commands that must not ask.
 - [x] 3.6 Let a Code Mode tool decide per call whether it needs a prompt, and add the dashboard prompt whose answer returns the program sealed to a one-time key. Verify with runtime tests for each answer, a timeout, and that no plaintext program is written to Valkey. Existing Code Mode approval tests must stay green.
+- [x] 3.7 Route dashboard requests to a draft instead of an inline reply. Verify self-contained creation without MCP, guidance with write-only tools, and live query restrictions.
 
 ## 4. Live data
 

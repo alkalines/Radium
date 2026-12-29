@@ -4,6 +4,7 @@ import {
   dashboardHandoverAad,
   dashboardMetadataSchema,
   dashboardPromptSchema,
+  type OpenedDashboardWire,
 } from "contracts/chatroom/dashboards";
 import type { CodeModeInteraction } from "contracts/chatroom/tools";
 import { fromBase64Url, sealBox, toBase64Url, utf8 } from "radium-crypto";
@@ -24,7 +25,7 @@ import { scriptedModel, type ScriptedStep, startScriptedModel } from "../test/sc
 type Chat = Awaited<ReturnType<typeof createKeyedChat>>;
 
 /** Remaining model answers by model slug. */
-const scripts = new Map<string, ScriptedStep[]>();
+const scripts = new Map<string, (ScriptedStep | Promise<ScriptedStep>)[]>();
 let app: ReturnType<typeof createApp>;
 let ports: Ports;
 let mcp: TestMcpServer;
@@ -93,22 +94,16 @@ const user = (text: string): UIMessage => ({
   parts: [{ type: "text", text }],
 });
 
-/** Sends a turn and follows its stream like the browser, reporting each state of the reply. */
-async function send(
-  setup: KeyedTeam & { slug: string },
+function turnRequest(
+  origin: URL,
+  slug: string,
   sender: ChatTestUser,
   chat: Chat,
-  input: {
-    messages: UIMessage[];
-    script: ScriptedStep[];
-    dashboards?: ReturnType<TestDashboard["opened"]>[];
-    onUpdate?: (reply: UIMessage) => void;
-  },
-): Promise<UIMessage> {
-  scripts.set(setup.slug, [...input.script]);
+  input: { messages: UIMessage[]; dashboards?: OpenedDashboardWire[] },
+) {
   const body = JSON.stringify({
     id: chat.id,
-    model: setup.slug,
+    model: slug,
     messages: input.messages,
     dashboards: input.dashboards,
     recipientKey: {
@@ -120,9 +115,40 @@ async function send(
   const headers = new Headers(sender.headers);
   headers.set("content-type", "application/json");
   headers.set("content-length", String(new TextEncoder().encode(body).byteLength));
+  return new Request(new URL("/api/chat", origin).href, { method: "POST", headers, body });
+}
+
+/** Sends a turn and follows its stream like the browser, reporting each state of the reply. */
+async function send(
+  setup: KeyedTeam & { slug: string },
+  sender: ChatTestUser,
+  chat: Chat,
+  input: {
+    messages: UIMessage[];
+    script: ScriptedStep[];
+    dashboards?: OpenedDashboardWire[];
+    onUpdate?: (reply: UIMessage) => void;
+  },
+): Promise<UIMessage> {
+  scripts.set(setup.slug, [...input.script]);
   const response = await app.fetch(
-    new Request("http://localhost/api/chat", { method: "POST", headers, body }),
+    turnRequest(new URL("http://localhost"), setup.slug, sender, chat, input),
   );
+  const reply = await readReply(response, input.messages.at(-1), input.onUpdate);
+  // A resumed stream ends only once the reply was saved (`204`: it already is).
+  const resumed = await app.fetch(
+    new Request(`http://localhost/api/chat/${chat.id}/stream`, { headers: sender.headers }),
+  );
+  await resumed.text();
+  return reply;
+}
+
+async function readReply(
+  response: Response,
+  tail?: UIMessage,
+  onUpdate?: (reply: UIMessage) => void,
+  onComment?: () => void,
+) {
   if (response.status !== 200) throw new Error(await response.text());
   let rest = "";
   const chunks = response.body!.pipeThrough(new TextDecoderStream()).pipeThrough(
@@ -132,24 +158,19 @@ async function send(
         rest = lines.pop() ?? "";
         for (const line of lines) {
           if (line.startsWith("data: {")) controller.enqueue(JSON.parse(line.slice(6)));
+          if (line.startsWith(":")) onComment?.();
         }
       },
     }),
   );
-  const tail = input.messages.at(-1);
   let reply: UIMessage | undefined;
   for await (const message of readUIMessageStream({
     stream: chunks,
     ...(tail?.role === "assistant" ? { message: structuredClone(tail) } : {}),
   })) {
     reply = message;
-    input.onUpdate?.(message);
+    onUpdate?.(message);
   }
-  // A resumed stream ends only once the reply was saved (`204`: it already is).
-  const resumed = await app.fetch(
-    new Request(`http://localhost/api/chat/${chat.id}/stream`, { headers: sender.headers }),
-  );
-  await resumed.text();
   return reply!;
 }
 
@@ -252,6 +273,85 @@ async function saved(setup: KeyedTeam, creator: ChatTestUser, chat: Chat) {
 }
 
 describe("drafts", () => {
+  test("a self-contained dashboard without MCP produces a draft the user can save and reopen", async () => {
+    const team = await setup({ codeMode: false });
+    const { owner, member, workspace } = team;
+    await owner.caller.tools.setDefaults({
+      workspace,
+      builtinToolSets: ["dashboards"],
+      mcpServers: [],
+    });
+    const chat = await createKeyedChat(team, member, "personal");
+    await member.caller.chats.setResponseFormat({ chatId: chat.id, responseFormat: "openui" });
+    const program = `root = Col([Input($budget, "Budget", "number"), Title(@Format($budget, "currency"))])
+$budget = 1000`;
+    const reply = await send(team, member, chat, {
+      messages: [user("Make a budget dashboard without external data")],
+      script: [
+        command("radium dashboards guide"),
+        command(`radium dashboards create --title Budget --program ${quoted(program)}`),
+        { text: "Use Save to keep it." },
+      ],
+    });
+    expect(toolParts(reply)[0]!.output).toContain("proceed directly to create");
+    expect(drafts(reply)).toEqual([
+      { id: expect.any(String), title: "Budget", program, sources: [] },
+    ]);
+    expect(await member.caller.dashboards.list({ workspace })).toEqual([]);
+
+    const draft = drafts(reply)[0]!;
+    const dashboard = new TestDashboard(team, member, { scope: "personal", members: [] });
+    await member.caller.dashboards.create({
+      ...(await dashboard.createInput(chat.id)),
+      draftId: draft.id,
+      content: await dashboard.seal(1, draft, 1),
+    });
+    const saved = await member.caller.dashboards.get({ dashboard: dashboard.id });
+    expect(await dashboard.open(saved.content!)).toEqual({ title: "Budget", program });
+  });
+
+  for (const leave of [false, true]) {
+    test(`idle-limited dashboard stream survives a quiet model (sender leaves: ${leave})`, async () => {
+      const team = await setup({ codeMode: false });
+      const { member, slug } = team;
+      const chat = await createKeyedChat(team, member, "personal");
+      const gate = Promise.withResolvers<ScriptedStep>();
+      scripts.set(slug, [gate.promise, { text: "Done" }]);
+      const server = Bun.serve({ port: 0, idleTimeout: 10, fetch: app.fetch });
+      try {
+        const request = turnRequest(server.url, slug, member, chat, {
+          messages: [user("Make a dashboard")],
+        });
+        const sender = await fetch(request);
+        const url = new URL(`/api/chat/${chat.id}/stream`, server.url);
+        const resumed = await fetch(url, { headers: member.headers });
+        expect(resumed.status).toBe(200);
+        const draft = command(
+          `radium dashboards create --title Issues --program ${quoted(PROGRAM)}`,
+        );
+        if (leave) {
+          await sender.body!.cancel();
+          gate.resolve(draft);
+        }
+        // Three quiet intervals exceed the socket idle limit. Release the model on actual traffic.
+        let comments = 0;
+        const reply = await readReply(resumed, undefined, undefined, () => {
+          if (++comments === 3) gate.resolve(draft);
+        });
+        expect(drafts(reply)).toEqual([
+          { id: expect.any(String), ...CONTENT, sources: ["tracker.list_issues"] },
+        ]);
+        if (!leave) expect(drafts(await readReply(sender))).toEqual(drafts(reply));
+        const history = await member.caller.chats.messages({ chatId: chat.id });
+        expect(history.entries.map((entry) => entry.position)).toEqual([0, 1]);
+        expect((await fetch(url, { headers: member.headers })).status).toBe(204);
+      } finally {
+        gate.resolve({ text: "Stopped" });
+        await server.stop(true);
+      }
+    }, 30000);
+  }
+
   test("one Code Mode program reads data and drafts; nothing exists until the person saves", async () => {
     const team = await setup({ codeMode: true });
     const { member, workspace } = team;

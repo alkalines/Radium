@@ -15,15 +15,20 @@ export type ScriptedRequest = z.infer<typeof requestSchema>;
  * An OpenAI-compatible upstream whose answers a script decides from each request, so agent turns
  * run end to end without a real model. `script` maps a request that offers tools to the next step.
  */
-export function startScriptedModel(script: (request: ScriptedRequest) => ScriptedStep, port = 0) {
+export function startScriptedModel(
+  script: (request: ScriptedRequest) => ScriptedStep | Promise<ScriptedStep>,
+  port = 0,
+) {
   const requests: ScriptedRequest[] = [];
   const server = Bun.serve({
     port,
+    // A test can hold a model answer while exercising the downstream connection's idle limit.
+    idleTimeout: 0,
     async fetch(request) {
       const body = requestSchema.parse(await request.json());
       // Title generation offers no tools and runs beside the turn; it must not take a step.
       if (body.tools) requests.push(body);
-      const step = body.tools ? script(body) : { text: "Scripted title" };
+      const step = body.tools ? await script(body) : { text: "Scripted title" };
       const delta =
         "text" in step
           ? { role: "assistant", content: step.text }
