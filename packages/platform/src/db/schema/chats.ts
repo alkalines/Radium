@@ -1,4 +1,5 @@
 import { CHAT_INTERRUPTION_KINDS, CHAT_SCOPES } from "contracts/chatroom/chat";
+import { RESPONSE_FORMATS } from "contracts/chatroom/response-format";
 import {
   WORKER_EXECUTION_TARGETS,
   type ChatWorkerGrant,
@@ -93,6 +94,8 @@ export const chats = pgTable(
     workerTools: text("worker_tools").$type<ChatWorkerTool>().array(),
     workerExecutionTarget: text("worker_execution_target", { enum: WORKER_EXECUTION_TARGETS }),
     workerGrant: jsonb("worker_grant").$type<ChatWorkerGrant>(),
+    /** How replies are formatted (Rich UI or Markdown only); `null` inherits the workspace default. */
+    responseFormat: text("response_format", { enum: RESPONSE_FORMATS }),
     createdAt: timestamp("created_at", { withTimezone: true, mode: "date" }).notNull().defaultNow(),
   },
   (table) => [
@@ -133,6 +136,10 @@ export const chats = pgTable(
     check(
       "chats_worker_execution_target_check",
       sql`${table.workerExecutionTarget} is null or ${table.workerExecutionTarget} in ('host', 'sandbox')`,
+    ),
+    check(
+      "chats_response_format_check",
+      sql`${table.responseFormat} is null or ${table.responseFormat} in ('markdown', 'openui')`,
     ),
   ],
 );

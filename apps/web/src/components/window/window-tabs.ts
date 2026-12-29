@@ -22,13 +22,15 @@ export type SessionTab = {
    * What the Tab shows. A session Tab (default) holds a chat or a draft; the single Playground
    * Tab holds the workbench, so leaving it for another Tab keeps the experiment mounted.
    */
-  kind?: "playground";
+  kind?: "playground" | "dashboard";
   /** Saved chat; absent while the Tab is an unsent `New session` draft. */
   chatId?: string;
   /** Last known title, shown before the chat loads. */
   title?: string;
   /** Last known Project, shown as the Tab icon before the chat loads; absent without a Project. */
   project?: TabProjectHint;
+  /** Dashboard Tab only: the dashboard it shows. */
+  dashboard?: string;
   /** Playground Tab only: the saved generation it was opened with, kept across Tabs. */
   generation?: string;
   /** Playground Tab only: seed for the next fresh workbench; see {@link PlaygroundStartIntent}. */
@@ -90,13 +92,21 @@ export const playgroundTabId = "playground";
 function isSessionTab(value: unknown): value is SessionTab {
   if (typeof value !== "object" || value === null) return false;
   if (!("id" in value) || typeof value.id !== "string") return false;
-  if ("kind" in value && value.kind !== undefined && value.kind !== "playground") return false;
+  if (
+    "kind" in value &&
+    value.kind !== undefined &&
+    value.kind !== "playground" &&
+    value.kind !== "dashboard"
+  ) {
+    return false;
+  }
   if (!hasValidOptionalString(value, "chatId")) return false;
   if (!hasValidOptionalString(value, "title")) return false;
   if ("project" in value && value.project !== undefined && !isTabProjectHint(value.project)) {
     return false;
   }
   if (!hasValidOptionalString(value, "generation")) return false;
+  if (!hasValidOptionalString(value, "dashboard")) return false;
   if (
     "playgroundStart" in value &&
     value.playgroundStart !== undefined &&

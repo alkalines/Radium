@@ -33,12 +33,33 @@ export type ResolvedChatTools = {
 };
 
 /**
+ * One MCP server with its credentials decrypted; `null` when its token is missing (it cannot
+ * authenticate). An unreadable token (its Secret Store key version is not configured) throws so
+ * the operator notices. Callers keep the result out of procedure outputs, logs and prompts.
+ */
+export async function resolveMcpServer(
+  db: Database,
+  secrets: SecretStore,
+  workspaceId: string,
+  server: typeof mcpServers.$inferSelect,
+): Promise<ResolvedMcpServer | null> {
+  const base = { id: server.id, name: server.name, url: server.url, codeMode: server.codeMode };
+  if (server.authType !== "bearer") return base;
+  const token = await secrets.get(db, {
+    namespace: workspaceMcpSecretNamespace(workspaceId, server.id),
+    name: MCP_SECRET_NAME,
+  });
+  if (token.ok) return { ...base, headers: { Authorization: `Bearer ${token.value}` } };
+  if (token.reason === "key_unavailable") {
+    throw new Error(`Secret Store recovery required for MCP server ${server.id}.`);
+  }
+  return null;
+}
+
+/**
  * Resolves what a chat turn runs with: the chat's override, else the workspace defaults, restricted
- * to servers that still exist. The only place bearer tokens and the Exa key are decrypted; callers
- * keep them out of procedure outputs, logs and prompts.
- *
- * A server whose token is missing is omitted (it cannot authenticate); an unreadable one (its
- * Secret Store key version is not configured) fails the turn so the operator notices.
+ * to servers that still exist. Together with {@link resolveMcpServer} the only place bearer tokens
+ * and the Exa key are decrypted.
  */
 export async function resolveChatTools(
   db: Database,
@@ -63,22 +84,9 @@ export async function resolveChatTools(
           .orderBy(asc(mcpServers.createdAt), asc(mcpServers.id));
 
   const resolved: ResolvedMcpServer[] = [];
-  for (const server of rows) {
-    const base = { id: server.id, name: server.name, url: server.url, codeMode: server.codeMode };
-    if (server.authType !== "bearer") {
-      resolved.push(base);
-      continue;
-    }
-
-    const token = await secrets.get(db, {
-      namespace: workspaceMcpSecretNamespace(workspace.id, server.id),
-      name: MCP_SECRET_NAME,
-    });
-    if (token.ok) {
-      resolved.push({ ...base, headers: { Authorization: `Bearer ${token.value}` } });
-    } else if (token.reason === "key_unavailable") {
-      throw new Error(`Secret Store recovery required for MCP server ${server.id}.`);
-    }
+  for (const row of rows) {
+    const server = await resolveMcpServer(db, secrets, workspace.id, row);
+    if (server) resolved.push(server);
   }
 
   let exaApiKey: string | null = null;

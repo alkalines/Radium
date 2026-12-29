@@ -177,12 +177,27 @@ export function firstUserMessageText(
     .trim();
 }
 
-/** Catalogue models that read and write text: the ones able to produce a title. */
+/** Catalogue models that read and write text: the ones able to answer a text prompt. */
 const textToText = and(
   eq(models.type, "chat"),
   sql`${models.architecture}->'input_modalities' ? 'text'`,
   sql`${models.architecture}->'output_modalities' ? 'text'`,
 );
+
+/** `slug` when it is a text-to-text model the workspace can route now, else `null`. */
+export async function routableTextModel(
+  db: Database,
+  workspaceId: string,
+  slug: string | null,
+): Promise<string | null> {
+  if (!slug) return null;
+  const [model] = await db
+    .select({ slug: models.slug })
+    .from(models)
+    .where(and(eq(models.slug, slug), textToText));
+  if (!model) return null;
+  return (await routableModelSlugs(db, workspaceId, [slug])).has(slug) ? slug : null;
+}
 
 /**
  * The model titles use: the workspace's title model, else its default model, when routable and
@@ -192,16 +207,9 @@ export async function titleModelFor(
   db: Database,
   workspace: { id: string; settings: { titleModel: string | null; defaultModel: string | null } },
 ): Promise<string | null> {
-  const preferred = workspace.settings.titleModel ?? workspace.settings.defaultModel;
-  if (preferred) {
-    const [model] = await db
-      .select({ slug: models.slug })
-      .from(models)
-      .where(and(eq(models.slug, preferred), textToText));
-    if (model && (await routableModelSlugs(db, workspace.id, [preferred])).has(preferred)) {
-      return preferred;
-    }
-  }
+  const { titleModel, defaultModel } = workspace.settings;
+  const preferred = await routableTextModel(db, workspace.id, titleModel ?? defaultModel);
+  if (preferred) return preferred;
   const candidates = await db
     .select({ slug: models.slug })
     .from(models)

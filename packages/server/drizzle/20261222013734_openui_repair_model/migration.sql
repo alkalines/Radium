@@ -1,0 +1,1 @@
+ALTER TABLE "workspace_settings" ADD COLUMN "open_ui_repair_model" text;

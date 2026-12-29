@@ -1,4 +1,4 @@
-import { createChatroom, type ChatroomService } from "chatroom";
+import { createChatroom, systemSkills, type ChatroomService } from "chatroom";
 import {
   createConnectorPort,
   createGateway,
@@ -172,6 +172,7 @@ export async function createServices(env: ServerEnv, ports: Ports): Promise<Serv
     completion: completionModel,
     decisionsExtraction,
     chatTools: {
+      systemSkills,
       connectors,
       buildWorkerTools: (deps, scope) =>
         buildWorkerChatTools({ ...deps, authSecret: env.BETTER_AUTH_SECRET }, scope),

@@ -11,7 +11,6 @@ import {
 import type { Shell as NativeShell } from "@oh-my-pi/pi-natives";
 
 const MAX_SESSIONS = 64;
-const SHELL_OUTPUT_CAPTURE_BYTES = WORKER_BASH_OUTPUT_BYTES;
 const ENCODER = new TextEncoder();
 
 interface BashSession {
@@ -284,13 +283,14 @@ class WorkerBashExecutor {
 
 /** Bounded prefix accumulator shared with the sandbox Bash executor (same capture bounds). */
 export class BoundedOutput {
+  constructor(private readonly maxBytes = WORKER_BASH_OUTPUT_BYTES) {}
   private readonly chunks: string[] = [];
   private bytes = 0;
   truncated = false;
 
   append(chunk: string): void {
     if (!chunk || this.truncated) return;
-    const remaining = SHELL_OUTPUT_CAPTURE_BYTES - this.bytes;
+    const remaining = this.maxBytes - this.bytes;
     const prefix = utf8Prefix(chunk, remaining);
     if (prefix.text) this.chunks.push(prefix.text);
     this.bytes += prefix.bytes;

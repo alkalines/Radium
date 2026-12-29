@@ -1,19 +1,32 @@
-import type { RouterInputs, RouterOutputs } from "@/lib/trpc";
-
-type ChatKeysSetupInput = RouterInputs["chats"]["create"]["keys"];
+import type { ChatScope } from "contracts/chatroom/chat";
 import {
-  chatKeyBindingStatement,
-  chatKeyStatement,
   CryptoError,
   encryptionPublicKeyFromSeed,
   equalBytes,
   generateEncryptionKeyPair,
-  openBox,
-  sealBox,
-  sign,
   toBase64Url,
-  verify,
 } from "radium-crypto";
+import type { RouterInputs, RouterOutputs } from "@/lib/trpc";
+import {
+  cachedSeed,
+  chatEpochs,
+  currentBinding,
+  epochKey,
+  type EpochRow,
+  type KeyAudience,
+  keyAudience,
+  type KeyedObject,
+  type KeyPolicy,
+  keyPolicy,
+  openEpochSeed,
+  openWrap,
+  rememberBinding,
+  samePolicy,
+  signEpoch,
+  usableWrap,
+  type WrapRowWire,
+  wrapSeed,
+} from "./epoch-keys";
 import { keyManager, KeysLockedError } from "./key-manager";
 import {
   bytes,
@@ -24,62 +37,33 @@ import {
   onSecretsCleared,
   secretGeneration,
 } from "./runtime";
-import { fetchHistoricalIdentities, getOwnPublicKey } from "./public-keys";
-import {
-  getCurrentMemberPublicKey,
-  getMemberKey,
-  trustedIdentity,
-  TrustRequiredError,
-  verifyWorkspaceState,
-} from "./workspace-keys";
-import { trust, type PublicIdentity } from "./trust-store";
-import { requestIdentityTrust } from "./trust-requests";
+import { fetchHistoricalIdentities } from "./public-keys";
+import { trust } from "./trust-store";
 
-/**
- * `trustedIdentity`, but a first-contact or changed key opens the Window's trust prompt and waits
- * for the user's decision instead of failing the chat operation outright. Denial (or a lock) still
- * throws, so nothing is sealed to an unapproved key.
- */
-async function approvedIdentity(workspaceId: string, userId: string): Promise<PublicIdentity> {
-  try {
-    return await trustedIdentity(workspaceId, userId);
-  } catch (error) {
-    if (!(error instanceof TrustRequiredError)) throw error;
-    await requestIdentityTrust(error.identity, error.trustState);
-    return await trustedIdentity(workspaceId, userId);
-  }
-}
-
-/** Audience of a chat's key epochs. */
-export type ChatScope = "personal" | "shared" | "workspace";
 /** Wire shape of a new chat's keys (`chats.create`). */
-export type ChatKeysSetupWire = ChatKeysSetupInput;
-type EpochWire = ChatKeysSetupInput["epoch"];
-/** A chat seed sealed to a workspace epoch or one identity. */
-export type WrapWire = ChatKeysSetupInput["wraps"][number];
-/** A served wrap row (`e2ee.chatKeys`, Home rows). */
-export type WrapRowWire = RouterOutputs["e2ee"]["chatKeys"]["wraps"][number];
+export type ChatKeysSetupWire = RouterInputs["chats"]["create"]["keys"];
+type EpochWire = ChatKeysSetupWire["epoch"];
 type ChatKeysState = RouterOutputs["e2ee"]["chatKeys"];
-type EpochRow = ChatKeysState["epochs"][number];
-/**
- * The declared audience a binding signature covers (`chatKeyBindingStatement`): scope, creator and,
- * for a shared chat only, its raw picked members in canonical order.
- */
-type ChatPolicy = { scope: ChatScope; creatorId: string; members: string[] };
-function chatPolicy(
-  scope: ChatScope,
-  creatorId: string,
-  members: readonly string[] = [],
-): ChatPolicy {
-  return { scope, creatorId, members: scope === "shared" ? [...new Set(members)].sort() : [] };
+const servedPolicy = (state: ChatKeysState): KeyPolicy =>
+  keyPolicy(state.scope, state.creatorId, state.members);
+
+/** A chat's served key state, as the shared epoch rules read it. */
+function keyedChat(chatId: string, state: ChatKeysState): KeyedObject {
+  if (!state.e2eeId) throw new CryptoError("BAD_INPUT", "Chat has no keys");
+  return {
+    kind: chatEpochs,
+    id: chatId,
+    workspaceId: state.workspace,
+    e2eeId: state.e2eeId,
+    policy: servedPolicy(state),
+    wraps: state.wraps,
+    signer: async (keyId, epoch) =>
+      (await fetchHistoricalIdentities([keyId], { chatId, epoch })).get(keyId),
+  };
 }
-const servedPolicy = (state: ChatKeysState): ChatPolicy =>
-  chatPolicy(state.scope, state.creatorId, state.members);
-const policyKey = (policy: ChatPolicy) =>
-  JSON.stringify([policy.scope, policy.creatorId, policy.members]);
-const samePolicy = (a: ChatPolicy, b: ChatPolicy) => policyKey(a) === policyKey(b);
+
 /** A stored original policy, or undefined for malformed entries and those stored before bindings. */
-function storedPolicy(value: unknown): ChatPolicy | undefined {
+function storedPolicy(value: unknown): KeyPolicy | undefined {
   if (!value || typeof value !== "object") return undefined;
   const { scope, creatorId, members } = value as Record<string, unknown>;
   if (
@@ -89,55 +73,11 @@ function storedPolicy(value: unknown): ChatPolicy | undefined {
     !members.every((member) => typeof member === "string")
   )
     return undefined;
-  return chatPolicy(scope, creatorId, members);
-}
-/** Wire members of a binding: the canonical raw picked list of a shared chat, nothing otherwise. */
-const bindingMembers = (policy: ChatPolicy) =>
-  policy.scope === "shared" ? { bindingMembers: policy.members } : {};
-function bindingStatement(input: {
-  chatId: string;
-  workspaceId: string;
-  e2eeId: string;
-  epoch: number;
-  keyId: string;
-  suite: number;
-  publicKey: Uint8Array;
-  policy: ChatPolicy;
-}): Uint8Array {
-  return chatKeyBindingStatement({
-    chatId: input.chatId,
-    workspaceId: input.workspaceId,
-    chatE2eeId: input.e2eeId,
-    epoch: input.epoch,
-    keyId: input.keyId,
-    suite: input.suite,
-    publicKey: input.publicKey,
-    scope: input.policy.scope,
-    creatorId: input.policy.creatorId,
-    members: input.policy.members,
-  });
-}
-/** Exactly what a verified binding covered: the signed row and the policy it was checked against. */
-function bindingFingerprint(
-  row: {
-    signerKeyId?: string | null;
-    keyId: string;
-    publicKey: string | Uint8Array;
-    bindingSignature?: string | Uint8Array | null;
-  },
-  policy: ChatPolicy,
-): string {
-  return JSON.stringify([
-    row.signerKeyId ?? null,
-    row.keyId,
-    toBase64Url(bytes(row.publicKey)),
-    row.bindingSignature ? toBase64Url(bytes(row.bindingSignature)) : null,
-    policyKey(policy),
-  ]);
+  return keyPolicy(scope, creatorId, members);
 }
 const seeds = new Map<string, Uint8Array>();
 /** Original policy of each epoch this device generated, keyed by e2eeId and, once known, chat ID. */
-const devicePolicies = new Map<string, ChatPolicy>();
+const devicePolicies = new Map<string, KeyPolicy>();
 type UnsignedEpoch = {
   chatId: string;
   workspaceId: string;
@@ -147,26 +87,20 @@ type UnsignedEpoch = {
   suite: number;
   publicKey: string;
   /** Original policy the epoch was created for; entries stored before bindings lack it. */
-  policy?: ChatPolicy;
+  policy?: KeyPolicy;
 };
 const unsigned = new Map<string, Omit<UnsignedEpoch, "chatId">>();
-/** Current epochs (by chat ID) whose binding and signer authority this session verified. */
-const verifiedBindings = new Map<string, string>();
-const opening = new Map<string, Promise<Uint8Array>>();
 onSecretsCleared(() => {
   for (const seed of seeds.values()) seed.fill(0);
   seeds.clear();
   devicePolicies.clear();
   unsigned.clear();
-  verifiedBindings.clear();
-  opening.clear();
 });
-const cacheKey = (id: string, epoch: number) => `${id}:${epoch}`;
 const unsignedStore = (userId: string) => `radium.e2ee.unsigned.v1:${userId}`;
 
 /** Drops a locally made epoch the server never accepted, so it is neither reused nor signed. */
 function forgetDeviceEpoch(e2eeId: string, epoch: number): void {
-  const key = cacheKey(e2eeId, epoch);
+  const key = epochKey(e2eeId, epoch);
   seeds.get(key)?.fill(0);
   seeds.delete(key);
   devicePolicies.delete(key);
@@ -182,7 +116,7 @@ async function makeEpoch(input: {
   workspaceId: string;
   e2eeId: string;
   epoch: number;
-  policy: ChatPolicy;
+  policy: KeyPolicy;
   chatId?: string;
 }) {
   const { workspaceId, e2eeId, epoch, policy, chatId } = input;
@@ -199,44 +133,23 @@ async function makeEpoch(input: {
     publicKey: wire(pair.publicKey),
   };
   if (keyManager.getSnapshot().state === "unlocked") {
-    await keyManager.useAmk(async (_, identity) => {
-      epochWire.signerKeyId = toBase64Url(identity.keyId);
-      epochWire.signature = wire(
-        await sign(
-          identity.signing.seed,
-          chatKeyStatement({
-            workspaceId,
-            chatE2eeId: e2eeId,
-            ...epochWire,
-            publicKey: pair.publicKey,
-          }),
-        ),
-      );
-      if (!chatId) return;
-      epochWire.bindingSignature = wire(
-        await sign(
-          identity.signing.seed,
-          bindingStatement({
-            chatId,
-            workspaceId,
-            e2eeId,
-            ...epochWire,
-            publicKey: pair.publicKey,
-            policy,
-          }),
-        ),
-      );
-      Object.assign(epochWire, bindingMembers(policy));
-    });
+    Object.assign(
+      epochWire,
+      await signEpoch(
+        chatEpochs,
+        { workspaceId, e2eeId, ...epochWire, publicKey: pair.publicKey },
+        chatId ? { id: chatId, policy } : undefined,
+      ),
+    );
   }
   if (secretGeneration() !== generation || (chatId && !epochWire.bindingSignature)) {
     pair.seed.fill(0);
     throw new KeysLockedError();
   }
-  seeds.set(cacheKey(e2eeId, epoch), pair.seed);
-  devicePolicies.set(cacheKey(e2eeId, epoch), policy);
+  seeds.set(epochKey(e2eeId, epoch), pair.seed);
+  devicePolicies.set(epochKey(e2eeId, epoch), policy);
   if (!epochWire.signature) {
-    unsigned.set(cacheKey(e2eeId, epoch), {
+    unsigned.set(epochKey(e2eeId, epoch), {
       workspaceId,
       e2eeId,
       epoch,
@@ -249,113 +162,22 @@ async function makeEpoch(input: {
   return { wire: epochWire, ...pair };
 }
 
-/**
- * Who receives a new chat epoch. A workspace chat seals to the workspace key. A personal or shared
- * chat seals to its creator and a shared chat's picked members, each only while still a workspace
- * user, exactly as `validateChatWraps` requires: a creator or member who left keeps the history
- * they held but never receives a new epoch, even while a removal batch has not yet deleted their
- * `chat_members` row. `withoutKeys` lists recipients that have no active identity yet.
- */
-type ChatAudience =
-  | { scope: "workspace" }
-  | { scope: "personal" | "shared"; recipients: string[]; withoutKeys: string[] };
-
-async function chatAudience(input: {
-  workspaceId: string;
-  scope: ChatScope;
-  members?: string[];
-  creatorId: string;
-}): Promise<ChatAudience> {
-  if (input.scope === "workspace") return { scope: "workspace" };
-  const ownId = currentUserId();
-  const candidates = [
-    ...new Set([input.creatorId, ...(input.scope === "shared" ? (input.members ?? []) : [])]),
-  ];
-  if (candidates.every((userId) => userId === ownId)) {
-    return { scope: input.scope, recipients: candidates, withoutKeys: [] };
-  }
-  const workspace = await cryptoClient().e2ee.workspaceKeyState.query({
-    workspace: input.workspaceId,
-  });
-  // Workspace users are the owner and explicit members; `keyId` is their active identity, if any.
-  // A removal racing this read makes the server refuse the wraps; nothing is sealed to a leaver.
-  const keyIds = new Map(workspace.members.map((member) => [member.userId, member.keyId]));
-  const recipients = candidates.filter((userId) => userId === ownId || keyIds.has(userId));
-  return {
-    scope: input.scope,
-    recipients,
-    withoutKeys: recipients.filter((userId) => userId !== ownId && !keyIds.get(userId)),
-  };
-}
-
-async function wrapSeed(input: {
-  workspaceId: string;
-  e2eeId: string;
-  epoch: number;
-  seed: Uint8Array;
-  audience: ChatAudience;
-}): Promise<WrapWire[]> {
-  const aad = (recipientKeyId: string) => ({
-    table: "e2ee_chat_key_wraps",
-    workspace: input.workspaceId,
-    parent: input.e2eeId,
-    record: String(input.epoch),
-    field: recipientKeyId,
-  });
-  if (input.audience.scope === "workspace") {
-    const key = await getCurrentMemberPublicKey(input.workspaceId);
-    if (!key) throw new KeysLockedError();
-    return [
-      {
-        chatEpoch: input.epoch,
-        recipient: "workspace",
-        workspaceEpoch: key.epoch,
-        recipientKeyId: key.keyId,
-        sealed: wire(
-          await sealBox({
-            recipientPublicKey: key.publicKey,
-            plaintext: input.seed,
-            aad: aad(key.keyId),
-            pad: "none",
-          }),
-        ),
-      },
-    ];
-  }
-  const ownId = currentUserId();
-  return Promise.all(
-    input.audience.recipients.map(async (userId) => {
-      const identity =
-        userId === ownId
-          ? await getOwnPublicKey()
-          : await approvedIdentity(input.workspaceId, userId);
-      return {
-        chatEpoch: input.epoch,
-        recipient: "identity" as const,
-        userId,
-        recipientKeyId: identity.keyId,
-        sealed: wire(
-          await sealBox({
-            recipientPublicKey: identity.encryptionPublicKey,
-            plaintext: input.seed,
-            aad: aad(identity.keyId),
-            pad: "none",
-          }),
-        ),
-      };
-    }),
-  );
-}
-
 async function newChatKeys(
   workspaceId: string,
-  audience: ChatAudience,
-  policy: ChatPolicy,
+  audience: KeyAudience,
+  policy: KeyPolicy,
   chatId?: string,
 ) {
   const e2eeId = newKeyId();
   const pair = await makeEpoch({ workspaceId, e2eeId, epoch: 1, policy, chatId });
-  const wraps = await wrapSeed({ workspaceId, e2eeId, epoch: 1, seed: pair.seed, audience });
+  const wraps = await wrapSeed({
+    kind: chatEpochs,
+    workspaceId,
+    e2eeId,
+    epoch: 1,
+    seed: pair.seed,
+    audience,
+  });
   return {
     keys: { e2eeId, epoch: pair.wire, wraps } satisfies ChatKeysSetupWire,
     e2eeId,
@@ -383,7 +205,7 @@ export async function createChatKeys(input: {
   seed: Uint8Array;
 }> {
   // The creator is this user, so the audience needs no workspace lookup (locked creation works).
-  const audience: ChatAudience =
+  const audience: KeyAudience =
     input.scope === "workspace"
       ? { scope: "workspace" }
       : {
@@ -399,7 +221,7 @@ export async function createChatKeys(input: {
   return newChatKeys(
     input.workspaceId,
     audience,
-    chatPolicy(input.scope, currentUserId(), input.members),
+    keyPolicy(input.scope, currentUserId(), input.members),
   );
 }
 
@@ -410,16 +232,16 @@ export function rememberChatSeed(
   epoch: number,
   seed: Uint8Array,
 ): void {
-  if (!seeds.has(cacheKey(e2eeId, epoch))) {
+  if (!seeds.has(epochKey(e2eeId, epoch))) {
     seed.fill(0);
     throw new KeysLockedError();
   }
-  seeds.set(cacheKey(chatId, epoch), seed);
-  seeds.set(cacheKey(e2eeId, epoch), seed);
-  const policy = devicePolicies.get(cacheKey(e2eeId, epoch));
-  if (policy) devicePolicies.set(cacheKey(chatId, epoch), policy);
+  seeds.set(epochKey(chatId, epoch), seed);
+  seeds.set(epochKey(e2eeId, epoch), seed);
+  const policy = devicePolicies.get(epochKey(e2eeId, epoch));
+  if (policy) devicePolicies.set(epochKey(chatId, epoch), policy);
   const status = keyManager.getSnapshot();
-  const pending = unsigned.get(cacheKey(e2eeId, epoch));
+  const pending = unsigned.get(epochKey(e2eeId, epoch));
   if (pending && status.state === "locked") {
     try {
       const name = unsignedStore(status.userId);
@@ -434,164 +256,15 @@ export function rememberChatSeed(
   }
 }
 
-/** Verifies a signed chat epoch before opening any of its wraps. */
-export async function verifyChatEpoch(input: {
-  workspaceId: string;
-  e2eeId: string;
-  epoch: number;
-  keyId: string;
-  suite: number;
-  publicKey: Uint8Array;
-  signature: Uint8Array;
-  signingPublicKey: Uint8Array;
-}): Promise<void> {
-  if (
-    !(await verify(
-      input.signingPublicKey,
-      chatKeyStatement({
-        workspaceId: input.workspaceId,
-        chatE2eeId: input.e2eeId,
-        epoch: input.epoch,
-        keyId: input.keyId,
-        suite: input.suite,
-        publicKey: input.publicKey,
-      }),
-      input.signature,
-    ))
-  )
-    throw new CryptoError("DECRYPT_FAILED", "Chat key signature failed");
-}
-
 /** Seed of one chat epoch. Refuses unsigned foreign epochs and unverifiable signers. */
 export async function openChatSeed(chatId: string, epoch: number): Promise<Uint8Array> {
-  const key = cacheKey(chatId, epoch);
-  const pending = opening.get(key);
-  if (pending) return pending;
-  const promise = openCheckedChatSeed(chatId, epoch).finally(() => opening.delete(key));
-  opening.set(key, promise);
-  return promise;
-}
-
-async function openCheckedChatSeed(chatId: string, epoch: number): Promise<Uint8Array> {
-  const cached = seeds.get(cacheKey(chatId, epoch));
-  if (trust.getSnapshot() === "rollback") {
-    throw new CryptoError("DECRYPT_FAILED", "Trust store rollback blocks key access");
-  }
-  if (cached) return cached;
-  if (keyManager.getSnapshot().state !== "unlocked") throw new KeysLockedError();
-  const generation = secretGeneration();
-  // Exactly this epoch: the default `chatKeys` answer lists only the newest epochs.
-  const state = await cryptoClient().e2ee.chatKeys.query({ chatId, epoch });
-  if (!state.e2eeId) throw new CryptoError("BAD_INPUT", "Chat has no keys");
-  const row = state.epochs.find((entry) => entry.epoch === epoch);
-  if (!row || !row.signature || !row.signerKeyId)
-    throw new CryptoError("DECRYPT_FAILED", "Chat key is unsigned");
-  const historical = (await fetchHistoricalIdentities([row.signerKeyId], { chatId, epoch })).get(
-    row.signerKeyId,
-  );
-  if (!historical) throw new CryptoError("DECRYPT_FAILED", "Chat key signer unavailable");
-  let signer: PublicIdentity | undefined;
-  if (historical.status === "retired") {
-    // Historical signatures can authenticate reads, never future writes. The seed/public-key
-    // equality below still binds the opened wrap to this exact signed epoch.
-    if (historical.userId === state.creatorId) {
-      signer = historical;
-    } else {
-      const workspace = await verifyWorkspaceState(state.workspace);
-      if (
-        historical.userId === workspace.ownerId ||
-        workspace.verifiedRoster.members.some((member) => member.userId === historical.userId)
-      ) {
-        signer = historical;
-      }
-    }
-  } else {
-    signer = await activeSigner(state.workspace, state.creatorId, historical);
-  }
-  if (!signer) throw new CryptoError("DECRYPT_FAILED", "Unknown chat key signer");
-  await verifyChatEpoch({
-    workspaceId: state.workspace,
-    e2eeId: state.e2eeId,
-    ...row,
-    publicKey: bytes(row.publicKey),
-    signature: bytes(row.signature),
-    signingPublicKey: signer.signingPublicKey,
-  });
-  const wrap = usableWrap(state, epoch);
-  if (!wrap) throw new CryptoError("DECRYPT_FAILED", "Missing chat key wrap");
-  const seed = await openWrap(state.workspace, state.e2eeId, wrap);
-  if (!equalBytes(await encryptionPublicKeyFromSeed(seed), bytes(row.publicKey))) {
-    seed.fill(0);
-    throw new CryptoError("DECRYPT_FAILED", "Chat key does not match epoch");
-  }
-  if (keyManager.getSnapshot().state !== "unlocked" || secretGeneration() !== generation) {
-    seed.fill(0);
-    throw new KeysLockedError();
-  }
-  seeds.set(cacheKey(chatId, epoch), seed);
-  return seed;
-}
-
-/**
- * Authenticates the active identity that signed an epoch: this account or the chat's creator by
- * pin, anyone else through the roster or an explicit approval of exactly that key.
- */
-async function activeSigner(
-  workspaceId: string,
-  creatorId: string,
-  identity: PublicIdentity,
-): Promise<PublicIdentity | undefined> {
-  if (identity.userId === currentUserId() || identity.userId === creatorId) {
-    const signerTrust = await trust.check(identity.userId, identity);
-    if (signerTrust === "first-contact" || signerTrust === "changed") {
-      await requestIdentityTrust(identity, signerTrust);
-    }
-    return identity;
-  }
-  const candidate = await approvedIdentity(workspaceId, identity.userId);
-  return candidate.keyId === identity.keyId ? candidate : undefined;
-}
-
-/**
- * This reader's wrap of `epoch`: its own identity wrap, or the workspace wrap only while the chat is
- * workspace-scoped. A workspace wrap served for another scope is a replayed key every workspace
- * member could open; narrowing gives every historical epoch identity wraps instead.
- */
-function usableWrap(state: ChatKeysState, epoch: number) {
-  return (
-    state.wraps.find(
-      (entry) =>
-        entry.chatEpoch === epoch &&
-        entry.recipient === "identity" &&
-        entry.userId === currentUserId(),
-    ) ??
-    (state.scope === "workspace"
-      ? state.wraps.find((entry) => entry.chatEpoch === epoch && entry.recipient === "workspace")
-      : undefined)
-  );
-}
-
-async function openWrap(workspaceId: string, e2eeId: string, wrap: WrapRowWire) {
-  const aad = {
-    table: "e2ee_chat_key_wraps",
-    workspace: workspaceId,
-    parent: e2eeId,
-    record: String(wrap.chatEpoch),
-    field: wrap.recipientKeyId,
-  };
-  if (wrap.recipient === "workspace") {
-    if (!wrap.workspaceEpoch || !Number.isSafeInteger(wrap.workspaceEpoch)) {
-      throw new CryptoError("BAD_ENVELOPE", "Workspace wrap epoch missing");
-    }
-    const key = await getMemberKey(workspaceId, wrap.workspaceEpoch);
-    if (key.keyId !== wrap.recipientKeyId)
-      throw new CryptoError("DECRYPT_FAILED", "Workspace wrap key mismatch");
-    return openBox({ seed: key.seed, box: bytes(wrap.sealed), aad, pad: "none" });
-  }
-  return keyManager.useAmk(async (_, identity) => {
-    if (wrap.userId !== currentUserId() || toBase64Url(identity.keyId) !== wrap.recipientKeyId)
-      throw new CryptoError("DECRYPT_FAILED", "Identity wrap mismatch");
-    return openBox({ seed: identity.encryption.seed, box: bytes(wrap.sealed), aad, pad: "none" });
+  return cachedSeed(chatEpochs, seeds, epochKey(chatId, epoch), async () => {
+    // Exactly this epoch: the default `chatKeys` answer lists only the newest epochs.
+    const state = await cryptoClient().e2ee.chatKeys.query({ chatId, epoch });
+    return openEpochSeed(
+      keyedChat(chatId, state),
+      state.epochs.find((entry) => entry.epoch === epoch),
+    );
   });
 }
 
@@ -606,31 +279,27 @@ export async function openRowSeed(input: {
 }
 
 /**
- * Starts epoch `epoch` of a keyed chat for `audience`, bound to the chat and the served `policy`,
- * and keeps its seed for this device.
+ * Starts epoch `epoch` of a keyed chat, bound to the chat and the served `policy`, and keeps its
+ * seed for this device.
  */
 async function rotateChatEpoch(input: {
   chatId: string;
   workspaceId: string;
   e2eeId: string;
   epoch: number;
-  audience: ChatAudience;
-  policy: ChatPolicy;
+  policy: KeyPolicy;
 }) {
-  const next = await makeEpoch({
-    workspaceId: input.workspaceId,
-    e2eeId: input.e2eeId,
-    epoch: input.epoch,
-    policy: input.policy,
-    chatId: input.chatId,
-  });
+  if (keyManager.getSnapshot().state !== "unlocked") throw new KeysLockedError();
+  const audience = await keyAudience(input.workspaceId, input.policy);
+  const next = await makeEpoch(input);
   try {
     const wraps = await wrapSeed({
+      kind: chatEpochs,
       workspaceId: input.workspaceId,
       e2eeId: input.e2eeId,
       epoch: input.epoch,
       seed: next.seed,
-      audience: input.audience,
+      audience,
     });
     await cryptoClient().e2ee.rotateChatKey.mutate({
       chatId: input.chatId,
@@ -642,10 +311,7 @@ async function rotateChatEpoch(input: {
     throw error;
   }
   rememberChatSeed(input.chatId, input.e2eeId, input.epoch, next.seed);
-  verifiedBindings.set(
-    cacheKey(input.chatId, input.epoch),
-    bindingFingerprint(next.wire, input.policy),
-  );
+  rememberBinding(chatEpochs, input.chatId, next.wire, input.policy);
   return {
     e2eeId: input.e2eeId,
     workspaceId: input.workspaceId,
@@ -655,104 +321,6 @@ async function rotateChatEpoch(input: {
     scope: input.policy.scope,
     creatorId: input.policy.creatorId,
   };
-}
-
-/**
- * Who may have created a chat's current epoch: for a personal chat its creator; for a shared chat
- * its creator or a currently picked member; for a workspace chat the owner or a roster member.
- */
-async function signerAuthorized(
-  workspaceId: string,
-  userId: string,
-  policy: ChatPolicy,
-): Promise<boolean> {
-  if (policy.scope === "personal") return userId === policy.creatorId;
-  if (policy.scope === "shared") {
-    return userId === policy.creatorId || policy.members.includes(userId);
-  }
-  const { verifiedRoster } = await verifyWorkspaceState(workspaceId);
-  return (
-    userId === verifiedRoster.owner.userId ||
-    verifiedRoster.members.some((member) => member.userId === userId)
-  );
-}
-
-/**
- * Checks a bound current epoch for new encryption against the served `policy`. "valid": an active,
- * authorized signer bound exactly this chat ID, scope, creator and picked members. "rotate": the
- * epoch may only be replaced (retired signer, signer without current authority, or a proven
- * removal of picked members who left the workspace). Every other mismatch throws: a binding that
- * does not prove the served policy never authorizes encryption, re-certification or widening.
- */
-async function currentBinding(
-  chatId: string,
-  state: ChatKeysState,
-  row: EpochRow,
-  policy: ChatPolicy,
-): Promise<"valid" | "rotate"> {
-  const failed = new CryptoError("DECRYPT_FAILED", "Chat key binding failed");
-  if (!row.bindingSignature || !row.signature || !row.signerKeyId || !state.e2eeId) throw failed;
-  if (policy.scope !== "shared" && row.bindingMembers?.length) throw failed;
-  const identity = (
-    await fetchHistoricalIdentities([row.signerKeyId], { chatId, epoch: row.epoch })
-  ).get(row.signerKeyId);
-  if (!identity) throw new CryptoError("DECRYPT_FAILED", "Chat key signer unavailable");
-  // Historical signatures authenticate reads, never future writes.
-  if (identity.status === "retired") return "rotate";
-  const key = cacheKey(chatId, row.epoch);
-  const fingerprint = bindingFingerprint(row, policy);
-  if (verifiedBindings.get(key) === fingerprint) return "valid";
-  const generation = secretGeneration();
-  const publicKey = bytes(row.publicKey);
-  await verifyChatEpoch({
-    workspaceId: state.workspace,
-    e2eeId: state.e2eeId,
-    ...row,
-    publicKey,
-    signature: bytes(row.signature),
-    signingPublicKey: identity.signingPublicKey,
-  });
-  // The signature covers the authenticated original members; the served ones are compared after.
-  const bound = chatPolicy(policy.scope, policy.creatorId, row.bindingMembers ?? []);
-  if (
-    !(await verify(
-      identity.signingPublicKey,
-      bindingStatement({
-        chatId,
-        workspaceId: state.workspace,
-        e2eeId: state.e2eeId,
-        ...row,
-        publicKey,
-        policy: bound,
-      }),
-      bytes(row.bindingSignature),
-    ))
-  )
-    throw failed;
-  if (keyManager.getSnapshot().state !== "unlocked") throw new KeysLockedError();
-  const signer = await activeSigner(state.workspace, state.creatorId, identity);
-  if (!signer || !equalBytes(signer.signingPublicKey, identity.signingPublicKey))
-    throw new CryptoError("DECRYPT_FAILED", "Unknown chat key signer");
-  if (!samePolicy(bound, policy)) {
-    // A removal batch prunes picked members who left the workspace. Only that narrowing is
-    // accepted, and only to start a fresh epoch: nothing added, every missing member absent from
-    // the owner-signed roster.
-    if (policy.members.some((userId) => !bound.members.includes(userId))) throw failed;
-    const { verifiedRoster } = await verifyWorkspaceState(state.workspace);
-    const departed = bound.members.filter((userId) => !policy.members.includes(userId));
-    if (
-      departed.some(
-        (userId) =>
-          userId === verifiedRoster.owner.userId ||
-          verifiedRoster.members.some((member) => member.userId === userId),
-      )
-    )
-      throw failed;
-    return "rotate";
-  }
-  if (!(await signerAuthorized(state.workspace, identity.userId, policy))) return "rotate";
-  if (secretGeneration() === generation) verifiedBindings.set(key, fingerprint);
-  return "valid";
 }
 
 type KeyPlan = { kind: "use" } | { kind: "sign"; expected: UnsignedEpoch } | { kind: "rotate" };
@@ -769,19 +337,20 @@ async function planCurrentKey(
   state: ChatKeysState,
   row: EpochRow,
 ): Promise<KeyPlan> {
-  const policy = servedPolicy(state);
+  const object = keyedChat(chatId, state);
   // A workspace chat whose current epoch predates the workspace's current key epoch was readable
   // with a removed member's key; the owner's rewrap does not change that, so start a new epoch.
   const stale = state.rekey || (state.scope === "workspace" && state.staleForWorkspace);
   if (row.bindingSignature) {
-    const binding = await currentBinding(chatId, state, row, policy);
+    const binding = await currentBinding(object, row);
     return binding === "valid" && !stale ? { kind: "use" } : { kind: "rotate" };
   }
-  const key = cacheKey(chatId, row.epoch);
+  const key = epochKey(chatId, row.epoch);
   const own = devicePolicies.get(key);
-  if (stale || !own || !samePolicy(own, policy) || !seeds.has(key)) return { kind: "rotate" };
+  if (stale || !own || !samePolicy(own, object.policy) || !seeds.has(key))
+    return { kind: "rotate" };
   if (keyManager.getSnapshot().state !== "unlocked") return { kind: "use" };
-  const pending = row.signature ? undefined : unsigned.get(cacheKey(state.e2eeId!, row.epoch));
+  const pending = row.signature ? undefined : unsigned.get(epochKey(object.e2eeId, row.epoch));
   return pending ? { kind: "sign", expected: { ...pending, chatId } } : { kind: "rotate" };
 }
 
@@ -815,56 +384,38 @@ async function signOwnEpoch(
     toBase64Url(publicKey) !== expected.publicKey
   )
     throw new CryptoError("DECRYPT_FAILED", "Unsigned chat public key changed");
-  const cached = seeds.get(cacheKey(expected.chatId, row.epoch));
-  const wrap = cached ? undefined : usableWrap(state, row.epoch);
+  const object = keyedChat(expected.chatId, state);
+  const cached = seeds.get(epochKey(expected.chatId, row.epoch));
+  const wrap = cached ? undefined : usableWrap(object, row.epoch);
   if (!cached && !wrap) return "unavailable";
-  const seed = cached ?? (await openWrap(state.workspace, expected.e2eeId, wrap!));
+  const seed = cached ?? (await openWrap(object, wrap!));
   try {
     if (!equalBytes(await encryptionPublicKeyFromSeed(seed), publicKey))
       throw new CryptoError("DECRYPT_FAILED", "Unsigned chat key mismatch");
     const policy =
-      row.epoch === state.keyEpoch &&
-      expected.policy &&
-      samePolicy(expected.policy, servedPolicy(state))
+      row.epoch === state.keyEpoch && expected.policy && samePolicy(expected.policy, object.policy)
         ? expected.policy
         : undefined;
-    const signed = await keyManager.useAmk(async (_, identity) => {
-      const statement = {
+    const signed = await signEpoch(
+      chatEpochs,
+      {
         workspaceId: state.workspace,
         e2eeId: expected.e2eeId,
         epoch: row.epoch,
         keyId: row.keyId,
         suite: row.suite,
         publicKey,
-      };
-      const signature = await sign(
-        identity.signing.seed,
-        chatKeyStatement({ ...statement, chatE2eeId: expected.e2eeId }),
-      );
-      const bindingSignature = policy
-        ? await sign(
-            identity.signing.seed,
-            bindingStatement({ ...statement, chatId: expected.chatId, policy }),
-          )
-        : undefined;
-      const signerKeyId = toBase64Url(identity.keyId);
-      await cryptoClient().e2ee.signChatKey.mutate({
-        chatId: expected.chatId,
-        epoch: row.epoch,
-        signerKeyId,
-        signature: wire(signature),
-        ...(policy && bindingSignature
-          ? { bindingSignature: wire(bindingSignature), ...bindingMembers(policy) }
-          : {}),
-      });
-      return { signerKeyId, bindingSignature };
-    });
-    unsigned.delete(cacheKey(expected.e2eeId, row.epoch));
-    if (!policy || !signed.bindingSignature) return "signed";
-    verifiedBindings.set(
-      cacheKey(expected.chatId, row.epoch),
-      bindingFingerprint({ ...row, ...signed }, policy),
+      },
+      policy ? { id: expected.chatId, policy } : undefined,
     );
+    await cryptoClient().e2ee.signChatKey.mutate({
+      chatId: expected.chatId,
+      epoch: row.epoch,
+      ...signed,
+    });
+    unsigned.delete(epochKey(expected.e2eeId, row.epoch));
+    if (!policy) return "signed";
+    rememberBinding(chatEpochs, expected.chatId, { ...row, ...signed }, policy);
     return "bound";
   } finally {
     if (!cached) seed.fill(0);
@@ -893,19 +444,12 @@ export async function writableChatKey(chatId: string): Promise<{
     // No key row for the current epoch: a keyless legacy chat (e.g. imported from Convex with
     // custody-sealed history). Create its first bound epoch; the server releases custody into
     // native sealed fields under it in the same call.
-    if (keyManager.getSnapshot().state !== "unlocked") throw new KeysLockedError();
     return rotateChatEpoch({
       chatId,
       workspaceId: state.workspace,
       e2eeId: state.e2eeId,
       epoch: state.keyEpoch + 1,
       policy: servedPolicy(state),
-      audience: await chatAudience({
-        workspaceId: state.workspace,
-        scope: state.scope,
-        members: state.members,
-        creatorId: state.creatorId,
-      }),
     });
   }
   const plan = await planCurrentKey(chatId, state, row);
@@ -913,19 +457,12 @@ export async function writableChatKey(chatId: string): Promise<{
     plan.kind === "rotate" ||
     (plan.kind === "sign" && (await signOwnEpoch(state, row, plan.expected)) !== "bound")
   ) {
-    if (keyManager.getSnapshot().state !== "unlocked") throw new KeysLockedError();
     return rotateChatEpoch({
       chatId,
       workspaceId: state.workspace,
       e2eeId: state.e2eeId,
       epoch: state.keyEpoch + 1,
       policy: servedPolicy(state),
-      audience: await chatAudience({
-        workspaceId: state.workspace,
-        scope: state.scope,
-        members: state.members,
-        creatorId: state.creatorId,
-      }),
     });
   }
   // Authenticate the exact queried public key even for a locally created/cached epoch. A second
@@ -965,17 +502,12 @@ export async function changeChatScope(input: {
     input.scope === "shared"
       ? (input.members ?? (state.scope === "shared" ? state.members : []))
       : [];
-  const next = chatPolicy(input.scope, state.creatorId, members);
+  const next = keyPolicy(input.scope, state.creatorId, members);
   if (!state.e2eeId || !state.keyEpoch || samePolicy(next, servedPolicy(state))) {
     await cryptoClient().chats.setScope.mutate(input);
     return;
   }
-  const audience = await chatAudience({
-    workspaceId: state.workspace,
-    scope: input.scope,
-    members,
-    creatorId: state.creatorId,
-  });
+  const audience = await keyAudience(state.workspace, next);
   const epoch = state.keyEpoch + 1;
   const fresh = await makeEpoch({
     workspaceId: state.workspace,
@@ -986,6 +518,7 @@ export async function changeChatScope(input: {
   });
   try {
     const wraps = await wrapSeed({
+      kind: chatEpochs,
       workspaceId: state.workspace,
       e2eeId: state.e2eeId,
       epoch,
@@ -997,6 +530,7 @@ export async function changeChatScope(input: {
     for (let historical = 1; historical <= state.keyEpoch; historical++)
       wraps.push(
         ...(await wrapSeed({
+          kind: chatEpochs,
           workspaceId: state.workspace,
           e2eeId: state.e2eeId,
           epoch: historical,
@@ -1013,7 +547,7 @@ export async function changeChatScope(input: {
     throw error;
   }
   rememberChatSeed(input.chatId, state.e2eeId, epoch, fresh.seed);
-  verifiedBindings.set(cacheKey(input.chatId, epoch), bindingFingerprint(fresh.wire, next));
+  rememberBinding(chatEpochs, input.chatId, fresh.wire, next);
 }
 
 /**

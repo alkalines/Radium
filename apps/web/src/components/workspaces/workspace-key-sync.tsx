@@ -3,6 +3,7 @@ import { useQuery } from "@tanstack/react-query";
 import { useKeyStatus } from "@/lib/crypto/use-key-status";
 import { configureCryptoClient } from "@/lib/crypto/runtime";
 import { refreshOwnPublicKey } from "@/lib/crypto/public-keys";
+import { rewrapWorkspace } from "@/lib/crypto/rewrap";
 import { signUnsignedChatKeys } from "@/lib/crypto/chat-keys";
 import { syncWorkspaceKeys, TrustRequiredError } from "@/lib/crypto/workspace-keys";
 import { syncWorkerCertificates } from "@/lib/crypto/workers";
@@ -65,7 +66,9 @@ function WorkspaceSync({ workspaceId }: { workspaceId: string }) {
     let active = true;
     syncWorkspaceKeys(workspaceId)
       .then(async () => {
-        if (isKeyedOwner) await syncWorkerCertificates(workspaceId);
+        if (!isKeyedOwner) return;
+        await rewrapWorkspace(workspaceId);
+        await syncWorkerCertificates(workspaceId);
       })
       .then(
         () => {

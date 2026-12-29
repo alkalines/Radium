@@ -47,6 +47,6 @@ If you do not reliably know your agent name or your exact model identifier, **st
 
 ## Radium profile
 
-- Work on a task branch per OpenSpec change and integrate through pull requests targeting `dev`; never commit directly to `dev`.
+- Stay on the current branch unless the user explicitly requests creating or switching branches. A commit request alone does not authorize either action. Never commit directly to `dev`; if asked to commit there, ask which branch to use. Pull requests target `dev`.
 - Prefer one commit per completed task-group of the change, so history reads as proposal → implementation → verification and each commit can be reverted independently.
 - Do not commit focused tests (`test.only`), debugging leftovers, or generated files that a generator normally refreshes (see the code-practices skill for which files are generated).

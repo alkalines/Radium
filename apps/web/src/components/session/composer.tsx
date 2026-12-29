@@ -11,14 +11,17 @@ import {
   useState,
 } from "react";
 import type { FileUIPart } from "ai";
+import type { ChatScope } from "contracts/chatroom/chat";
 import * as m from "motion/react-m";
 import {
   ArrowUpIcon,
   FileTextIcon,
+  LayoutDashboardIcon,
   LockKeyholeIcon,
   PaperclipIcon,
   PlusIcon,
   SquareIcon,
+  TypeIcon,
   UsersIcon,
   XIcon,
 } from "lucide-react";
@@ -38,8 +41,6 @@ import {
   DropdownMenuCheckboxItem,
   DropdownMenuItem,
   DropdownMenuLabel,
-  DropdownMenuRadioGroup,
-  DropdownMenuRadioItem,
   DropdownMenuSeparator,
   DropdownMenuSub,
   DropdownMenuSubContent,
@@ -52,12 +53,15 @@ import {
   InputGroupButton,
   InputGroupTextarea,
 } from "@/components/ui/input-group";
+import { AudienceMenuItems, audienceLabels } from "@/components/harness/audience-menu";
+import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { transitions } from "@/lib/motion";
 import { cn } from "@/lib/utils";
 import { VoiceInputButton } from "./voice-input-button";
 import { uploadEncryptedFile, type ChatContentKey } from "@/lib/crypto/chat-content";
 import { useTRPCClient } from "@/lib/use-trpc";
 import { MAX_FILE_BYTES } from "contracts/files";
+import type { ResponseFormat } from "contracts/chatroom/response-format";
 
 /** What the Composer submits: trimmed text plus AI SDK file parts of sealed uploads. */
 export type ComposerMessage = { text: string; files: FileUIPart[] };
@@ -594,9 +598,6 @@ function useAttachmentUpload(workspace: string | undefined) {
   };
 }
 
-/** Conversation authorization scopes; shared grants only the explicitly picked members access. */
-export type ChatScope = "personal" | "shared" | "workspace";
-
 /**
  * `+` menu submenu for who can access the conversation. Drafts edit the scope the chat will be
  * created with; existing chats change it through the caller (only the creator may, so
@@ -630,72 +631,21 @@ export function ConversationVisibilityMenu({
         <DropdownMenuSubTrigger>
           {isPersonal ? <LockKeyholeIcon /> : <UsersIcon />}
           Conversation visibility
-          <span className="ml-auto text-xs text-muted-foreground">
-            {isPersonal ? "Personal" : scope === "shared" ? "Shared" : "Workspace"}
-          </span>
+          <span className="ml-auto text-xs text-muted-foreground">{audienceLabels[scope]}</span>
         </DropdownMenuSubTrigger>
         <DropdownMenuSubContent className="w-72">
           <DropdownMenuLabel>
             {isDraft ? "New chat visibility" : "Conversation visibility"}
           </DropdownMenuLabel>
-          <DropdownMenuRadioGroup
-            value={scope}
-            onValueChange={(value) => {
-              if (value === "personal" || value === "shared" || value === "workspace")
-                onChange(value);
-            }}
-          >
-            <DropdownMenuRadioItem value="personal" disabled={!canChange}>
-              <span className="flex flex-col gap-0.5">
-                <span>Personal</span>
-                <span className="text-xs text-muted-foreground">
-                  Private to the person who creates it.
-                </span>
-              </span>
-            </DropdownMenuRadioItem>
-            {allowShared ? (
-              <DropdownMenuRadioItem value="shared" disabled={!canChange}>
-                <span className="flex flex-col gap-0.5">
-                  <span>Shared</span>
-                  <span className="text-xs text-muted-foreground">
-                    Only you and selected members.
-                  </span>
-                </span>
-              </DropdownMenuRadioItem>
-            ) : null}
-            <DropdownMenuRadioItem value="workspace" disabled={!canChange}>
-              <span className="flex flex-col gap-0.5">
-                <span>Workspace</span>
-                <span className="text-xs text-muted-foreground">
-                  Visible to members of this workspace.
-                </span>
-              </span>
-            </DropdownMenuRadioItem>
-          </DropdownMenuRadioGroup>
-          {scope === "shared" ? (
-            <>
-              <DropdownMenuSeparator />
-              <DropdownMenuLabel>Members</DropdownMenuLabel>
-              {availableMembers.map((member) => (
-                <DropdownMenuCheckboxItem
-                  key={member.id}
-                  checked={members.includes(member.id)}
-                  disabled={!canChange}
-                  onSelect={(event) => event.preventDefault()}
-                  onCheckedChange={(checked) =>
-                    onMembersChange?.(
-                      checked ? [...members, member.id] : members.filter((id) => id !== member.id),
-                    )
-                  }
-                >
-                  {member.name}
-                </DropdownMenuCheckboxItem>
-              ))}
-              {availableMembers.length === 0 ? (
-                <DropdownMenuLabel>No other members</DropdownMenuLabel>
-              ) : null}
-            </>
-          ) : null}
+          <AudienceMenuItems
+            scope={scope}
+            members={members}
+            people={availableMembers}
+            disabled={!canChange}
+            allowShared={allowShared}
+            onScopeChange={onChange}
+            onMembersChange={onMembersChange}
+          />
           <DropdownMenuSeparator />
           <DropdownMenuLabel className="font-normal whitespace-normal text-muted-foreground">
             {canChange
@@ -705,5 +655,71 @@ export function ConversationVisibilityMenu({
         </DropdownMenuSubContent>
       </DropdownMenuSub>
     </>
+  );
+}
+
+/**
+ * `+` menu switch for Rich UI replies (charts, tables, and forms rendered from inline OpenUI
+ * programs) versus Markdown only. `canChange` is false for people who cannot manage the chat.
+ */
+export function ResponseFormatMenuItem({
+  format,
+  canChange,
+  onChange,
+}: {
+  format: ResponseFormat;
+  canChange: boolean;
+  onChange: (format: ResponseFormat) => void;
+}) {
+  return (
+    <DropdownMenuCheckboxItem
+      checked={format === "openui"}
+      disabled={!canChange}
+      onSelect={(event) => event.preventDefault()}
+      onCheckedChange={(checked) => onChange(checked ? "openui" : "markdown")}
+    >
+      <span className="flex flex-col gap-0.5">
+        <span>Rich UI</span>
+        <span className="text-xs text-muted-foreground">Charts, tables, and forms in replies</span>
+      </span>
+    </DropdownMenuCheckboxItem>
+  );
+}
+
+/**
+ * Toolbar chip shown only while a chat's reply format differs from the workspace default; clicking
+ * it goes back to the default. Without `onReset` (the caller cannot manage the chat) it only
+ * informs.
+ */
+export function ResponseFormatChip({
+  format,
+  onReset,
+}: {
+  format: ResponseFormat;
+  onReset?: () => void;
+}) {
+  const label = format === "openui" ? "Rich UI" : "Markdown only";
+  const explanation = onReset
+    ? "This chat differs from the workspace default. Click to use the default."
+    : "This chat differs from the workspace default.";
+
+  return (
+    <Tooltip>
+      <TooltipTrigger asChild>
+        <span tabIndex={onReset ? undefined : 0} className="inline-flex">
+          <InputGroupButton
+            variant="secondary"
+            className="h-8 gap-1.5 rounded-2xl px-2.5 text-xs"
+            aria-label={`${label}. ${explanation}`}
+            disabled={!onReset}
+            onClick={onReset}
+          >
+            {format === "openui" ? <LayoutDashboardIcon /> : <TypeIcon />}
+            {label}
+          </InputGroupButton>
+        </span>
+      </TooltipTrigger>
+      <TooltipContent>{explanation}</TooltipContent>
+    </Tooltip>
   );
 }

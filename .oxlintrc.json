@@ -98,6 +98,7 @@
     ".omp-tmp/",
     "**/_generated/",
     "apps/web/src/routeTree.gen.ts",
+    "packages/chatroom/src/tools/openui-functions.generated.js",
     "packages/platform/src/db/schema/auth.ts"
   ]
 }

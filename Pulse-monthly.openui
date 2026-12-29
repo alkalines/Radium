@@ -1,0 +1,73 @@
+root = Col([header,filters,metrics,tabs,page,footer])
+$tab = "Overview"
+$period = "12 months"
+$chart = "Area"
+$factor = 100
+$goal = 150000
+$cost = 35
+$growth = 12
+$fetches = 0
+$lastFetch = ""
+$records = []
+$saved = []
+$savedFactor = 100
+$hasSave = false
+$name = ""
+$amount = 1000
+$category = "Online"
+$notes = "Welcome to Pulse! Try changing the filters or fetching new sample data."
+$savedNotes = null
+$search = ""
+$export = false
+$timer = 300
+$tasks = ["Explore dashboard"]
+$targetLine = true
+$raw = false
+$sample = [{"month":"Jan","sales":6400,"orders":82},{"month":"Feb","sales":8200,"orders":105},{"month":"Mar","sales":7600,"orders":97},{"month":"Apr","sales":10300,"orders":124},{"month":"May","sales":9700,"orders":116},{"month":"Jun","sales":12500,"orders":153},{"month":"Jul","sales":11400,"orders":142},{"month":"Aug","sales":14800,"orders":178},{"month":"Sep","sales":13900,"orders":165},{"month":"Oct","sales":17200,"orders":207},{"month":"Nov","sales":16500,"orders":195},{"month":"Dec","sales":21300,"orders":249}]
+header = Col([Row([Box([Icon("layers","xl","#ffffff")],"row",1,3,"#6366f1","lg"),Col([Title("Pulse","2xl"),Caption("Business intelligence workspace")],1),Spacer(),Badge("Playground","purple","flask-conical")],3,"center",null,true),Row([Badge("Interactive","success","circle-check"),Badge("Mock API","info","database"),Badge("Changes reset on reload","warning","hard-drive")],2,null,null,true)],3)
+filters = Card([Row([SegmentedControl($period,["3 months","6 months","12 months"]),Spacer(),Button("Fetch sample data",fetch,"solid","primary","md","refresh-cw")],2,"center",null,true),Row([Caption($fetches==0 ? "Showing illustrative data" : "Last simulated fetch: "+@FormatDate($lastFetch,"time")),Spacer(),Button("Reset",@Reset($factor,$period,$fetches,$lastFetch),"ghost",null,"sm","rotate-ccw")],2)])
+fetch = Action([@Set($factor,@Random(80,135,true)),@Set($fetches,$fetches+1),@Set($lastFetch,@Now())])
+n = $period=="3 months" ? 3 : $period=="6 months" ? 6 : 12
+goal = @Clamp(@Default($goal,150000),1,100000000)
+series = @Each(@Range(12-n,12),"i",{Month:$sample[i].month,Revenue:@Round($sample[i].sales*$factor/100)+(i==11 ? @Sum($records.amount) : 0),Orders:$sample[i].orders+(i==11 ? @Count($records) : 0),Target:@Round(goal/n)})
+total = @Sum(series.Revenue)
+orders = @Sum(series.Orders)
+profit = total*(1-$cost/100)
+pct = @Percent(total,goal)
+delta = @First(@Each([series.Revenue],"amounts",@Change(@Last(amounts),amounts[n-2])))
+metrics = Grid([Card([Row([Icon("wallet","md","chart1"),Caption("Revenue")],2),Title(@Format(total,"currency",0),"2xl"),Badge((delta>=0 ? "+" : "")+@Format(delta,"percent",1)+" MoM",delta>=0 ? "success" : "danger","trending-up")],"soft",2),Card([Row([Icon("shopping-cart","md","purple"),Caption("Orders")],2),Title(@Format(orders,"number",0),"2xl"),Caption(@Format(orders/n,"number",1)+" per month")],"soft",2),Card([Row([Icon("coins","md","success"),Caption("Profit")],2),Title(@Format(profit,"currency",0),"2xl","success"),Badge(@Format(100-$cost,"percent",0)+" margin","success")],"soft",2),Card([Row([Icon("receipt","md","chart3"),Caption("Avg. order")],2),Title(@Format(total/orders,"currency",2),"2xl"),Caption("Revenue per order")],"soft",2)],4,140,3)
+tabs = SegmentedControl($tab,["Overview","Analytics","Data","Widgets"],true)
+page = $tab=="Overview" ? overview : $tab=="Analytics" ? analytics : $tab=="Data" ? dataPage : widgets
+overview = Col([trend,Grid([distribution,target],2,230,3),insights,notes])
+trend = Card([Row([Col([Title("Revenue performance","md"),Caption("Monthly revenue · USD")],1),Spacer(),SegmentedControl($chart,["Area","Line","Bar"])],2,"center",null,true),Chart($chart=="Area" ? "area" : $chart=="Line" ? "line" : "bar",series,"Month",$targetLine ? ["Revenue","Target"] : ["Revenue"],"number",false,260),Row([Checkbox($targetLine,"Show target"),Spacer(),Caption("Peak: "+@Format(@Max(series.Revenue),"currency",0))],2,"center",null,true)])
+baseTotal = total-@Sum($records.amount)
+parts = @Allocate(baseTotal,[52,30,18],0)
+channels = @First(@Each([parts],"allocation",[{Channel:"Online",Revenue:allocation[0]+@Sum(@Filter($records,"category","==","Online").amount)},{Channel:"Retail",Revenue:allocation[1]+@Sum(@Filter($records,"category","==","Retail").amount)},{Channel:"Partners",Revenue:allocation[2]+@Sum(@Filter($records,"category","==","Partners").amount)}]))
+distribution = Card([Title("Revenue by channel","md"),Caption("Illustrative channel allocation"),Chart("donut",channels,"Channel",["Revenue"],"percent"),Col(@Each(channels,"c",Row([Text(c.Channel,"sm"),Spacer(),Text(@Format(c.Revenue,"currency",0),"sm",null,"medium"),Badge(@Format(@Percent(c.Revenue,total),"percent",1),"info")],2)),2)])
+target = Card([Row([Title("Revenue target","md"),Spacer(),Icon("target","md","purple")]),Title(@Format(pct,"percent",1),"3xl",pct>=100 ? "success" : "purple"),Box([Box([],null,null,null,pct>=100 ? "#10b981" : "#6366f1","full",false,@Clamp(pct,0,100)+"%",14)],"row",0,0,"#e2e8f0","full",false,"100%",14),Row([Caption(@Format(total,"currency",0)),Spacer(),Caption(@Format(goal,"currency",0))]),Input($goal,"Set target (USD)","number"),Text(pct>=100 ? "🎉 Target achieved!" : @Format(goal-total,"currency",0)+" remaining","sm",pct>=100 ? "success" : "muted"),Celebration(pct>=100)])
+insights = Card([Row([Icon("sparkles","md","purple"),Title("Dynamic insights","md"),Spacer(),Badge("Calculated","purple")]),Text("Your strongest month is **"+@First(@Sort(series,"Revenue","desc")).Month+"**, generating **"+@Format(@Max(series.Revenue),"currency",0)+"** in revenue."),Text("The leading sales channel is **"+@First(@Sort(channels,"Revenue","desc")).Channel+"**. Average monthly revenue is **"+@Format(@Avg(series.Revenue),"currency",0)+"**."),Text("Revenue "+(delta>=0 ? "increased" : "decreased")+" by **"+@Format(@Abs(delta),"percent",1)+"** in the latest month.","sm","muted")],"soft")
+notes = Card([Row([Title("Workspace notes","md"),Spacer(),Badge("Editable","info","pencil")]),TextArea($notes,"Notes","Write something here…",3),Row([Button("Save note",@Set($savedNotes,$notes),"solid",null,"sm","save"),Button("Restore",@Set($notes,$savedNotes),"outline",null,"sm","undo-2",$savedNotes==null),Spacer(),Caption($savedNotes==null ? "Not saved" : $savedNotes==$notes ? "Saved in session" : "Unsaved changes")],2,"center",null,true),$savedNotes!=null ? Quote($savedNotes,"Saved note") : null])
+analytics = Col([ordersChart,scatter,forecast,statistics])
+ordersChart = Card([Title("Order volume","md"),Caption("Orders per month"),Chart("bar",series,"Month",["Orders"],"number",false,230)])
+scatter = Card([Title("Revenue vs. orders","md"),Caption("X: orders · Y: revenue in USD"),Chart("scatter",series,"Orders",["Revenue"],"number",false,230)])
+future = @Each(@Range(0,7),"step",{Month:step==0 ? "Now" : "M"+step,Projected:@Round(latest*@Pow(1+$growth/100,step)),Baseline:latest})
+forecast = Card([Row([Title("Financial simulator","md"),Spacer(),Badge("What-if","purple","calculator")]),Slider($growth,-20,50,1,"Monthly growth","%"),Slider($cost,0,100,1,"Operating costs","%"),Chart("line",future,"Month",["Projected","Baseline"],"number",false,230),Grid([Card([Caption("Month 6 revenue"),Title(@Format(@Last(future).Projected,"currency",0),"xl")],"soft"),Card([Caption("Month 6 profit"),Title(@Format(@Last(future).Projected*(1-$cost/100),"currency",0),"xl","success")],"soft")],2,130,3),Math("R_n = R_0(1+g)^n"),Button("Reset assumptions",@Reset($growth,$cost),"outline",null,"sm","rotate-ccw")])
+stats = @Stats(series.Revenue)
+statistics = Col(@Each([stats],"summary",Card([Title("Statistical breakdown · USD","md"),Table(["Metric","Value"],[["Mean",@Format(summary.mean,"currency",2)],["Median",@Format(summary.median,"currency",2)],["Minimum",@Format(summary.min,"currency",2)],["Maximum",@Format(summary.max,"currency",2)],["Standard deviation",@Format(summary.stdev,"currency",2)]])])),0)
+dataPage = Col([api,form,storage,recordsTable,monthlyTable,exportCard])
+api = Card([Row([Icon("database","lg","info"),Title("Data connection","md"),Spacer(),Badge("Simulated","warning")]),Grid([Col([Caption("Fetch requests"),Title(@Format($fetches,"number",0),"xl")],1),Col([Caption("Custom records"),Title(@Format(@Count($records),"number",0),"xl")],1),Col([Caption("Multiplier"),Title(@Format($factor,"percent",0),"xl")],1)],3,90,3),Row([Button("Fetch sample data",fetch,"solid",null,"md","refresh-cw"),Button($raw ? "Hide JSON" : "View JSON",@Set($raw,!$raw),"outline",null,"md","braces")],2),$raw ? Code("{\n  \"source\": \"mock-api\",\n  \"revenue\": "+total+",\n  \"orders\": "+orders+",\n  \"requests\": "+$fetches+"\n}","json") : null,Caption("Fetching changes the sample sales multiplier without removing your custom entries.")])
+form = Card([Title("Create a record","md"),Input($name,"Record name","text","e.g. New subscription"),Grid([Input($amount,"Amount (USD)","number"),Select($category,["Online","Retail","Partners"],"Channel")],2,130,3),Row([Button("Add record",Action([@Set($records,@Append($records,{name:@Trim($name),amount:@Clamp(@Default($amount,0),0,100000000),category:$category})),@Reset($name,$amount)]),"solid",null,"md","plus",@Trim($name)=="" || @Default($amount,0)<=0),Button("Clear",@Reset($name,$amount,$category),"outline",null,"md","eraser")],2),Caption("New entries update December revenue and the dashboard totals.")])
+storage = Card([Row([Icon("hard-drive","md","purple"),Title("Data storage","md"),Spacer(),Badge($hasSave ? "Snapshot ready" : "No snapshot",$hasSave ? "success" : "neutral")],2,"center",null,true),Row([Button("Save snapshot",Action([@Set($saved,$records),@Set($savedFactor,$factor),@Set($hasSave,true)]),"solid",null,"md","save"),Button("Restore",Action([@Set($records,$saved),@Set($factor,$savedFactor)]),"outline",null,"md","history",!$hasSave),Button("Clear records",@Set($records,[]),"ghost","danger","sm","trash-2")],2,"center",null,true),Caption("Snapshots are stored in this interactive session, not an external database.")],"soft")
+recordsTable = Card([Row([Title("Custom records","md"),Spacer(),Badge(@Plural(@Count($records),"record"),"info")]),Input($search,"Search records","text","Search by name…"),@Count($records)==0 ? Box([Icon("inbox","xl","muted"),Text("No custom records yet.","sm","muted")],"col",2,5,"surface","md",false,"100%",null,null,"center") : Col(@Each(@Range(0,@Count($records)),"i",@Includes(@Lower($records[i].name),@Lower($search)) ? Row([Col([Text($records[i].name,"sm",null,"medium"),Caption($records[i].category)],1),Spacer(),Text(@Format($records[i].amount,"currency",2),"sm"),IconButton("trash-2",@Set($records,@RemoveAt($records,i)),"Delete","ghost")],2) : null),2)])
+monthlyTable = Card([Title("Monthly performance · USD","md"),Table(["Month","Revenue","Orders","Status"],@Each(series,"r",[r.Month,@Format(r.Revenue,"currency",0),r.Orders,Badge(r.Revenue>=r.Target ? "On target" : "Below target",r.Revenue>=r.Target ? "success" : "warning")]))])
+exportCard = Card([Row([Title("Export monthly data","md"),Spacer(),Button($export ? "Hide CSV" : "Generate CSV",@Set($export,!$export),"outline",null,"sm","file-down")]),$export ? Code("Month,Revenue_USD,Orders,Target_USD\n"+@Join(@Each(series,"r",r.Month+","+r.Revenue+","+r.Orders+","+r.Target),"\n"),"csv") : Caption("Generate and copy CSV data into Excel or Google Sheets.")])
+widgets = Col([checklist,timer,heatmap,flashcards,features])
+taskList = ["Explore dashboard","Fetch sample data","Change revenue target","Add a record","Save a snapshot","Generate CSV"]
+completion = @Percent(@Count($tasks),@Count(taskList))
+checklist = Card([Row([Title("Interactive checklist","md"),Spacer(),Badge(@Format(completion,"percent",0),"info")]),Box([Box([],null,null,null,"#10b981","full",false,completion+"%",10)],"row",0,0,"#e2e8f0","full",false,"100%",10),Col(@Each(taskList,"t",Pressable([Row([Icon(@Includes($tasks,t) ? "circle-check" : "circle","md",@Includes($tasks,t) ? "success" : "muted"),Text(t,"sm",null,null,false,@Includes($tasks,t))],2)],@Set($tasks,@Toggle($tasks,t)),false,2)),1),Row([Button("Complete all",@Set($tasks,taskList),"soft",null,"sm","check-check"),Button("Reset",@Set($tasks,[]),"ghost",null,"sm","rotate-ccw")],2),Celebration(completion==100)])
+timer = Card([Title("Countdown timer","md"),Timer($timer,"Focus session"),Row([Button("1 minute",@Set($timer,60),"outline",null,"sm"),Button("5 minutes",@Set($timer,300),"outline",null,"sm"),Button("15 minutes",@Set($timer,900),"outline",null,"sm")],2,null,null,true),$timer==0 ? Badge("Time is up!","success","bell") : null])
+heatmap = Col(@Each([series],"months",Card([Title("Custom SVG heatmap","md"),Caption("Darker cells represent higher revenue."),Svg(@Flatten(@Each(@Range(0,n),"i",[Rect(8+(i%3)*110,8+@Floor(i/3)*64,103,57,@MixColor("#e0e7ff","#4338ca",months[i].Revenue/@Max(months.Revenue)),null,0,1,8),SvgText(months[i].Month,59+(i%3)*110,29+@Floor(i/3)*64,11,months[i].Revenue/@Max(months.Revenue)>0.55 ? "#ffffff" : "#312e81","middle"),SvgText(@Format(months[i].Revenue,"currency",0),59+(i%3)*110,49+@Floor(i/3)*64,14,months[i].Revenue/@Max(months.Revenue)>0.55 ? "#ffffff" : "#312e81","middle","semibold")])),"0 0 338 "+(12+@Ceil(n/3)*64),"Monthly sales heatmap")])),0)
+flashcards = Col([Title("Interactive flip cards","md"),Caption("Tap to reveal the calculated answers."),Carousel([Flashcard("Total revenue?",@Format(total,"currency",0)),Flashcard("Total orders?",@Format(orders,"number",0)),Flashcard("Estimated profit?",@Format(profit,"currency",0)),Flashcard("Target completion?",@Format(pct,"percent",1))],200,3)],2)
+features = Card([Title("System capabilities","md"),Table(["Capability","Status"],[["Interactive charts",Badge("Working","success")],["Filters and inputs",Badge("Working","success")],["Calculations",Badge("Working","success")],["Record management",Badge("Working","success")],["CSV generation",Badge("Working","success")],["Session storage",Badge("Working","success")],["API fetching",Badge("Simulated","warning")],["Database persistence",Badge("Not connected","neutral")]])])
+footer = Col([Divider(),Row([Caption("Pulse · Dashboard playground"),Spacer(),Caption(@FormatDate(@Today(),"date"))]),Caption("Illustrative dataset. Session changes may be lost upon reload.")],2)
+latest = @Last(series).Revenue

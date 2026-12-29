@@ -1,4 +1,5 @@
 import type { ChatInterruption } from "contracts/chatroom/chat";
+import { turnDashboardsSchema } from "contracts/chatroom/dashboards";
 import { decodeExactBytes } from "contracts/e2ee/account";
 import { workerApprovalsSchema } from "contracts/worker/tasks";
 import {
@@ -34,6 +35,10 @@ import {
 
 import type { ChatroomDeps } from "../deps";
 import { buildChatTools, type ChatTools } from "../tools/runtime";
+import { openUiRepairs } from "../tools/openui-blocks";
+import { openUiPrompt } from "../tools/openui-prompt";
+import { openUiRepairer, withRepairedPrograms } from "../tools/openui-repair";
+import { OPENUI_VERSION } from "../tools/openui-validation";
 import { loadWorkspaceAccess, type WorkspaceContext } from "platform/workspaces/access";
 import { authorizeChat } from "./access";
 import { announceChatChange, chatAudience } from "./audience";
@@ -41,13 +46,14 @@ import { acquireGeneration } from "./generation";
 import { currentChatPublicKey, lockChat, type PinnedChatRecipient } from "./keys";
 import { type MessageHead, saveSealedMessages } from "./messages";
 import { type ChatSealing, sealChatTitle } from "./sealing";
-import { chatSystemPrompt, resolveSystemPrompt } from "./system-prompt";
+import { chatSystemPrompt, resolveSystemPrompt, skillInstructions } from "./system-prompt";
 import {
   chatCaptureContext,
   firstUserMessageText,
   generateChatTitle,
   generateChatTitleByExtraction,
   type ChatTitle,
+  routableTextModel,
   titleDecisionsModelFor,
   titleModelFor,
 } from "./titles";
@@ -78,6 +84,11 @@ const turnBodySchema = z.object({
   revisions: z.record(z.string(), z.number().int().min(0)).optional(),
   /** Worker approval signatures by tool call id; paired Workers verify them. */
   approvals: workerApprovalsSchema.optional(),
+  /**
+   * Saved dashboards the sender allowed here, opened by their browser: the server cannot. Each is
+   * used only while a stored permission covers it.
+   */
+  dashboards: turnDashboardsSchema.optional(),
   recipientKey: z.object({
     e2eeId: z.string().min(1).max(64),
     epoch: z.number().int().positive(),
@@ -300,6 +311,12 @@ export async function handleChatTurn(deps: ChatroomDeps, request: Request): Prom
   );
 
   const systemPrompt = await resolveSystemPrompt(db, workspace.settings.systemPrompt, input.model);
+  // Rich UI follows the chat's own choice, else the workspace default.
+  const responseFormat = chat.responseFormat ?? workspace.settings.responseFormat;
+  const htmlView = workspace.settings.openUiHtmlView;
+  const openUiInstructions = responseFormat === "openui" ? openUiPrompt({ htmlView }) : undefined;
+  const tail = messages.at(-1);
+  const responseId = tail?.role === "assistant" ? tail.id : generateId();
   let chatTools: ChatTools;
   try {
     chatTools = await buildChatTools(
@@ -311,6 +328,7 @@ export async function handleChatTurn(deps: ChatroomDeps, request: Request): Prom
         model: { slug: input.model, provider: input.provider },
         systemPrompt: systemPrompt !== null,
         approvals: new Map(Object.entries(input.approvals ?? {})),
+        dashboards: { replyId: responseId, messages, opened: input.dashboards ?? [], htmlView },
       },
     );
   } catch {
@@ -323,8 +341,9 @@ export async function handleChatTurn(deps: ChatroomDeps, request: Request): Prom
     modelMessages = await inlineStoredFiles(
       { db, blobs },
       workspace.id,
-      await convertToModelMessages(messages, { tools }),
+      await convertToModelMessages(withRepairedPrograms(messages), { tools }),
     );
+    await chatTools.instructions.restore(messages, responseId);
   } catch {
     await closeTools();
     return jsonError("The chat messages could not be prepared.", 400);
@@ -422,6 +441,13 @@ export async function handleChatTurn(deps: ChatroomDeps, request: Request): Prom
     },
   };
   const selection = {
+    ...(openUiInstructions
+      ? {
+          openUi: true,
+          openUiVersion: OPENUI_VERSION,
+          ...(htmlView ? { openUiHtmlView: true } : {}),
+        }
+      : {}),
     model: input.model,
     ...(input.provider ? { provider: input.provider } : {}),
     ...(input.serviceTier ? { serviceTier: input.serviceTier } : {}),
@@ -429,7 +455,7 @@ export async function handleChatTurn(deps: ChatroomDeps, request: Request): Prom
   };
 
   let inferenceError: GatewayErrorPayload | undefined;
-  let streamFailure: string | undefined;
+  let hasStreamError = false;
   let stepCount = 0;
   let stepLimitReached = false;
   const result = streamText({
@@ -441,9 +467,16 @@ export async function handleChatTurn(deps: ChatroomDeps, request: Request): Prom
       reasoningBudget: input.reasoningBudget,
     }),
     instructions: systemPrompt
-      ? chatSystemPrompt({ model: systemPrompt.model, codeMode: chatTools.codeModeInstructions })
-      : undefined,
+      ? chatSystemPrompt({
+          model: systemPrompt.model,
+          codeMode: chatTools.codeModeInstructions,
+          openUi: openUiInstructions,
+          catalog: chatTools.catalog,
+        })
+      : [openUiInstructions, skillInstructions(chatTools.catalog)].filter(Boolean).join("\n\n") ||
+        undefined,
     messages: modelMessages,
+    prepareStep: ({ messages: stepMessages }) => chatTools.instructions.prepare(stepMessages),
     tools,
     toolApproval: chatTools.toolApproval,
     experimental_toolApprovalSecret: chatTools.approvalSecret,
@@ -461,21 +494,45 @@ export async function handleChatTurn(deps: ChatroomDeps, request: Request): Prom
     abortSignal: generation.signal,
   });
 
+  const repairer = openUiInstructions
+    ? openUiRepairer({
+        htmlView,
+        previous: last?.role === "assistant" ? openUiRepairs(last.metadata) : [],
+        signal: generation.signal,
+        async model() {
+          const { openUiRepairModel, defaultModel } = workspace.settings;
+          const preferred = openUiRepairModel ?? defaultModel;
+          // The chat's own model answers when the preferred one cannot be routed now.
+          const slug = (await routableTextModel(db, workspace.id, preferred)) ?? input.model;
+          return deps.completion(
+            {
+              workspaceId: workspace.id,
+              chat: { chatId: chat.id, userId },
+              capture: chatCaptureContext(workspace, userId),
+            },
+            slug,
+            {},
+          );
+        },
+      })
+    : undefined;
+
   const reasoningStarts = new Map<string, { startedAt: number; index: number }>();
   const reasoningDurations: number[] = [];
   const uiStream = toUIMessageStream({
-    stream: result.stream,
+    stream: repairer ? repairer.watch(result.stream) : result.stream,
     originalMessages: messages,
-    generateMessageId: generateId,
+    generateMessageId: () => responseId,
     sendSources: true,
     sendReasoning: true,
     onError(error) {
       const details = inferenceError ?? gatewayErrorPayload(upstreamFailureFromError(error, false));
       // Streamed to readers only; the saved interruption never stores error text.
-      streamFailure = formatInferenceError(details);
-      return streamFailure;
+      return formatInferenceError(details);
     },
     messageMetadata({ part }) {
+      // A failed tool call is the model's to handle; only an error part ends the reply badly.
+      if (part.type === "error") hasStreamError = true;
       if (part.type === "reasoning-start") {
         reasoningStarts.set(part.id, { startedAt: Date.now(), index: reasoningDurations.length });
         reasoningDurations.push(0);
@@ -485,16 +542,23 @@ export async function handleChatTurn(deps: ChatroomDeps, request: Request): Prom
           reasoningDurations[timing.index] = Math.ceil((Date.now() - timing.startedAt) / 1000);
         }
       }
+      const repairs = repairer?.metadata();
       if (part.type === "finish") {
         const performance = aggregatePerformance(generations, previous);
         return {
           ...selection,
+          ...repairs,
+          ...chatTools.dashboards?.metadata(),
           gatewayExecutions,
+          ...chatTools.instructions.metadata(),
           usage: part.totalUsage,
           ...(performance ? { performance } : {}),
         };
       }
-      return selection;
+      const dashboards = chatTools.dashboards?.metadata();
+      return part.type === "start-step"
+        ? { ...selection, ...repairs, ...dashboards, ...chatTools.instructions.metadata() }
+        : { ...selection, ...repairs, ...dashboards };
     },
     onEnd: async ({ messages: ended, isAborted, isCancelled, outcome, responseMessage }) => {
       let reasoningIndex = 0;
@@ -509,7 +573,7 @@ export async function handleChatTurn(deps: ChatroomDeps, request: Request): Prom
         }),
       }));
       const interruption = chatInterruption(
-        { isAborted, isCancelled, outcome, failed: streamFailure !== undefined },
+        { isAborted, isCancelled, outcome, failed: hasStreamError },
         stepLimitReached,
       );
       let saved = false;

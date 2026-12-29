@@ -31,6 +31,12 @@ export const workerDirectorySchema = z
   .string()
   .refine(validChatWorkerDirectory, "Worker directory must be an absolute path on the Worker.");
 
+export const workerSkillScopeSchema = z.enum(["project", "user"]);
+export const workerSkillScopesSchema = z
+  .array(workerSkillScopeSchema)
+  .max(2)
+  .refine((scopes) => new Set(scopes).size === scopes.length);
+
 /**
  * The owner's standing permission for the tools of a selection that need no per-call approval
  * (Read): Ed25519 `signature` (base64url, 64 bytes) by identity key `signerKeyId` over
@@ -40,6 +46,7 @@ export const workerDirectorySchema = z
  */
 export const chatWorkerGrantSchema = z.object({
   tools: z.array(chatWorkerToolSchema).max(4),
+  skillScopes: workerSkillScopesSchema.optional(),
   issuedAt: z.number().int().positive(),
   signature: z.string().regex(/^[A-Za-z0-9_-]{86}$/),
   signerKeyId: z.string().regex(/^[A-Za-z0-9_-]{1,128}$/),

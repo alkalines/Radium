@@ -7,6 +7,7 @@
     ".omp-tmp/",
     "**/_generated/",
     "apps/web/src/routeTree.gen.ts",
+    "packages/chatroom/src/tools/openui-functions.generated.js",
     "packages/server/drizzle/",
     "packages/platform/src/db/schema/auth.ts"
   ]

@@ -1,0 +1,24 @@
+.radium-openui {
+  container-type: inline-size;
+  max-width: 100%;
+  overflow-x: auto;
+  font-variant-numeric: tabular-nums;
+}
+
+.radium-openui :where(.openui-card, .openui-buttons) {
+  min-width: 0;
+  max-width: 100%;
+}
+
+@container (max-width: 30rem) {
+  .radium-openui :where(div[style*="flex-direction: row"], .openui-buttons) {
+    flex-wrap: wrap !important;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .radium-openui * {
+    animation: none !important;
+    transition: none !important;
+  }
+}

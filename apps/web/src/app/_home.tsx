@@ -3,9 +3,9 @@ import { createFileRoute } from "@tanstack/react-router";
 import { HomeScreen } from "@/components/home/home-screen";
 import { requireSession } from "@/lib/require-session";
 
-export const Route = createFileRoute("/")({
+/** Home and its addressable sections share one screen, so its search and filters survive a switch. */
+export const Route = createFileRoute("/_home")({
   staticData: {
-    pageTitle: "Home",
     screen: "home",
   },
   async beforeLoad({ context: { queryClient }, location }) {

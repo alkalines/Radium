@@ -16,6 +16,9 @@ import {
 } from "radium-crypto";
 import { chatWorkerSessionId, type WorkerExecutionTarget } from "contracts/worker/chat-tools";
 import { SandboxError } from "./sandbox/manager.js";
+import { executeSkillSettings } from "./skills/settings";
+import { withNestedInstructions, type GuestInstructions } from "./skills/instructions";
+import { executeSkillRead, type GuestSkillReader } from "./skills/read";
 import {
   parseWorkerToolInput,
   WORKER_APPROVAL_CLOCK_SKEW_MS,
@@ -28,7 +31,14 @@ import {
   workerChatTaskRequestId,
   workerReceiptAad,
   workerSealedTaskRequestSchema,
+  workerSealedSkillReadSchema,
+  WORKER_SKILL_TIMEOUT_MS,
+  type WorkerSealedSkillRead,
+  type WorkerSkillResult,
+  type SkillReadOperation,
   workerTaskAad,
+  skillSettingsAad,
+  sealedSkillSettingsSchema,
   type WorkerBashRequest,
   type WorkerEditRequest,
   type WorkerEditResult,
@@ -42,9 +52,11 @@ import type { WorkerApiOutputs } from "./protocol.js";
 
 /** An assigned sealed task as `worker.tasks.assigned` serves it (bytes base64url). */
 export type AssignedTask = WorkerApiOutputs["tasks"]["assigned"][number];
+export type QueueTask = AssignedTask | WorkerApiOutputs["skillTasks"]["assigned"][number];
 
 /** One completion of a claimed task (`worker.tasks.complete`); `result`/`receipt` base64url. */
 export interface TaskCompletion {
+  settings?: boolean;
   taskId: string;
   claimId: string;
   /** The revision the claim returned; a newer one makes the server answer `CONFLICT`. */
@@ -57,9 +69,13 @@ export interface TaskCompletion {
 /** The task procedures the consumer calls; a seam for tests. */
 export interface TaskTransport {
   /** Up to four oldest tasks of this Worker still waiting to be claimed (`sent`). */
-  assigned(): Promise<AssignedTask[]>;
+  assigned(): Promise<QueueTask[]>;
   /** Claim a task for this process; `null` when it is no longer claimable. */
-  claim(input: { taskId: string; claimId: string }): Promise<{ revision: number } | null>;
+  claim(input: {
+    taskId: string;
+    claimId: string;
+    settings?: boolean;
+  }): Promise<{ revision: number } | null>;
   /** Rejects with tRPC `CONFLICT` for a stale revision and `FORBIDDEN` for a refused completion. */
   complete(input: TaskCompletion): Promise<{ status: "completed" | "acknowledged" | "discarded" }>;
 }
@@ -67,9 +83,26 @@ export interface TaskTransport {
 /** {@link TaskTransport} over the control client (`worker.tasks.*`). */
 export function serverTaskTransport(client: ServerClient): TaskTransport {
   return {
-    assigned: () => client.worker.tasks.assigned.query({ status: "sent" }),
-    claim: (input) => client.worker.tasks.claim.mutate(input),
-    complete: (input) => client.worker.tasks.complete.mutate(input),
+    async assigned() {
+      const [chat, settings] = await Promise.all([
+        client.worker.tasks.assigned.query({ status: "sent" }),
+        client.worker.skillTasks.assigned.query().catch(() => []),
+      ]);
+      return [...chat, ...settings];
+    },
+    claim: ({ settings, ...input }) =>
+      settings
+        ? client.worker.skillTasks.claim.mutate(input)
+        : client.worker.tasks.claim.mutate(input),
+    complete: ({ settings, ...input }) =>
+      settings
+        ? client.worker.skillTasks.complete.mutate({
+            taskId: input.taskId,
+            claimId: input.claimId,
+            ok: input.ok,
+            result: input.result,
+          })
+        : client.worker.tasks.complete.mutate(input),
   };
 }
 
@@ -93,6 +126,8 @@ export interface BashExecutor {
 
 /** Sandbox-target edit executor: a host-target task for a session drops its sandbox. */
 export interface SandboxEditExecutorLike extends EditExecutor {
+  readSkill?: GuestSkillReader;
+  readInstructions?: GuestInstructions;
   hostTarget?(sessionId: string): Promise<void>;
 }
 
@@ -137,7 +172,7 @@ export interface TaskConsumer {
  * `revision` is the claim's, so a completion can never overwrite a newer revision.
  */
 type Receipt = {
-  task: AssignedTask;
+  task: QueueTask;
   revision: number;
   ok: boolean;
   result?: string;
@@ -191,6 +226,7 @@ export function consumeEditTasks(
     try {
       // Completed, acknowledged (an identical repeat) and discarded (pruned) all end the task here.
       await transport.complete({
+        ...("settings" in receipt.task ? { settings: true } : {}),
         taskId: receipt.task.id,
         claimId,
         expectedRevision: receipt.revision,
@@ -225,7 +261,7 @@ export function consumeEditTasks(
       // Do not accumulate execution results during an output transport outage.
       if (receipts.size) return;
 
-      let page: AssignedTask[] | undefined;
+      let page: QueueTask[] | undefined;
       try {
         page = await network(transport.assigned());
       } catch {
@@ -236,7 +272,13 @@ export function consumeEditTasks(
         if (stopped || !available) return;
         let claim: { revision: number } | null | undefined;
         try {
-          claim = await network(transport.claim({ taskId: task.id, claimId }));
+          claim = await network(
+            transport.claim({
+              taskId: task.id,
+              claimId,
+              ...("settings" in task ? { settings: true } : {}),
+            }),
+          );
         } catch {
           return;
         }
@@ -325,7 +367,7 @@ export function consumeEditTasks(
  * A claimed task that was not run (transport lost or shutdown between claim and execution). Its
  * result would have to be sealed under the request key; without opening the request there is none.
  */
-function notExecuted(task: AssignedTask, revision: number): Receipt {
+function notExecuted(task: QueueTask, revision: number): Receipt {
   return { task, revision, ok: false };
 }
 
@@ -387,10 +429,10 @@ function grantMark(chatId: string): string {
  * signed statement, never from unsigned task fields.
  */
 async function authorize(
-  request: WorkerSealedTaskRequest,
+  request: SealedRequest,
   trust: TaskTrust,
 ): Promise<{
-  operation: WorkerToolOperation;
+  operation: WorkerToolOperation | SkillReadOperation;
   input: string;
   signerUserId: string;
   executionTarget: WorkerExecutionTarget;
@@ -434,6 +476,7 @@ async function authorize(
       workerId: request.workerId,
       directory: request.directory,
       tools: authorization.tools,
+      skillScopes: authorization.skillScopes,
       issuedAt: authorization.issuedAt,
       executionTarget,
       receipt: recipient,
@@ -479,6 +522,7 @@ async function authorize(
             workerId: request.workerId,
             directory: request.directory,
             tools: authorization.tools,
+            skillScopes: authorization.skillScopes,
             issuedAt: authorization.issuedAt,
             executionTarget: other,
             receipt: recipient,
@@ -505,7 +549,8 @@ async function authorize(
   // Only owners get Worker tools; a member's valid signature authorizes nothing here.
   if (signer.role !== "owner") throw new TaskRefusal("SIGNER_NOT_OWNER");
 
-  const operation = parseWorkerToolInput(request.tool, input);
+  const operation =
+    "operation" in request ? request.operation : parseWorkerToolInput(request.tool, input);
   if (!operation) throw new TaskRefusal("INPUT_INVALID");
 
   if (authorization.kind === "grant") {
@@ -536,6 +581,20 @@ async function authorize(
   };
 }
 
+type SealedRequest =
+  | WorkerSealedTaskRequest
+  | (WorkerSealedSkillRead & { tool: "read"; input: string });
+
+function parseSealedRequest(value: unknown): SealedRequest | undefined {
+  if (typeof value === "object" && value !== null && "operation" in value) {
+    const parsed = workerSealedSkillReadSchema.safeParse(value);
+    if (parsed.success)
+      return { ...parsed.data, tool: "read", input: JSON.stringify(parsed.data.operation) };
+    return;
+  }
+  return workerSealedTaskRequestSchema.safeParse(value).data;
+}
+
 /**
  * Open, authorize and run one sealed built-in tool task, then seal the outcome: the result under the
  * request's response key (`workerTaskAad` field `result`) for the dispatching action, and, when the
@@ -543,7 +602,7 @@ async function authorize(
  * opened gets no result. Every refusal is a fixed code; nothing about the request is logged.
  */
 async function runSealedTask(
-  task: AssignedTask,
+  task: QueueTask,
   revision: number,
   trust: TaskTrust,
   local: {
@@ -557,7 +616,10 @@ async function runSealedTask(
   if (task.workspaceId !== trust.workspaceId) return failed;
 
   // The AAD binds the request to this workspace, chat and request ID, so a relocated request fails.
-  const aad = { workspaceId: task.workspaceId, chatId: task.chatId, requestId: task.requestId };
+  const aad = (field: "request" | "result") =>
+    "settings" in task
+      ? skillSettingsAad({ ...task, workerId: trust.workerId, field })
+      : workerTaskAad({ ...task, field });
   const seed = trust.encryptionSeed();
   let encapsulated: Uint8Array;
   let responseKey: Uint8Array | undefined;
@@ -566,12 +628,7 @@ async function runSealedTask(
     encapsulated = fromBase64Url(task.encapsulated);
     const recipient = await openRequestRecipient(seed, encapsulated);
     responseKey = recipient.responseKey;
-    plaintext = unpad(
-      await recipient.open(
-        fromBase64Url(task.request),
-        buildAad(workerTaskAad({ ...aad, field: "request" })),
-      ),
-    );
+    plaintext = unpad(await recipient.open(fromBase64Url(task.request), buildAad(aad("request"))));
   } catch {
     responseKey?.fill(0);
     return failed;
@@ -587,9 +644,23 @@ async function runSealedTask(
     } catch {
       return failed;
     }
-    const parsed = workerSealedTaskRequestSchema.safeParse(parsedJson);
-    if (!parsed.success) return failed;
-    const request = parsed.data;
+    const keyRef = createHash("sha256").update(encapsulated).digest().subarray(0, 16);
+    if ("settings" in task) {
+      const settings = sealedSkillSettingsSchema.parse(parsedJson);
+      if (settings.requestId !== task.requestId) return failed;
+      const outcome = await executeSkillSettings(settings, trust);
+      const json = utf8(JSON.stringify(outcome));
+      if (json.length > WORKER_SEALED_RESULT_PLAINTEXT_BYTES) return failed;
+      const sealed = await sealSym({
+        key: responseKey,
+        keyRef: new Uint8Array(keyRef),
+        plaintext: json,
+        aad: aad("result"),
+      });
+      return { task, revision, ok: !("ok" in outcome) || outcome.ok, result: toBase64Url(sealed) };
+    }
+    const request = parseSealedRequest(parsedJson);
+    if (!request) return failed;
     // The recipient of the durable receipt is authenticated before anything runs.
     const receiptKey = request.receipt
       ? await verifyReceipt(request.receipt, request.chatId, trust)
@@ -610,7 +681,7 @@ async function runSealedTask(
       return failed;
     }
 
-    let result: WorkerEditResult;
+    let result: WorkerEditResult | WorkerSkillResult;
     try {
       result = await execute(request, trust, local, receiptKey ?? undefined);
     } catch (error) {
@@ -629,12 +700,11 @@ async function runSealedTask(
       result = { ok: false, code: "OUTPUT_TOO_LARGE" };
       resultJson = utf8(JSON.stringify(result));
     }
-    const keyRef = createHash("sha256").update(encapsulated).digest().subarray(0, 16);
     const sealedResult = await sealSym({
       key: responseKey,
       keyRef: new Uint8Array(keyRef),
       plaintext: resultJson,
-      aad: workerTaskAad({ ...aad, field: "result" }),
+      aad: aad("result"),
     });
 
     let receipt: Uint8Array | undefined;
@@ -665,9 +735,39 @@ async function runSealedTask(
   }
 }
 
+/** Bound the wait independently of sandbox startup or a stalled filesystem. */
+async function runSkillRead(
+  operation: SkillReadOperation,
+  sessionId: string,
+  directory: string,
+  executionTarget: WorkerExecutionTarget,
+  guest?: SandboxEditExecutorLike,
+): Promise<WorkerSkillResult> {
+  const timeout = Promise.withResolvers<WorkerSkillResult>();
+  const timer = setTimeout(
+    () => timeout.resolve({ ok: false, code: "SKILL_TIMEOUT" }),
+    WORKER_SKILL_TIMEOUT_MS[operation.tool],
+  );
+  try {
+    return await Promise.race([
+      timeout.promise,
+      executeSkillRead(operation, {
+        sessionId,
+        directory,
+        sandbox: executionTarget === "sandbox",
+        guest: guest?.readSkill?.bind(guest),
+      }),
+    ]);
+  } catch {
+    return { ok: false, code: "SKILL_UNAVAILABLE" };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 /** Run an authorized request once; persistent marks refuse a replay of the same call stage. */
 async function execute(
-  request: WorkerSealedTaskRequest,
+  request: SealedRequest,
   trust: TaskTrust,
   local: {
     executor: EditExecutor;
@@ -676,7 +776,7 @@ async function execute(
     sandbox?: SandboxTaskSelection;
   },
   receipt?: VerifiedReceipt,
-): Promise<WorkerEditResult> {
+): Promise<WorkerEditResult | WorkerSkillResult> {
   const { operation, input, signerUserId, executionTarget, approvedAt } = await authorize(
     request,
     trust,
@@ -732,6 +832,9 @@ async function execute(
     }
     const editExecutor = executionTarget === "sandbox" ? local.sandbox?.edit : local.executor;
     switch (operation.tool) {
+      case "discover_skills":
+      case "read_skill_resource":
+        return runSkillRead(operation, sessionId, directory, executionTarget, local.sandbox?.edit);
       case "read": {
         const { path, startLine, maxLines } = operation;
         const output = await local.executor.execute({
@@ -739,7 +842,14 @@ async function execute(
           directory,
           action: { kind: "read", path, startLine, maxLines },
         });
-        return executionResult(output, "edit");
+        const guest = local.sandbox?.edit;
+        return withNestedInstructions(executionResult(output, "edit"), {
+          sessionId,
+          directory,
+          path,
+          sandbox: executionTarget === "sandbox",
+          guest: guest?.readInstructions?.bind(guest),
+        });
       }
       case "edit":
       case "create": {

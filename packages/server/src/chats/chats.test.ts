@@ -233,6 +233,22 @@ describe("management", () => {
     });
   });
 
+  test("only managers change the reply format; null follows the workspace default again", async () => {
+    const setup = await team();
+    const { member, other } = setup;
+    const chat = await createChat(setup, member, "workspace");
+    expect((await other.caller.chats.get({ chatId: chat.id })).responseFormat).toBeNull();
+
+    await expect(
+      other.caller.chats.setResponseFormat({ chatId: chat.id, responseFormat: "markdown" }),
+    ).rejects.toMatchObject({ code: "NOT_FOUND" });
+    await member.caller.chats.setResponseFormat({ chatId: chat.id, responseFormat: "markdown" });
+    expect((await other.caller.chats.get({ chatId: chat.id })).responseFormat).toBe("markdown");
+
+    await member.caller.chats.setResponseFormat({ chatId: chat.id, responseFormat: null });
+    expect((await other.caller.chats.get({ chatId: chat.id })).responseFormat).toBeNull();
+  });
+
   test("lists page by last interaction with a keyset cursor", async () => {
     const setup = await team();
     const { member, workspace } = setup;

@@ -1,4 +1,12 @@
-import { BotIcon, CpuIcon, SlidersHorizontalIcon, WrenchIcon } from "lucide-react";
+import {
+  BookOpenIcon,
+  BotIcon,
+  CpuIcon,
+  LayoutDashboardIcon,
+  ShieldCheckIcon,
+  SlidersHorizontalIcon,
+  WrenchIcon,
+} from "lucide-react";
 import { AcpMark } from "@/components/icons/acp-mark";
 
 /**
@@ -10,7 +18,10 @@ export const chatroomSections = [
   { value: "local-ai", label: "Local AI", icon: CpuIcon },
   { value: "acp", label: "ACP", icon: AcpMark },
   { value: "preferences", label: "Chat defaults", icon: SlidersHorizontalIcon },
+  { value: "permissions", label: "Permission policy", icon: ShieldCheckIcon },
   { value: "tools", label: "Tools", icon: WrenchIcon },
+  { value: "skills", label: "Skills", icon: BookOpenIcon },
+  { value: "dashboards", label: "Dashboards", icon: LayoutDashboardIcon },
 ] as const;
 
 export type ChatroomSection = (typeof chatroomSections)[number]["value"];

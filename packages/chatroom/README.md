@@ -7,6 +7,7 @@ The conversations domain, extracted from `packages/server` by the `extract-chatr
 - `.` (`src/index.ts`) — `createChatroom(deps)`, the service factory the host calls once per process: the bound chat HTTP routes (`POST /api/chat`, `GET /api/chat/:id/stream`).
 - `./deps` — `ChatroomDeps` and the `ChatToolsPort`/`NotifyPort` types the HTTP surface needs beyond the platform context ports.
 - `./chats/router` — the tRPC fragment mounted as `chats.*` (generation procedures spread in); `./tools/router` — mounted as `tools.*`; `./chats/keys` — `chatKeyProcedures`, mounted by the host into the flat `e2ee.*` router (`packages/server/src/e2ee/router.ts`).
+- `./dashboards/router` — mounted as `dashboards.*`; `./dashboards/permissions` — `permissionsRouter`, mounted as `permissions.*`.
 - `./chats/*`, `./tools/*`, `./files/*` — deep modules (access/audience/turn/generation, tool resolution/runtime/interactions, `chat-files` linking/inlining and the `sweep`).
 
 ## Boundaries

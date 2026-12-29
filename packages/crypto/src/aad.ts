@@ -29,3 +29,9 @@ export function buildAad(parts: AadParts): Uint8Array {
     utf8(parts.field),
   ]);
 }
+
+/** The `table` part of everything sealed for a dashboard. Bound into ciphertexts: never rename. */
+export const DASHBOARD_AAD_TABLES = {
+  keyWraps: "e2ee_dashboard_key_wraps",
+  revisions: "dashboard_revisions",
+} as const;

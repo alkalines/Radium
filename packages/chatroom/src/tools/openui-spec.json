@@ -1,0 +1,273 @@
+{
+  "root": "Stack",
+  "components": {
+    "Card": {
+      "signature": "Card(children: (TextContent | CardHeader | TextCallout | Separator | HorizontalBarChart | RadarChart | PieChart | RadialChart | SingleStackedBarChart | ScatterChart | AreaChart | BarChart | LineChart | Table | TagBlock | Form | Buttons | Tabs | Carousel | Stack)[], variant?: \"card\" | \"sunk\" | \"clear\", direction?: \"row\" | \"column\", gap?: \"none\" | \"xs\" | \"s\" | \"m\" | \"l\" | \"xl\" | \"2xl\", align?: \"start\" | \"center\" | \"end\" | \"stretch\" | \"baseline\", justify?: \"start\" | \"center\" | \"end\" | \"between\" | \"around\" | \"evenly\", wrap?: boolean)",
+      "description": "Styled container. variant: \"card\" (default, elevated) | \"sunk\" (recessed) | \"clear\" (transparent). Always full width. Accepts all Stack flex params (default: direction \"column\"). Cards flex to share space in row/wrap layouts.",
+      "fields": ["children", "variant", "direction", "gap", "align", "justify", "wrap"],
+      "required": ["children"]
+    },
+    "CardHeader": {
+      "signature": "CardHeader(title?: string, subtitle?: string)",
+      "description": "Header with optional title and subtitle",
+      "fields": ["title", "subtitle"],
+      "required": []
+    },
+    "TextCallout": {
+      "signature": "TextCallout(variant?: \"neutral\" | \"info\" | \"warning\" | \"success\" | \"danger\", title?: string, description?: string)",
+      "description": "Text callout with variant, title, and description",
+      "fields": ["variant", "title", "description"],
+      "required": []
+    },
+    "Table": {
+      "signature": "Table(columns: Col[])",
+      "description": "Data table — column-oriented. Each Col holds its own data array.",
+      "fields": ["columns"],
+      "required": ["columns"]
+    },
+    "Col": {
+      "signature": "Col(label: string, data: any, type?: \"string\" | \"number\" | \"action\")",
+      "description": "Column definition — holds label + data array",
+      "fields": ["label", "data", "type"],
+      "required": ["label", "data"]
+    },
+    "BarChart": {
+      "signature": "BarChart(labels: string[], series: Series[], variant?: \"grouped\" | \"stacked\", xLabel?: string, yLabel?: string, height?: number, stackGroups?: Record<string, string>)",
+      "description": "Vertical bars; use for comparing values across categories with one or more series",
+      "fields": ["labels", "series", "variant", "xLabel", "yLabel", "height", "stackGroups"],
+      "required": ["labels", "series"]
+    },
+    "LineChart": {
+      "signature": "LineChart(labels: string[], series: Series[], variant?: \"linear\" | \"natural\" | \"step\", xLabel?: string, yLabel?: string, height?: number)",
+      "description": "Lines over categories; use for trends and continuous data over time",
+      "fields": ["labels", "series", "variant", "xLabel", "yLabel", "height"],
+      "required": ["labels", "series"]
+    },
+    "AreaChart": {
+      "signature": "AreaChart(labels: string[], series: Series[], variant?: \"linear\" | \"natural\" | \"step\", xLabel?: string, yLabel?: string, height?: number)",
+      "description": "Filled area under lines; use for cumulative totals or volume trends over time",
+      "fields": ["labels", "series", "variant", "xLabel", "yLabel", "height"],
+      "required": ["labels", "series"]
+    },
+    "RadarChart": {
+      "signature": "RadarChart(labels: string[], series: Series[])",
+      "description": "Spider/web chart; use for comparing multiple variables across one or more entities",
+      "fields": ["labels", "series"],
+      "required": ["labels", "series"]
+    },
+    "HorizontalBarChart": {
+      "signature": "HorizontalBarChart(labels: string[], series: Series[], variant?: \"grouped\" | \"stacked\", xLabel?: string, yLabel?: string)",
+      "description": "Horizontal bars; prefer when category labels are long or for ranked lists",
+      "fields": ["labels", "series", "variant", "xLabel", "yLabel"],
+      "required": ["labels", "series"]
+    },
+    "Series": {
+      "signature": "Series(category: string, values: number[])",
+      "description": "One data series; use null for a missing value",
+      "fields": ["category", "values"],
+      "required": ["category", "values"]
+    },
+    "PieChart": {
+      "signature": "PieChart(labels: string[], values: number[], variant?: \"pie\" | \"donut\", appearance?: \"circular\" | \"semiCircular\")",
+      "description": "Circular slices; use plucked arrays: PieChart(data.categories, data.values)",
+      "fields": ["labels", "values", "variant", "appearance"],
+      "required": ["labels", "values"]
+    },
+    "RadialChart": {
+      "signature": "RadialChart(labels: string[], values: number[])",
+      "description": "Radial bars; use plucked arrays: RadialChart(data.categories, data.values)",
+      "fields": ["labels", "values"],
+      "required": ["labels", "values"]
+    },
+    "SingleStackedBarChart": {
+      "signature": "SingleStackedBarChart(labels: string[], values: number[])",
+      "description": "Single horizontal stacked bar; use plucked arrays: SingleStackedBarChart(data.categories, data.values)",
+      "fields": ["labels", "values"],
+      "required": ["labels", "values"]
+    },
+    "ScatterChart": {
+      "signature": "ScatterChart(datasets: ScatterSeries[], xLabel?: string, yLabel?: string)",
+      "description": "X/Y scatter plot; use for correlations, distributions, and clustering",
+      "fields": ["datasets", "xLabel", "yLabel"],
+      "required": ["datasets"]
+    },
+    "ScatterSeries": {
+      "signature": "ScatterSeries(name: string, points: Point[])",
+      "description": "Named dataset",
+      "fields": ["name", "points"],
+      "required": ["name", "points"]
+    },
+    "Point": {
+      "signature": "Point(x: number, y: number, z?: number)",
+      "description": "Data point with numeric coordinates",
+      "fields": ["x", "y", "z"],
+      "required": ["x", "y"]
+    },
+    "Form": {
+      "signature": "Form(name: string, buttons: Buttons, fields?: FormControl[])",
+      "description": "Form container with fields and explicit action buttons",
+      "fields": ["name", "buttons", "fields"],
+      "required": ["name", "buttons", "fields"]
+    },
+    "FormControl": {
+      "signature": "FormControl(label: string, input: Input | TextArea | Select | DatePicker | Slider | CheckBoxGroup | RadioGroup, hint?: string)",
+      "description": "Field with label, input component, and optional hint text",
+      "fields": ["label", "input", "hint"],
+      "required": ["label", "input"]
+    },
+    "Label": {
+      "signature": "Label(text: string)",
+      "description": "Text label",
+      "fields": ["text"],
+      "required": ["text"]
+    },
+    "Input": {
+      "signature": "Input(name: string, placeholder?: string, type?: \"text\" | \"email\" | \"number\", rules?: null, value?: $binding<string>)",
+      "description": "",
+      "fields": ["name", "placeholder", "type", "rules", "value"],
+      "required": ["name"]
+    },
+    "TextArea": {
+      "signature": "TextArea(name: string, placeholder?: string, rows?: number, rules?: null, value?: $binding<string>)",
+      "description": "",
+      "fields": ["name", "placeholder", "rows", "rules", "value"],
+      "required": ["name"]
+    },
+    "Select": {
+      "signature": "Select(name: string, items: SelectItem[], placeholder?: string, rules?: null, value?: $binding<string>, size?: \"small\" | \"medium\" | \"large\")",
+      "description": "",
+      "fields": ["name", "items", "placeholder", "rules", "value", "size"],
+      "required": ["name", "items"]
+    },
+    "SelectItem": {
+      "signature": "SelectItem(value: string, label: string)",
+      "description": "Option for Select",
+      "fields": ["value", "label"],
+      "required": ["value", "label"]
+    },
+    "DatePicker": {
+      "signature": "DatePicker(name: string, mode?: \"single\" | \"range\", rules?: null, value?: $binding<any>)",
+      "description": "",
+      "fields": ["name", "mode", "rules", "value"],
+      "required": ["name"]
+    },
+    "Slider": {
+      "signature": "Slider(name: string, variant: \"continuous\" | \"discrete\", min: number, max: number, step?: number, defaultValue?: number[], label?: string, rules?: null, value?: $binding<number[]>)",
+      "description": "Numeric slider input; supports continuous and discrete (stepped) variants",
+      "fields": [
+        "name",
+        "variant",
+        "min",
+        "max",
+        "step",
+        "defaultValue",
+        "label",
+        "rules",
+        "value"
+      ],
+      "required": ["name", "variant", "min", "max"]
+    },
+    "CheckBoxGroup": {
+      "signature": "CheckBoxGroup(name: string, items: CheckBoxItem[], rules?: null, value?: $binding<Record<string, boolean>>)",
+      "description": "",
+      "fields": ["name", "items", "rules", "value"],
+      "required": ["name", "items"]
+    },
+    "CheckBoxItem": {
+      "signature": "CheckBoxItem(label: string, description: string, name: string, defaultChecked?: boolean)",
+      "description": "",
+      "fields": ["label", "description", "name", "defaultChecked"],
+      "required": ["label", "description", "name"]
+    },
+    "RadioGroup": {
+      "signature": "RadioGroup(name: string, items: RadioItem[], defaultValue?: string, rules?: null, value?: $binding<string>)",
+      "description": "",
+      "fields": ["name", "items", "defaultValue", "rules", "value"],
+      "required": ["name", "items"]
+    },
+    "RadioItem": {
+      "signature": "RadioItem(label: string, description: string, value: string)",
+      "description": "",
+      "fields": ["label", "description", "value"],
+      "required": ["label", "description", "value"]
+    },
+    "SwitchGroup": {
+      "signature": "SwitchGroup(name: string, items: SwitchItem[], variant?: \"clear\" | \"card\" | \"sunk\", value?: $binding<Record<string, boolean>>)",
+      "description": "Group of switch toggles",
+      "fields": ["name", "items", "variant", "value"],
+      "required": ["name", "items"]
+    },
+    "SwitchItem": {
+      "signature": "SwitchItem(label?: string, description?: string, name: string, defaultChecked?: boolean)",
+      "description": "Individual switch toggle",
+      "fields": ["label", "description", "name", "defaultChecked"],
+      "required": ["name"]
+    },
+    "Button": {
+      "signature": "Button(label: string, action: ActionExpression, variant?: \"primary\" | \"secondary\" | \"tertiary\", type?: \"normal\" | \"destructive\", size?: \"extra-small\" | \"small\" | \"medium\" | \"large\")",
+      "description": "Clickable button",
+      "fields": ["label", "action", "variant", "type", "size"],
+      "required": ["label", "action"]
+    },
+    "Buttons": {
+      "signature": "Buttons(buttons: Button[], direction?: \"row\" | \"column\")",
+      "description": "Group of Button components. direction: \"row\" (default) | \"column\".",
+      "fields": ["buttons", "direction"],
+      "required": ["buttons"]
+    },
+    "Stack": {
+      "signature": "Stack(children: any[], direction?: \"row\" | \"column\", gap?: \"none\" | \"xs\" | \"s\" | \"m\" | \"l\" | \"xl\" | \"2xl\", align?: \"start\" | \"center\" | \"end\" | \"stretch\" | \"baseline\", justify?: \"start\" | \"center\" | \"end\" | \"between\" | \"around\" | \"evenly\", wrap?: boolean)",
+      "description": "Flex container. direction: \"row\"|\"column\" (default \"column\"). gap: \"none\"|\"xs\"|\"s\"|\"m\"|\"l\"|\"xl\"|\"2xl\" (default \"m\"). align: \"start\"|\"center\"|\"end\"|\"stretch\"|\"baseline\". justify: \"start\"|\"center\"|\"end\"|\"between\"|\"around\"|\"evenly\".",
+      "fields": ["children", "direction", "gap", "align", "justify", "wrap"],
+      "required": ["children"]
+    },
+    "Tabs": {
+      "signature": "Tabs(items: TabItem[])",
+      "description": "Tabbed container",
+      "fields": ["items"],
+      "required": ["items"]
+    },
+    "TabItem": {
+      "signature": "TabItem(value: string, trigger: string, content: (TextContent | CardHeader | TextCallout | Separator | HorizontalBarChart | RadarChart | PieChart | RadialChart | SingleStackedBarChart | ScatterChart | AreaChart | BarChart | LineChart | Table | TagBlock | Form | Buttons)[])",
+      "description": "value is unique id, trigger is tab label, content is array of components",
+      "fields": ["value", "trigger", "content"],
+      "required": ["value", "trigger", "content"]
+    },
+    "Accordion": {
+      "signature": "Accordion(items: AccordionItem[])",
+      "description": "Collapsible sections",
+      "fields": ["items"],
+      "required": ["items"]
+    },
+    "AccordionItem": {
+      "signature": "AccordionItem(value: string, trigger: string, content: (TextContent | CardHeader | TextCallout | Separator | HorizontalBarChart | RadarChart | PieChart | RadialChart | SingleStackedBarChart | ScatterChart | AreaChart | BarChart | LineChart | Table | TagBlock | Form | Buttons)[])",
+      "description": "value is unique id, trigger is section title",
+      "fields": ["value", "trigger", "content"],
+      "required": ["value", "trigger", "content"]
+    },
+    "Carousel": {
+      "signature": "Carousel(children: (TextContent | CardHeader | TextCallout | Separator | HorizontalBarChart | RadarChart | PieChart | RadialChart | SingleStackedBarChart | ScatterChart | AreaChart | BarChart | LineChart | Table | TagBlock | Form | Buttons)[][], variant?: \"card\" | \"sunk\")",
+      "description": "Horizontal scrollable carousel",
+      "fields": ["children", "variant"],
+      "required": ["children"]
+    },
+    "Separator": {
+      "signature": "Separator(orientation?: \"horizontal\" | \"vertical\", decorative?: boolean)",
+      "description": "Visual divider between content sections",
+      "fields": ["orientation", "decorative"],
+      "required": []
+    },
+    "TagBlock": {
+      "signature": "TagBlock(tags: string[], size?: \"sm\" | \"md\" | \"lg\")",
+      "description": "tags is an array of strings; optional size sm | md | lg",
+      "fields": ["tags", "size"],
+      "required": ["tags"]
+    },
+    "TextContent": {
+      "signature": "TextContent(text: string, size?: \"small\" | \"default\" | \"large\" | \"small-heavy\" | \"large-heavy\")",
+      "description": "Plain text. Keep Markdown outside the UI.",
+      "fields": ["text", "size"],
+      "required": ["text"]
+    }
+  }
+}

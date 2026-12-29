@@ -1,6 +1,11 @@
 import type { ToolApprovalConfiguration, ToolSet } from "ai";
 import type { SessionNotificationKind } from "contracts/notifications/contract";
-import type { WorkerApprovalSignature } from "contracts/worker/tasks";
+import type {
+  SkillReadOperation,
+  WorkerSkillResult,
+  WorkerApprovalSignature,
+  WorkerInstruction,
+} from "contracts/worker/tasks";
 
 import type { Auth } from "platform/auth/auth";
 import type { ChatRow } from "platform/db/schema/chats";
@@ -27,9 +32,16 @@ import type { CodeModeInteractions } from "./tools/code-mode-runtime";
  * into the turn's tool set.
  */
 export type WorkerChatToolsResult = {
+  instructionKey?: Uint8Array;
+  skills?: SkillSourcePort;
   tools: ToolSet;
   toolApproval: ToolApprovalConfiguration<ToolSet, unknown>;
   approvalSecret?: Uint8Array;
+};
+
+/** Bound to one authorized Worker selection, including its receipt audience and execution target. */
+export type SkillSourcePort = {
+  read(operation: SkillReadOperation): Promise<WorkerSkillResult | undefined>;
 };
 
 /**
@@ -38,6 +50,7 @@ export type WorkerChatToolsResult = {
  * implementation decides usable-directory/transport blocking, as it did inline before extraction.
  */
 export type ChatToolsPort = {
+  systemSkills?: Readonly<Record<string, string>>;
   connectors?: ConnectorPort;
   buildWorkerTools(
     deps: { db: Database; kv: Kv; bus: Bus },
@@ -47,6 +60,7 @@ export type ChatToolsPort = {
       userId: string;
       /** Approval signatures by tool call id: the request's, plus Code Mode answers as they arrive. */
       approvals: Map<string, WorkerApprovalSignature>;
+      onInstructions?: (entries: WorkerInstruction[]) => void;
     },
   ): Promise<WorkerChatToolsResult>;
   /** Turns Code Mode approval answers into the signatures Worker tools present to the Worker. */

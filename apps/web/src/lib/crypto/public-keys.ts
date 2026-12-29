@@ -57,7 +57,8 @@ type PublicIdentityRow = {
   status?: string;
 };
 
-async function verifyPublicIdentity(row: PublicIdentityRow): Promise<PublicIdentity> {
+/** Checks an identity's self-signature; this alone does not establish trust. */
+export async function verifyPublicIdentity(row: PublicIdentityRow): Promise<PublicIdentity> {
   const identity = {
     userId: row.userId,
     keyId: row.keyId,

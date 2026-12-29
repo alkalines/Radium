@@ -5,6 +5,7 @@ import {
   FileTextIcon,
   GlobeIcon,
   ImageIcon,
+  LayoutDashboardIcon,
   ListTodoIcon,
   MessageCircleQuestionIcon,
   TerminalIcon,
@@ -102,6 +103,7 @@ const builtinToolIcons: Record<string, LucideIcon> = {
   web_search: GlobeIcon,
   code_interpreter: CodeXmlIcon,
   radium: TerminalIcon,
+  dashboards: LayoutDashboardIcon,
   image_generation: ImageIcon,
 };
 

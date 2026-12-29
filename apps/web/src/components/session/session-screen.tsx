@@ -21,7 +21,14 @@ import { WORKER_HEARTBEAT_INTERVAL_MS } from "contracts/worker/presence";
 import { fromBase64Url, openBox, toBase64Url } from "radium-crypto";
 
 import type { AcpCommandPayload, AcpDraftConfig } from "contracts/acp/contract";
-import type { CodeModeInteractionResponse, ToolSelection } from "contracts/chatroom/tools";
+import { DEFAULT_RESPONSE_FORMAT, type ResponseFormat } from "contracts/chatroom/response-format";
+import type { ChatScope } from "contracts/chatroom/chat";
+import type { DashboardAnswer, DashboardPrompt } from "contracts/chatroom/dashboards";
+import {
+  type CodeModeInteractionResponse,
+  DASHBOARDS_TOOL_SET_ID,
+  type ToolSelection,
+} from "contracts/chatroom/tools";
 import type { ProjectSummary as ProjectRow } from "contracts/projects/project";
 import type { ChatWorkerSelection, ChatWorkerSelectionInput } from "contracts/worker/chat-tools";
 import type { WorkerApprovalSignature } from "contracts/worker/tasks";
@@ -42,16 +49,29 @@ import {
   getMessageFiles,
   getMessageText,
   getPendingApprovals,
+  type PendingApproval,
   getPendingQuestions,
   getToolContinuationKey,
   getUsageMetadata,
   withoutUnfinishedStep,
 } from "@/components/session/message-parts";
+import { SessionLoading } from "@/components/session/session-loading";
 import { SessionThread } from "@/components/session/session-thread";
+import {
+  answersAutomatically,
+  draftToSave,
+  hasOtherReaders,
+  inOneTab,
+} from "@/components/dashboards/automation";
+import { DashboardChat } from "@/components/dashboards/dashboard-cards";
+import {
+  DashboardPermissionPrompt,
+  dashboardPromptOf,
+} from "@/components/dashboards/permission-prompt";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
-import { Spinner } from "@/components/ui/spinner";
 import type { TabProjectHint } from "@/components/window/window-tabs";
+import { useWorkspacePeople } from "@/components/workspaces/use-workspace-people";
 import { useWorkspace } from "@/components/workspaces/workspace-provider";
 import { useWorkerPresenceClock } from "@/components/workspaces/worker-presence";
 import { useTRPC, useTRPCClient } from "@/lib/use-trpc";
@@ -76,6 +96,8 @@ import {
   applyAcpDraft,
 } from "./acp/config-controls";
 import { ApprovalPrompt } from "./approval-gate";
+import { fetchChat } from "./chat-fetch";
+import { HtmlViewsAllowed, prepareOpenUi, SendFromUi } from "./openui";
 import { QUESTION_DISMISSED_MESSAGE, QuestionPrompt } from "./question-prompt";
 import { RunInterruptionCard, type RunInterruption } from "./run-interruption";
 import { TodoPanel, useTodoTrayItems } from "./todo-list";
@@ -83,11 +105,12 @@ import { getLatestTodos } from "./tool-parts";
 import {
   Composer,
   ConversationVisibilityMenu,
-  type ChatScope,
   type ComposerDraft,
   type ComposerHandle,
   type ComposerMessage,
   type ComposerTextStore,
+  ResponseFormatChip,
+  ResponseFormatMenuItem,
 } from "./composer";
 import { ModelPicker, validReasoningEffort } from "./model-picker";
 import { SessionContext, SessionWorkerControl } from "./session-context";
@@ -112,6 +135,12 @@ import {
   writableChatKey,
   type ChatKeysSetupWire,
 } from "@/lib/crypto/chat-keys";
+import {
+  createDashboard,
+  openDashboardForTurn,
+  openTurnDashboards,
+  sealDashboardHandover,
+} from "@/lib/crypto/dashboard-keys";
 import { useDecryptedNames } from "@/lib/crypto/use-decrypted-names";
 import {
   decryptFileUrl,
@@ -188,11 +217,12 @@ export type SessionTabHint = {
  * navigation re-renders only the Tabs whose `isActive` (or requested model/Project) changed.
  *
  * Per-Tab state: model/provider/reasoning choices and a draft's workspace, visibility, Worker,
- * Project, and tool override are kept in the Tab's snapshot (`tab-state.ts`), keyed by `tabId`.
- * Encrypted draft text stays in memory. The snapshot is restored once after mount and rewritten on
- * change; it never writes workspace or user defaults. Saved chats take visibility, Worker,
- * Project, and tools from the server, never from the snapshot, and never change Project here
- * (that is a Home action).
+ * Project, tool override, and reply format are kept in the Tab's snapshot (`tab-state.ts`), keyed
+ * by `tabId`. Encrypted draft text stays in memory. The snapshot is restored once after mount and
+ * rewritten on change; it never writes workspace or user defaults. Saved chats take visibility,
+ * Worker, Project, tools, and reply format from the server, never from the snapshot, and never
+ * change Project here (that is a Home action). A chat's reply format (Rich UI or Markdown only) is
+ * stored only when it differs from the workspace default (`chats.setResponseFormat`).
  *
  * Workers are owner-only: only the workspace owner sees and changes a Session's Worker and Worker
  * tools (`chats.create` `worker`, `chats.setWorker`), and picking a draft Project preselects its
@@ -210,6 +240,8 @@ type SessionScreenProps = {
   requestedProvider?: string;
   /** Project id a new draft starts in; ignored when the Tab restores choices. */
   requestedProject?: string;
+  /** Dashboard a new draft should change; its link opens the prompt. */
+  requestedDashboard?: string;
   onTabHint: (tabId: string, hint: SessionTabHint) => void;
   onCreated: (tabId: string, chatId: string) => void;
   /** An agent draft created its chat: the Tab hands over to `AcpSessionScreen`. */
@@ -247,6 +279,7 @@ export const SessionScreen = memo(function SessionScreen({
   requestedModel,
   requestedProvider,
   requestedProject,
+  requestedDashboard,
   onTabHint,
   onCreated,
   onAcpCreated,
@@ -300,11 +333,11 @@ export const SessionScreen = memo(function SessionScreen({
   const { data: workspaceKeyState } = useQuery(
     trpc.e2ee.workspaceKeyState.queryOptions(settingsInput, { enabled: hasSettingsWorkspace }),
   );
-  const { data: memberNames } = useQuery(
-    trpc.e2ee.identityNames.queryOptions(
-      { userIds: workspaceKeyState?.members.map((member) => member.userId) ?? [] },
-      { enabled: workspaceKeyState !== undefined },
-    ),
+  const people = useWorkspacePeople(settingsWorkspaceId);
+  const chatWorkspace = chat?.workspace;
+  const dashboardChat = useMemo(
+    () => (chatId && chatWorkspace ? { chatId, workspace: chatWorkspace } : undefined),
+    [chatId, chatWorkspace],
   );
 
   useEffect(() => {
@@ -324,6 +357,7 @@ export const SessionScreen = memo(function SessionScreen({
         chat.sealedQueue ? openQueue(chat.sealedQueue, context) : undefined,
         chat.sealedTitle ? openTitle(chat.sealedTitle, context) : undefined,
       ]);
+      await prepareOpenUi(opened.messages);
       if (cancelled) {
         return;
       }
@@ -341,6 +375,10 @@ export const SessionScreen = memo(function SessionScreen({
       setPersisted(undefined);
       setQueue(undefined);
       setOpenedTitle(undefined);
+      // Until the keys of a reloaded page are restored or found locked, the chat is still loading.
+      if (error instanceof KeysLockedError && keyManager.getSnapshot().state === "signed-out") {
+        return;
+      }
       setContentFailure(
         error instanceof KeysLockedError
           ? "Unlock to read"
@@ -474,6 +512,8 @@ export const SessionScreen = memo(function SessionScreen({
   const [draftWorker, setDraftWorker] = useState<ChatWorkerSelectionInput | null>(null);
   const [draftProject, setDraftProject] = useState<string | null>(null);
   const [draftTools, setDraftTools] = useState<ToolSelection | null>(null);
+  // `null` follows the workspace default; a value is stored only when it differs from it.
+  const [draftResponseFormat, setDraftResponseFormat] = useState<ResponseFormat | null>(null);
   const [agentId, setAgentId] = useState<string>(builtInAgent.id);
   const [acpDraft, setAcpDraft] = useState<AcpDraftConfig>({ config: [] });
   const [isTabStateRestored, setIsTabStateRestored] = useState(false);
@@ -484,6 +524,7 @@ export const SessionScreen = memo(function SessionScreen({
   const [pendingRevert, setPendingRevert] = useState<PendingRevert | null>(null);
   const [isScopeSaving, setIsScopeSaving] = useState(false);
   const [isWorkerSaving, setIsWorkerSaving] = useState(false);
+  const [isResponseFormatSaving, setIsResponseFormatSaving] = useState(false);
   const [isModelPickerOpen, setIsModelPickerOpen] = useState(false);
   // Approval signatures by tool call ID; the continuation request carries those it answers.
   const approvalSignatures = useRef(new Map<string, WorkerApprovalSignature>());
@@ -507,6 +548,7 @@ export const SessionScreen = memo(function SessionScreen({
   );
   const chainOfThoughtEnabled = workspaceDefaults?.enableChainOfThought ?? true;
   const workerToolDefaults = workspaceDefaults?.workerTools;
+  const workspaceResponseFormat = workspaceDefaults?.responseFormat ?? DEFAULT_RESPONSE_FORMAT;
   // Owner-only; the same query the Session context uses, so it is fetched once.
   const { data: workers } = useQuery(
     trpc.workers.list.queryOptions(settingsInput, {
@@ -605,6 +647,7 @@ export const SessionScreen = memo(function SessionScreen({
   // A `/chat?project=` request only seeds a draft that had no saved choices.
   const restoredTabId = useRef<string>(undefined);
   const seedProjectId = useRef(requestedProject);
+  const seedDashboardId = useRef(requestedDashboard);
   useEffect(() => {
     if (restoredTabId.current === tabId) return;
     restoredTabId.current = tabId;
@@ -622,12 +665,14 @@ export const SessionScreen = memo(function SessionScreen({
     if (chatId === undefined && snapshot?.draft) {
       const draft = snapshot.draft;
       seedProjectId.current = undefined;
+      seedDashboardId.current = undefined;
       setChoiceWorkspaceId(draft.workspaceId);
       setDraftScope(draft.scope);
       setSharedMembers(draft.members ?? []);
       setDraftWorker(draft.worker);
       setDraftProject(draft.project);
       setDraftTools(draft.tools);
+      setDraftResponseFormat(draft.responseFormat ?? null);
     }
     setIsTabStateRestored(true);
   }, [chatId, tabId]);
@@ -648,6 +693,7 @@ export const SessionScreen = memo(function SessionScreen({
     setDraftWorker(null);
     setDraftProject(null);
     setDraftTools(null);
+    setDraftResponseFormat(null);
     setSharedMembers([]);
     setAgentId(builtInAgent.id);
     setAcpDraft({ config: [] });
@@ -666,6 +712,7 @@ export const SessionScreen = memo(function SessionScreen({
         members: sharedMembers,
         project: draftProject,
         tools: draftTools,
+        ...(draftResponseFormat ? { responseFormat: draftResponseFormat } : {}),
       };
     }
     patchTabState(tabId, {
@@ -689,6 +736,7 @@ export const SessionScreen = memo(function SessionScreen({
     draftScope,
     sharedMembers,
     draftTools,
+    draftResponseFormat,
     draftWorker,
     isTabStateRestored,
     modelOverride,
@@ -699,6 +747,28 @@ export const SessionScreen = memo(function SessionScreen({
     reasoningEffort,
     tabId,
   ]);
+
+  // Apply a `/chat?dashboard=` request: the prompt starts with the dashboard's link, and its tool
+  // set is on, since it is off in new chats by default.
+  const { data: toolDefaults } = useQuery(
+    trpc.tools.defaults.queryOptions(settingsInput, {
+      enabled: hasSettingsWorkspace && chatId === undefined && requestedDashboard !== undefined,
+    }),
+  );
+  useEffect(() => {
+    const requested = seedDashboardId.current;
+    if (!requested || chatId || !isTabStateRestored || choicesAreStale || !toolDefaults) return;
+    seedDashboardId.current = undefined;
+    const { builtinToolSets, mcpServers } = toolDefaults;
+    setDraftTools({
+      builtinToolSets: [...new Set([...builtinToolSets, DASHBOARDS_TOOL_SET_ID])],
+      mcpServers,
+    });
+    composerRef.current?.swapDraft({
+      text: `Change this dashboard: ${window.location.origin}/dashboards/${requested}\n\n`,
+      files: [],
+    });
+  }, [chatId, choicesAreStale, isTabStateRestored, toolDefaults]);
 
   const composerTextStore = useMemo<ComposerTextStore>(
     () => ({
@@ -835,10 +905,15 @@ export const SessionScreen = memo(function SessionScreen({
   // A generation this Tab started or already attached to is never resumed again; cleared once the
   // server reports no generation for the chat.
   const attachedToRun = useRef(false);
+  /** The latest reply this Tab received answers a request of this Tab, not one it joined. */
+  const sentHere = useRef(false);
+  /** Dashboards allowed for the reply being written, sent along when it continues. */
+  const allowedForReply = useRef<{ replyId: string; dashboards: string[] }>(undefined);
   const transport = useMemo(
     () =>
       new SessionTransport({
         api: "/api/chat",
+        fetch: fetchChat,
         credentials: "include",
         body: {
           model: selectedModel,
@@ -863,6 +938,7 @@ export const SessionScreen = memo(function SessionScreen({
           // epoch is replaced by a bound one here.
           const key = await writableChatKey(chatId);
           attachedToRun.current = true;
+          sentHere.current = true;
           // A paired Worker runs an approved call only with the user's signature over its input.
           const lastParts = messages.at(-1)?.parts ?? [];
           const answered = new Set(
@@ -875,6 +951,11 @@ export const SessionScreen = memo(function SessionScreen({
           const approvals = Object.fromEntries(
             [...approvalSignatures.current].filter(([toolCallId]) => answered.has(toolCallId)),
           );
+          const allowed = allowedForReply.current;
+          const dashboards = await openTurnDashboards(
+            chatId,
+            allowed && allowed.replyId === messages.at(-1)?.id ? allowed.dashboards : [],
+          );
           return {
             api: requestApi,
             body: {
@@ -883,6 +964,7 @@ export const SessionScreen = memo(function SessionScreen({
               messages,
               revisions: revisions.current,
               approvals,
+              ...(dashboards.length > 0 ? { dashboards } : {}),
               recipientKey: {
                 e2eeId: key.e2eeId,
                 epoch: key.epoch,
@@ -915,6 +997,20 @@ export const SessionScreen = memo(function SessionScreen({
     ],
   );
 
+  // What decides whether this browser may answer for the person (`permissions.policy`).
+  const { data: permissionPolicy } = useQuery(
+    trpc.permissions.policy.queryOptions(settingsInput, {
+      enabled: hasSettingsWorkspace && chatId !== undefined,
+    }),
+  );
+  const ownId = authSession?.user.id;
+  const otherReaders = !keyState || !ownId || hasOtherReaders(keyState, ownId);
+  const situation = {
+    policy: permissionPolicy,
+    isUnlocked: keyStatus.state === "unlocked",
+    otherReaders,
+  };
+
   // Prevent duplicate sends if the SDK rechecks an answered step before it settles.
   const submittedToolContinuations = useRef(new Set<string>());
   const {
@@ -939,6 +1035,22 @@ export const SessionScreen = memo(function SessionScreen({
       }
       submittedToolContinuations.current.add(continuationKey);
       return true;
+    },
+    onFinish: ({ message, isAbort, isDisconnect, isError, finishReason }) => {
+      const draft = draftToSave(
+        message.metadata,
+        { isAbort, isDisconnect, isError, finishReason },
+        { ...situation, isOwnTurn: sentHere.current },
+      );
+      if (!draft || !chatId || !chat) return;
+      createDashboard({
+        workspace: chat.workspace,
+        chatId,
+        draftId: draft.id,
+        scope: "personal",
+        members: [],
+        content: { title: draft.title, program: draft.program },
+      }).catch(() => toast.error("Could not save the dashboard. You can save it from its card."));
     },
   });
 
@@ -1037,6 +1149,92 @@ export const SessionScreen = memo(function SessionScreen({
     });
   }
 
+  /**
+   * Stores the person's answer to a dashboard prompt, then lets the waiting call go on. An
+   * allowing answer opens the dashboard first, so a locked device fails before anything changes.
+   * Someone who cannot manage the dashboard has nothing to store and can only refuse.
+   */
+  async function answerDashboardPrompt(
+    part: PendingApproval,
+    prompt: DashboardPrompt,
+    answer: DashboardAnswer,
+    canManage: boolean,
+  ) {
+    const replyId = messages.at(-1)?.id;
+    if (!chatId || !chat || !replyId) return;
+    const { dashboard } = prompt;
+    const opened = answer === "deny" ? undefined : await openDashboardForTurn(dashboard);
+    if (canManage) {
+      await client.dashboards.answerChat.mutate({ dashboard, chatId, replyId, answer });
+    }
+    if (opened) {
+      // Requests that continue this reply must bring the dashboard along again.
+      const earlier = allowedForReply.current;
+      const dashboards = earlier?.replyId === replyId ? earlier.dashboards : [];
+      allowedForReply.current = { replyId, dashboards: [...dashboards, dashboard] };
+    }
+    const interaction = part.codeModeInteraction;
+    if (interaction?.dashboard) {
+      const { publicKey } = interaction.dashboard;
+      await respondToCodeMode(
+        interaction.id,
+        opened
+          ? {
+              kind: "dashboard",
+              allowed: true,
+              sealed: await sealDashboardHandover(opened, {
+                workspace: chat.workspace,
+                chatId,
+                publicKey,
+              }),
+            }
+          : { kind: "dashboard", allowed: false },
+      );
+      // Not delivered: the prompt comes back, also when the policy was answering.
+      if (!submittedInteractions.current.has(interaction.id)) {
+        setFailedAnswers((current) => new Set(current).add(interaction.id));
+      }
+      return;
+    }
+    // One answer covers every command of the step that waits for the same dashboard.
+    for (const pending of getPendingApprovals(messages)) {
+      if (pending.codeModeInteraction) continue;
+      if (dashboardPromptOf(pending)?.dashboard !== dashboard) continue;
+      await addToolApprovalResponse({
+        id: pending.approval.id,
+        approved: opened !== undefined,
+      });
+    }
+  }
+
+  // The person's policy may answer dashboard prompts for them. Prompts it answers stay hidden
+  // unless the answer fails, so the person can decide after all.
+  const answersForUser = answersAutomatically(situation);
+  const startedAnswers = useRef(new Set<string>());
+  const [failedAnswers, setFailedAnswers] = useState<ReadonlySet<string>>(new Set());
+  const isAnsweredForUser = (part: PendingApproval) =>
+    answersForUser && dashboardPromptOf(part) !== undefined && !failedAnswers.has(part.approval.id);
+  useEffect(() => {
+    if (!answersForUser) return;
+    const isReplying = status === "submitted" || status === "streaming";
+    const answered = new Set<string>();
+    for (const part of pendingApprovals) {
+      const prompt = dashboardPromptOf(part);
+      const { id } = part.approval;
+      // A program waits inside the running reply, a virtual command after the reply paused.
+      const isWaiting = isReplying === (part.codeModeInteraction !== undefined);
+      if (!prompt || !isWaiting || startedAnswers.current.has(id)) continue;
+      startedAnswers.current.add(id);
+      if (!part.codeModeInteraction) {
+        if (answered.has(prompt.dashboard)) continue;
+        answered.add(prompt.dashboard);
+      }
+      void inOneTab(`radium-dashboard-prompt:${id}`, () =>
+        answerDashboardPrompt(part, prompt, "once", true),
+      ).catch(() => setFailedAnswers((current) => new Set(current).add(id)));
+    }
+  });
+
   // Standing Read authority is signed only for a Worker selection the owner approved on this
   // device by confirming the prompt that names its directory, and re-signed for exactly that
   // selection before half of `WORKER_GRANT_TTL_MS` has passed. A selection served by the server
@@ -1104,10 +1302,7 @@ export const SessionScreen = memo(function SessionScreen({
     }
     toast("Allow Worker reads in this chat?", {
       id: `worker-grant:${chatId}`,
-      description:
-        selection.executionTarget === "sandbox"
-          ? `The agent may read files in ${target.directory} through its Docker Sandbox on this chat's Worker without asking.`
-          : `The agent may read files in ${target.directory} on this chat's Worker without asking.`,
+      description: `The agent may read files and project skills in ${target.directory}${selection.executionTarget === "sandbox" ? " through Docker Sandbox" : ""} without asking. This includes skills and AGENTS.md from the Worker account’s home, outside the sandbox.`,
       duration: Infinity,
       action: {
         label: "Allow",
@@ -1158,6 +1353,7 @@ export const SessionScreen = memo(function SessionScreen({
     }
     if (!chatId || seededChatId !== chatId || status !== "ready" || attachedToRun.current) return;
     attachedToRun.current = true;
+    sentHere.current = false;
     void resumeStream();
   }, [chatId, isRemoteRun, resumeStream, seededChatId, status]);
 
@@ -1405,6 +1601,7 @@ export const SessionScreen = memo(function SessionScreen({
 
     const workerSelection = isOwner && !choicesAreStale ? draftWorker : null;
     const toolOverride = choicesAreStale ? null : draftTools;
+    const responseFormat = choicesAreStale ? null : draftResponseFormat;
     setCreateError(null);
     setIsCreating(true);
     setPendingPrompt(text);
@@ -1428,6 +1625,7 @@ export const SessionScreen = memo(function SessionScreen({
         keys: keys.keys,
         ...(selectedProject ? { project: selectedProject.id } : {}),
         ...(workerSelection ? { worker: workerSelection } : {}),
+        ...(responseFormat ? { responseFormat } : {}),
         files: fileIds(files),
         sealedQueue: await sealQueue(queued, keys),
       });
@@ -1595,6 +1793,7 @@ export const SessionScreen = memo(function SessionScreen({
       ...(members ? { members } : {}),
       keys: keys.keys,
       ...(chat?.project ? { project: chat.project } : {}),
+      ...(chat?.responseFormat ? { responseFormat: chat.responseFormat } : {}),
       files: fileIds([...history.flatMap(getMessageFiles), ...(forkQueue?.files ?? [])]),
       capsules: sealed.capsules,
       messages: sealed.messages,
@@ -1648,6 +1847,32 @@ export const SessionScreen = memo(function SessionScreen({
       toast.error(caughtError instanceof Error ? caughtError.message : "Failed to update Worker.");
     } finally {
       setIsWorkerSaving(false);
+    }
+  }
+
+  /**
+   * Draft: local state. Saved chat: `chats.setResponseFormat`, shown at once and rolled back when
+   * the server refuses. The workspace default is stored as `null` so the chat keeps following it.
+   */
+  async function changeResponseFormat(format: ResponseFormat | null) {
+    const stored = format === workspaceResponseFormat ? null : format;
+    if (!chatId) {
+      setDraftResponseFormat(stored);
+      return;
+    }
+    if (!chat?.canManage || isResponseFormatSaving) return;
+    const queryKey = trpc.chats.get.queryKey({ chatId });
+    setIsResponseFormatSaving(true);
+    queryClient.setQueryData(queryKey, { ...chat, responseFormat: stored });
+    try {
+      await client.chats.setResponseFormat.mutate({ chatId, responseFormat: stored });
+    } catch (caughtError) {
+      queryClient.setQueryData(queryKey, chat);
+      toast.error(
+        caughtError instanceof Error ? caughtError.message : "Failed to update the reply format.",
+      );
+    } finally {
+      setIsResponseFormatSaving(false);
     }
   }
 
@@ -1726,13 +1951,22 @@ export const SessionScreen = memo(function SessionScreen({
     (provider) => provider.id === selectedProvider,
   )?.context;
   const canManageChat = usesDraftChoices || chat?.canManage === true;
+  // ACP agents format their own replies; Rich UI applies to the built-in agent only.
+  const hasResponseFormat = !isAcpDraft && !chat?.agent;
+  let chosenResponseFormat: ResponseFormat | null = chat?.responseFormat ?? null;
+  if (usesDraftChoices) chosenResponseFormat = choicesAreStale ? null : draftResponseFormat;
+  const responseFormat = chosenResponseFormat ?? workspaceResponseFormat;
+  const canChangeResponseFormat = canManageChat && !isResponseFormatSaving;
   let workerSelection: ChatWorkerSelection | null = chat?.worker ?? null;
   if (usesDraftChoices) workerSelection = choicesAreStale ? null : draftWorker;
   const isWorkerBusy = isWorkerSaving || (chatId !== undefined && status !== "ready");
   // Code Mode prompts wait inside this Tab's live request; a stopped or saved run cannot answer.
   // Each runs its own server deadline, so all of them show together; none waits hidden in a queue.
   const codeModeApprovals = pendingApprovals.flatMap((part) =>
-    part.codeModeInteraction && isRunning && !hiddenInteractions.has(part.codeModeInteraction.id)
+    part.codeModeInteraction &&
+    isRunning &&
+    !hiddenInteractions.has(part.codeModeInteraction.id) &&
+    !isAnsweredForUser(part)
       ? [{ part, interaction: part.codeModeInteraction }]
       : [],
   );
@@ -1743,8 +1977,11 @@ export const SessionScreen = memo(function SessionScreen({
   );
   // Native approvals and questions have no deadline and are answered one at a time; native
   // questions wait for the step to finish.
-  const nativeApprovals = pendingApprovals.filter((part) => !part.codeModeInteraction);
+  const nativeApprovals = pendingApprovals.filter(
+    (part) => !part.codeModeInteraction && !isAnsweredForUser(part),
+  );
   const currentApproval = nativeApprovals[0];
+  const currentDashboardPrompt = currentApproval && dashboardPromptOf(currentApproval);
   const currentQuestion =
     currentApproval || isRunning
       ? undefined
@@ -1807,24 +2044,36 @@ export const SessionScreen = memo(function SessionScreen({
 
       {isEmpty ? null : (
         <>
-          {isWaitingForChat && visiblePendingPrompt === undefined ? (
-            <div className="flex min-h-0 flex-1 items-center justify-center">
-              <Spinner className="text-muted-foreground" />
-            </div>
+          {/* Opened history reaches `useChat` one render later; until then the thread is empty. */}
+          {(isWaitingForChat || (persisted && seededChatId !== chatId)) &&
+          visiblePendingPrompt === undefined ? (
+            <SessionLoading />
           ) : (
-            <SessionThread
-              messages={messages}
-              status={status}
-              pendingPrompt={visiblePendingPrompt || undefined}
-              showChainOfThought={chainOfThoughtEnabled}
-              forkModels={models}
-              agentName={builtInAgent.name}
-              canRevert={!isRunning && !isRemoteRun && chat !== undefined}
-              onCopy={threadActions.onCopy}
-              onRevert={threadActions.onRevert}
-              onRegenerate={threadActions.onRegenerate}
-              onFork={threadActions.onFork}
-            />
+            <SendFromUi.Provider
+              value={
+                canSend && !isComposerReplaced
+                  ? (text) => submitTurn({ text, files: [] })
+                  : undefined
+              }
+            >
+              <HtmlViewsAllowed.Provider value={workspaceDefaults?.openUiHtmlView === true}>
+                <DashboardChat.Provider value={dashboardChat}>
+                  <SessionThread
+                    messages={messages}
+                    status={status}
+                    pendingPrompt={visiblePendingPrompt || undefined}
+                    showChainOfThought={chainOfThoughtEnabled}
+                    forkModels={models}
+                    agentName={builtInAgent.name}
+                    canRevert={!isRunning && !isRemoteRun && chat !== undefined}
+                    onCopy={threadActions.onCopy}
+                    onRevert={threadActions.onRevert}
+                    onRegenerate={threadActions.onRegenerate}
+                    onFork={threadActions.onFork}
+                  />
+                </DashboardChat.Provider>
+              </HtmlViewsAllowed.Provider>
+            </SendFromUi.Provider>
           )}
         </>
       )}
@@ -1922,16 +2171,34 @@ export const SessionScreen = memo(function SessionScreen({
                   animate="visible"
                   exit="exit"
                 >
-                  <ApprovalPrompt
-                    part={part}
-                    total={1}
-                    shortcutsEnabled={isActive && index === 0}
-                    expiresAt={interaction.expiresAt}
-                    executionTarget={workerTarget?.executionTarget}
-                    onApprovalResponse={(response) => {
-                      void answerCodeModeApproval(interaction.id, part, response);
-                    }}
-                  />
+                  {interaction.dashboard && chatId ? (
+                    <DashboardPermissionPrompt
+                      prompt={interaction.dashboard}
+                      chatId={chatId}
+                      scope={chat?.scope ?? "workspace"}
+                      otherReaders={otherReaders}
+                      expiresAt={interaction.expiresAt}
+                      onAnswer={(answer, canManage) =>
+                        answerDashboardPrompt(
+                          part,
+                          interaction.dashboard!,
+                          answer,
+                          canManage,
+                        ).catch(showAnswerError)
+                      }
+                    />
+                  ) : (
+                    <ApprovalPrompt
+                      part={part}
+                      total={1}
+                      shortcutsEnabled={isActive && index === 0}
+                      expiresAt={interaction.expiresAt}
+                      executionTarget={workerTarget?.executionTarget}
+                      onApprovalResponse={(response) => {
+                        void answerCodeModeApproval(interaction.id, part, response);
+                      }}
+                    />
+                  )}
                 </m.div>
               ))}
               {codeModeQuestions.map(({ part, interaction }, index) => (
@@ -1966,15 +2233,33 @@ export const SessionScreen = memo(function SessionScreen({
                   animate="visible"
                   exit="exit"
                 >
-                  <ApprovalPrompt
-                    part={currentApproval}
-                    total={nativeApprovals.length}
-                    shortcutsEnabled={isActive}
-                    executionTarget={workerTarget?.executionTarget}
-                    onApprovalResponse={(response) =>
-                      void answerApproval(currentApproval, response)
-                    }
-                  />
+                  {currentDashboardPrompt && chatId ? (
+                    <DashboardPermissionPrompt
+                      key={currentApproval.approval.id}
+                      prompt={currentDashboardPrompt}
+                      chatId={chatId}
+                      scope={chat?.scope ?? "workspace"}
+                      otherReaders={otherReaders}
+                      onAnswer={(answer, canManage) =>
+                        answerDashboardPrompt(
+                          currentApproval,
+                          currentDashboardPrompt,
+                          answer,
+                          canManage,
+                        ).catch(showAnswerError)
+                      }
+                    />
+                  ) : (
+                    <ApprovalPrompt
+                      part={currentApproval}
+                      total={nativeApprovals.length}
+                      shortcutsEnabled={isActive}
+                      executionTarget={workerTarget?.executionTarget}
+                      onApprovalResponse={(response) =>
+                        void answerApproval(currentApproval, response)
+                      }
+                    />
+                  )}
                 </m.div>
               ) : null}
               {currentQuestion ? (
@@ -2067,46 +2352,60 @@ export const SessionScreen = memo(function SessionScreen({
                   )
                 }
                 menuItems={
-                  <ConversationVisibilityMenu
-                    scope={chat?.scope ?? draftScope}
-                    isDraft={chatId === undefined}
-                    allowShared
-                    members={chatId ? (keyState?.members ?? []) : sharedMembers}
-                    availableMembers={(workspaceKeyState?.members ?? [])
-                      .filter((member) => member.userId !== authSession?.user.id)
-                      .map((member) => ({
-                        id: member.userId,
-                        name:
-                          memberNames?.find((entry) => entry.userId === member.userId)?.name ??
-                          "Unknown member",
-                      }))}
-                    onMembersChange={(members) => void changeScope("shared", members)}
-                    canChange={
-                      chatId === undefined || (chat?.canManageScope === true && !isScopeSaving)
-                    }
-                    onChange={(scope) => void changeScope(scope)}
-                  />
+                  <>
+                    <ConversationVisibilityMenu
+                      scope={chat?.scope ?? draftScope}
+                      isDraft={chatId === undefined}
+                      allowShared
+                      members={chatId ? (keyState?.members ?? []) : sharedMembers}
+                      availableMembers={people}
+                      onMembersChange={(members) => void changeScope("shared", members)}
+                      canChange={
+                        chatId === undefined || (chat?.canManageScope === true && !isScopeSaving)
+                      }
+                      onChange={(scope) => void changeScope(scope)}
+                    />
+                    {hasResponseFormat ? (
+                      <ResponseFormatMenuItem
+                        format={responseFormat}
+                        canChange={canChangeResponseFormat}
+                        onChange={(format) => void changeResponseFormat(format)}
+                      />
+                    ) : null}
+                  </>
                 }
                 toolbarControls={
-                  isAcpDraft ? (
-                    <ToolsDialog disabledReason="The agent brings its own tools" />
-                  ) : canManageChat ? (
-                    <ToolsDialog
-                      workspace={settingsWorkspaceId}
-                      chatId={chatId}
-                      draftTools={choicesAreStale ? null : draftTools}
-                      onDraftToolsChange={setDraftTools}
-                      worker={
-                        isOwner
-                          ? {
-                              selection: workerSelection,
-                              isLocked: isWorkerBusy,
-                              onChange: (selection) => void changeWorker(selection),
-                            }
-                          : undefined
-                      }
-                    />
-                  ) : null
+                  <>
+                    {isAcpDraft ? (
+                      <ToolsDialog disabledReason="The agent brings its own tools" />
+                    ) : canManageChat ? (
+                      <ToolsDialog
+                        workspace={settingsWorkspaceId}
+                        chatId={chatId}
+                        draftTools={choicesAreStale ? null : draftTools}
+                        onDraftToolsChange={setDraftTools}
+                        worker={
+                          isOwner
+                            ? {
+                                selection: workerSelection,
+                                isLocked: isWorkerBusy,
+                                onChange: (selection) => void changeWorker(selection),
+                              }
+                            : undefined
+                        }
+                      />
+                    ) : null}
+                    {hasResponseFormat && responseFormat !== workspaceResponseFormat ? (
+                      <ResponseFormatChip
+                        format={responseFormat}
+                        onReset={
+                          canChangeResponseFormat
+                            ? () => void changeResponseFormat(null)
+                            : undefined
+                        }
+                      />
+                    ) : null}
+                  </>
                 }
                 textStore={keyStatus.state === "no-keys" && !chatId ? composerTextStore : undefined}
               />
@@ -2136,6 +2435,11 @@ export const SessionScreen = memo(function SessionScreen({
     </div>
   );
 });
+
+/** The dashboard prompt stays open after a failure, so the person can answer again. */
+function showAnswerError(error: unknown) {
+  toast.error(error instanceof Error ? error.message : "Your answer was not saved.");
+}
 
 /** Copies a turn's text; it needs nothing from the Session, so its identity never changes. */
 function copyMessageText(message: UIMessage) {

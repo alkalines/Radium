@@ -61,14 +61,14 @@ const availableModelSchema = z.object({
 const modelChoiceInput = z.object({ model: z.string().min(1).max(256).nullable() });
 
 /**
- * Store the default, title, or decisions title model after checking the workspace can route it
- * now and its catalogue type fits the setting. A model that later stops being routable is kept
- * in storage and read as unset (`workspaces.settings`).
+ * Store the default, title, decisions title, or Rich UI repair model after checking the workspace
+ * can route it now and its catalogue type fits the setting. A model that later stops being
+ * routable is kept in storage and read as unset (`workspaces.settings`).
  */
 async function writeModelSetting(
   ctx: { db: Database; kv: Kv },
   workspace: { id: string; ownerId: string },
-  column: "defaultModel" | "titleModel" | "titleDecisionsModel",
+  column: "defaultModel" | "titleModel" | "titleDecisionsModel" | "openUiRepairModel",
   requiredType: "chat" | "decisions",
   model: string | null,
 ) {
@@ -232,5 +232,12 @@ export const modelsRouter = router({
     .input(modelChoiceInput)
     .mutation(async ({ ctx, input }) => {
       await writeModelSetting(ctx, ctx.workspace, "titleDecisionsModel", "decisions", input.model);
+    }),
+
+  /** Model that repairs Rich UI a reply got wrong; must be routable. Owner only. */
+  setOpenUiRepairModel: ownedWorkspaceProcedure
+    .input(modelChoiceInput)
+    .mutation(async ({ ctx, input }) => {
+      await writeModelSetting(ctx, ctx.workspace, "openUiRepairModel", "chat", input.model);
     }),
 });

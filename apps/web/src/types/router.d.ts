@@ -16,9 +16,10 @@ declare module "@tanstack/react-router" {
      * sidebar and connects no Tab; `admin` wraps the route in the Admin sidebar (the Settings
      * layout anatomy over instance sections) and connects no Tab; `playground` hands the Panel to
      * the Window's single Playground Tab (the route renders nothing, like the chat routes), so
-     * leaving and returning keeps the workbench mounted. Unset routes render plainly in the Panel.
+     * leaving and returning keeps the workbench mounted; `dashboard` does the same for one
+     * dashboard's own Tab. Unset routes render plainly in the Panel.
      */
-    screen?: "home" | "session" | "settings" | "admin" | "playground";
+    screen?: "home" | "session" | "settings" | "admin" | "playground" | "dashboard";
     /**
      * Settings pages whose content is a wide table (Activity, Telemetry) opt out of the 760px
      * settings column.

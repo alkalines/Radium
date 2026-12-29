@@ -1,11 +1,13 @@
 import { realpath, stat } from "node:fs/promises";
 import { dirname, isAbsolute } from "node:path";
+import { readGuestSkill, readGuestInstructions } from "../skills/guest";
 import {
   WORKER_BASH_OUTPUT_BYTES,
   WORKER_BASH_TIMEOUT_SECONDS,
   validWorkerBashRequest,
   type WorkerBashRequest,
   type WorkerEditRequest,
+  type SkillReadOperation,
 } from "contracts/worker/tasks";
 import { BoundedOutput, cleanTerminalOutput, resultJson } from "../bash/service.js";
 import { WorkerDirectoryEdits } from "../edit/directories.js";
@@ -172,6 +174,27 @@ export class SandboxEditExecutor {
   ) {
     this.host =
       host ?? new WorkerDirectoryEdits((info) => createSandboxWriteApplier(manager, info, config));
+  }
+
+  private async projectTarget(sessionId: string, directory: string) {
+    if (this.closed) throw new Error("SERVICE_CLOSED");
+    const mountPath = await realpath(directory);
+    const name = await this.manager.ensureNative(sessionId, {
+      kit: this.config.kit,
+      mountPath,
+      networkHosts: this.config.networkHosts,
+    });
+    return { name, cwd: this.manager.guestWorkspaceFor(name) ?? mountPath };
+  }
+
+  async readSkill(sessionId: string, directory: string, operation: SkillReadOperation) {
+    const { name, cwd } = await this.projectTarget(sessionId, directory);
+    return readGuestSkill(this.manager, name, cwd, operation);
+  }
+
+  async readInstructions(sessionId: string, directory: string, path: string) {
+    const { name, cwd } = await this.projectTarget(sessionId, directory);
+    return readGuestInstructions(this.manager, name, cwd, path);
   }
 
   async execute(request: WorkerEditRequest): Promise<string> {

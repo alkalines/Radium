@@ -38,3 +38,4 @@ export {
   type ChatDeletedPayload,
 } from "./chats/deletion";
 export * from "./deps";
+export { systemSkills } from "./skills/built-in";

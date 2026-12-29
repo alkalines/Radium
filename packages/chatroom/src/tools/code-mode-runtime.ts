@@ -12,6 +12,7 @@ import { z } from "zod";
 import {
   CODE_MODE_INTERACTION_TIMEOUT_MS,
   type CodeModeCall,
+  type CodeModeInteraction,
   type CodeModeInteractionKind,
   type CodeModeInteractionResponse,
   type CodeModeOutput,
@@ -26,14 +27,28 @@ import {
  * See docs/research/OpenCode_Code_Mode.md for the design this follows.
  */
 
+/**
+ * A prompt a tool raises for one call, decided from its input. The runtime shows it, waits, and
+ * hands the answer back; the call runs only when `accept` resolves true.
+ */
+export type CodeModePrompt = {
+  kind: CodeModeInteractionKind;
+  /** What the browser needs to show and answer the prompt, streamed with the waiting call. */
+  details?: Omit<CodeModeInteraction, "id" | "kind" | "expiresAt">;
+  accept: (response: CodeModeInteractionResponse) => Promise<boolean>;
+  /** Called once the prompt is over, however it ended. */
+  done: () => void;
+};
+
 /** One tool a program can call. */
 export type CodeModeTool = {
   tool: ToolSet[string];
   /**
    * `approval`: every call waits for the user's approval before it runs (Worker tools that need
-   * approval). `question`: the user answers the call instead of `execute` (the `question` tool).
+   * approval). `question`: the user answers the call instead of `execute` (the `question` tool). A
+   * function decides per call; `undefined` runs it without asking.
    */
-  interaction?: CodeModeInteractionKind;
+  interaction?: "approval" | "question" | ((input: unknown) => Promise<CodeModePrompt | undefined>);
   /** MCP tools return a `CallToolResult`; programs get its structured content or text instead. */
   mcp?: boolean;
 };
@@ -77,6 +92,7 @@ const CATALOG_DESCRIPTION_LIMIT = 120;
 
 /** Model-facing text for a dismissed `question`, matching the direct tool's. */
 const QUESTION_DISMISSED_MESSAGE = "The user dismissed these questions without answering.";
+const UNANSWERED_CALL_MESSAGE = `The user did not answer within ${INTERACTION_TIMEOUT_SECONDS} seconds, so this tool call was denied.`;
 
 // Invariant, so the tool definition stays cache-stable; the changing catalog goes in the system
 // prompt (or is appended here only when the workspace turned the system prompt off).
@@ -248,13 +264,13 @@ async function* runProgram(options: {
 
   async function ask(
     call: CodeModeCall,
-    kind: CodeModeInteractionKind,
+    { kind, details }: Pick<CodeModePrompt, "kind" | "details">,
     signal: AbortSignal,
   ): Promise<CodeModeInteractionResponse | undefined> {
     const id = await interactions.open(kind, call.id, call.input);
     call.status = "awaiting";
     const deadline = Date.now() + CODE_MODE_INTERACTION_TIMEOUT_MS;
-    call.interaction = { id, kind, expiresAt: deadline };
+    call.interaction = { ...details, id, kind, expiresAt: deadline };
     publish();
     try {
       while (!signal.aborted && Date.now() < deadline) {
@@ -289,8 +305,10 @@ async function* runProgram(options: {
       input = validation.value;
     }
 
-    if (entry.interaction === "question") {
-      const response = await ask(call, "question", signal);
+    const interaction =
+      typeof entry.interaction === "function" ? await entry.interaction(input) : entry.interaction;
+    if (interaction === "question") {
+      const response = await ask(call, { kind: "question" }, signal);
       if (!response) {
         throw new DeniedCall(
           `The user did not answer within ${INTERACTION_TIMEOUT_SECONDS} seconds, so the questions were dismissed.`,
@@ -302,19 +320,25 @@ async function* runProgram(options: {
       return { answers: response.answers };
     }
 
-    if (entry.interaction === "approval") {
-      const response = await ask(call, "approval", signal);
-      if (!response) {
-        throw new DeniedCall(
-          `The user did not answer within ${INTERACTION_TIMEOUT_SECONDS} seconds, so this tool call was denied.`,
-        );
-      }
+    if (interaction === "approval") {
+      const response = await ask(call, { kind: "approval" }, signal);
+      if (!response) throw new DeniedCall(UNANSWERED_CALL_MESSAGE);
       if (response.kind !== "approval" || !response.approved) {
         throw new DeniedCall(
           response.kind === "approval" && response.reason?.trim()
             ? `The user denied this tool call: ${response.reason.trim()}`
             : "The user denied this tool call.",
         );
+      }
+    } else if (interaction) {
+      try {
+        const response = await ask(call, interaction, signal);
+        if (!response) throw new DeniedCall(UNANSWERED_CALL_MESSAGE);
+        if (!(await interaction.accept(response))) {
+          throw new DeniedCall("The user denied this tool call.");
+        }
+      } finally {
+        interaction.done();
       }
     }
 
@@ -509,7 +533,7 @@ function formatResult(result: CodeMode.Result): string {
 }
 
 /** The parts of an MCP `CallToolResult` a program needs. */
-const mcpCallResultSchema = z.object({
+export const mcpCallResultSchema = z.object({
   content: z.array(
     z.looseObject({
       type: z.string(),

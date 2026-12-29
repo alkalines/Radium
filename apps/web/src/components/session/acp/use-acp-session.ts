@@ -18,12 +18,8 @@ import {
 } from "contracts/acp/fold";
 import { isWorkerOnline, WORKER_ONLINE_WINDOW_MS } from "contracts/worker/presence";
 import { acpChatStatus, acpRunState, createAcpViewModel } from "./view-model";
-import {
-  createChatKeys,
-  rememberChatSeed,
-  writableChatKey,
-  type ChatScope,
-} from "@/lib/crypto/chat-keys";
+import type { ChatScope } from "contracts/chatroom/chat";
+import { createChatKeys, rememberChatSeed, writableChatKey } from "@/lib/crypto/chat-keys";
 import { sealTitle } from "@/lib/crypto/chat-content";
 import { currentUserId } from "@/lib/crypto/runtime";
 import { KeysLockedError } from "@/lib/crypto/key-manager";

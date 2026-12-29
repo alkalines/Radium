@@ -5,7 +5,10 @@ import {
   chatWorkerToolSchema,
   type ChatWorkerTool,
   validChatWorkerDirectory,
+  workerDirectorySchema,
   workerExecutionTargetSchema,
+  workerSkillScopeSchema,
+  workerSkillScopesSchema,
 } from "./chat-tools";
 
 /*
@@ -199,9 +202,42 @@ export function validWorkerEditRequest(request: WorkerEditRequest): boolean {
   }
 }
 
+export const WORKER_INSTRUCTION_BYTES = 32 * 1024;
+export const workerInstructionSchema = z.strictObject({
+  path: z
+    .string()
+    .max(4096)
+    .regex(/^(?:[^/\\:\0\r\n]+\/)+AGENTS\.md$/)
+    .refine((path) => !path.split("/").some((part) => part === "." || part === "..")),
+  text: z
+    .string()
+    .min(1)
+    .max(WORKER_INSTRUCTION_BYTES)
+    .refine((text) => text.trim().length > 0),
+});
+export type WorkerInstruction = z.infer<typeof workerInstructionSchema>;
+const readInstructions = z
+  .array(workerInstructionSchema)
+  .max(128)
+  .refine((entries) => {
+    let bytes = 0;
+    for (const entry of entries) {
+      bytes += new TextEncoder().encode(entry.text).length;
+      if (bytes > WORKER_INSTRUCTION_BYTES) return false;
+    }
+    return true;
+  });
+
 /** Explicit tool output, never operational logging. */
 export const workerEditResultSchema = z.union([
-  z.object({ ok: z.literal(true), output: z.string() }),
+  z
+    .object({ ok: z.literal(true), output: z.string(), instructions: readInstructions.optional() })
+    .refine(
+      (result) =>
+        !result.instructions ||
+        new TextEncoder().encode(JSON.stringify(result)).length <=
+          WORKER_SEALED_RESULT_PLAINTEXT_BYTES,
+    ),
   z.object({
     ok: z.literal(false),
     code: z.string().regex(/^[A-Z0-9_]{1,80}$/),
@@ -301,6 +337,7 @@ const workerToolAuthorizationSchema = z.discriminatedUnion("kind", [
   z.object({
     kind: z.literal("grant"),
     tools: z.array(z.enum(["read", "edit", "create", "bash"])).max(4),
+    skillScopes: workerSkillScopesSchema.optional(),
     issuedAt: z.number().int().positive(),
     ...signedFields,
   }),
@@ -349,6 +386,176 @@ export const workerSealedTaskRequestSchema = z.object({
 });
 
 export type WorkerSealedTaskRequest = z.infer<typeof workerSealedTaskRequestSchema>;
+
+/** Internal sealed operations, never exposed as model-selectable Worker tools. */
+export const WORKER_SKILL_TIMEOUT_MS = {
+  discover_skills: 5_000,
+  read_skill_resource: 10_000,
+  install_skill: 120_000,
+  trash_skill: 10_000,
+  restore_skill: 10_000,
+} as const;
+export const WORKER_SKILL_INSTALL_OUTPUT_BYTES = 32 * 1024;
+export const skillNameSchema = z
+  .string()
+  .max(64)
+  .regex(/^[a-z0-9]+(?:-[a-z0-9]+)*$/);
+export const skillResourceSchema = z
+  .string()
+  .max(4096)
+  .regex(/^(scripts|references|assets)\/[^\\:\0\r\n]+$/)
+  .refine((path) => path.split("/").every((part) => part && part !== "." && part !== ".."));
+export const skillSourceSchema = z.enum([".agents", ".config/agents", ".claude"]);
+const skillLocation = {
+  scope: workerSkillScopeSchema,
+  sourceId: skillSourceSchema,
+  name: skillNameSchema,
+};
+const trashEntry = { ...skillLocation, trashedAt: z.number().int().positive() };
+export const discoverSkillsSchema = z.strictObject({
+  tool: z.literal("discover_skills"),
+  scope: workerSkillScopeSchema,
+});
+export const readSkillResourceSchema = z.strictObject({
+  tool: z.literal("read_skill_resource"),
+  ...skillLocation,
+  resource: skillResourceSchema.optional(),
+});
+export const skillMutationSchema = z.discriminatedUnion("tool", [
+  z.strictObject({
+    tool: z.literal("install_skill"),
+    scope: workerSkillScopeSchema,
+    source: z
+      .string()
+      .max(2048)
+      .regex(
+        /^(?:https:\/\/[a-zA-Z0-9.-]+\/|[a-zA-Z0-9][\w-]*\/)[\w.-]+(?:\/[\w.-]+)*(?:[@#][\w./-]+)?$/,
+      )
+      .refine((source) => !source.split("/").some((part) => part === "." || part === "..")),
+    name: skillNameSchema.optional(),
+  }),
+  z.strictObject({ tool: z.literal("trash_skill"), ...skillLocation }),
+  z.strictObject({ tool: z.literal("restore_skill"), ...trashEntry }),
+]);
+export type SkillMutation = z.infer<typeof skillMutationSchema>;
+export type SkillInstall = Extract<SkillMutation, { tool: "install_skill" }>;
+
+/** Agent-runtime constructs this exact argv; the Worker independently checks it against signed input. */
+export function skillInstallArgs(input: SkillInstall) {
+  const args = ["--yes", "skills@1.11.0", "add", input.source];
+  if (input.name) args.push("--skill", input.name);
+  args.push("-a", "universal", "--copy");
+  if (input.scope === "user") args.push("-g");
+  args.push("-y");
+  return args;
+}
+
+/** Settings never accepts resource reads, shell arguments or a chat receipt. */
+export const settingsSkillOperationSchema = z.union([discoverSkillsSchema, skillMutationSchema]);
+export type SettingsSkillOperation = z.infer<typeof settingsSkillOperationSchema>;
+export const SKILL_SETTINGS_PERMISSION_MS = 60_000;
+export const sealedSkillSettingsSchema = z.strictObject({
+  v: z.literal(1),
+  workspaceId: z.string().min(1).max(128),
+  workerId: z.string().min(1).max(128),
+  requestId: z.string().min(1).max(128),
+  directory: workerDirectorySchema,
+  issuedAt: z.number().int().positive(),
+  input: boundedText(8192),
+  installArgs: z.array(z.string().max(2048)).max(12).optional(),
+  ...signedFields,
+});
+export type SealedSkillSettings = z.infer<typeof sealedSkillSettingsSchema>;
+export const skillSettingsPermissionSchema = sealedSkillSettingsSchema.omit({ installArgs: true });
+export type SkillSettingsPermission = z.infer<typeof skillSettingsPermissionSchema>;
+
+/** A different namespace and parent prevent cross-use of chat ciphertext. */
+export function skillSettingsAad(input: {
+  workspaceId: string;
+  workerId: string;
+  requestId: string;
+  field: "request" | "result";
+}): AadParts {
+  return {
+    table: "worker_skill_tasks",
+    workspace: input.workspaceId,
+    parent: input.workerId,
+    record: input.requestId,
+    field: input.field,
+  };
+}
+
+/** A chat grant cannot authorize a mutation or implicitly widen to home roots. */
+export const workerSealedSkillReadSchema = workerSealedTaskRequestSchema
+  .omit({ input: true, tool: true })
+  .extend({
+    stage: z.literal("read"),
+    operation: z.discriminatedUnion("tool", [discoverSkillsSchema, readSkillResourceSchema]),
+  })
+  .refine(
+    ({ authorization, operation }) =>
+      authorization.kind === "grant" &&
+      authorization.tools.includes("read") &&
+      authorization.skillScopes?.includes(operation.scope),
+  );
+export type WorkerSealedSkillRead = z.infer<typeof workerSealedSkillReadSchema>;
+export type SkillReadOperation = WorkerSealedSkillRead["operation"];
+
+function boundedText(bytes: number) {
+  return z
+    .string()
+    .max(bytes)
+    .refine((text) => new TextEncoder().encode(text).length <= bytes);
+}
+
+export const skillCatalogEntrySchema = z.strictObject({
+  ...skillLocation,
+  description: z.string().trim().min(1).max(1024),
+  resources: z.array(skillResourceSchema).max(256),
+});
+const skillCatalog = z.array(skillCatalogEntrySchema).max(512);
+export const settingsSkillCatalogSchema = z
+  .strictObject({
+    skills: skillCatalog,
+    trash: z.array(z.strictObject(trashEntry)).max(512),
+  })
+  .refine(
+    (catalog) =>
+      new TextEncoder().encode(JSON.stringify(catalog)).length <=
+      WORKER_SEALED_RESULT_PLAINTEXT_BYTES,
+  );
+/** Enforce both per-file UTF-8 bounds and the serialized envelope budget. */
+export const workerSkillResultSchema = z
+  .union([
+    z.strictObject({ ok: z.literal(false), code: z.string().regex(/^[A-Z0-9_]{1,80}$/) }),
+    z.strictObject({
+      ok: z.literal(true),
+      tool: z.literal("discover_skills"),
+      skills: skillCatalog,
+      instructions: boundedText(WORKER_INSTRUCTION_BYTES).optional(),
+    }),
+    z.strictObject({
+      ok: z.literal(true),
+      tool: z.literal("read_skill_resource"),
+      skillDirectory: z.string().min(1).max(4096),
+      content: boundedText(WORKER_EDIT_OUTPUT_BYTES),
+    }),
+    z.strictObject({
+      ok: z.literal(true),
+      tool: z.literal("install_skill"),
+      names: z.array(skillNameSchema).min(1).max(512),
+      output: boundedText(WORKER_SKILL_INSTALL_OUTPUT_BYTES),
+    }),
+    z.strictObject({ ok: z.literal(true), tool: z.literal("trash_skill"), ...trashEntry }),
+    z.strictObject({ ok: z.literal(true), tool: z.literal("restore_skill"), ...skillLocation }),
+  ])
+  .refine(
+    (result) =>
+      new TextEncoder().encode(JSON.stringify(result)).length <=
+      WORKER_SEALED_RESULT_PLAINTEXT_BYTES,
+  );
+export type WorkerSkillResult = z.infer<typeof workerSkillResultSchema>;
+export type SettingsSkillCatalog = z.infer<typeof settingsSkillCatalogSchema>;
 
 /** The one operation a tool input describes; Create inputs become their Add File patch. */
 export type WorkerToolOperation =

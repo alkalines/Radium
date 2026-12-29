@@ -3,7 +3,7 @@ import { createTRPCClient, createWSClient, wsLink } from "@trpc/client";
 import type { ToolSet } from "ai";
 import crossws from "crossws/adapters/bun";
 import { WORKER_SOCKET_CLOSE_CODE } from "contracts/worker/auth";
-import { workerTaskAad } from "contracts/worker/tasks";
+import { workerTaskAad, skillSettingsAad, sealedSkillSettingsSchema } from "contracts/worker/tasks";
 import { and, eq } from "drizzle-orm";
 import {
   buildAad,
@@ -11,6 +11,8 @@ import {
   openRequestRecipient,
   randomBytes,
   sealSym,
+  sign,
+  skillSettingsStatement,
   toBase64Url,
   unpad,
   utf8,
@@ -795,6 +797,104 @@ describe("Project folders and chat selection", () => {
     });
     expect((await setup.owner.caller.chats.get({ chatId: chat.id })).worker?.grant).toBeUndefined();
   });
+});
+
+test("Skills applyChanges uses separate Worker queues and preserves partial success without a chat", async () => {
+  const setup = await keyedTeam();
+  const { workspace, owner, member, other } = setup;
+  const first = await certifiedWorker(setup);
+  const second = await enroll(setup, "Desktop");
+  const pairingId = randomKeyId();
+  await owner.caller.e2ee.createWorkerPairing({
+    workspace,
+    pairingId,
+    sealedSecret: fakeSealedKey(),
+    target: { kind: "worker", workerId: second.id },
+  });
+  const keys = await publishKeys(second, pairingId);
+  await owner.caller.e2ee.publishRoster({
+    workspace,
+    roster: await setup.workspaceKeys.roster([member.identity, other.identity], {
+      workers: [first.keys.rosterEntry, keys.rosterEntry],
+    }),
+  });
+  const directory = "/tmp/radium";
+  const permissions = await Promise.all(
+    [first, second].map(async (worker) => {
+      await worker.caller.worker.reportPresence({ tempDirectory: directory });
+      const request = {
+        v: 1 as const,
+        workspaceId: workspace,
+        workerId: worker.id,
+        directory,
+        issuedAt: Date.now(),
+        requestId: crypto.randomUUID(),
+        input: JSON.stringify({ tool: "install_skill", scope: "user", source: "owner/demo" }),
+      };
+      return {
+        ...request,
+        signerKeyId: owner.identity.keyId,
+        signature: toBase64Url(
+          await sign(owner.identity.signingSeed, skillSettingsStatement(request)),
+        ),
+      };
+    }),
+  );
+  await expect(member.caller.skills.applyChanges({ workspace, permissions })).rejects.toMatchObject(
+    { code: "FORBIDDEN" },
+  );
+  await clearPresence(services.ports.kv, second.id);
+  const link = downlink(first.token);
+  try {
+    await link.ready;
+    const pending = owner.caller.skills.applyChanges({ workspace, permissions });
+    await link.until(() => link.notices.includes("tasks"));
+    const queue = first.caller.worker.skillTasks;
+    const [task] = await queue.assigned();
+    if (!task) throw new Error("No Settings task");
+    const claim = { taskId: task.id, claimId: crypto.randomUUID() };
+    expect(await second.caller.worker.skillTasks.claim(claim)).toBeNull();
+    expect(await queue.claim(claim)).toEqual({ revision: 1 });
+    expect(await queue.claim(claim)).toBeNull();
+    const recipient = await openRequestRecipient(
+      first.keys.encryptionSeed,
+      fromBase64Url(task.encapsulated),
+    );
+    const aad = { workspaceId: workspace, workerId: first.id, requestId: task.requestId };
+    const plaintext = unpad(
+      await recipient.open(
+        fromBase64Url(task.request),
+        buildAad(skillSettingsAad({ ...aad, field: "request" })),
+      ),
+    );
+    const request = sealedSkillSettingsSchema.parse(
+      JSON.parse(new TextDecoder().decode(plaintext)),
+    );
+    expect(request.installArgs).toContain("universal");
+    const result = await sealSym({
+      key: recipient.responseKey,
+      keyRef: randomBytes(16),
+      aad: skillSettingsAad({ ...aad, field: "result" }),
+      plaintext: utf8(
+        JSON.stringify({
+          ok: true,
+          tool: "install_skill",
+          names: ["demo"],
+          output: "private output",
+        }),
+      ),
+    });
+    const completion = { ...claim, ok: true, result: toBase64Url(result) };
+    expect(await queue.complete(completion)).toEqual({ status: "completed" });
+    expect(await queue.complete(completion)).toEqual({ status: "discarded" });
+    expect(await pending).toEqual([
+      { workerId: first.id, ok: true, names: ["demo"] },
+      { workerId: second.id, ok: false, code: "WORKER_OFFLINE" },
+    ]);
+    expect(await first.caller.worker.tasks.assigned({ status: "sent" })).toEqual([]);
+  } finally {
+    link.close();
+  }
 });
 
 describe("sealed tasks", () => {

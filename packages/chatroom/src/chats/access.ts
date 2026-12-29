@@ -134,35 +134,41 @@ export async function chatMemberIds(db: Database, chatId: string): Promise<strin
 }
 
 /**
- * Replaces a shared chat's picked members. Each must be a current workspace user other than the
- * creator; duplicates and more than {@link MAX_CHAT_MEMBERS} are refused.
+ * Checks the picked members of a shared chat or dashboard: each a current workspace user other
+ * than the creator, no duplicates, at most {@link MAX_CHAT_MEMBERS}.
  */
-export async function setChatMembers(
-  tx: Database,
-  chat: Pick<ChatRow, "id" | "userId">,
+export async function requirePickedMembers(
+  db: Database,
+  creatorId: string,
   workspace: { id: string; ownerId: string },
   userIds: string[],
 ): Promise<void> {
   if (
     userIds.length > MAX_CHAT_MEMBERS ||
     new Set(userIds).size !== userIds.length ||
-    userIds.includes(chat.userId)
+    userIds.includes(creatorId)
   ) {
     invalidKeys();
   }
   const others = userIds.filter((id) => id !== workspace.ownerId);
-  if (others.length > 0) {
-    const rows = await tx
-      .select({ userId: workspaceMembers.userId })
-      .from(workspaceMembers)
-      .where(
-        and(
-          eq(workspaceMembers.workspaceId, workspace.id),
-          inArray(workspaceMembers.userId, others),
-        ),
-      );
-    if (rows.length !== others.length) invalidKeys();
-  }
+  if (others.length === 0) return;
+  const rows = await db
+    .select({ userId: workspaceMembers.userId })
+    .from(workspaceMembers)
+    .where(
+      and(eq(workspaceMembers.workspaceId, workspace.id), inArray(workspaceMembers.userId, others)),
+    );
+  if (rows.length !== others.length) invalidKeys();
+}
+
+/** Replaces a shared chat's picked members (see {@link requirePickedMembers}). */
+export async function setChatMembers(
+  tx: Database,
+  chat: Pick<ChatRow, "id" | "userId">,
+  workspace: { id: string; ownerId: string },
+  userIds: string[],
+): Promise<void> {
+  await requirePickedMembers(tx, chat.userId, workspace, userIds);
   await tx.delete(chatMembers).where(eq(chatMembers.chatId, chat.id));
   if (userIds.length > 0) {
     await tx

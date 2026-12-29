@@ -18,7 +18,7 @@ import { z } from "zod";
 import { toBuffer } from "platform/db/bytes";
 import { newId } from "platform/db/id";
 import type { ChatRow } from "platform/db/schema/chats";
-import { workerChatCalls, workerTasks } from "../db/schema/workers";
+import { workerChatCalls, workerTasks, workerSkillTasks } from "../db/schema/workers";
 import { authorizeChat, type ChatWorkspace } from "chatroom/chats/access";
 import { lockChat } from "chatroom/chats/keys";
 import type { Bus } from "platform/ports/bus";
@@ -38,7 +38,7 @@ import { workerProcedure } from "./procedures";
  */
 
 /** Bus channel woken when a task reaches a terminal state, for the turn waiting on it. */
-function taskChannel(taskId: string) {
+export function taskChannel(taskId: string) {
   return `worker-task:${taskId}`;
 }
 
@@ -48,6 +48,8 @@ function taskDenied(): never {
 
 /** One sealed stage the chat turn dispatches. */
 export type SealedDispatch = {
+  /** Recheck a standing grant under the chat lock, including during resumed turns. */
+  grantSignature?: string;
   chatId: string;
   userId: string;
   workerId: string;
@@ -81,6 +83,7 @@ async function authorizeDispatch(
     chat.workerDirectory !== input.directory ||
     !validChatWorkerDirectory(input.directory) ||
     !chat.workerTools?.includes(input.tool) ||
+    (input.grantSignature !== undefined && chat.workerGrant?.signature !== input.grantSignature) ||
     // The stored target re-checked under the lock: a flip since the turn built its tools (or
     // since a preview was staged) must not redirect this stage to another backend.
     (chat.workerExecutionTarget ?? "host") !== (input.executionTarget ?? "host")
@@ -234,17 +237,34 @@ export async function waitForSealedOutcome(
 ): Promise<SealedOutcome | null> {
   const deadline =
     Date.now() + (input.executionTarget === "sandbox" ? SANDBOX_OUTCOME_WAIT_MS : OUTCOME_WAIT_MS);
+  return waitForWorkerResult(
+    deps.bus,
+    input.taskId,
+    deadline,
+    () => sealedTaskOutcome(deps.db, input),
+    signal,
+  );
+}
+
+/** Shared completion wake and bounded polling. The caller supplies the authorized outcome read. */
+export async function waitForWorkerResult(
+  bus: Bus,
+  taskId: string,
+  deadline: number,
+  read: () => Promise<SealedOutcome | null>,
+  signal?: AbortSignal,
+): Promise<SealedOutcome | null> {
   // A wake that arrives between a read and the next wait is kept, not lost.
   let woken = false;
   let wake: (() => void) | undefined;
-  const unsubscribe = await deps.bus.subscribe(taskChannel(input.taskId), () => {
+  const unsubscribe = await bus.subscribe(taskChannel(taskId), () => {
     woken = true;
     wake?.();
   });
   try {
     while (!signal?.aborted && Date.now() < deadline) {
       woken = false;
-      const outcome = await sealedTaskOutcome(deps.db, input);
+      const outcome = await read();
       if (outcome) return outcome;
       if (woken) continue;
 
@@ -275,7 +295,13 @@ export async function pruneWorkerTasks(db: Database): Promise<number> {
       ),
     )
     .returning({ id: workerTasks.id });
-  return deleted.length;
+  const settings = await db
+    .delete(workerSkillTasks)
+    .where(
+      sql`coalesce(${workerSkillTasks.terminalAt},${workerSkillTasks.expiresAt}) <= now() - make_interval(secs => ${WORKER_TASK_RETENTION_MS / 1000})`,
+    )
+    .returning({ id: workerSkillTasks.id });
+  return deleted.length + settings.length;
 }
 
 const claimIdSchema = z.string().regex(/^[a-zA-Z0-9_-]{1,128}$/);

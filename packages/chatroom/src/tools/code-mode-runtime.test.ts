@@ -1,4 +1,4 @@
-import { expect, test } from "bun:test";
+import { expect, setSystemTime, test } from "bun:test";
 import { tool, type ToolSet } from "ai";
 import type { CodeModeInteractionResponse, CodeModeOutput } from "contracts/chatroom/tools";
 import { QUESTION_TOOL_ID } from "contracts/chatroom/tools";
@@ -11,6 +11,7 @@ import {
 import { buildSessionTools } from "./session-tools";
 import { radiumTools, parseCommand, scopedConnectors } from "./radium";
 import { virtualCommand } from "contracts/gateway/playground";
+import { TurnInstructions } from "../chats/instructions";
 
 /**
  * Interactions answered with `answer` from poll number `answerOnPoll` on (the runtime polls once
@@ -60,6 +61,58 @@ async function run(
   return { outputs, final: outputs.at(-1)! };
 }
 
+test("discarded Code Mode reads and direct reads share one authenticated instruction trace", async () => {
+  const key = crypto.getRandomValues(new Uint8Array(32));
+  const turn = new TurnInstructions("workspace", "chat", key);
+  await turn.restore([], "response");
+  const path = "src/AGENTS.md";
+  const read = tool({
+    inputSchema: z.object({ path: z.string() }),
+    execute: async () => {
+      turn.collect([{ path, text: "private guidance" }]);
+      return { ok: true };
+    },
+  });
+  const { final } = await run(
+    { tools: { worker_read: { tool: read } }, namespaces: {} },
+    `await Promise.all([tools.worker_read({path:"src/a"}), tools.worker_read({path:"src/b"})]); return "done"`,
+  );
+  expect(final.output).toBe("done");
+  expect(JSON.stringify(final)).not.toContain("private guidance");
+  const first = await turn.prepare([]);
+  expect(JSON.stringify(first).match(/private guidance/g)).toHaveLength(1);
+  await read.execute!({ path: "src/c" }, { toolCallId: "direct", messages: [], context: {} });
+  expect(await turn.prepare(first.messages ?? [])).toEqual({});
+  const metadata = turn.metadata();
+  expect(metadata.instructionPaths).toEqual([path]);
+  expect(JSON.stringify(metadata)).not.toContain("private guidance");
+  const history = [
+    {
+      id: "response",
+      role: "assistant" as const,
+      metadata,
+      parts: [{ type: "text" as const, text: "done" }],
+    },
+  ];
+  const resumed = new TurnInstructions("workspace", "chat", key);
+  await resumed.restore(history, "next");
+  expect(await resumed.prepare([])).toEqual(first);
+  resumed.collect([{ path, text: "duplicate" }]);
+  expect(await resumed.prepare([])).toEqual({});
+  for (const next of [
+    new TurnInstructions("workspace", "chat"),
+    new TurnInstructions("workspace", "chat", new Uint8Array(32)),
+    new TurnInstructions("workspace", "other", key),
+  ]) {
+    await next.restore(history, "next");
+    expect(await next.prepare([])).toEqual({});
+  }
+  const removed = new TurnInstructions("workspace", "chat", key);
+  await removed.restore([], "new");
+  removed.collect([{ path, text: "read again" }]);
+  expect(JSON.stringify(await removed.prepare([]))).toContain("read again");
+});
+
 test("virtual Bash accepts quoted connector payloads but rejects shell and authority arguments", () => {
   const body = { model: "m", input: ["it's 'quoted'", "$HOME; $(literal)", "two\nlines"] };
   expect(parseCommand(virtualCommand({ operation: "embeddings", body }))).toEqual({
@@ -81,8 +134,8 @@ test("virtual Bash accepts quoted connector payloads but rejects shell and autho
 
 test("Code Mode and virtual Bash share scoped discovery and calls, including access revocation", async () => {
   let revoked = false;
-  const tools = radiumTools(
-    scopedConnectors(
+  const tools = radiumTools({
+    connectors: scopedConnectors(
       {
         list: async () => [{ operation: "decisions", models: ["d"] }],
         run: async (request, scope) => ({
@@ -96,10 +149,10 @@ test("Code Mode and virtual Bash share scoped discovery and calls, including acc
         return { workspaceId: "w", chat: { chatId: "private", userId: "member" } };
       },
     ),
-  );
+  });
   const inventory = {
     tools: { radium_bash: { tool: tools.command } },
-    namespaces: { radium: tools.namespace },
+    namespaces: tools.namespaces,
   };
   const { final } = await run(
     inventory,
@@ -188,6 +241,108 @@ test("an approval-gated call waits for the user and never runs when denied", asy
   expect(ran).toEqual(["rm -rf build"]);
   expect(approvedRun.final.calls[0]).toMatchObject({ status: "completed" });
   expect(approvedRun.final.calls[0]?.interaction).toBeUndefined();
+});
+
+test("a tool decides per call whether to ask, and the program keeps what it already read", async () => {
+  const ran: string[] = [];
+  const accepted: unknown[] = [];
+  let open = 0;
+  const inventory: CodeModeInventory = {
+    tools: {
+      worker_bash: {
+        tool: bashTool(ran),
+        interaction: async (input) => {
+          if (!JSON.stringify(input).includes("edit")) return undefined;
+          open++;
+          return {
+            kind: "dashboard",
+            details: { dashboard: { dashboard: "d1", action: "change", publicKey: "key" } },
+            accept: async (response) => {
+              accepted.push(response);
+              return response.kind === "dashboard" && response.allowed;
+            },
+            done: () => void open--,
+          };
+        },
+      },
+    },
+    namespaces: {},
+  };
+  const code = `const read = await tools.worker_bash({ command: "read" });
+    try { return read.output + ", " + (await tools.worker_bash({ command: "edit" })).output }
+    catch (error) { return read.output + ", " + error.message }`;
+
+  const allowed = answeringWith({ kind: "dashboard", allowed: true, sealed: "box" }, 2);
+  const allowedRun = await run(inventory, code, allowed.interactions);
+  expect(allowedRun.final.output).toBe("ran read, ran edit");
+  expect(allowed.opened).toEqual(["dashboard"]);
+  const shown = allowedRun.outputs.flatMap((output) => output.calls).find((c) => c.interaction);
+  expect(shown?.interaction?.dashboard).toEqual({
+    dashboard: "d1",
+    action: "change",
+    publicKey: "key",
+  });
+  expect(accepted).toEqual([{ kind: "dashboard", allowed: true, sealed: "box" }]);
+
+  ran.length = 0;
+  const denied = answeringWith({ kind: "dashboard", allowed: false });
+  const deniedRun = await run(inventory, code, denied.interactions);
+  expect(deniedRun.final.output).toBe("ran read, The user denied this tool call.");
+  expect(ran).toEqual(["read"]);
+
+  // Nobody answers: the first poll finds the deadline already behind it.
+  ran.length = 0;
+  const silent = answeringWith(null);
+  silent.interactions.response = async () => {
+    setSystemTime(Date.now() + 181_000);
+    return null;
+  };
+  try {
+    const silentRun = await run(inventory, code, silent.interactions);
+    expect(silentRun.final.output).toContain("did not answer within 180 seconds");
+  } finally {
+    setSystemTime();
+  }
+  expect(ran).toEqual(["read"]);
+  expect(silent.closed).toEqual(["interaction-1"]);
+  expect(open).toBe(0);
+});
+
+test("each tool set offers only its own commands, from both paths", async () => {
+  const requests: unknown[] = [];
+  const dashboards = {
+    execute: async (request: unknown) => {
+      requests.push(request);
+      return "done";
+    },
+    prompt: async () => undefined,
+  };
+  const only = radiumTools({ dashboards });
+  const inventory = {
+    tools: { radium_bash: { tool: only.command, interaction: only.commandPrompt } },
+    namespaces: only.namespaces,
+  };
+  const { final } = await run(
+    inventory,
+    `await tools.dashboards.create({ title: "T", program: 'root = Text("x")' });
+    await tools.radium_bash({ command: "radium dashboards create --title T --program 'root = Text(\\"x\\")'" });
+    try { await tools.radium_bash({ command: "radium list" }) } catch (error) { return error.message }`,
+  );
+  expect(final.output).toContain("Only radium dashboards commands");
+  expect(requests).toHaveLength(2);
+  expect(requests[0]).toEqual(requests[1]);
+  expect(Object.keys(only.namespaces)).toEqual(["dashboards"]);
+
+  const connectors = radiumTools({ connectors: async () => [] });
+  expect(Object.keys(connectors.namespaces)).toEqual(["radium"]);
+  expect(
+    (
+      await run(
+        { tools: { radium_bash: { tool: connectors.command } }, namespaces: {} },
+        `return await tools.radium_bash({ command: "radium dashboards guide" })`,
+      )
+    ).final.output,
+  ).toContain("Dashboards are off");
 });
 
 test("question is answered by the user inside the program; dismissing rejects the call", async () => {

@@ -31,7 +31,7 @@ import {
   openWorkspaceGrant,
   sealInvitePayload,
 } from "./workspace-proofs";
-import { verifyChatEpoch } from "./chat-keys";
+import { chatEpochs, verifyEpoch } from "./epoch-keys";
 import { advanceHighWater, configureCryptoClient } from "./runtime";
 import { fakeServerClient } from "./test-server";
 import {
@@ -175,8 +175,8 @@ describe("workspace trust boundaries", () => {
       keyId: id(),
       suite: chat.suite,
       publicKey: chat.publicKey,
-      signingPublicKey: own.public.signingPublicKey,
     };
+    const { signingPublicKey } = own.public;
     const signature = await sign(
       own.identity.signing.seed,
       chatKeyStatement({
@@ -188,9 +188,9 @@ describe("workspace trust boundaries", () => {
         publicKey: input.publicKey,
       }),
     );
-    await verifyChatEpoch({ ...input, signature });
+    await verifyEpoch(chatEpochs, input, signature, signingPublicKey);
     signature[0] ^= 1;
-    expect(verifyChatEpoch({ ...input, signature })).rejects.toThrow();
+    expect(verifyEpoch(chatEpochs, input, signature, signingPublicKey)).rejects.toThrow();
   });
 });
 

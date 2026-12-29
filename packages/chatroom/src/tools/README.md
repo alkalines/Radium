@@ -4,14 +4,14 @@ Chat tool and MCP selection/resolution, the Code Mode runtime and its interactio
 
 ## Start here
 
-- **Harness connectors:** `radium.ts` parses literal virtual commands and builds the Code Mode namespace. `runtime.ts` applies tool selection and refreshes chat access before invoking the host-wired Gateway port.
+- **Harness connectors:** `radium.ts` parses literal virtual commands and builds the Code Mode namespace. `runtime.ts` applies tool selection and refreshes chat access before invoking the host-wired Gateway port. `virtual-command.ts` splits the command text; the `dashboards` group is parsed and run in `../dashboards/`.
 
 - **Entry router:** `router.ts` (`toolsRouter` — selection and MCP server management).
 - **Service:** `runtime.ts` (`ChatTools` — assembles the tool set for a turn), `resolve.ts`, `selection.ts`, `session-tools.ts`, `code-mode-runtime.ts` (`createCodeMode`), `interactions.ts`, `mcp-servers.ts`, `keys.ts`.
 
 ## Allowed upstream imports
 
-- **Allowed:** `chats/{access,audience}`, `platform/*` (workspaces, secrets, logging, db/schema, ports, trpc, live), `contracts/*`, and the downward gateway catalogue read (`workspaceProviders` in `runtime.ts`).
+- **Allowed:** `chats/{access,audience}`, `dashboards/{turn,requests,servers}` (the Dashboards tool set), `platform/*` (workspaces, secrets, logging, db/schema, ports, trpc, live), `contracts/*`, and the downward gateway catalogue read (`workspaceProviders` in `runtime.ts`).
 - **Port, never an import:** a turn's Worker-provided tools (owner turns only) arrive through `ChatToolsPort` (`../deps` — `buildWorkerTools` plus the Code Mode approval tracking), wired by the host to the workers domain; `runtime.ts` assembles them but never imports workers.
 
 ## Spec
